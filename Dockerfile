@@ -13,6 +13,14 @@
 #
 #   docker run --rm -p 3001:3001 --env-file .env auto-ontology:latest
 #
+# Microsoft Fabric connector (off by default):
+#
+#   docker build --build-arg WITH_FABRIC=true -t auto-ontology:latest .
+#
+# installs the `fabric` Python extra and Microsoft's msodbcsql18 driver from
+# packages.microsoft.com, accepting its EULA (ACCEPT_EULA=Y). msodbcsql18 is
+# not open source; see CONTAINER_THIRD_PARTY_NOTICES.md.
+#
 # ---------------------------------------------------------------------------
 
 # The image ships uv's managed CPython, and each uv release only knows the
@@ -22,6 +30,7 @@ ARG PYTHON_VERSION=3.12.16
 ARG UV_VERSION=0.13.7
 ARG BASE_IMG=nvcr.io/nvidia/base/ubuntu
 ARG BASE_IMG_TAG=jammy-20250619
+ARG WITH_FABRIC=false
 
 ############################
 # Stage 1: builder
@@ -30,6 +39,7 @@ FROM $BASE_IMG:$BASE_IMG_TAG AS builder
 
 ARG PYTHON_VERSION
 ARG UV_VERSION
+ARG WITH_FABRIC
 
 # UV_PYTHON overrides .python-version ("3.12", for local development), so the
 # image gets exactly PYTHON_VERSION rather than whatever 3.12.x uv defaults to.
@@ -65,7 +75,9 @@ COPY vendor/ vendor/
 
 # Resolve and install the dependency closure into /opt/venv.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --extra kumo --no-dev --no-install-project
+    extras="--extra kumo"; \
+    if [ "$WITH_FABRIC" = "true" ]; then extras="$extras --extra fabric"; fi \
+ && uv sync --no-dev --no-install-project $extras
 
 ############################
 # Stage 2: runtime
@@ -88,6 +100,21 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 1000 auto_ontology \
  && useradd  --system --uid 1000 --gid auto_ontology --home /app --shell /usr/sbin/nologin auto_ontology
+
+ARG WITH_FABRIC
+RUN if [ "$WITH_FABRIC" = "true" ]; then \
+        apt-get update \
+     && apt-get install -y --no-install-recommends curl \
+     && . /etc/os-release \
+     && curl -fsSL -o /tmp/packages-microsoft-prod.deb \
+            "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" \
+     && dpkg -i /tmp/packages-microsoft-prod.deb \
+     && rm /tmp/packages-microsoft-prod.deb \
+     && apt-get update \
+     && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 \
+     && apt-get purge -y --auto-remove curl \
+     && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 WORKDIR /app
 
