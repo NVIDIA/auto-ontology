@@ -323,7 +323,6 @@ class ToolContext:
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
 
-    @property
     dialect: str | None = None
 
     def name(self, *parts: str | None, dialect: str | None = None) -> str:
@@ -344,6 +343,7 @@ class ToolContext:
             table.get("schema_name"), table.get("name"), dialect=self.dialect_of(table)
         )
 
+    @property
     def memory_scope(self) -> str | tuple[str, ...] | None:
         """The memory conversation tools read: the chosen database, else every one.
 
