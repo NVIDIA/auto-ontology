@@ -76,7 +76,7 @@ from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
 from auto_ontology.utils.column_types import is_string_type
-from auto_ontology.utils.sql_identifiers import quoted_identifier
+from auto_ontology.utils.sql_identifiers import quoted_if_needed
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
     get_semantic_objects_retriever,
@@ -481,8 +481,12 @@ def _without_sample_values(table: dict) -> dict:
     return {**table, "columns": columns}
 
 
-def _qualified(table: dict) -> str:
+def _search_name(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
+
+
+def _qualified(table: dict, dialect: str = "") -> str:
+    return _sql_name(table.get("schema_name"), table.get("name"), dialect=dialect)
 
 
 def _partition_names(table: dict) -> list[str]:
@@ -612,18 +616,10 @@ def _key_marks(table: dict) -> dict[str, str]:
     return {keys[0].lower(): " PRIMARY KEY"} if len(keys) == 1 else {}
 
 
-_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
 def _sql_name(*parts: str | None, dialect: str = "") -> str:
-    """*parts* joined by dots, each quoted only when it is not a plain name.
-
-    Join text is copied into queries, where ``Order ID`` unquoted does not
-    parse; a plain name stays bare, as the rest of the catalog shows it.
-    """
+    """*parts* joined by dots, each quoted when the dialect needs it."""
     return ".".join(
-        p if _PLAIN_NAME.fullmatch(p) else quoted_identifier(p, dialect or None)
-        for p in (str(part) for part in parts if part)
+        quoted_if_needed(str(part), dialect or None) for part in parts if part
     )
 
 
@@ -655,8 +651,9 @@ def _composite_key_lines(table: dict, dialect: str = "") -> list[str]:
     return lines
 
 
-def _column_head(column: dict, key_marks: dict[str, str]) -> str:
-    head = f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()
+def _column_head(column: dict, key_marks: dict[str, str], dialect: str) -> str:
+    name = _sql_name(column.get("name"), dialect=dialect)
+    head = f"  {name} {column.get('data_type') or ''}".rstrip()
     return head + key_marks.get(str(column.get("name") or "").lower(), "")
 
 
@@ -665,6 +662,7 @@ def _column_line(
     key_marks: dict[str, str],
     matched: set[str] | frozenset[str] = frozenset(),
     partition: frozenset[str] = frozenset(),
+    dialect: str = "",
 ) -> str:
     """One column; *matched* is the lowercase names the search matched.
 
@@ -673,7 +671,7 @@ def _column_line(
 
     *partition* is the lowercase names of the table's partition columns.
     """
-    parts = [_column_head(column, key_marks)]
+    parts = [_column_head(column, key_marks, dialect)]
     if str(column.get("name") or "").lower() in matched:
         parts.append(_MATCH_MARK)
     json_keys = jsonb_render.parse(column.get("description"), column.get("data_type"))
@@ -769,7 +767,7 @@ def _table_block(
     table: dict, matched: set[str], seen_before: bool, *, dialect: str = ""
 ) -> str:
     note = _compact_partition_note(table) if seen_before else _partition_note(table)
-    header = f"TABLE {_qualified(table)}{note}"
+    header = f"TABLE {_qualified(table, dialect)}{note}"
     if table.get("description"):
         header += (
             f" — {_described(table['description'], table.get('description_certified'))}"
@@ -785,11 +783,17 @@ def _table_block(
         ]
         lines = [header + " (shown earlier; matched columns only)"]
         return "\n".join(
-            lines + [_column_line(c, key_marks, partition=partition) for c in columns]
+            lines
+            + [
+                _column_line(c, key_marks, partition=partition, dialect=dialect)
+                for c in columns
+            ]
         )
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
-    lines = [header] + [_column_line(c, key_marks, lowered, partition) for c in columns]
+    lines = [header] + [
+        _column_line(c, key_marks, lowered, partition, dialect) for c in columns
+    ]
     lines += _composite_key_lines(table, dialect)
     if hidden:
         lines.append(
@@ -806,7 +810,7 @@ def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> 
     matched ones, the key, the partition columns and the foreign keys -- without
     their descriptions, and says how to see the rest.
     """
-    header = f"TABLE {_qualified(table)}{_compact_partition_note(table)}"
+    header = f"TABLE {_qualified(table, dialect)}{_compact_partition_note(table)}"
     if table.get("description"):
         header += (
             f" — {_described(table['description'], table.get('description_certified'))}"
@@ -833,7 +837,7 @@ def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> 
     kept = [c for c in columns if id(c) in chosen]
     lines = [header + " (shortened to fit)"]
     for column in kept:
-        line = _column_head(column, key_marks)
+        line = _column_head(column, key_marks, dialect)
         if str(column.get("name") or "").lower() in lowered:
             line += _MATCH_MARK
         if column.get("semantic_fk"):
@@ -845,7 +849,7 @@ def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> 
     tail = []
     if hidden := len(columns) - len(kept):
         tail.append(
-            f"  … {hidden} more columns not shown; retrieve {_qualified(table)} "
+            f"  … {hidden} more columns not shown; retrieve {_search_name(table)} "
             "to see all of them"
         )
     # The key lists are the only part that can grow without bound, so they get
@@ -1066,8 +1070,9 @@ def _join_lines(
             ctx.deferred_join_pairs.pop(pair, None)
             continue
         dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
-        line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
-            _hop_text(h, dialect) for h in hops
+        line = (
+            f"JOIN {_qualified(table, dialect)} ↔ {_qualified(other, dialect)}: "
+            + " → ".join(_hop_text(h, dialect) for h in hops)
         )
         lines.append(_JoinRoute(pair, line, hops))
     return lines
@@ -1197,7 +1202,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     # not "also found": it is not in ``seen_tables`` (that holds tables shown in
     # full), but listing it again would tell the model it has not met it.
     past_limit = [
-        _qualified(t)
+        ctx.qualified(t)
         for t in found[config.max_tables_per_retrieve() :]
         if not ctx.was_shown(t.get("schema_name"), str(t.get("name")))
     ]
@@ -1266,7 +1271,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     ]
     named += [(block, own(t)) for block, t in earlier]
     block_names = {
-        **{new_blocks[str(t["id"])]: _qualified(t) for t in new_tables},
+        **{new_blocks[str(t["id"])]: ctx.qualified(t) for t in new_tables},
         **{block: block.split("\n")[0].split(" — ")[0] for block, _ in definitions},
     }
     if not named:

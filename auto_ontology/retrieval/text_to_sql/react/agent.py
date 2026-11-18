@@ -133,13 +133,13 @@ class ReactSQLAgent(BaseAgent):
             incompatible_reviewed_sql=incompatible_reviewed_sql,
         )
         connector = connector_for(ctx)
-        dialect = getattr(connector, "dialect", None)
+        ctx.dialect = getattr(connector, "dialect", None)
         result = run_episode(
             state.get("reasoning_llm") or state["llm"],
             ctx,
             question=get_standalone_question(state),
             evidence=state.get("evidence"),
-            dialect=dialect,
+            dialect=ctx.dialect,
             mode=episode_mode(state.get("prediction_override")),
             custom_prompts=state.get("custom_prompts"),
             sql_examples=state.get("sql_examples"),

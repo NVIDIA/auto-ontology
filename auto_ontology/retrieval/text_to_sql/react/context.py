@@ -20,6 +20,7 @@ from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.conversations.store import SLACK_MEMORY
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
+from auto_ontology.utils.sql_identifiers import quoted_if_needed
 
 if TYPE_CHECKING:
     from auto_ontology.retrieval.text_to_sql.react.loop import Submission
@@ -323,6 +324,15 @@ class ToolContext:
     note_within_cutoff: bool = False
 
     @property
+    dialect: str | None = None
+
+    def name(self, *parts: str | None) -> str:
+        """*parts* joined the way the model should write them in this dialect."""
+        return ".".join(quoted_if_needed(p, self.dialect) for p in parts if p)
+
+    def qualified(self, table: dict[str, Any]) -> str:
+        return self.name(table.get("schema_name"), table.get("name"))
+
     def memory_scope(self) -> str | tuple[str, ...] | None:
         """The memory conversation tools read: the chosen database, else every one.
 

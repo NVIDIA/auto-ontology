@@ -8,6 +8,8 @@ from typing import Any
 
 import pandas as pd
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from auto_ontology.retrieval.text_to_sql.react import catalog as tool
 from auto_ontology.retrieval.text_to_sql.react import config
@@ -2295,3 +2297,50 @@ def test_a_partition_column_flagged_not_useful_is_still_shown(
         "status",
         "load_day",
     ]
+
+
+_UUID_DB = "01a1d278-8f97-7755-8907-45833c5c34a5"
+
+
+@pytest.mark.parametrize(
+    ("schema", "table", "column", "shown"),
+    [
+        ("sales-data", "orders", "amount", '"sales-data".orders'),
+        (_UUID_DB, "orders", "amount", f'"{_UUID_DB}".orders'),
+        ("crm", "Customers", "customerId", 'crm."Customers"'),
+        ("crm", "customers", "status", "crm.customers"),
+    ],
+)
+def test_names_are_shown_the_way_postgres_needs_them_written(
+    schema: str, table: str, column: str, shown: str
+) -> None:
+    block = tool._table_block(
+        {"schema_name": schema, "name": table, "columns": [{"name": column}]},
+        set(),
+        False,
+        dialect="postgres",
+    )
+
+    assert block.splitlines()[0] == f"TABLE {shown}"
+    written = block.splitlines()[1].strip()
+    sql = f"SELECT {written} FROM {shown}"
+    statement = sqlglot.parse_one(sql, read="postgres")
+    assert statement.find(exp.Table).db == schema
+    assert statement.find(exp.Table).name == table
+    assert statement.find(exp.Column).name == column
+
+
+def test_join_routes_quote_their_names() -> None:
+    hop = {
+        "source_schema": "sales-data",
+        "source_table": "orders",
+        "source_column": "customerId",
+        "target_schema": "crm",
+        "target_table": "customers",
+        "target_column": "id",
+    }
+
+    assert (
+        tool._hop_text(hop, "postgres")
+        == '"sales-data".orders."customerId" = crm.customers.id'
+    )
