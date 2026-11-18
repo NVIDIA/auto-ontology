@@ -1076,9 +1076,12 @@ def _join_lines(
             ctx.deferred_join_pairs.pop(pair, None)
             continue
         dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
+        other_dialect = _dialect(ctx, other.get("database_name") or ctx.database_name)
         line = (
-            f"JOIN {_qualified(table, dialect)} ↔ {_qualified(other, dialect)}: "
-            + " → ".join(_hop_text(h, dialect) for h in hops)
+            f"JOIN {_qualified(table, dialect)} ↔ {_qualified(other, other_dialect)}: "
+            + " → ".join(
+                _hop_text(h, dialect if dialect == other_dialect else "") for h in hops
+            )
         )
         lines.append(_JoinRoute(pair, line, hops))
     return lines
