@@ -1234,7 +1234,7 @@ def fetch_columns_for_table(
 
 
 def _semantic_fk_target_expr() -> ColumnElement:
-    """``schema.table.column`` a catalog column's semantic FK lands on.
+    """``[schema, table, column]`` a catalog column's semantic FK lands on.
 
     The FK points at an attribute; the column that owns the attribute is the
     target. Correlated on ``catalog_column``.
@@ -1245,8 +1245,7 @@ def _semantic_fk_target_expr() -> ColumnElement:
     semantic_schema = s.catalog_schema.alias("semantic_fk_schema")
     return (
         select(
-            func.concat_ws(
-                ".",
+            func.json_build_array(
                 semantic_schema.c.name,
                 semantic_table.c.name,
                 semantic_target.c.name,
@@ -1337,7 +1336,8 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     missing; ``None`` means the connector could not determine it.
     ``is_not_useful`` is the column's flag; text-to-SQL leaves such columns out.
     ``semantic_fk`` resolves the referenced attribute back to its owning column
-    and returns that target as ``schema.table.column`` for SQL prompts.
+    and returns that target as ``schema.table.column`` for SQL prompts;
+    ``semantic_fk_parts`` is the same target as ``[schema, table, column]``.
     A column's description is chosen between its own and its attribute's --
     the one it owns, else the one it references -- by certification; see
     :func:`_shown_description`. ``description_certified`` says whether the
@@ -1372,7 +1372,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.sample_values_complete,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
-                semantic_fk_target.label("semantic_fk"),
+                semantic_fk_target.label("semantic_fk_parts"),
             )
             .select_from(
                 _table_join().join(
@@ -1437,7 +1437,10 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "sample_values_complete": row.get("sample_values_complete"),
                     "is_nullable": row["is_nullable"],
                     "is_not_useful": bool(row["is_not_useful"]),
-                    "semantic_fk": row["semantic_fk"],
+                    "semantic_fk": ".".join(p for p in parts if p is not None)
+                    if (parts := row["semantic_fk_parts"])
+                    else None,
+                    "semantic_fk_parts": parts,
                 }
             )
     return list(tables.values())

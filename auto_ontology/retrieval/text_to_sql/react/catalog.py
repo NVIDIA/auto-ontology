@@ -695,7 +695,7 @@ def _column_line(
     if column.get("format"):
         details.append(f"format: {column['format']}")
     if column.get("semantic_fk"):
-        details.append(f"references {column['semantic_fk']}")
+        details.append(f"references {_fk_target(column, dialect)}")
     if details:
         parts.append(" — " + "; ".join(details))
     line = "".join(parts)
@@ -761,6 +761,12 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
     take(partition_columns)
     chosen = [c for c in ranked if id(c) in kept]
     return chosen, len(columns) - len(chosen)
+
+
+def _fk_target(column: dict, dialect: str) -> str:
+    if parts := column.get("semantic_fk_parts"):
+        return _sql_name(*parts, dialect=dialect)
+    return str(column["semantic_fk"])
 
 
 def _table_block(
@@ -841,7 +847,7 @@ def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> 
         if str(column.get("name") or "").lower() in lowered:
             line += _MATCH_MARK
         if column.get("semantic_fk"):
-            line += f" — references {column['semantic_fk']}"
+            line += f" — references {_fk_target(column, dialect)}"
         if _holds_no_value(column):
             line += f" — {_EMPTY_COLUMN_MARK}"
         lines.append(line)
@@ -916,8 +922,8 @@ def _dialect(ctx: ToolContext, database_name: str | None) -> str:
             not database_name
             or getattr(connector, "database_name", None) == database_name
         ):
-            return getattr(connector, "dialect", None) or ""
-    return ""
+            return getattr(connector, "dialect", None) or ctx.dialect or ""
+    return ctx.dialect or ""
 
 
 def _join_operand(
