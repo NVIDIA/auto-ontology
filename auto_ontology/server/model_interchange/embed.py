@@ -277,22 +277,20 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
 
     result: dict[str, Any] = {"skipped": False}
     if buffer.data_rows:
-        result["data_rows"] = _embed_and_ingest_rows(
-            buffer.data_rows,
-            get_data_vdb(),
-        )
+        with get_data_vdb() as vdb:
+            result["data_rows"] = _embed_and_ingest_rows(buffer.data_rows, vdb)
     else:
         result["data_rows"] = 0
 
     if buffer.semantic_rows:
-        semantic_vdb = get_semantic_vdb()
         # Embed first: if the endpoint fails, the replaced rows keep their old
         # vectors, still searchable, instead of none. Deletes run after the
         # import committed, so a rolled-back import never loses a vector.
         embedded = embed_rows(buffer.semantic_rows, get_embed_params(), what="imported")
-        for live_id in sorted(buffer.replaced_semantic_ids):
-            semantic_vdb.delete_by_id(live_id)
-        write_embedded_rows(semantic_vdb, embedded)
+        with get_semantic_vdb() as semantic_vdb:
+            for live_id in sorted(buffer.replaced_semantic_ids):
+                semantic_vdb.delete_by_id(live_id)
+            write_embedded_rows(semantic_vdb, embedded)
         result["semantic_rows"] = len(embedded)
     else:
         result["semantic_rows"] = 0

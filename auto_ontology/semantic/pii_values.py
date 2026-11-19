@@ -76,18 +76,18 @@ def withhold_pii_column_values(
     vectors_deleted = 0
     for database_name, rows in attributes_by_database.items():
         try:
-            vdb = get_semantic_vdb()
-            stale = set(
-                vdb.ids_with_content_containing(
-                    [row["attribute_id"] for row in rows], SAMPLE_VALUES_MARKER
-                )
-            )
-            for row in rows:
-                if row["attribute_id"] in stale:
-                    vectors_deleted += vdb.delete_by_id(row["attribute_id"])
-                    stale_by_table[(database_name, row["table_id"])].add(
-                        row["attribute_id"]
+            with get_semantic_vdb() as vdb:
+                stale = set(
+                    vdb.ids_with_content_containing(
+                        [row["attribute_id"] for row in rows], SAMPLE_VALUES_MARKER
                     )
+                )
+                for row in rows:
+                    if row["attribute_id"] in stale:
+                        vectors_deleted += vdb.delete_by_id(row["attribute_id"])
+                        stale_by_table[(database_name, row["table_id"])].add(
+                            row["attribute_id"]
+                        )
         except Exception:
             # Still found by the next pass: the vectors are what it checks.
             logger.warning(
@@ -111,28 +111,33 @@ def _reembed(stale_by_table: dict[tuple[str, str], set[str]]) -> int:
     """Re-embed the deleted attribute vectors; best-effort, per table."""
     embedders: dict[str, SemanticEmbedder | None] = {}
     written = 0
-    for (database_name, table_id), attribute_ids in stale_by_table.items():
-        if database_name not in embedders:
-            embedders[database_name] = build_semantic_embedder(database_name)
-        embedder = embedders[database_name]
-        if embedder is None:
-            logger.warning(
-                "No semantic embedder for %s — %d PII attribute(s) of table %s "
-                "are out of search until re-embedded",
-                database_name,
-                len(attribute_ids),
-                table_id,
-            )
-            continue
-        try:
-            written += _reembed_attributes(embedder, table_id, attribute_ids)
-        except Exception:
-            logger.warning(
-                "Could not re-embed the PII attributes of table %s — they are "
-                "out of search until re-embedded",
-                table_id,
-                exc_info=True,
-            )
+    try:
+        for (database_name, table_id), attribute_ids in stale_by_table.items():
+            if database_name not in embedders:
+                embedders[database_name] = build_semantic_embedder(database_name)
+            embedder = embedders[database_name]
+            if embedder is None:
+                logger.warning(
+                    "No semantic embedder for %s — %d PII attribute(s) of table %s "
+                    "are out of search until re-embedded",
+                    database_name,
+                    len(attribute_ids),
+                    table_id,
+                )
+                continue
+            try:
+                written += _reembed_attributes(embedder, table_id, attribute_ids)
+            except Exception:
+                logger.warning(
+                    "Could not re-embed the PII attributes of table %s — they are "
+                    "out of search until re-embedded",
+                    table_id,
+                    exc_info=True,
+                )
+    finally:
+        for embedder in embedders.values():
+            if embedder is not None:
+                embedder.close()
     return written
 
 
