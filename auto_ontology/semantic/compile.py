@@ -16,7 +16,7 @@ from auto_ontology.semantic.attribute_descriptions import describe_column_attrib
 from auto_ontology.semantic.bridge_tables import build_bridge_tables_sql_attributes
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
-from auto_ontology.semantic.embed import build_semantic_embedder
+from auto_ontology.semantic.embed import SemanticEmbedder, build_semantic_embedder
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 from auto_ontology.semantic.term_families import resolve_term_families
@@ -72,19 +72,32 @@ def run_semantic_compilation(
     compile.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+        embedder = build_semantic_embedder(database_name, reset=False)
+        try:
+            return _run_semantic_compilation(
+                database_name, domain_summary=domain_summary, embedder=embedder
+            )
+        finally:
+            # One store per database compiled; close it so a multi-database
+            # build doesn't keep every database's pool open (#553). There is
+            # none when embeddings are disabled.
+            if embedder is not None:
+                embedder.close()
 
 
 def _run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
+    embedder: SemanticEmbedder | None = None,
 ) -> int:
-    """Body of :func:`run_semantic_compilation`, run under the concurrency bound."""
+    """Body of :func:`run_semantic_compilation`, run under the concurrency bound.
+
+    The caller owns ``embedder`` and closes it.
+    """
     summary = domain_summary or load_domain_summary(database_name)
 
     started = time.monotonic()
-    embedder = build_semantic_embedder(database_name, reset=False)
 
     logger.info("=" * 60)
     logger.info(
