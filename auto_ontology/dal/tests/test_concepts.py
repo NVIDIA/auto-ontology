@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Concept rows: one per Term, keys on unique columns, merges that move rows.
+"""Concept rows: one per keyed Term, keys on unique columns, merges that move rows.
 
 A merge that recreated rows instead of moving them would still leave a
 plausible Concept behind, so each merge test checks *ids*: the survivor's id,
@@ -210,6 +210,46 @@ def test_members_and_key_writes_agree_on_a_tables_concept(world) -> None:
     assert members[table_id]["concept_id"] == c.fetch_table_concept_id(table_id)
 
 
+def _date_typed(world, column: str) -> None:
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns[column])
+        .values(data_type="date")
+    )
+
+
+def test_an_inferred_key_is_never_a_date(world) -> None:
+    world.table(
+        "visits", ("visit_id", "visited_on"), pk="visit_id", unique=("visited_on",)
+    )
+    _date_typed(world, "visits.visited_on")
+    concept = c.ensure_term_concept(world.term("Visit", "visits"))
+
+    assert c.ensure_concept_key(concept, world.columns["visits.visited_on"]) is None
+
+
+def test_a_declared_date_key_is_kept(world) -> None:
+    """A calendar table keyed on its date, and a declared FK's date target."""
+    world.table("calendar", ("day", "label"), pk="day")
+    _date_typed(world, "calendar.day")
+    world.table("rates", ("rate_id", "as_of"), pk="rate_id", unique=("as_of",))
+    _date_typed(world, "rates.as_of")
+    world.table("orders", ("order_id", "ordered_on"), pk="order_id")
+    store().query_write(
+        s.column__foreign_key.insert().values(
+            source_column_id=world.columns["orders.ordered_on"],
+            target_column_id=world.columns["rates.as_of"],
+        )
+    )
+
+    calendar = c.ensure_term_concept(world.term("Calendar", "calendar"))
+    rates = c.ensure_term_concept(world.term("Rate", "rates"))
+
+    assert c.fetch_column_key_id(world.columns["calendar.day"]) is not None
+    assert c.ensure_concept_key(calendar, world.columns["calendar.day"])
+    assert c.ensure_concept_key(rates, world.columns["rates.as_of"])
+
+
 def test_a_repeating_column_cannot_be_a_key(world) -> None:
     world.table("orders", ("order_id", "status"), pk="order_id", repeating=("status",))
     concept_id = c.ensure_term_concept(world.term("Order", "orders"))
@@ -350,3 +390,54 @@ def test_merge_candidates_list_key_columns_with_their_concept(split) -> None:
         ("orders", "order_id"),
     }
     assert all(r["concept_id"] and r["is_pk"] for r in rows)
+
+
+def test_a_term_without_a_key_gets_no_concept_when_one_is_required(world) -> None:
+    world.table("events", ("event_id", "kind"), unique=("event_id",))
+    term = world.term("Event", "events")
+
+    assert c.ensure_term_concept(term, require_key=True) is None
+    assert c.fetch_table_concept_id(world.tables["events"]) is None
+
+
+def test_a_term_with_a_pk_gets_its_concept_when_a_key_is_required(world) -> None:
+    world.table("customer", ("customer_id",), pk="customer_id")
+    concept = c.ensure_term_concept(
+        world.term("Customer", "customer"), require_key=True
+    )
+
+    assert concept is not None
+    assert c.fetch_column_key_id(world.columns["customer.customer_id"]) is not None
+
+
+def test_a_column_key_creates_its_concept_on_demand(world) -> None:
+    world.table("events", ("event_id", "kind"), unique=("event_id",))
+    world.term("Event", "events")
+
+    key = c.ensure_column_key(world.columns["events.event_id"])
+
+    assert key is not None
+    assert c.fetch_table_concept_id(world.tables["events"]) is not None
+
+
+def test_keyless_concepts_are_deleted_and_keyed_ones_kept(world) -> None:
+    world.table("customer", ("customer_id",), pk="customer_id")
+    world.table("events", ("event_id",))
+    keyed = c.ensure_term_concept(world.term("Customer", "customer"))
+    keyless = c.ensure_term_concept(world.term("Event", "events"))
+
+    assert c.delete_keyless_concepts([world.prefix]) == 1
+    assert _concept(keyless) is None
+    assert _concept(keyed) is not None
+    assert c.delete_keyless_concepts([]) == 0
+
+
+def test_merge_candidates_include_terms_without_a_concept(split) -> None:
+    rows = c.fetch_concept_merge_candidates(split.prefix)
+
+    assert {(r["table_name"], r["column_name"]) for r in rows} == {
+        ("customer", "customer_id"),
+        ("customer_ext", "customer_id"),
+        ("orders", "order_id"),
+    }
+    assert all(r["concept_id"] is None and r["term_id"] for r in rows)

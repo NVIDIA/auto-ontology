@@ -285,9 +285,12 @@ catalog_column = Table(
     # `950324` and `1995-03-24` are the same day and share no predicate, and a
     # wrong guess yields SQL that runs, returns nothing, and looks right.
     Column("format", Text, nullable=True),
-    # Profiling sets `is_unique` when at least 95% of the sampled non-null
-    # values are distinct, so a key with a few dirty duplicates still reads as
-    # a key. `distinct_ratio` is that measured share. Readers that need exact
+    # Profiling sets `is_unique` on a single-column primary key and on every
+    # column whose sampled non-null values are all distinct. A table with
+    # neither gets one column at least 95% distinct, so a key with a few dirty
+    # duplicates still reads as a key. Date and floating-point columns never
+    # are (`auto_ontology.semantic.visit_enter._unique_columns`).
+    # `distinct_ratio` is the measured share. Readers that need exact
     # uniqueness -- the text-to-SQL validators, through `find_table_key_columns`
     # -- require 1.0. NULL means no ratio was measured (a model import, or a
     # column profiled before the ratio existed), and the flag is then exact.
@@ -621,9 +624,11 @@ column__has_attribute = Table(
 )
 
 # A Concept is one real-world entity, whatever number of tables it is stored in.
-# Every Term belongs to exactly one: most Concepts have a single member, and an
-# entity split across tables that share a key (`customer` and `customer_ext`)
-# has one member per table (`auto_ontology.semantic.concepts`).
+# A Term belongs to at most one, and has one only once the entity has a key (a
+# declared single-column PK, or a column an FK resolves to): most Concepts have
+# a single member, and an entity split across tables that share a key
+# (`customer` and `customer_ext`) has one member per table
+# (`auto_ontology.semantic.concepts`).
 #
 # Scoped by database so a data reset removes it by cascade. Compilation merges
 # Concepts by moving rows, never by deleting and recreating them, so the

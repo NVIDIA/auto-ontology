@@ -4,7 +4,8 @@
 
 """Concepts: the real-world entities Terms are parts of, and their keys.
 
-Every Term that represents a table belongs to exactly one Concept. Most
+A Term that represents a table belongs to at most one Concept, and has one
+only once the entity has a key: a keyless Concept is never a join target. Most
 Concepts have one member; a vertically split entity (``customer`` and
 ``customer_ext`` sharing ``customer_id``) has one per part. A Concept key names
 the entity's identity and maps it to one column on each member table, and a
@@ -20,13 +21,28 @@ from collections.abc import Iterable, Mapping
 import logging
 from typing import Any
 
-from sqlalchemy import Subquery, delete, func, select, update
+from sqlalchemy import ColumnElement, Subquery, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.semantic.date_format import DATE_TYPE_TOKENS
 
 logger = logging.getLogger(__name__)
+
+
+def is_date_column(column=s.catalog_column) -> ColumnElement[bool]:
+    """Whether *column* holds dates: a date/time type, or a profiled date format.
+
+    The format catches dates stored as text, as SQLite stores them. Two
+    columns of dates share values without referencing each other, so an
+    inferred key or FK never lands on one.
+    """
+    data_type = func.lower(func.coalesce(column.c.data_type, ""))
+    return or_(
+        column.c.format.is_not(None),
+        *(data_type.contains(token) for token in DATE_TYPE_TOKENS),
+    )
 
 
 def semantic_fk_targets(
@@ -114,13 +130,17 @@ def fetch_table_concept_id(table_id: str) -> str | None:
     return rows[0]["concept_id"] if rows else None
 
 
-def ensure_term_concept(term_id: str) -> str | None:
+def ensure_term_concept(term_id: str, *, require_key: bool = False) -> str | None:
     """Return the Term's Concept, creating a one-member Concept when it has none.
 
     The new Concept is scoped to the database of the table the Term represents
     and named after the Term. When that table's declared primary key is a
     single column, the Concept is given a key mapped to it. Returns ``None``
     for a Term that represents no table: there is no database to scope it to.
+
+    With *require_key*, a Concept is only created when it gets that key: a
+    Concept without one is never a join target, so a Term without a primary key
+    gets its Concept later, when an FK first resolves to one of its columns.
     """
     with write_transaction():
         # Concurrent callers for one Term wait here, and the later one then
@@ -160,6 +180,19 @@ def ensure_term_concept(term_id: str) -> str | None:
             return None
         row = rows[0]
 
+        pk = list(row["pk"] or [])
+        pk_column_id = None
+        if len(pk) == 1:
+            columns = store().query_read(
+                select(s.catalog_column.c.id).where(
+                    s.catalog_column.c.table_id == row["table_id"],
+                    s.catalog_column.c.name == pk[0],
+                )
+            )
+            pk_column_id = columns[0]["id"] if columns else None
+        if require_key and pk_column_id is None:
+            return None
+
         concept_id = None
         for name in (row["name"], f"{row['name']} ({term_id})"):
             inserted = store().query_write(
@@ -181,16 +214,10 @@ def ensure_term_concept(term_id: str) -> str | None:
             insert(s.term__concept).values(term_id=term_id, concept_id=concept_id)
         )
 
-        pk = list(row["pk"] or [])
-        if len(pk) == 1:
-            columns = store().query_read(
-                select(s.catalog_column.c.id).where(
-                    s.catalog_column.c.table_id == row["table_id"],
-                    s.catalog_column.c.name == pk[0],
-                )
-            )
-            if columns:
-                ensure_concept_key(concept_id, columns[0]["id"])
+        key_id = ensure_concept_key(concept_id, pk_column_id) if pk_column_id else None
+        if require_key and key_id is None:
+            store().query_write(delete(s.concept).where(s.concept.c.id == concept_id))
+            return None
         return concept_id
 
 
@@ -211,10 +238,11 @@ def ensure_concept_key(concept_id: str, column_id: str) -> str | None:
     only when it belongs to *concept_id*. Otherwise the
     column must belong to one of the Concept's member tables; a new key named
     after the column is created with the column as its member on that table.
-    Returns ``None`` when the column is on no member table, or was profiled
-    non-unique and is not the table's single-column primary key: a key is an
+    Returns ``None`` when the column is on no member table, or is not the
+    table's single-column primary key and was profiled non-unique: a key is an
     identity, and joining two references through a column that repeats would
-    relate rows that merely share a value.
+    relate rows that merely share a value. A date column (:func:`is_date_column`)
+    is a key only when declared: the primary key, or a declared FK's target.
     """
     with write_transaction():
         existing = fetch_column_key_id(column_id)
@@ -223,13 +251,22 @@ def ensure_concept_key(concept_id: str, column_id: str) -> str | None:
         is_pk = (func.cardinality(s.catalog_table.c.pk) == 1) & (
             s.catalog_table.c.pk[1] == s.catalog_column.c.name
         )
+        is_declared_target = (
+            select(s.column__foreign_key.c.target_column_id)
+            .where(s.column__foreign_key.c.target_column_id == s.catalog_column.c.id)
+            .exists()
+        )
         columns = store().query_read(
             select(s.catalog_column.c.table_id, s.catalog_column.c.name)
             .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
             .where(
                 s.catalog_column.c.id == column_id,
                 _table_concept(s.catalog_column.c.table_id) == concept_id,
-                s.catalog_column.c.is_unique.isnot(False) | is_pk,
+                is_pk
+                | (
+                    s.catalog_column.c.is_unique.isnot(False)
+                    & (~is_date_column() | is_declared_target)
+                ),
             )
         )
         if not columns:
@@ -471,11 +508,41 @@ def delete_orphan_concepts(database_ids: Iterable[str]) -> int:
     return len(deleted)
 
 
+def delete_keyless_concepts(database_names: Iterable[str]) -> int:
+    """Delete the Concepts of *database_names* that have no key.
+
+    Nothing can join to a Concept without a key, so one is only worth keeping
+    once a key exists. Concepts are created on demand while a compile looks
+    for keys, and this removes the ones it found none for. Returns how many
+    were deleted.
+    """
+    names = list(dict.fromkeys(database_names))
+    if not names:
+        return 0
+    deleted = store().query_write(
+        delete(s.concept)
+        .where(
+            s.concept.c.database_id.in_(
+                select(s.catalog_database.c.id).where(
+                    s.catalog_database.c.name.in_(names)
+                )
+            ),
+            ~select(s.concept_key.c.id)
+            .where(s.concept_key.c.concept_id == s.concept.c.id)
+            .exists(),
+        )
+        .returning(s.concept.c.id)
+    )
+    return len(deleted)
+
+
 def fetch_concept_merge_candidates(database_name: str) -> list[dict[str, Any]]:
     """Every single-column key candidate of every Term-represented table.
 
     One row per table and column that could identify the table's entity: a
-    single-column declared primary key, or a column profiled unique. Rows carry
+    single-column declared primary key, or a column profiled unique.
+    ``concept_id`` and ``concept_name`` are ``None`` for a Term that has no
+    Concept yet. Rows carry
     ``concept_id``, ``concept_name``, ``term_id``, ``term_name``,
     ``term_description``, ``table_id``, ``table_name``, ``table_description``,
     ``schema_name``, ``column_id``, ``column_name``, ``column_description``,
@@ -520,10 +587,8 @@ def fetch_concept_merge_candidates(database_name: str) -> list[dict[str, Any]]:
             family.label("family_id"),
         )
         .select_from(
-            s.concept.join(
-                s.term__concept, s.term__concept.c.concept_id == s.concept.c.id
-            )
-            .join(s.term, s.term.c.id == s.term__concept.c.term_id)
+            s.term.outerjoin(s.term__concept, s.term__concept.c.term_id == s.term.c.id)
+            .outerjoin(s.concept, s.concept.c.id == s.term__concept.c.concept_id)
             .join(s.table__term, s.table__term.c.term_id == s.term.c.id)
             .join(s.catalog_table, s.catalog_table.c.id == s.table__term.c.table_id)
             .join(

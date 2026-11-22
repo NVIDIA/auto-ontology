@@ -23,10 +23,11 @@
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
   "concepts": {
+    "delete_keyless_concepts": "(database_names: 'Iterable[str]') -> 'int'",
     "delete_orphan_concepts": "(database_ids: 'Iterable[str]') -> 'int'",
     "ensure_column_key": "(column_id: 'str') -> 'str | None'",
     "ensure_concept_key": "(concept_id: 'str', column_id: 'str') -> 'str | None'",
-    "ensure_term_concept": "(term_id: 'str') -> 'str | None'",
+    "ensure_term_concept": "(term_id: 'str', *, require_key: 'bool' = False) -> 'str | None'",
     "fetch_column_key_id": "(column_id: 'str') -> 'str | None'",
     "fetch_concept_fields": "(concept_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
     "fetch_concept_members": "(table_ids: 'Iterable[str]') -> 'dict[str, dict[str, Any]]'",
@@ -34,6 +35,7 @@
     "fetch_key_concept_id": "(key_id: 'str') -> 'str | None'",
     "fetch_table_concept_id": "(table_id: 'str') -> 'str | None'",
     "fetch_term_concepts": "(term_ids: 'Iterable[str]') -> 'dict[str, dict[str, Any]]'",
+    "is_date_column": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement[bool]'",
     "merge_concepts": "(survivor_id: 'str', absorbed_id: 'str', *, key_pairs: 'Mapping[str, str] | None' = None, name: 'str | None' = None) -> 'bool'",
     "semantic_fk_attribute_links": "(name: 'str' = 'semantic_fk_attribute') -> 'Subquery'",
     "semantic_fk_targets": "(name: 'str' = 'semantic_fk_target', *, one_per_fk: 'bool' = False) -> 'Subquery'"
