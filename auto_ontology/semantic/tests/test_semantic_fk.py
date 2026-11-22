@@ -745,6 +745,10 @@ def _run_inferred_resolution(
             "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
             return_value=[],
         ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_ends",
+            return_value=[],
+        ),
     ):
         created = semantic_fk.resolve_semantic_fks("database")
     return created, resolve_connector, join, merge
@@ -867,5 +871,279 @@ def test_declared_fk_onto_the_column_itself_is_rejected() -> None:
         ),
     ):
         assert semantic_fk.resolve_semantic_fks("database") == 0
+
+    merge.assert_not_called()
+
+
+_CODES = [f"C{n}" for n in range(1001, 1011)]
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="sort")
+def test_the_column_of_the_table_holding_every_value_wins(
+    _mock_llm_pick: MagicMock,
+) -> None:
+    """Nine in ten passes the threshold; the table's own key holds all ten."""
+    keys = _keys(
+        [
+            _key_row("sort", "table-2", [*_CODES[:9], "C2000"], column_name="sort"),
+            _key_row("key", "table-2", _CODES, column_name="key"),
+        ]
+    )
+
+    selected = semantic_fk._resolve_via_vdb(
+        _fk_column(_CODES), _retriever(_hit("sort", "table-2")), "database", keys
+    )
+
+    assert selected == "key"
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="sort")
+def test_a_better_column_on_another_table_does_not_replace_the_pick(
+    _mock_llm_pick: MagicMock,
+) -> None:
+    keys = _keys(
+        [
+            _key_row("sort", "table-2", [*_CODES[:9], "C2000"], column_name="sort"),
+            _key_row("elsewhere", "table-3", _CODES),
+        ]
+    )
+
+    selected = semantic_fk._resolve_via_vdb(
+        _fk_column(_CODES), _retriever(_hit("sort", "table-2")), "database", keys
+    )
+
+    assert selected == "sort"
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="first")
+def test_a_pick_holding_every_value_stands(_mock_llm_pick: MagicMock) -> None:
+    keys = _keys(
+        [
+            _key_row("first", "table-2", _CODES, column_name="first"),
+            _key_row("second", "table-2", _CODES, column_name="second"),
+        ]
+    )
+
+    selected = semantic_fk._resolve_via_vdb(
+        _fk_column(_CODES), _retriever(_hit("first", "table-2")), "database", keys
+    )
+
+    assert selected == "first"
+
+
+_LOWEST_KEYS = [f"K{n:03d}" for n in range(20)]
+# Even codes only: odd FK values inside their range are rows the key lacks.
+_EVEN_KEYS = [f"K{n:03d}" for n in range(0, 40, 2)]
+
+
+def test_a_pick_with_no_comparable_values_is_left_to_the_join_check() -> None:
+    """Every FK value lies past the key's lowest twenty: nothing refutes it."""
+    keys = _keys([_key_row("picked", "table-2", _LOWEST_KEYS)])
+
+    assert (
+        semantic_fk._confirm_by_values(
+            _fk_column(["K500", "K501"]),
+            ["K500", "K501"],
+            [_hit("picked", "table-2")],
+            "picked",
+            keys,
+        )
+        == "picked"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fk_name", "table_name", "column_name"),
+    [
+        ("customer_code", "customers", "customer_code"),
+        ("customer_key", "customer", "id"),
+    ],
+)
+def test_a_name_matched_pick_survives_missing_rows(
+    fk_name: str, table_name: str, column_name: str
+) -> None:
+    """A sampled warehouse drops rows; the name already says it is the reference."""
+    keys = _keys(
+        [
+            _key_row(
+                "picked",
+                "table-2",
+                _EVEN_KEYS,
+                table_name=table_name,
+                column_name=column_name,
+            )
+        ]
+    )
+    fk_values = ["K001", "K003", "K005", "K007"]
+
+    assert (
+        semantic_fk._confirm_by_values(
+            _fk_column(fk_values, name=fk_name),
+            fk_values,
+            [_hit("picked", "table-2")],
+            "picked",
+            keys,
+        )
+        == "picked"
+    )
+
+
+def test_a_pick_whose_name_does_not_match_still_needs_its_values() -> None:
+    keys = _keys([_key_row("picked", "table-2", _EVEN_KEYS, column_name="code")])
+    fk_values = ["K001", "K003", "K005", "K007"]
+
+    assert (
+        semantic_fk._confirm_by_values(
+            _fk_column(fk_values, name="code"),
+            fk_values,
+            [_hit("picked", "table-2")],
+            "picked",
+            keys,
+        )
+        is None
+    )
+
+
+def test_only_the_llms_pick_is_kept_without_values() -> None:
+    keys = _keys([_key_row("other", "table-2", _LOWEST_KEYS)])
+
+    assert (
+        semantic_fk._confirm_by_values(
+            _fk_column(["K500"]), ["K500"], [_hit("other", "table-2")], None, keys
+        )
+        is None
+    )
+
+
+def _fk_end(source_column_name: str, attr_id: str, concept_id: str) -> dict:
+    return {
+        "source_column_name": source_column_name,
+        "target_attribute_id": attr_id,
+        "target_concept_id": concept_id,
+    }
+
+
+def _copy_siblings(
+    col: dict,
+    ends: list[dict],
+    keys: semantic_fk._KeyIndex,
+    *,
+    families: semantic_fk._Families = semantic_fk._NO_FAMILIES,
+    join_ok: bool = True,
+) -> MagicMock:
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=[col],
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_ends",
+            return_value=ends,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk._join_returns_rows",
+            return_value=join_ok,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.merge_semantic_fk", return_value=True
+        ) as merge,
+    ):
+        semantic_fk._copy_sibling_fks("database", keys, families)
+    return merge
+
+
+def test_a_sibling_target_is_taken_despite_missing_rows() -> None:
+    """A same-name column already points there; the sample just lacks rows."""
+    keys = _keys([_key_row("terms", "table-2", _EVEN_KEYS)])
+    col = _fk_column(["K001", "K003", "K005"], name="term_code")
+
+    merge = _copy_siblings(col, [_fk_end("TERM_CODE", "terms", "concept-1")], keys)
+
+    merge.assert_called_once_with("source-column", "terms")
+
+
+def test_a_sibling_target_is_dropped_when_the_join_returns_nothing() -> None:
+    keys = _keys([_key_row("terms", "table-2", _LOWEST_KEYS)])
+    col = _fk_column(["K001"], name="term_code")
+
+    merge = _copy_siblings(
+        col, [_fk_end("term_code", "terms", "concept-1")], keys, join_ok=False
+    )
+
+    merge.assert_not_called()
+
+
+def test_a_column_with_a_declared_fk_takes_no_sibling_target() -> None:
+    keys = _keys([_key_row("terms", "table-2", _LOWEST_KEYS)])
+    col = {**_fk_column(["K001"], name="term_code"), "fk_target_col_id": "declared"}
+
+    merge = _copy_siblings(col, [_fk_end("term_code", "terms", "concept-1")], keys)
+
+    merge.assert_not_called()
+
+
+def test_values_settle_siblings_pointing_at_several_concepts() -> None:
+    keys = _keys(
+        [
+            _key_row("all-terms", "table-2", _LOWEST_KEYS),
+            _key_row("some-terms", "table-3", _EVEN_KEYS),
+        ]
+    )
+    col = _fk_column(["K001", "K003"], name="term_code")
+    ends = [
+        _fk_end("term_code", "all-terms", "concept-1"),
+        _fk_end("term_code", "some-terms", "concept-2"),
+    ]
+
+    merge = _copy_siblings(col, ends, keys)
+
+    merge.assert_called_once_with("source-column", "all-terms")
+
+
+def test_siblings_at_several_concepts_without_values_are_left_alone() -> None:
+    keys = _keys(
+        [
+            _key_row("all-terms", "table-2", _LOWEST_KEYS),
+            _key_row("some-terms", "table-3", _LOWEST_KEYS),
+        ]
+    )
+    col = _fk_column(["K500"], name="term_code")
+    ends = [
+        _fk_end("term_code", "all-terms", "concept-1"),
+        _fk_end("term_code", "some-terms", "concept-2"),
+    ]
+
+    merge = _copy_siblings(col, ends, keys)
+
+    merge.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("name", "target_table"),
+    [("code", "table-2"), ("org_key", "table-1")],
+    ids=["generic-name", "own-table"],
+)
+def test_sibling_copy_skips_generic_names_and_the_own_table(
+    name: str, target_table: str
+) -> None:
+    keys = _keys([_key_row("target", target_table, _LOWEST_KEYS)])
+    col = _fk_column(["K001"], name=name)
+
+    merge = _copy_siblings(col, [_fk_end(name, "target", "concept-1")], keys)
+
+    merge.assert_not_called()
+
+
+def test_sibling_copy_never_crosses_into_another_familys_copy() -> None:
+    """OLD_ROOMS.hotel_key never takes NEW_HOTELS, whatever its namesake does."""
+    keys = _keys([_key_row("new-hotels", "table-2", _LOWEST_KEYS)])
+    col = _fk_column(["K001"], name="hotel_key")
+
+    merge = _copy_siblings(
+        col,
+        [_fk_end("hotel_key", "new-hotels", "concept-1")],
+        keys,
+        families=_FAMILIES,
+    )
 
     merge.assert_not_called()

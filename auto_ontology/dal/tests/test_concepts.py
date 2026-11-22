@@ -228,6 +228,13 @@ def test_an_inferred_key_is_never_a_date(world) -> None:
     assert c.ensure_concept_key(concept, world.columns["visits.visited_on"]) is None
 
 
+def test_a_column_named_as_a_date_is_never_an_inferred_key(world) -> None:
+    world.table("orders", ("order_id", "ORDER_DATE"), unique=("ORDER_DATE",))
+    concept = c.ensure_term_concept(world.term("Order", "orders"))
+
+    assert c.ensure_concept_key(concept, world.columns["orders.ORDER_DATE"]) is None
+
+
 def test_a_declared_date_key_is_kept(world) -> None:
     """A calendar table keyed on its date, and a declared FK's date target."""
     world.table("calendar", ("day", "label"), pk="day")

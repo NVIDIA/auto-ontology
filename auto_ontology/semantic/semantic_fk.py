@@ -29,6 +29,12 @@ Algorithm
       are all very short (``1..16``): only the LLM's pick can stand.
    c. **Validated** — an inferred edge is stored only when joining the two
       columns returns a row.
+3. **Siblings** — a column still without an FK or an attribute takes the
+   target of a column with the same name elsewhere in the database, as a name
+   match: a low share of
+   values does not refute it, the family rule still applies, and the join
+   still has to return a row. When the namesakes point at several Concepts,
+   only the one whose key holds the column's values is taken.
 
 ``PREVENT_SEMANTIC_FK_DB_QUERIES`` turns off everything that queries the
 warehouse — on-demand probes, the value-only fallback and the join check —
@@ -38,6 +44,7 @@ leaving the LLM's vector-search pick unconfirmed.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
@@ -48,6 +55,7 @@ from sqlglot import exp
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.attributes import (
+    fetch_semantic_fk_ends,
     fetch_semantic_fk_join_groups,
     fetch_value_key_candidates,
     find_unlinked_fk_columns,
@@ -62,7 +70,6 @@ from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
-    contains,
     is_value_search_ambiguous,
 )
 from auto_ontology.semantic.visit_enter import (
@@ -92,7 +99,7 @@ logger = logging.getLogger(__name__)
 _EMBED_ENDPOINT = resolve("EMBED", "ENDPOINT")
 _EMBED_MODEL = resolve("EMBED", "MODEL")
 _NVIDIA_API_KEY = resolve("EMBED", "API_KEY")
-_WORKERS = 2
+_WORKERS = 4
 _SYSTEM_PROMPT = """\
 You are a database schema expert. You will be given a foreign-key column \
 description and a list of candidate primary-key columns retrieved from a \
@@ -150,6 +157,8 @@ of its integer columns' values.
 """
 # Candidates the value-only search hands the LLM.
 _VALUE_SHORTLIST_SIZE = 5
+# Key names too generic to say which entity a column references.
+_GENERIC_KEY_NAMES = frozenset({"id", "pk", "key", "code", "uuid", "guid", "rowid"})
 
 _JOIN_DEFAULT_SYSTEM_PROMPT = """\
 You are choosing the default foreign-key relationship used to join two database
@@ -305,15 +314,118 @@ def _resolve_semantic_fks(database_name: str) -> int:
             if future.result():
                 inferred_written += 1
 
-    total = declared_written + inferred_written
+    copied = _copy_sibling_fks(database_name, keys, families) if keys is not None else 0
+    total = declared_written + inferred_written + copied
     logger.info(
-        "resolve_semantic_fks: done — %d declared + %d inferred = %d total "
-        "SEMANTIC_FK edge(s)",
+        "resolve_semantic_fks: done — %d declared + %d inferred + %d from a "
+        "same-name column = %d total SEMANTIC_FK edge(s)",
         declared_written,
         inferred_written,
+        copied,
         total,
     )
     return total
+
+
+def _copy_sibling_fks(
+    database_name: str,
+    keys: _KeyIndex,
+    families: _Families,
+) -> int:
+    """Point each column still unlinked where a column of the same name points.
+
+    The columns are the ones with neither a semantic FK nor an attribute, as in
+    the first pass, less those with a declared FK, whose target was the one
+    answer. Returns the number of FKs stored.
+    """
+    columns = [
+        col
+        for col in find_unlinked_fk_columns(database_name)
+        if not col.get("fk_target_col_id")
+    ]
+    if not columns:
+        return 0
+    targets: dict[str, dict[str, str]] = {}
+    for end in fetch_semantic_fk_ends(database_name):
+        name = _normalized_name(end["source_column_name"])
+        if end["target_attribute_id"] and name and name not in _GENERIC_KEY_NAMES:
+            targets.setdefault(name, {})[end["target_attribute_id"]] = end[
+                "target_concept_id"
+            ]
+    written = 0
+    for col in sorted(columns, key=lambda c: (c.get("table_name"), c.get("name"))):
+        candidates = targets.get(_normalized_name(col.get("name")))
+        attribute_id = (
+            _sibling_target(col, candidates, keys, families) if candidates else None
+        )
+        if (
+            attribute_id
+            and _join_returns_rows(keys, col, attribute_id)
+            and merge_semantic_fk(col["id"], attribute_id)
+        ):
+            written += 1
+            logger.info(
+                "resolve_semantic_fks [sibling]: %s.%s → %s.%s, where a column of "
+                "the same name points",
+                col.get("table_name"),
+                col.get("name"),
+                keys.target(attribute_id)["table_name"],
+                keys.target(attribute_id)["column_name"],
+            )
+    return written
+
+
+def _sibling_target(
+    col: dict[str, Any],
+    candidates: dict[str, str],
+    keys: _KeyIndex,
+    families: _Families,
+) -> str | None:
+    """The key column, among *candidates* (attribute id → Concept id), for *col*.
+
+    Never one on *col*'s own table or another family's copy of a table. Several
+    Concepts are told apart by values alone; one Concept needs none.
+    """
+    fk_values = parse_sample_values(col.get("distinct_values"))
+    scored: list[tuple[float, str, str]] = []
+    for attribute_id, concept_id in candidates.items():
+        target = keys.target(attribute_id)
+        if (
+            target is None
+            or target["table_id"] == col.get("table_id")
+            or families.crosses(col.get("table_id"), target["table_id"])
+        ):
+            continue
+        share = (
+            containment(
+                fk_values, keys.values(attribute_id), limit=KEY_DISTINCT_VALUES_LIMIT
+            )
+            if fk_values
+            else None
+        )
+        scored.append((share or 0.0, attribute_id, concept_id))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    if len({concept_id for _, _, concept_id in scored}) == 1:
+        return scored[0][1]
+    holding = {
+        concept_id for share, _, concept_id in scored if share >= MIN_CONTAINMENT
+    }
+    if len(holding) != 1:
+        logger.info(
+            "resolve_semantic_fks [sibling]: %s.%s — columns of the same name point "
+            "at %d Concepts and its values do not settle which",
+            col.get("table_name"),
+            col.get("name"),
+            len({concept_id for _, _, concept_id in scored}),
+        )
+        return None
+    return next(
+        attribute_id
+        for share, attribute_id, concept_id in scored
+        if concept_id in holding and share >= MIN_CONTAINMENT
+    )
 
 
 def select_semantic_fk_join_defaults(database_name: str) -> int:
@@ -522,6 +634,14 @@ class _KeyIndex:
     def target(self, attribute_id: str) -> dict[str, Any] | None:
         return self._rows.get(attribute_id)
 
+    def on_table(self, table_id: str) -> list[str]:
+        """The candidate key columns of *table_id*, as attribute ids."""
+        return sorted(
+            attribute_id
+            for attribute_id, row in self._rows.items()
+            if row["table_id"] == table_id
+        )
+
     def values(self, attribute_id: str) -> list[Any] | None:
         row = self._rows.get(attribute_id)
         if row is None:
@@ -620,10 +740,10 @@ def _resolve_via_vdb(
     fk_values = parse_sample_values(col.get("distinct_values"))
     if not fk_values:
         return selected
-    confirmed = _confirm_by_values(col, fk_values, hits, selected, keys)
-    if confirmed:
-        return confirmed
-    return _match_by_values_only(col, fk_values, keys, families)
+    picked = _confirm_by_values(col, fk_values, hits, selected, keys)
+    if not picked:
+        picked = _match_by_values_only(col, fk_values, keys, families)
+    return _best_on_table(col, fk_values, picked, keys) if picked else None
 
 
 def _vector_hits(
@@ -691,6 +811,11 @@ def _confirm_by_values(
     hit when *col*'s values are ones any surrogate key holds
     (:func:`is_value_search_ambiguous`) — ``votes.VoteTypeId`` in ``1..16``
     is contained in ``comments.Id`` without referring to it.
+
+    The LLM's pick also stands, left to the join check, when the values cannot
+    refute it: none of *col*'s lowest values falls in the range the key's
+    stored values cover, or the names already say it is the reference
+    (:func:`_names_match`) and a sampled warehouse is missing rows.
     """
     ordered = [selected] if selected else []
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
@@ -700,9 +825,25 @@ def _confirm_by_values(
         if hit_id and hit_id not in ordered and not _on_own_table(col, hit):
             ordered.append(hit_id)
     for attribute_id in ordered:
-        if contains(
+        share = containment(
             fk_values, keys.values(attribute_id), limit=KEY_DISTINCT_VALUES_LIMIT
-        ):
+        )
+        unrefuted = share is None or (
+            share < MIN_CONTAINMENT and _names_match(col, keys.target(selected))
+        )
+        if attribute_id == selected and unrefuted:
+            logger.info(
+                "resolve_semantic_fks [values]: %s.%s keeps the LLM's pick %s "
+                "for the join check — %s",
+                col.get("table_name"),
+                col.get("name"),
+                selected,
+                "no comparable values"
+                if share is None
+                else f"its name matches, {share:.0%} of values held",
+            )
+            return selected
+        if share is not None and share >= MIN_CONTAINMENT:
             if attribute_id != selected:
                 logger.info(
                     "resolve_semantic_fks [values]: %s.%s confirmed by values on "
@@ -722,6 +863,75 @@ def _confirm_by_values(
             selected,
         )
     return None
+
+
+def _names_match(col: dict[str, Any], target: dict[str, Any] | None) -> bool:
+    """Whether *col*'s name says it references *target*'s column.
+
+    The same column name, or the target table's name with a ``key``, ``id`` or
+    ``code`` suffix. A bare ``id`` or ``code`` names no entity.
+    """
+    if target is None:
+        return False
+    name = _normalized_name(col.get("name"))
+    if not name or name in _GENERIC_KEY_NAMES:
+        return False
+    table = _normalized_name(target.get("table_name"))
+    return name == _normalized_name(target.get("column_name")) or name in {
+        f"{table}{suffix}" for suffix in ("key", "id", "code")
+    }
+
+
+def _normalized_name(name: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
+
+
+def _best_on_table(
+    col: dict[str, Any],
+    fk_values: list[Any],
+    attribute_id: str,
+    keys: _KeyIndex,
+) -> str:
+    """*attribute_id*, or the key column of its table holding more of *col*'s values.
+
+    Passing the containment threshold is not the same as matching: another
+    column of the same table can hold nine in ten of the FK's values and the
+    table's own key all ten. The table is settled; the column is the one whose
+    values hold the FK's best, the pick winning ties.
+    """
+    target = keys.target(attribute_id)
+    if target is None:
+        return attribute_id
+
+    def share(candidate: str) -> float:
+        held = containment(
+            fk_values, keys.values(candidate), limit=KEY_DISTINCT_VALUES_LIMIT
+        )
+        return held or 0.0
+
+    best, best_share = attribute_id, share(attribute_id)
+    if best_share >= 1.0:
+        return attribute_id
+    for candidate in keys.on_table(target["table_id"]):
+        if candidate == attribute_id or keys.target(candidate)["column_id"] == col.get(
+            "id"
+        ):
+            continue
+        candidate_share = share(candidate)
+        if candidate_share > best_share and candidate_share >= MIN_CONTAINMENT:
+            best, best_share = candidate, candidate_share
+    if best != attribute_id:
+        logger.info(
+            "resolve_semantic_fks [values]: %s.%s → %s.%s, which holds %.0f%% of "
+            "its values, rather than %s",
+            col.get("table_name"),
+            col.get("name"),
+            target["table_name"],
+            keys.target(best)["column_name"],
+            best_share * 100,
+            target["column_name"],
+        )
+    return best
 
 
 def _match_by_values_only(
