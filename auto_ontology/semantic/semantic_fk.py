@@ -67,6 +67,7 @@ from sqlglot import exp
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.utils.sql_limits import with_row_limit
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     fetch_semantic_fk_join_groups,
@@ -984,8 +985,10 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
         f"{target['table_name']}.{target['column_name']}"
     )
     for as_text in (True,) if trim else (False, True):
-        sql = _join_probe_sql(keys.connector, col, target, as_text=as_text, trim=trim)
         try:
+            sql = _join_probe_sql(
+                keys.connector, col, target, as_text=as_text, trim=trim
+            )
             df = execute_capped(keys.connector, sql)
         except Exception as exc:
             logger.info(
@@ -1509,7 +1512,7 @@ def _join_probe_sql(
     as_text: bool,
     trim: bool = False,
 ) -> str:
-    """``SELECT 1 ... JOIN ... LIMIT 1`` over the two columns."""
+    """``SELECT 1 ... JOIN ...`` over the two columns, capped at one row."""
     dialect = getattr(connector, "dialect", None) or None
     left = _compared(
         exp.Column(
@@ -1534,8 +1537,10 @@ def _join_probe_sql(
         rendered = condition.sql()
     source = connector.qualify(col.get("schema_name"), col["table_name"])
     target_table = connector.qualify(target.get("schema_name"), target["table_name"])
-    return (
-        f"SELECT 1 AS hit FROM {source} s JOIN {target_table} t ON {rendered} LIMIT 1"
+    return with_row_limit(
+        f"SELECT 1 AS hit FROM {source} s JOIN {target_table} t ON {rendered}",
+        1,
+        dialect,
     )
 
 
