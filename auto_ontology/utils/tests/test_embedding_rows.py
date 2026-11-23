@@ -357,3 +357,31 @@ def test_stored_samples_in_embeddings_are_values_not_characters() -> None:
     out = _op().process((tables, columns))
     assert out.iloc[1]["text"].endswith("sample_values: paid, open")
     assert "sample_values:" not in out.iloc[2]["text"]
+
+
+def test_case_distinct_embedding_owners() -> None:
+    tables = _tables(
+        {"id": "t1", "table_name": "Sales", "table_schema": "s"},
+        {"id": "t2", "table_name": "sales", "table_schema": "s"},
+    )
+    columns = pd.DataFrame(
+        [
+            {
+                "id": "a",
+                "table_name": "Sales",
+                "table_schema": "s",
+                "column_name": "retail",
+            },
+            {
+                "id": "b",
+                "table_name": "sales",
+                "table_schema": "s",
+                "column_name": "wholesale",
+            },
+        ]
+    )
+    out = _op().process((tables, columns))
+    assert len(out) == 4
+    texts = {row.metadata["id"]: row.text for row in out.itertuples()}
+    assert "retail" in texts["t1"] and "wholesale" not in texts["t1"]
+    assert "wholesale" in texts["t2"] and "retail" not in texts["t2"]
