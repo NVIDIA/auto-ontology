@@ -19,7 +19,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 
 from auto_ontology.dal import attributes as a  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
@@ -964,6 +964,104 @@ def test_value_key_candidates_scope_to_one_database(world) -> None:
 
     assert a.fetch_value_key_candidates(f"{world.prefix}-shopdb") == []
     assert len(a.fetch_value_key_candidates(f"{world.prefix}-otherdb")) == 1
+
+
+# --------------------------------------------------------------------------
+# Extension-table candidates
+# --------------------------------------------------------------------------
+
+
+def _keyed_table(world, name: str, pk: list[str] | None = None) -> str:
+    """A table keyed by ``id``, with a Term and an attribute on its key."""
+    world.table(name, pk=pk or ["id"])
+    world.column(name, "id")
+    attribute_id = world.attribute(f"{name}-id", owner=f"{name}.id")
+    term_id = world.term(name)
+    _link(s.table__term, table_id=world.tables[name], term_id=term_id)
+    _link(s.column_attribute__term, attribute_id=attribute_id, term_id=term_id)
+    return world.tables[name]
+
+
+def test_extension_candidates_are_single_key_tables_with_a_term(world) -> None:
+    _keyed_table(world, "customers")
+    world.table("no_term", pk=["id"])
+    world.column("no_term", "id")
+    world.attribute("no_term-id", owner="no_term.id")
+    world.table("composite", pk=["a", "b"])
+    world.column("composite", "a", 1)
+    world.column("composite", "b", 2)
+    world.attribute("composite-a", owner="composite.a")
+    _link(s.table__term, table_id=world.tables["composite"], term_id=world.term("c"))
+
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert row["table_name"] == "customers"
+    assert row["pk_column"] == "id"
+    assert row["pk_column_id"] == world.columns["customers.id"]
+    assert row["attribute_ids"] == [world.attributes["customers-id"]]
+    assert row["protected"] is False
+
+
+def test_extension_candidates_skip_a_key_that_is_a_declared_fk(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "customer_details")
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["customer_details.id"],
+        target_column_id=world.columns["customers.id"],
+    )
+
+    rows = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert [row["table_name"] for row in rows] == ["customers"]
+
+
+def test_extension_candidates_protect_certified_and_edited_attributes(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "orders")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attributes["customers-id"])
+        .values(certified=True)
+    )
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attributes["orders-id"])
+        .values(modified=func.now())
+    )
+
+    rows = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert {
+        (r["table_name"], tuple(r["attribute_ids"]), r["protected"]) for r in rows
+    } == {
+        ("customers", (), True),
+        ("orders", (), True),
+    }
+
+
+def test_deleting_attributes_unlinks_both_sides(world) -> None:
+    _keyed_table(world, "customers")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    world.references("orders.customer_id", "customers-id")
+    attribute_id = world.attributes["customers-id"]
+
+    assert a.delete_column_attributes([attribute_id, "missing"]) == [attribute_id]
+
+    unlinked = {
+        row["id"] for row in a.find_unlinked_fk_columns(f"{world.prefix}-shopdb")
+    }
+    assert {
+        world.columns["customers.id"],
+        world.columns["orders.customer_id"],
+    } <= unlinked
+    assert not store().query_read(
+        select(s.column_attribute__term).where(
+            s.column_attribute__term.c.attribute_id == attribute_id
+        )
+    )
+    assert a.delete_column_attributes([]) == []
 
 
 # --------------------------------------------------------------------------
