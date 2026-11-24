@@ -1531,12 +1531,30 @@ def _timed_out(exc: BaseException) -> bool:
     )
 
 
+def _text_cast_type(connector: SQLDatabase) -> str:
+    """The type a join casts both sides to when it compares them as text.
+
+    The connector names it, because only it knows whether its engine's
+    spelling of TEXT can be compared (Oracle's, CLOB, cannot).
+    """
+    cast_type = getattr(connector, "text_cast_type", None)
+    if not isinstance(cast_type, str) or not cast_type:
+        return "TEXT"
+    return cast_type
+
+
 def _compared(
-    expression: exp.Expression, *, as_text: bool, trim: bool
+    expression: exp.Expression,
+    *,
+    as_text: bool,
+    trim: bool,
+    cast_type: str = "TEXT",
 ) -> exp.Expression:
     """*expression* as a join compares it: cast to text, and trimmed."""
     if as_text or trim:
-        expression = exp.cast(expression, "TEXT")
+        # Parsed without a dialect on purpose: reading TEXT as ClickHouse
+        # would drop the Nullable() the rendered cast has always carried.
+        expression = exp.cast(expression, cast_type)
     if trim:
         expression = exp.Trim(this=expression)
     return expression
@@ -1562,15 +1580,18 @@ def _containment_sql(
     ``join_use_nulls`` is set, which would count every FK value as held.
     """
     dialect = getattr(connector, "dialect", None) or None
+    cast_type = _text_cast_type(connector)
     fk = _compared(
         exp.Column(this=exp.to_identifier(str(col["name"]), quoted=True)),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
     key = _compared(
         exp.Column(this=exp.to_identifier(str(target["column_name"]), quoted=True)),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
 
     def render(expression: exp.Expression) -> str:
@@ -1608,6 +1629,7 @@ def _join_probe_sql(
 ) -> str:
     """``SELECT 1 ... JOIN ...`` over the two columns, capped at one row."""
     dialect = getattr(connector, "dialect", None) or None
+    cast_type = _text_cast_type(connector)
     left = _compared(
         exp.Column(
             this=exp.to_identifier(str(col["name"]), quoted=True),
@@ -1615,6 +1637,7 @@ def _join_probe_sql(
         ),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
     right = _compared(
         exp.Column(
@@ -1623,6 +1646,7 @@ def _join_probe_sql(
         ),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
     condition = exp.EQ(this=left, expression=right)
     try:
