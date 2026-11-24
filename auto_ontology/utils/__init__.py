@@ -15,6 +15,7 @@ from auto_ontology.utils.retriever import (
 )
 from auto_ontology.utils.sample_values import (
     dump_sample_values,
+    merge_sample_values,
     parse_sample_values,
     render_sample_value,
     stringify_sample_values,
@@ -27,6 +28,7 @@ __all__ = [
     "sample_values_edit_error",
     "sample_values_editable",
     "dump_sample_values",
+    "merge_sample_values",
     "parse_sample_values",
     "render_sample_value",
     "stringify_sample_values",

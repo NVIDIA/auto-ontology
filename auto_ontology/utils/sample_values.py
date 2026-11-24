@@ -87,6 +87,27 @@ def dump_sample_values(values: list[Any]) -> str | None:
         return None
 
 
+def merge_sample_values(existing: Any, added: list[Any]) -> list[Any]:
+    """*existing* (stored JSON or list) followed by the values of *added* not in it.
+
+    Equality is by JSON rendering, so ``1``, ``"1"`` and ``True`` stay distinct
+    values, as they are in storage; ``None`` entries are dropped from both.
+    """
+    merged: list[Any] = []
+    seen: set[str] = set()
+    for value in [*(parse_sample_values(existing) or []), *added]:
+        if value is None:
+            continue
+        try:
+            key = json.dumps(value, sort_keys=True, default=render_sample_value)
+        except (TypeError, ValueError):
+            key = render_sample_value(value)
+        if key not in seen:
+            seen.add(key)
+            merged.append(value)
+    return merged
+
+
 def render_sample_value(value: Any) -> str:
     """Render one sample value as display text.
 

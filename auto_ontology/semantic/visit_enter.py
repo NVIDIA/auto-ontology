@@ -276,6 +276,46 @@ def _is_text_sample_type(data_type: str | None) -> bool:
     return any(token in lowered for token in _TEXT_SAMPLE_TYPES)
 
 
+_INTEGER_TYPE_TOKENS = frozenset(
+    {
+        "int", "integer", "tinyint", "smallint", "mediumint", "bigint",
+        "int2", "int4", "int8", "int16", "int32", "int64", "int128", "int256",
+        "uint8", "uint16", "uint32", "uint64", "uint128", "uint256",
+        "serial", "smallserial", "bigserial",
+    }
+)  # fmt: skip
+
+
+def _is_integer_type(data_type: str | None) -> bool:
+    """Whether a column's declared type is an integer type.
+
+    Matched by whole token, so ``POINT`` and ``INTERVAL`` do not count.
+    """
+    if not data_type:
+        return False
+    return any(
+        token in _INTEGER_TYPE_TOKENS
+        for token in re.findall(r"[a-z]+\d*", data_type.lower())
+    )
+
+
+def _restore_integers(series: pd.Series, declared_type: str | None) -> pd.Series:
+    """Undo pandas' float upcast of an integer column that holds NULLs.
+
+    A NULL in an integer column turns the whole frame column into ``float64``,
+    so ``2`` would be profiled as ``2.0``. Only a column declared as an integer
+    whose non-null values are all whole numbers is converted back.
+    """
+    if (
+        series.empty
+        or series.dtype.kind != "f"
+        or not _is_integer_type(declared_type)
+        or not (series == series.round()).all()
+    ):
+        return series
+    return series.astype("int64")
+
+
 def _date_shapes_seen(values: Sequence[Any]) -> list[str]:
     """Distinct recognized date/timestamp shapes among *values*, in first-seen order.
 
@@ -602,7 +642,9 @@ def calculate_columns_profiling(
     for column in df.columns:
         col_name = str(column)
         try:
-            series = df[column].dropna()
+            series = _restore_integers(
+                df[column].dropna(), type_by_column.get(col_name)
+            )
             values = [_json_ready_sample(v) for v in series.tolist()]
             # Group through _sample_key rather than the values themselves:
             # Postgres array columns come back as Python lists and JSON/JSONB

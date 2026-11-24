@@ -110,6 +110,41 @@ def test_keep_persisted_sample_caps_text_only() -> None:
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 @patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_integer_columns_with_nulls_profile_as_integers(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    store_distinct_ratios: MagicMock,
+) -> None:
+    """A NULL makes pandas hold an integer column as float64; 2 is not 2.0."""
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame(
+        {
+            "reports_to": [2, None, 5],
+            "price": [2.0, None, 5.0],
+            "location": [2, None, 5],
+        }
+    )
+    columns = [
+        {"name": "reports_to", "data_type": "INT(11)"},
+        {"name": "price", "data_type": "REAL"},
+        {"name": "location", "data_type": "POINT"},
+    ]
+
+    calculate_columns_profiling(
+        {"id": "t1", "name": "t", "schema_name": "public"}, columns, connector
+    )
+
+    stored = mock_store_samples.call_args.args[1]
+    assert stored["reports_to"] == [2, 5]
+    assert [type(v) for v in stored["reports_to"]] == [int, int]
+    assert [type(v) for v in stored["price"]] == [float, float]
+    assert [type(v) for v in stored["location"]] == [float, float]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
 def test_a_column_is_unique_when_95_percent_of_its_values_are_distinct(
     mock_store_samples: MagicMock,
     mock_store_unique: MagicMock,

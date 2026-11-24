@@ -27,6 +27,8 @@ from auto_ontology.catalog.constants import Labels
 
 logger = logging.getLogger(__name__)
 
+_MAX_SAMPLE_VALUES = 10
+
 __all__ = [
     "CatalogEmbeddingRowsOp",
     "build_column_text",
@@ -128,7 +130,7 @@ class CatalogEmbeddingRowsOp:
                 column_description = (
                     "" if pd.isna(v := column.get("description")) else str(v).strip()
                 )
-                sample_values = (column.get("sample_values") or [])[:5]
+                sample_values = (column.get("sample_values") or [])[:_MAX_SAMPLE_VALUES]
                 column_text = build_column_text(
                     column_name=column_name,
                     column_description=column_description,

@@ -104,7 +104,7 @@ _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
 _MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
-_MAX_SAMPLE_VALUES = 5
+_MAX_SAMPLE_VALUES = 10
 
 # A word the model most likely copied from a schema rather than wrote in
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.

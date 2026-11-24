@@ -48,6 +48,7 @@ from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
 from auto_ontology.utils.sample_values import (
     dump_sample_values,
+    merge_sample_values,
     parse_sample_values,
     stringify_sample_values,
 )
@@ -491,7 +492,11 @@ def _set_column_property(table_id: str, values: dict[str, Any], column: str) -> 
 
 
 def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
-    """Write sample values, JSON-encoded, onto a table's columns.
+    """Add sample values, JSON-encoded, to a table's columns.
+
+    Values already on a column (for instance ones a metadata import supplied
+    before profiling) are kept, in their order, and the new values not among
+    them follow — see ``merge_sample_values``.
 
     The values keep the type profiling reported, so a numeric column persists
     as ``[10, 20, 30]`` and readers can tell it from a text column holding
@@ -503,10 +508,26 @@ def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
     """
     if not samples:
         return
+    existing = {
+        row["name"]: row["sample_values"]
+        for row in store().query_read(
+            select(s.catalog_column.c.name, s.catalog_column.c.sample_values).where(
+                and_(
+                    s.catalog_column.c.table_id == table_id,
+                    s.catalog_column.c.name.in_(list(samples)),
+                )
+            )
+        )
+    }
     encoded = {
         name: dumped
         for name, values in samples.items()
-        if (dumped := dump_sample_values(values)) is not None
+        if (
+            dumped := dump_sample_values(
+                merge_sample_values(existing.get(name), values)
+            )
+        )
+        is not None
     }
     _set_column_property(table_id, encoded, "sample_values")
 

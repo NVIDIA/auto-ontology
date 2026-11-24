@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 _BATCH_SIZE = 15
 _MAX_WORKERS = 4
-_MAX_SAMPLES = 5
+_MAX_SAMPLES = 10
 _MAX_SAMPLE_LEN = 30
 _MAX_REFERRERS = 5
 

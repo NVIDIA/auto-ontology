@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from auto_ontology.utils.sample_values import (
     dump_sample_values,
+    merge_sample_values,
     parse_sample_values,
     stringify_sample_values,
 )
@@ -98,3 +99,18 @@ def test_dump_sample_values_stores_what_a_prompt_would_render() -> None:
     assert stringify_sample_values(
         dump_sample_values(values)
     ) == stringify_sample_values(values)
+
+
+def test_merge_sample_values_appends_only_new_values_after_existing() -> None:
+    assert merge_sample_values('["open", "closed"]', ["closed", "void"]) == [
+        "open",
+        "closed",
+        "void",
+    ]
+    assert merge_sample_values(None, ["a", None, "a"]) == ["a"]
+
+
+def test_merge_sample_values_keeps_types_apart() -> None:
+    """``1``, ``"1"`` and ``True`` are different stored values."""
+    assert merge_sample_values([1], ["1", True, 1]) == [1, "1", True]
+    assert merge_sample_values([{"k": 1}], [{"k": 1}, ["a"]]) == [{"k": 1}, ["a"]]

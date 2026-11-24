@@ -266,7 +266,7 @@ def test_bucketing_is_case_insensitive() -> None:
     assert len(out) == 2, "the column must attach despite the case difference"
 
 
-def test_sample_values_are_capped_at_five() -> None:
+def test_sample_values_are_capped_at_ten() -> None:
     tables = _tables(
         {"id": "t1", "table_name": "t", "table_schema": "s", "description": ""}
     )
@@ -279,14 +279,13 @@ def test_sample_values_are_capped_at_five() -> None:
                 "column_name": "c",
                 "data_type": "int",
                 "description": None,
-                "sample_values": [[1, 2, 3, 4, 5, 6, 7]][0],
+                "sample_values": [[*range(1, 13)]][0],
             }
         ]
     )
     out = _op().process((tables, columns))
     column_text = out.iloc[1]["text"]
-    assert column_text.endswith("sample_values: 1, 2, 3, 4, 5")
-    assert "6" not in column_text.split("sample_values: ")[1]
+    assert column_text.endswith("sample_values: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10")
 
 
 def test_nan_descriptions_do_not_leak_the_string_nan() -> None:

@@ -103,6 +103,26 @@ def test_store_column_sample_values_writes_json_encoded_lists(world) -> None:
     assert json.loads(row["sample_values"]) == ["open", "closed"]
 
 
+def test_store_column_sample_values_adds_to_existing_values(world) -> None:
+    """Values already stored (e.g. from a metadata import) stay first."""
+    world.table("orders")
+    world.column("orders", "status")
+    world.column("orders", "qty", position=2)
+    d.store_column_sample_values(
+        world.tables["orders"], {"status": ["open"], "qty": [2]}
+    )
+
+    d.store_column_sample_values(
+        world.tables["orders"], {"status": ["closed", "open"], "qty": ["2", 3]}
+    )
+
+    assert json.loads(_row(world.columns["orders.status"])["sample_values"]) == [
+        "open",
+        "closed",
+    ]
+    assert json.loads(_row(world.columns["orders.qty"])["sample_values"]) == [2, "2", 3]
+
+
 def test_store_column_sample_values_is_a_noop_for_empty_input(world) -> None:
     world.table("orders")
     world.column("orders", "status")
