@@ -29,7 +29,9 @@ _SYSTEM = """\
 You review relational table metadata and produce three outputs:
 
 1. fk_suggestions — columns that are likely foreign keys but are not already declared as
-   FOREIGN_KEY or primary-key columns.
+   FOREIGN_KEY or as the table's single-column primary key. A member of a composite primary
+   key often references another table (lap_times keyed by race_id, driver_id, lap) and is
+   a candidate like any other column.
 
    A likely foreign key typically:
    - ends with _id or Id and has a meaningful prefix naming a different entity (e.g. customer_id,
@@ -125,12 +127,17 @@ def suggest_potential_foreign_keys(
     (``{"sample_values": [...], "is_unique": bool}``) when a live sample was
     available. Columns referenced by declared foreign keys are not candidates:
     they identify rows in this table rather than referencing another table.
+
+    A single-column primary key is not a candidate either. The members of a
+    composite one are: ``lap_times(race_id, driver_id, lap)`` is keyed by the
+    races and drivers it refers to.
     """
     columns = ctx.get("columns", [])
     fks = ctx.get("fks", [])
     pk_names = declared_pk_column_names(table)
+    composite_pk = len(pk_names) > 1
     known_fk_names = fk_source_columns(fks)
-    excluded = pk_names | known_fk_names
+    excluded = (set() if composite_pk else pk_names) | known_fk_names
     candidates = _candidate_columns(columns, excluded=excluded)
 
     # A payload-bearing junction can have no FK-suggestion candidates because
@@ -142,7 +149,14 @@ def suggest_potential_foreign_keys(
     schema_name = table.get("schema_name") or ""
     table_header = f"{schema_name}.{table['name']}" if schema_name else table["name"]
     known_fk_block = ", ".join(sorted(known_fk_names)) if known_fk_names else "(none)"
-    pk_block = ", ".join(sorted(pk_names)) if pk_names else "(none)"
+    if composite_pk:
+        pk_line = (
+            f"Primary key columns (composite; each member may itself reference "
+            f"another table): {', '.join(sorted(pk_names))}"
+        )
+    else:
+        pk_block = ", ".join(sorted(pk_names)) if pk_names else "(none)"
+        pk_line = f"Primary key columns (exclude from suggestions): {pk_block}"
     profiling = columns_profiling_samples or {}
     all_column_lines = "\n".join(
         _format_column_line(col, (profiling.get(col["name"]) or {}).get("is_unique"))
@@ -173,7 +187,7 @@ def suggest_potential_foreign_keys(
     prompt = (
         f"Table: {table_header}\n"
         f"Description: {table.get('description') or ''}\n"
-        f"Primary key columns (exclude from suggestions): {pk_block}\n"
+        f"{pk_line}\n"
         f"Known foreign key columns (exclude from suggestions): {known_fk_block}\n"
         f"Known foreign key roles:\n{known_fk_lines}\n"
         f"All table columns:\n{all_column_lines}\n"

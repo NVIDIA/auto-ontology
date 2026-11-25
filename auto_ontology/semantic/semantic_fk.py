@@ -18,7 +18,9 @@ Algorithm
       whose names and descriptions resemble the column, let the LLM pick one,
       and confirm the pick by comparing the two columns' ascending distinct
       values (``semantic.fk_values``); the other hits are tried in distance
-      order when the pick fails. When no hit is confirmed, every key column
+      order when the pick fails. A hit other than the LLM's pick, or a pick
+      whose stored values cannot be compared, is taken only when the full
+      columns' containment holds. When no hit is confirmed, every key column
       whose stored values hold the FK's is shortlisted and the LLM picks from
       that list instead. Neither path offers another term family's copy of a
       table the column's own family has. A key on the column's own table is
@@ -61,7 +63,6 @@ from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
-    contains,
     is_value_search_ambiguous,
 )
 from auto_ontology.semantic.visit_enter import (
@@ -661,6 +662,12 @@ def _confirm_by_values(
 ) -> str | None:
     """The first hit — the LLM's pick, then by distance — whose values hold *col*'s.
 
+    The LLM's pick is confirmed by the stored lowest values when they can be
+    compared. Any other hit overrules the LLM, and only the full columns can
+    show that: a key's lowest values ``1..20`` hold a sparse FK's ``1, 11``
+    without the key holding the rest. The full columns also decide when the
+    stored values cannot be compared at all.
+
     A hit on *col*'s own table is tried only as the LLM's pick, and so is every
     hit when *col*'s values are ones any surrogate key holds
     (:func:`is_value_search_ambiguous`) — ``votes.VoteTypeId`` in ``1..16``
@@ -674,19 +681,39 @@ def _confirm_by_values(
         if hit_id and hit_id not in ordered and not _on_own_table(col, hit):
             ordered.append(hit_id)
     for attribute_id in ordered:
-        if contains(
+        share = containment(
             fk_values, keys.values(attribute_id), limit=KEY_DISTINCT_VALUES_LIMIT
-        ):
-            if attribute_id != selected:
-                logger.info(
-                    "resolve_semantic_fks [values]: %s.%s confirmed by values on "
-                    "hit %s rather than the LLM's pick %s",
-                    col.get("table_name"),
-                    col.get("name"),
-                    attribute_id,
-                    selected,
-                )
+        )
+        if share is not None and share < MIN_CONTAINMENT:
+            continue
+        if attribute_id == selected and share is not None:
             return attribute_id
+        # Either the stored values cannot be compared (the FK's lowest values
+        # lie beyond the key's stored ones), or this hit would overrule the
+        # LLM: a few low values prove neither, so the full columns decide.
+        full = _full_containment(keys, col, attribute_id)
+        if full is None or full < MIN_CONTAINMENT:
+            logger.info(
+                "resolve_semantic_fks [values]: %s.%s — hit %s holds %s of its "
+                "values over the full columns; not taken",
+                col.get("table_name"),
+                col.get("name"),
+                attribute_id,
+                "an unknown share" if full is None else f"{full:.0%}",
+            )
+            continue
+        if attribute_id != selected:
+            logger.info(
+                "resolve_semantic_fks [values]: %s.%s confirmed by values on "
+                "hit %s rather than the LLM's pick %s (%.0f%% over the full "
+                "columns)",
+                col.get("table_name"),
+                col.get("name"),
+                attribute_id,
+                selected,
+                full * 100,
+            )
+        return attribute_id
     if selected:
         logger.info(
             "resolve_semantic_fks [values]: %s.%s — no vector-search hit holds "
@@ -791,6 +818,78 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
         return False
     logger.info("resolve_semantic_fks [join]: %s could not run; not stored", label)
     return False
+
+
+def _full_containment(
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str
+) -> float | None:
+    """Share of *col*'s distinct non-null values found in the attribute's column.
+
+    Computed over the whole of both columns, not their stored lowest values.
+    Retried with both sides cast to text when the plain comparison fails;
+    ``None`` when the target is unknown, the query cannot run, or *col* holds
+    no values.
+    """
+    target = keys.target(attribute_id)
+    if target is None:
+        return None
+    for as_text in (False, True):
+        sql = _containment_sql(keys.connector, col, target, as_text=as_text)
+        try:
+            df = execute_capped(keys.connector, sql)
+        except Exception as exc:
+            logger.info(
+                "resolve_semantic_fks [containment]: %s.%s -> %s.%s failed%s (%s)",
+                col.get("table_name"),
+                col.get("name"),
+                target["table_name"],
+                target["column_name"],
+                " as text" if as_text else "",
+                type(exc).__name__,
+            )
+            continue
+        if df is None or len(df) == 0:
+            return None
+        total, matched = df.iloc[0, 0], df.iloc[0, 1]
+        if not total:
+            return None
+        return float(matched or 0) / float(total)
+    return None
+
+
+def _containment_sql(
+    connector: SQLDatabase,
+    col: dict[str, Any],
+    target: dict[str, Any],
+    *,
+    as_text: bool,
+) -> str:
+    """Count *col*'s distinct values, and those the target column holds."""
+    dialect = getattr(connector, "dialect", None) or None
+    fk: exp.Expression = exp.Column(
+        this=exp.to_identifier(str(col["name"]), quoted=True)
+    )
+    key: exp.Expression = exp.Column(
+        this=exp.to_identifier(str(target["column_name"]), quoted=True)
+    )
+    if as_text:
+        fk, key = exp.cast(fk, "TEXT"), exp.cast(key, "TEXT")
+
+    def render(expression: exp.Expression) -> str:
+        try:
+            return expression.sql(dialect=dialect)
+        except ValueError:
+            return expression.sql()
+
+    source = connector.qualify(col.get("schema_name"), col["table_name"])
+    target_table = connector.qualify(target.get("schema_name"), target["table_name"])
+    return (
+        "SELECT COUNT(*) AS total, COUNT(k.v) AS matched FROM "
+        f"(SELECT DISTINCT {render(fk)} AS v FROM {source} "
+        f"WHERE {render(exp.column(str(col['name']), quoted=True))} IS NOT NULL) f "
+        f"LEFT JOIN (SELECT DISTINCT {render(key)} AS v FROM {target_table}) k "
+        "ON f.v = k.v"
+    )
 
 
 def _join_probe_sql(
