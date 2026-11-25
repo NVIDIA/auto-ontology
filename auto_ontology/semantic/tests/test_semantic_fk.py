@@ -207,18 +207,100 @@ def test_unconfirmed_pick_falls_to_next_hit_by_distance(
         ]
     )
 
-    selected = semantic_fk._resolve_via_vdb(
-        _fk_column([100, 101]),
-        _retriever(
-            _hit("picked", "table-2", score=0.1),
-            _hit("far", "table-3", score=0.9),
-            _hit("near", "table-4", score=0.3),
-        ),
-        "database",
-        keys,
-    )
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_containment", return_value=1.0
+    ) as full:
+        selected = semantic_fk._resolve_via_vdb(
+            _fk_column([100, 101]),
+            _retriever(
+                _hit("picked", "table-2", score=0.1),
+                _hit("far", "table-3", score=0.9),
+                _hit("near", "table-4", score=0.3),
+            ),
+            "database",
+            keys,
+        )
 
     assert selected == "near"
+    assert full.call_args.args[2] == "near"
+
+
+def test_a_hit_overruling_the_llm_needs_the_full_columns() -> None:
+    """``Cards.table_id`` 1, 11, 21… sits inside ``Events.id``'s lowest 1..20."""
+    keys = _keys(
+        [
+            _key_row("events-id", "table-2", list(range(1, 21))),
+            _key_row("tables-id", "table-3", list(range(1, 200, 10))),
+        ]
+    )
+    values = list(range(1, 200, 10))
+    hits = [
+        _hit("events-id", "table-2", score=0.1),
+        _hit("tables-id", "table-3", score=0.2),
+    ]
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_containment",
+        side_effect=lambda _keys, _col, attr: {"events-id": 0.39, "tables-id": 1.0}[
+            attr
+        ],
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column(values, name="table_id"), values, hits, None, keys
+        )
+
+    assert selected == "tables-id"
+
+
+def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
+    """``manager.player_id`` starts after ``player.player_id``'s 20 lowest ids."""
+    key_values = [f"aa{i:02d}" for i in range(20)]
+    keys = _keys([_key_row("player-id", "table-2", key_values)])
+    values = ["actama99", "adairbi99"]
+    hits = [_hit("player-id", "table-2")]
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_containment", return_value=0.99
+    ):
+        assert (
+            semantic_fk._confirm_by_values(
+                _fk_column(values), values, hits, "player-id", keys
+            )
+            == "player-id"
+        )
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_containment", return_value=None
+    ):
+        assert (
+            semantic_fk._confirm_by_values(
+                _fk_column(values), values, hits, "player-id", keys
+            )
+            is None
+        )
+
+
+def test_full_containment_counts_distinct_values_over_both_columns() -> None:
+    import sqlite3
+
+    import pandas as pd
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE cards (table_id INTEGER);"
+        "INSERT INTO cards VALUES (1), (11), (11), (21), (31), (NULL);"
+        "CREATE TABLE events (id INTEGER);"
+        "INSERT INTO events VALUES (1), (2), (11);"
+    )
+    connector = MagicMock()
+    connector.dialect = "sqlite"
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    connector.execute.side_effect = lambda sql: pd.read_sql_query(sql, conn)
+    keys = _keys(
+        [_key_row("events-id", "table-2", [1, 2, 11], table_name="events")],
+        connector,
+    )
+    column = {**_fk_column(None, name="table_id"), "table_name": "cards"}
+
+    assert semantic_fk._full_containment(keys, column, "events-id") == 0.5
 
 
 def test_short_values_cannot_confirm_a_hit_the_llm_did_not_pick() -> None:
