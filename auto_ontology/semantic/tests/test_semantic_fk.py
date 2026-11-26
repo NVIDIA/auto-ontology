@@ -415,7 +415,7 @@ def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
         ("seller_id", ["377bc18334c78dd2f1535ef22a3ad225"], 380, True),
         ("user_id", ["U006", "U003"], 380, False),
         ("seller_id", ["77001", "77002"], 380, False),
-        ("seller_id", ["377bc18334c78dd2f1535ef22a3ad225"], 5, False),
+        ("seller_id", ["377bc18334c78dd2f1535ef22a3ad225"], 2, False),
         ("vendor_ref", ["377bc18334c78dd2f1535ef22a3ad225"], 380, False),
     ],
     ids=["distinctive-text", "short-codes", "digits", "too-few", "names-differ"],
@@ -439,6 +439,38 @@ def test_chance_for_text_values(
     ):
         result = semantic_fk._beats_chance(
             keys, _fk_column(values, name=fk_name), "seller-id", values, matched, 842
+        )
+
+    assert result is beats
+
+
+def test_binomial_tail() -> None:
+    assert semantic_fk._binomial_tail(0, 10, 0.5) == 1.0
+    assert semantic_fk._binomial_tail(10, 10, 0.5) == pytest.approx(0.5**10)
+    assert semantic_fk._binomial_tail(6, 10, 0.5) == pytest.approx(386 / 1024)
+    assert semantic_fk._binomial_tail(3, 1000, 0.0) == 0.0
+    assert semantic_fk._binomial_tail(24, 244, 0.1) > 0.5
+    assert semantic_fk._binomial_tail(100, 1000, 0.0178) < 1e-40
+
+
+@pytest.mark.parametrize(
+    ("matched", "density", "beats"),
+    [
+        (100, 0.0178, True),
+        (101, 0.0431, False),
+        (24, 0.1008, False),
+        (10, 1e-14, True),
+        (2, 1e-14, False),
+    ],
+    ids=["6x-chance", "2x-chance", "chance", "near-nil-chance", "too-few"],
+)
+def test_chance_for_integer_values(matched: int, density: float, beats: bool) -> None:
+    keys = _keys([_key_row("job-id", "table-2", [1], column_name="job_id")])
+    with patch(
+        "auto_ontology.semantic.semantic_fk._dense_key_share", return_value=density
+    ):
+        result = semantic_fk._beats_chance(
+            keys, _fk_column([1], name="job_id"), "job-id", [1], matched, 1000
         )
 
     assert result is beats
