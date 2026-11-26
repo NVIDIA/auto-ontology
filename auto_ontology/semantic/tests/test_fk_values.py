@@ -11,6 +11,7 @@ import pytest
 from auto_ontology.semantic.fk_values import (
     containment,
     contains,
+    is_padded,
     is_value_search_ambiguous,
 )
 
@@ -48,6 +49,14 @@ def test_numeric_key_matches_numbers_stored_as_text() -> None:
 def test_text_key_compares_rendered_values() -> None:
     assert contains([100, 101], ["100", "101", "102"], limit=_LIMIT)
     assert not contains(["A01", "B07"], ["A01", "A02"], limit=_LIMIT)
+
+
+def test_text_is_compared_trimmed() -> None:
+    """``M_Cast.PID`` stores ``" nm0000288"`` for ``Person.PID``'s ``"nm0000288"``."""
+    assert contains([" nm0000288", "nm0000305 "], ["nm0000288", "nm0000305"], limit=5)
+    assert is_padded([" nm0000288", "nm0000305"])
+    assert not is_padded(["nm0000288", 7, None])
+    assert not is_padded(None)
 
 
 def test_text_range_uses_text_order() -> None:

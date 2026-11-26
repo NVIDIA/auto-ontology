@@ -208,7 +208,7 @@ def test_unconfirmed_pick_falls_to_next_hit_by_distance(
     )
 
     with patch(
-        "auto_ontology.semantic.semantic_fk._full_containment", return_value=1.0
+        "auto_ontology.semantic.semantic_fk._full_counts", return_value=(10, 10)
     ) as full:
         selected = semantic_fk._resolve_via_vdb(
             _fk_column([100, 101]),
@@ -239,10 +239,11 @@ def test_a_hit_overruling_the_llm_needs_the_full_columns() -> None:
         _hit("tables-id", "table-3", score=0.2),
     ]
     with patch(
-        "auto_ontology.semantic.semantic_fk._full_containment",
-        side_effect=lambda _keys, _col, attr: {"events-id": 0.39, "tables-id": 1.0}[
-            attr
-        ],
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        side_effect=lambda _keys, _col, attr, **_: {
+            "events-id": (39, 100),
+            "tables-id": (100, 100),
+        }[attr],
     ):
         selected = semantic_fk._confirm_by_values(
             _fk_column(values, name="table_id"), values, hits, None, keys
@@ -259,7 +260,7 @@ def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
     hits = [_hit("player-id", "table-2")]
 
     with patch(
-        "auto_ontology.semantic.semantic_fk._full_containment", return_value=0.99
+        "auto_ontology.semantic.semantic_fk._full_counts", return_value=(99, 100)
     ):
         assert (
             semantic_fk._confirm_by_values(
@@ -267,9 +268,7 @@ def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
             )
             == "player-id"
         )
-    with patch(
-        "auto_ontology.semantic.semantic_fk._full_containment", return_value=None
-    ):
+    with patch("auto_ontology.semantic.semantic_fk._full_counts", return_value=None):
         assert (
             semantic_fk._confirm_by_values(
                 _fk_column(values), values, hits, "player-id", keys
@@ -319,6 +318,179 @@ def test_short_values_cannot_confirm_a_hit_the_llm_did_not_pick() -> None:
         )
         == "comments-id"
     )
+
+
+def _sqlite_keys(script: str, key_row: dict) -> tuple[semantic_fk._KeyIndex, MagicMock]:
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(script)
+    connector = MagicMock()
+    connector.dialect = "sqlite"
+    connector.supports_statement_timeout = False
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    connector.execute.side_effect = lambda sql: pd.read_sql_query(sql, conn)
+    return _keys([key_row], connector), connector
+
+
+def _rows(table: str, values: list) -> str:
+    return "".join(f"INSERT INTO {table} VALUES ({v!r});" for v in values)
+
+
+def test_pick_held_far_more_often_than_chance_stands_below_the_threshold() -> None:
+    """Sampled ``parties.case_id`` finds 1-3% of its values in ``collisions``."""
+    held = [10**12 * i for i in range(1, 31)]
+    orphans = [10**12 * i + 7 for i in range(1, 971)]
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE collisions (case_id INTEGER);"
+        + _rows("collisions", held + [10**12 * i for i in range(31, 41)])
+        + "CREATE TABLE parties (case_id INTEGER);"
+        + _rows("parties", held + orphans),
+        _key_row(
+            "case-id",
+            "table-2",
+            held[:20],
+            table_name="collisions",
+            column_name="case_id",
+        ),
+    )
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    values = sorted(held + orphans)[:20]
+    hits = [_hit("case-id", "table-2")]
+
+    selected = semantic_fk._confirm_by_values(column, values, hits, "case-id", keys)
+
+    assert selected == "case-id"
+
+
+def test_pick_held_as_often_as_chance_is_not_taken() -> None:
+    """``skills_job_dim.skill_id`` holds 10% of ``skills_dim``'s range, and 10% match."""
+    key_values = list(range(0, 260, 10))
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE skills_dim (skill_id INTEGER);"
+        + _rows("skills_dim", key_values)
+        + "CREATE TABLE skills_job_dim (skill_id INTEGER);"
+        + _rows("skills_job_dim", list(range(260))),
+        _key_row(
+            "skill-id",
+            "table-2",
+            key_values[:20],
+            table_name="skills_dim",
+            column_name="skill_id",
+        ),
+    )
+    column = {**_fk_column(None, name="skill_id"), "table_name": "skills_job_dim"}
+
+    assert (
+        semantic_fk._confirm_by_values(
+            column, list(range(20)), [_hit("skill-id", "table-2")], "skill-id", keys
+        )
+        is None
+    )
+
+
+def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
+    keys = _keys([_key_row("case-id", "table-2", list(range(100, 120)))])
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts", return_value=(500, 1000)
+        ),
+        patch("auto_ontology.semantic.semantic_fk._beats_chance") as beats,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column([5000], name="case_id"),
+            [5000],
+            [_hit("case-id", "table-2")],
+            None,
+            keys,
+        )
+
+    assert selected is None
+    beats.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("fk_name", "values", "matched", "beats"),
+    [
+        ("seller_id", ["377bc18334c78dd2f1535ef22a3ad225"], 380, True),
+        ("user_id", ["U006", "U003"], 380, False),
+        ("seller_id", ["77001", "77002"], 380, False),
+        ("seller_id", ["377bc18334c78dd2f1535ef22a3ad225"], 5, False),
+        ("vendor_ref", ["377bc18334c78dd2f1535ef22a3ad225"], 380, False),
+    ],
+    ids=["distinctive-text", "short-codes", "digits", "too-few", "names-differ"],
+)
+def test_chance_for_text_values(
+    fk_name: str, values: list, matched: int, beats: bool
+) -> None:
+    keys = _keys(
+        [
+            _key_row(
+                "seller-id",
+                "table-2",
+                values,
+                table_name="sellers",
+                column_name="seller_id",
+            )
+        ]
+    )
+    with patch(
+        "auto_ontology.semantic.semantic_fk._dense_key_share", return_value=None
+    ):
+        result = semantic_fk._beats_chance(
+            keys, _fk_column(values, name=fk_name), "seller-id", values, matched, 842
+        )
+
+    assert result is beats
+
+
+_PADDED_SCRIPT = (
+    "CREATE TABLE person (pid TEXT);"
+    "INSERT INTO person VALUES ('nm0000288'), ('nm0000305'), ('nm0000412');"
+    "CREATE TABLE m_cast (pid TEXT);"
+    "INSERT INTO m_cast VALUES (' nm0000288'), (' nm0000305'), (' nm0000305');"
+)
+
+
+def _padded_keys() -> tuple[semantic_fk._KeyIndex, MagicMock]:
+    return _sqlite_keys(
+        _PADDED_SCRIPT,
+        _key_row(
+            "person-pid",
+            "table-2",
+            ["nm0000288", "nm0000305", "nm0000412"],
+            table_name="person",
+            column_name="pid",
+        ),
+    )
+
+
+def _padded_column() -> dict:
+    return {
+        **_fk_column([" nm0000288", " nm0000305"], name="pid"),
+        "table_name": "m_cast",
+    }
+
+
+def test_padded_text_is_contained_and_joined_trimmed() -> None:
+    keys, connector = _padded_keys()
+
+    assert semantic_fk._full_containment(keys, _padded_column(), "person-pid") == 0.0
+    assert (
+        semantic_fk._full_containment(keys, _padded_column(), "person-pid", trim=True)
+        == 1.0
+    )
+    assert semantic_fk._join_returns_rows(keys, _padded_column(), "person-pid")
+    join_sql = connector.execute.call_args.args[0]
+    assert 'TRIM(CAST(s."pid" AS TEXT)) = TRIM(CAST(t."pid" AS TEXT))' in join_sql
+
+
+def test_unpadded_join_is_not_trimmed() -> None:
+    keys, connector = _padded_keys()
+    column = {**_fk_column(["nm0000288"], name="pid"), "table_name": "m_cast"}
+
+    assert not semantic_fk._join_returns_rows(keys, column, "person-pid")
+    assert "TRIM" not in connector.execute.call_args.args[0]
 
 
 def test_value_only_search_shortlists_containing_keys_for_the_llm() -> None:

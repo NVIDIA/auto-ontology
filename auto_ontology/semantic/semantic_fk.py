@@ -23,7 +23,11 @@ Algorithm
       values (``semantic.fk_values``); the other hits are tried in distance
       order when the pick fails. A hit other than the LLM's pick, or a pick
       whose stored values cannot be compared, is taken only when the full
-      columns' containment holds. When no hit is confirmed, every key column
+      columns' containment holds. Below that, the LLM's pick alone still stands
+      when the names share a word and its values match far more often than
+      chance would (``_beats_chance``): sampled data drops parent rows. Text
+      with surrounding whitespace is compared trimmed, here and in the join
+      check. When no hit is confirmed, every key column
       whose stored values hold the FK's is shortlisted and the LLM picks from
       that list instead. Neither path offers another term family's copy of a
       table the column's own family has. A key on the column's own table is
@@ -79,6 +83,7 @@ from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
+    is_padded,
     is_value_search_ambiguous,
 )
 from auto_ontology.semantic.visit_enter import (
@@ -147,6 +152,16 @@ _VALUE_SHORTLIST_SIZE = 5
 # Share of the integers in a FK's value range the target key holds, at or above
 # which the FK's values would be contained whatever they referred to.
 _DENSE_KEY_SHARE = 0.9
+# Below MIN_CONTAINMENT, the LLM's pick still stands when its names share a
+# word and the FK's values are held this many times more often than chance:
+# sampled data drops parent rows, so ``parties.case_id`` finds only 1% of its
+# values in ``collisions.case_id`` — where chance would find none.
+_CHANCE_FACTOR = 10.0
+# Fewer matched values than this prove nothing, however unlikely by chance.
+_MIN_MATCHED_VALUES = 20
+# Text values at least this long, and not all digits, almost never coincide
+# (hashes, ``nm0000288``); shorter codes (``U001``) do.
+_DISTINCTIVE_TEXT_LENGTH = 8
 # Words every key name may carry; sharing one says nothing about the entity.
 _GENERIC_NAME_WORDS = frozenset(
     {"id", "ids", "key", "pk", "fk", "code", "no", "num", "number", "the", "of"}
@@ -782,18 +797,29 @@ def _confirm_by_values(
         if hit_id and hit_id not in ordered and not _on_own_table(col, hit):
             ordered.append(hit_id)
     for attribute_id in ordered:
-        share = containment(
-            fk_values, keys.values(attribute_id), limit=KEY_DISTINCT_VALUES_LIMIT
-        )
+        key_values = keys.values(attribute_id)
+        share = containment(fk_values, key_values, limit=KEY_DISTINCT_VALUES_LIMIT)
         if share is not None and share < MIN_CONTAINMENT:
-            continue
-        if attribute_id == selected and share is not None:
+            # The pick's stored values are only the key's lowest: when they are
+            # cut, the full columns decide, as for a pick they cannot compare.
+            truncated = len(key_values or []) >= KEY_DISTINCT_VALUES_LIMIT
+            if attribute_id != selected or not truncated:
+                continue
+        elif attribute_id == selected and share is not None:
             return attribute_id
         # Either the stored values cannot be compared (the FK's lowest values
         # lie beyond the key's stored ones), or this hit would overrule the
         # LLM: a few low values prove neither, so the full columns decide.
-        full = _full_containment(keys, col, attribute_id)
+        trim = is_padded(fk_values) or is_padded(key_values)
+        counts = _full_counts(keys, col, attribute_id, trim=trim)
+        full = counts[0] / counts[1] if counts else None
         if full is None or full < MIN_CONTAINMENT:
+            if (
+                attribute_id == selected
+                and counts
+                and _beats_chance(keys, col, attribute_id, fk_values, *counts)
+            ):
+                return attribute_id
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s — hit %s holds %s of its "
                 "values over the full columns; not taken",
@@ -883,9 +909,13 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
 
     Retried with both sides cast to text when the plain join fails, as it does
     when the warehouse refuses to compare the two types; a join that runs and
-    returns nothing is final.
+    returns nothing is final. When either column's stored values carry
+    surrounding whitespace, the join compares trimmed text only.
     """
     target = keys.target(attribute_id)
+    trim = is_padded(parse_sample_values(col.get("distinct_values"))) or (
+        target is not None and is_padded(keys.values(attribute_id))
+    )
     if target is None:
         logger.warning(
             "resolve_semantic_fks [join]: %s.%s — attr %s is not a known key "
@@ -899,8 +929,8 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"
     )
-    for as_text in (False, True):
-        sql = _join_probe_sql(keys.connector, col, target, as_text=as_text)
+    for as_text in (True,) if trim else (False, True):
+        sql = _join_probe_sql(keys.connector, col, target, as_text=as_text, trim=trim)
         try:
             df = execute_capped(keys.connector, sql)
         except Exception as exc:
@@ -1101,21 +1131,79 @@ def _judge_by_meaning(
     return bool(result.references), result.rationale
 
 
+def _beats_chance(
+    keys: _KeyIndex,
+    col: dict[str, Any],
+    attribute_id: str,
+    fk_values: list[Any],
+    matched: int,
+    total: int,
+) -> bool:
+    """Whether the pick's low containment is still far more than chance.
+
+    Chance is the share of the FK's integer range the key occupies; for text
+    values long enough to be distinctive it is taken as nil. The names have to
+    share a word, and enough values have to match, before the share counts.
+    """
+    target = keys.target(attribute_id)
+    if target is None or matched < _MIN_MATCHED_VALUES:
+        return False
+    if not _names_share_a_word(
+        str(col.get("name") or ""),
+        str(target["column_name"]),
+        str(target["table_name"]),
+    ):
+        return False
+    share = matched / total
+    density = _dense_key_share(keys.connector, col, target)
+    if density is not None:
+        beats = share >= _CHANCE_FACTOR * density
+        chance = f"{density:.2%} by chance"
+    else:
+        rendered = [str(v).strip() for v in fk_values]
+        beats = all(
+            len(v) >= _DISTINCTIVE_TEXT_LENGTH and not v.isdigit() for v in rendered
+        )
+        chance = "distinctive text" if beats else "short or numeric text"
+    logger.info(
+        "resolve_semantic_fks [chance]: %s.%s -> %s.%s holds %d/%d of its values "
+        "(%.1f%%, %s); %s",
+        col.get("table_name"),
+        col.get("name"),
+        target["table_name"],
+        target["column_name"],
+        matched,
+        total,
+        share * 100,
+        chance,
+        "taken" if beats else "not taken",
+    )
+    return beats
+
+
 def _full_containment(
-    keys: _KeyIndex, col: dict[str, Any], attribute_id: str
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str, *, trim: bool = False
 ) -> float | None:
-    """Share of *col*'s distinct non-null values found in the attribute's column.
+    """Share of *col*'s distinct non-null values found in the attribute's column."""
+    counts = _full_counts(keys, col, attribute_id, trim=trim)
+    return counts[0] / counts[1] if counts else None
+
+
+def _full_counts(
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str, *, trim: bool = False
+) -> tuple[int, int] | None:
+    """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
     Computed over the whole of both columns, not their stored lowest values.
     Retried with both sides cast to text when the plain comparison fails;
-    ``None`` when the target is unknown, the query cannot run, or *col* holds
-    no values.
+    with *trim*, compared as trimmed text only. ``None`` when the target is
+    unknown, the query cannot run, or *col* holds no values.
     """
     target = keys.target(attribute_id)
     if target is None:
         return None
-    for as_text in (False, True):
-        sql = _containment_sql(keys.connector, col, target, as_text=as_text)
+    for as_text in (True,) if trim else (False, True):
+        sql = _containment_sql(keys.connector, col, target, as_text=as_text, trim=trim)
         try:
             df = execute_capped(keys.connector, sql)
         except Exception as exc:
@@ -1134,8 +1222,19 @@ def _full_containment(
         total, matched = df.iloc[0, 0], df.iloc[0, 1]
         if not total:
             return None
-        return float(matched or 0) / float(total)
+        return int(matched or 0), int(total)
     return None
+
+
+def _compared(
+    expression: exp.Expression, *, as_text: bool, trim: bool
+) -> exp.Expression:
+    """*expression* as a join compares it: cast to text, and trimmed."""
+    if as_text or trim:
+        expression = exp.cast(expression, "TEXT")
+    if trim:
+        expression = exp.Trim(this=expression)
+    return expression
 
 
 def _containment_sql(
@@ -1144,17 +1243,20 @@ def _containment_sql(
     target: dict[str, Any],
     *,
     as_text: bool,
+    trim: bool = False,
 ) -> str:
     """Count *col*'s distinct values, and those the target column holds."""
     dialect = getattr(connector, "dialect", None) or None
-    fk: exp.Expression = exp.Column(
-        this=exp.to_identifier(str(col["name"]), quoted=True)
+    fk = _compared(
+        exp.Column(this=exp.to_identifier(str(col["name"]), quoted=True)),
+        as_text=as_text,
+        trim=trim,
     )
-    key: exp.Expression = exp.Column(
-        this=exp.to_identifier(str(target["column_name"]), quoted=True)
+    key = _compared(
+        exp.Column(this=exp.to_identifier(str(target["column_name"]), quoted=True)),
+        as_text=as_text,
+        trim=trim,
     )
-    if as_text:
-        fk, key = exp.cast(fk, "TEXT"), exp.cast(key, "TEXT")
 
     def render(expression: exp.Expression) -> str:
         try:
@@ -1179,19 +1281,26 @@ def _join_probe_sql(
     target: dict[str, Any],
     *,
     as_text: bool,
+    trim: bool = False,
 ) -> str:
     """``SELECT 1 ... JOIN ... LIMIT 1`` over the two columns."""
     dialect = getattr(connector, "dialect", None) or None
-    left: exp.Expression = exp.Column(
-        this=exp.to_identifier(str(col["name"]), quoted=True),
-        table=exp.to_identifier("s"),
+    left = _compared(
+        exp.Column(
+            this=exp.to_identifier(str(col["name"]), quoted=True),
+            table=exp.to_identifier("s"),
+        ),
+        as_text=as_text,
+        trim=trim,
     )
-    right: exp.Expression = exp.Column(
-        this=exp.to_identifier(str(target["column_name"]), quoted=True),
-        table=exp.to_identifier("t"),
+    right = _compared(
+        exp.Column(
+            this=exp.to_identifier(str(target["column_name"]), quoted=True),
+            table=exp.to_identifier("t"),
+        ),
+        as_text=as_text,
+        trim=trim,
     )
-    if as_text:
-        left, right = exp.cast(left, "TEXT"), exp.cast(right, "TEXT")
     condition = exp.EQ(this=left, expression=right)
     try:
         rendered = condition.sql(dialect=dialect)

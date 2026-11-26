@@ -55,16 +55,23 @@ def _comparable(
 
     Numeric when the key column is numeric and every FK value reads as a
     number, so ``"42"`` stored in a text FK still finds ``42``; otherwise the
-    rendered text, which is also the order a text key was probed in.
+    rendered text, which is also the order a text key was probed in. Text is
+    compared trimmed: ``M_Cast.PID`` stores ``" nm0000288"`` for ``Person.PID``'s
+    ``"nm0000288"``.
     """
     if key_values and all(_is_number(v) for v in key_values):
         fk_numbers = [_as_number(v) for v in fk_values]
         if all(n is not None for n in fk_numbers):
             return fk_numbers, [float(v) for v in key_values]
     return (
-        [render_sample_value(v) for v in fk_values],
-        [render_sample_value(v) for v in key_values],
+        [render_sample_value(v).strip() for v in fk_values],
+        [render_sample_value(v).strip() for v in key_values],
     )
+
+
+def is_padded(values: list[Any] | None) -> bool:
+    """Whether any text value carries leading or trailing whitespace."""
+    return any(isinstance(v, str) and v != v.strip() for v in values or [])
 
 
 def containment(
