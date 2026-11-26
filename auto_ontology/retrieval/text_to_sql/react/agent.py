@@ -54,6 +54,8 @@ def _tool_thought(call: dict[str, Any]) -> str:
         return "Predicting with KumoRFM."
     if name == ToolName.GREP:
         return f"Searching a saved result for: {args.get('pattern', '')}"
+    if name == ToolName.LOAD_SKILL:
+        return f"Reading the {args.get('name', '')} instructions."
     if name == ToolName.SUBMIT and not str(args.get("sql") or "").strip():
         return "Answering from what is recorded, without a query."
     return "Submitting the final query."
