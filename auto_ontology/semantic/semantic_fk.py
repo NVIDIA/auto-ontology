@@ -7,7 +7,10 @@
 Algorithm
 ---------
 1. Find every Column node that has no SEMANTIC_FK edge and no HAS_ATTRIBUTE
-   edge (i.e. a FK column that the taxonomy pass skipped).
+   edge (i.e. a FK column that the taxonomy pass skipped). A column with its
+   own attribute is added when profiling marked it unique but the full column
+   repeats: the sample missed a child table's FK (``parties.case_id``). It is
+   re-marked not unique first, so it is no longer offered as a target.
 2. For each such column:
    a. **Declared FK fast path** — if a FOREIGN_KEY edge already exists in the
       graph, look up the ColumnAttribute attached to the target Column and
@@ -59,6 +62,7 @@ from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
+    fetch_profiled_unique_attributed_columns,
     fetch_semantic_fk_join_groups,
     fetch_value_key_candidates,
     find_column_attribute_by_column_id,
@@ -66,7 +70,10 @@ from auto_ontology.dal.attributes import (
     merge_semantic_fk,
     set_semantic_fk_join_default,
 )
-from auto_ontology.dal.datasources import store_column_distinct_values
+from auto_ontology.dal.datasources import (
+    store_column_distinct_values,
+    store_column_uniqueness,
+)
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
 from auto_ontology.semantic.fk_values import (
@@ -144,6 +151,8 @@ _DENSE_KEY_SHARE = 0.9
 _GENERIC_NAME_WORDS = frozenset(
     {"id", "ids", "key", "pk", "fk", "code", "no", "num", "number", "the", "of"}
 )
+# Last words that mark a column as an identifier, and so a possible foreign key.
+_IDENTIFIER_WORDS = frozenset({"id", "ids", "key", "code", "no", "num", "ref", "fk"})
 _NAME_SPLIT = re.compile(r"[^a-z0-9]+")
 _NAME_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _MEANING_SYSTEM_PROMPT = """\
@@ -181,7 +190,11 @@ def resolve_semantic_fks(database_name: str) -> int:
 
 def _resolve_semantic_fks(database_name: str) -> int:
     """Create missing semantic FK edges before default selection."""
+    prevented = is_semantic_fk_db_query_prevented()
+    connector = None if prevented else _resolve_connector(database_name)
     candidates = find_unlinked_fk_columns(database_name)
+    if connector is not None:
+        candidates += _repeating_attributed_columns(database_name, connector)
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
@@ -260,15 +273,13 @@ def _resolve_semantic_fks(database_name: str) -> int:
         )
         return declared_written
     keys: _KeyIndex | None = None
-    if is_semantic_fk_db_query_prevented():
+    if prevented:
         logger.info(
             "resolve_semantic_fks: PREVENT_SEMANTIC_FK_DB_QUERIES is set — "
             "inferred FKs are neither confirmed by values nor validated by a join"
         )
-    else:
-        connector = _resolve_connector(database_name)
-        if connector is not None:
-            keys = _KeyIndex(database_name, connector)
+    elif connector is not None:
+        keys = _KeyIndex(database_name, connector)
 
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
@@ -465,6 +476,68 @@ def _resolve_connector(database_name: str) -> SQLDatabase | None:
         if isinstance(name, str) and name.casefold() == target:
             return connector
     return None
+
+
+def _repeating_attributed_columns(
+    database_name: str, connector: SQLDatabase
+) -> list[dict[str, Any]]:
+    """Profiled-unique attributed columns whose full values repeat.
+
+    Each one is re-marked not unique, which also stops it being offered as a
+    FK target. Those named like identifiers are returned for resolution like
+    any unlinked column: their own attribute came from a sample that missed the
+    repeats (``parties.case_id`` referring to ``collisions.case_id``). A
+    repeating latitude or timestamp is only re-marked. A column whose count
+    cannot run keeps its profile.
+    """
+    repeating: list[dict[str, Any]] = []
+    for col in fetch_profiled_unique_attributed_columns(database_name):
+        try:
+            df = execute_capped(connector, _uniqueness_sql(connector, col))
+        except Exception as exc:
+            logger.info(
+                "resolve_semantic_fks [uniqueness]: %s.%s count failed (%s)",
+                col.get("table_name"),
+                col.get("name"),
+                type(exc).__name__,
+            )
+            continue
+        if df is None or len(df) == 0:
+            continue
+        total, distinct = int(df.iloc[0, 0] or 0), int(df.iloc[0, 1] or 0)
+        if total <= distinct:
+            continue
+        identifier = _looks_like_identifier(str(col["name"]))
+        logger.info(
+            "resolve_semantic_fks [uniqueness]: %s.%s was profiled unique but "
+            "holds %d values, %d distinct; re-marked not unique%s",
+            col.get("table_name"),
+            col.get("name"),
+            total,
+            distinct,
+            " and resolved as a foreign key" if identifier else "",
+        )
+        store_column_uniqueness(col["table_id"], {col["name"]: False})
+        if identifier:
+            repeating.append({**col, "is_unique": False})
+    return repeating
+
+
+def _looks_like_identifier(name: str) -> bool:
+    """Whether a column's name ends in an identifier word (``case_id``, ``CaseID``)."""
+    words = _NAME_SPLIT.split(_NAME_CAMEL_BOUNDARY.sub("_", name).lower())
+    words = [word for word in words if word]
+    return bool(words) and words[-1] in _IDENTIFIER_WORDS
+
+
+def _uniqueness_sql(connector: SQLDatabase, col: dict[str, Any]) -> str:
+    """Count *col*'s non-null values and its distinct ones."""
+    column = _render(connector, exp.column(str(col["name"]), quoted=True))
+    source = connector.qualify(col.get("schema_name"), col["table_name"])
+    return (
+        f"SELECT COUNT({column}) AS total, COUNT(DISTINCT {column}) AS distinct_values "
+        f"FROM {source}"
+    )
 
 
 def _build_retriever(database_name: str) -> Retriever | None:

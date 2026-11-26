@@ -914,6 +914,39 @@ def _mark_unique(column: str, world: World, distinct_values: str | None) -> None
     )
 
 
+def test_profiled_unique_attributed_columns_skip_keys_links_and_pii(world) -> None:
+    world.table("collisions", pk=["case_id"])
+    world.column("collisions", "case_id", 1)
+    world.table("parties")
+    world.column("parties", "case_id", 1)
+    world.column("parties", "party_no", 2)
+    world.column("parties", "email", 3)
+    world.column("parties", "victim_ref", 4)
+    world.column("parties", "status", 5)
+    world.attribute("collision-case", owner="collisions.case_id")
+    world.attribute("party-case", owner="parties.case_id")
+    world.attribute("party-email", owner="parties.email")
+    world.attribute("party-victim", owner="parties.victim_ref")
+    world.attribute("party-status", owner="parties.status")
+    for column in (
+        "collisions.case_id",
+        "parties.case_id",
+        "parties.party_no",
+        "parties.email",
+        "parties.victim_ref",
+    ):
+        _mark_unique(column, world, None)
+    world.references("parties.victim_ref", "collision-case")
+    pii_tag = get_or_create_tag(name=PII_TAG_NAME)
+    _link(s.tag_target, tag_id=pii_tag["id"], column_id=world.columns["parties.email"])
+
+    rows = a.fetch_profiled_unique_attributed_columns(f"{world.prefix}-shopdb")
+
+    assert [(r["table_name"], r["name"]) for r in rows] == [("parties", "case_id")]
+    assert rows[0]["table_id"] == world.tables["parties"]
+    assert rows[0]["fk_target_col_id"] is None
+
+
 def test_value_key_candidates_are_unique_attribute_owners(world) -> None:
     world.table("customers")
     world.column("customers", "id", 1)

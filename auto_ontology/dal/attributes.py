@@ -510,6 +510,81 @@ def find_unlinked_fk_columns(
     return [dict(r) for r in store().query_read(statement)]
 
 
+def fetch_profiled_unique_attributed_columns(
+    database_name: str,
+) -> list[dict[str, Any]]:
+    """Columns that own a ColumnAttribute, were profiled unique and link nowhere.
+
+    ``find_unlinked_fk_columns`` skips them, since a column with its own
+    attribute reads as its table's key. Profiling saw only a sample, though, so
+    a child table's ``case_id`` can look unique when the full column repeats.
+    The resolver checks these against the full column before trusting that.
+
+    Excluded: a column that already holds a SEMANTIC_FK, its table's
+    single-column ``pk``, and a column tagged ``PII``. Rows carry the same keys
+    as ``find_unlinked_fk_columns``.
+    """
+    pii_tagged = (
+        select(literal(1))
+        .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
+        .where(
+            s.tag_target.c.column_id == s.catalog_column.c.id,
+            func.lower(func.trim(s.tag.c.name)) == PII_TAG_NAME.lower(),
+        )
+        .exists()
+    )
+    single_column_pk = and_(
+        func.coalesce(func.cardinality(s.catalog_table.c.pk), 0) == 1,
+        s.catalog_column.c.name == any_(s.catalog_table.c.pk),
+    )
+    statement = (
+        select(
+            s.catalog_column.c.id,
+            s.catalog_column.c.name,
+            s.catalog_column.c.description,
+            s.catalog_column.c.sample_values,
+            s.catalog_column.c.distinct_values,
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.is_unique,
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_schema.c.name.label("schema_name"),
+            s.column__foreign_key.c.target_column_id.label("fk_target_col_id"),
+        )
+        .select_from(
+            s.catalog_column.join(
+                s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id
+            )
+            .join(
+                s.catalog_schema,
+                s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+            .outerjoin(
+                s.column__foreign_key,
+                s.column__foreign_key.c.source_column_id == s.catalog_column.c.id,
+            )
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            s.catalog_column.c.is_unique.is_(True),
+            select(s.column__has_attribute.c.attribute_id)
+            .where(s.column__has_attribute.c.column_id == s.catalog_column.c.id)
+            .exists(),
+            ~select(s.column__semantic_fk.c.attribute_id)
+            .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
+            .exists(),
+            ~single_column_pk,
+            ~pii_tagged,
+        )
+        .order_by(s.catalog_table.c.name, s.catalog_column.c.name)
+    )
+    return [dict(r) for r in store().query_read(statement)]
+
+
 def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     """Every column of *database_name* a semantic FK may point at.
 
