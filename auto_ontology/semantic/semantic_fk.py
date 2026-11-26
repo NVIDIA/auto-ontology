@@ -50,6 +50,7 @@ coincidence guard — leaving the LLM's vector-search pick unconfirmed.
 from __future__ import annotations
 
 import logging
+import math
 import numbers
 import re
 import threading
@@ -146,12 +147,17 @@ _VALUE_SHORTLIST_SIZE = 5
 # which the FK's values would be contained whatever they referred to.
 _DENSE_KEY_SHARE = 0.9
 # Below MIN_CONTAINMENT, the LLM's pick still stands when its names share a
-# word and the FK's values are held this many times more often than chance:
-# sampled data drops parent rows, so ``parties.case_id`` finds only 1% of its
-# values in ``collisions.case_id`` — where chance would find none.
-_CHANCE_FACTOR = 10.0
-# Fewer matched values than this prove nothing, however unlikely by chance.
-_MIN_MATCHED_VALUES = 20
+# word and its matches are too many to be chance: sampled data drops parent
+# rows, so ``parties.case_id`` finds only 1% of its values in
+# ``collisions.case_id`` — where chance would find none. The binomial tail
+# P(at least the matches seen | chance) has to fall below this.
+_CHANCE_P_VALUE = 1e-6
+# Chance assumes FK values spread evenly over their range; auto-increment
+# columns crowd low and overlap more, so the share also has to beat chance
+# by this factor.
+_CHANCE_FACTOR = 3.0
+# A match or two may be a typo or a shared sentinel (``0``, ``-1``).
+_MIN_MATCHED_VALUES = 3
 # Text values at least this long, and not all digits, almost never coincide
 # (hashes, ``nm0000288``); shorter codes (``U001``) do.
 _DISTINCTIVE_TEXT_LENGTH = 8
@@ -1068,9 +1074,11 @@ def _beats_chance(
 ) -> bool:
     """Whether the pick's low containment is still far more than chance.
 
-    Chance is the share of the FK's integer range the key occupies; for text
-    values long enough to be distinctive it is taken as nil. The names have to
-    share a word, and enough values have to match, before the share counts.
+    Chance is the share of the FK's integer range the key occupies: the
+    matches must be unlikely under it (:func:`_binomial_tail`) and beat it by
+    :data:`_CHANCE_FACTOR`. For text values long enough to be distinctive it
+    is taken as nil. The names have to share a word, and at least
+    :data:`_MIN_MATCHED_VALUES` values have to match.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1084,8 +1092,9 @@ def _beats_chance(
     share = matched / total
     density = _dense_key_share(keys.connector, col, target)
     if density is not None:
-        beats = share >= _CHANCE_FACTOR * density
-        chance = f"{density:.2%} by chance"
+        tail = _binomial_tail(matched, total, density)
+        beats = share >= _CHANCE_FACTOR * density and tail < _CHANCE_P_VALUE
+        chance = f"{density:.2%} by chance, p={tail:.1e}"
     else:
         rendered = [str(v).strip() for v in fk_values]
         beats = all(
@@ -1106,6 +1115,36 @@ def _beats_chance(
         "taken" if beats else "not taken",
     )
     return beats
+
+
+def _binomial_tail(matched: int, total: int, chance: float) -> float:
+    """P(at least *matched* of *total* values match), each matching by *chance*.
+
+    Summed in log space from *matched* up, stopping once the terms no longer
+    add to the sum: past the mean they only shrink.
+    """
+    if matched <= 0:
+        return 1.0
+    if chance <= 0.0:
+        return 0.0
+    if chance >= 1.0:
+        return 1.0
+    log_p, log_q = math.log(chance), math.log1p(-chance)
+    log_total = math.lgamma(total + 1)
+    terms: list[float] = []
+    for count in range(matched, total + 1):
+        term = (
+            log_total
+            - math.lgamma(count + 1)
+            - math.lgamma(total - count + 1)
+            + count * log_p
+            + (total - count) * log_q
+        )
+        terms.append(term)
+        if count > total * chance and term < max(terms) - 40:
+            break
+    peak = max(terms)
+    return min(1.0, math.exp(peak) * sum(math.exp(t - peak) for t in terms))
 
 
 def _full_containment(
