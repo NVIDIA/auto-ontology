@@ -12,7 +12,12 @@ environment-driven.
 
 from __future__ import annotations
 
+import logging
 import os
+
+from auto_ontology.retrieval.text_to_sql.react.skills import SKILLS
+
+logger = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -160,6 +165,25 @@ def grep_enabled() -> bool:
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_GREP", "").strip().lower()
     return value in _TRUTHY
+
+
+def skills() -> tuple[str, ...]:
+    """The skills the model may load with ``load_skill``, in the order listed.
+
+    Off by default. ``TEXT_TO_SQL_REACT_SKILLS=interpretations`` (a
+    comma-separated list of names from ``react.skills.SKILLS``) offers the tool
+    and lists those skills in the system prompt. Unknown names are ignored.
+    """
+    names = os.environ.get("TEXT_TO_SQL_REACT_SKILLS", "").split(",")
+    known = []
+    for name in (n.strip().lower() for n in names):
+        if not name or name in known:
+            continue
+        if name in SKILLS:
+            known.append(name)
+        else:
+            logger.warning("TEXT_TO_SQL_REACT_SKILLS: no skill named %r", name)
+    return tuple(known)
 
 
 def max_page_rows() -> int:
