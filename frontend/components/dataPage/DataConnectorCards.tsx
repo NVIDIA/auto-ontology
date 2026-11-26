@@ -4,6 +4,7 @@
 
 'use client';
 
+import { NoResults } from '@/common/EmptyState';
 import { useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Icon, IconName } from '@/common/icons';
@@ -209,7 +210,7 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 				</div>
 			</div>
 			{visible.length === 0 ? (
-				<p className="text-sm text-[#5a5e64] dark:text-[#b8b8c1]">No connectors match.</p>
+				<NoResults className="flex-1" />
 			) : view === ConnectorView.List ? (
 				<ConnectorList databases={visible} owners={owners} />
 			) : (

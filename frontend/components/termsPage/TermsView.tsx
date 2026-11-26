@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
 import type { BreadcrumbItem } from '@/common/Breadcrumbs';
 import { Button } from '@/common/Button';
-import { EmptyState } from '@/common/EmptyState';
+import { EmptyState, NoResults } from '@/common/EmptyState';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
@@ -1686,6 +1686,9 @@ export const TermsView = () => {
 		);
 	}
 
+	const showNoResults =
+		!loading && error == null && terms.length === 0 && Boolean(debouncedSearchQuery);
+
 	return (
 		<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
@@ -1696,7 +1699,9 @@ export const TermsView = () => {
 			</header>
 
 			<InfiniteScroll
-				className="flex-1 px-6 py-6"
+				className={`flex-1 bg-[#f5f7f9] px-6 py-6 dark:bg-[#121214] ${
+					showNoResults ? 'flex flex-col' : ''
+				}`}
 				onLoadMore={loadMoreTerms}
 				isLoading={loadingMoreTerms}
 				hasMore={hasMoreTerms}
@@ -1741,14 +1746,17 @@ export const TermsView = () => {
 					</div>
 				)}
 
-				{!loading && error == null && terms.length === 0 && (
+				{showNoResults && (
+					<NoResults
+						className="flex-1"
+						message={`${debouncedSearchQuery} Term Not Found`}
+					/>
+				)}
+
+				{!loading && error == null && terms.length === 0 && !debouncedSearchQuery && (
 					<EmptyState
 						illustration={<Placeholders.NoTerms />}
-						title={
-							debouncedSearchQuery
-								? 'No Terms Match Your Search'
-								: 'No Terms Created Yet'
-						}
+						title="No Terms Created Yet"
 					/>
 				)}
 
