@@ -549,6 +549,159 @@ def test_join_validation_rejects_an_unknown_target() -> None:
     keys.connector.execute.assert_not_called()
 
 
+def _guard_keys(
+    *results: object, column_name: str = "cust_id"
+) -> semantic_fk._KeyIndex:
+    connector = MagicMock(dialect="postgres")
+    connector.qualify.side_effect = lambda schema, table: f'"{schema}"."{table}"'
+    connector.supports_statement_timeout = False
+    connector.execute.side_effect = list(results)
+    return _keys(
+        [
+            _key_row(
+                "attr", "table-2", [1], table_name="customers", column_name=column_name
+            )
+        ],
+        connector,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fk_name", "key_name", "table_name", "shared"),
+    [
+        ("customer_ref", "cust_id", "customers", True),
+        ("CaptainID", "BowlerID", "Bowlers", False),
+        ("prod_category_id", "cust_id", "customers", False),
+        ("category_id", "id", "categories", True),
+        ("item_code", "item_code", "veg_cat", True),
+    ],
+)
+def test_names_share_a_word(
+    fk_name: str, key_name: str, table_name: str, shared: bool
+) -> None:
+    assert semantic_fk._names_share_a_word(fk_name, key_name, table_name) is shared
+
+
+def test_guard_passes_names_that_share_a_word_without_a_query() -> None:
+    keys = _guard_keys()
+
+    assert semantic_fk._passes_coincidence_guard(keys, _fk_column([1]), "attr")
+    keys.connector.execute.assert_not_called()
+
+
+def test_guard_passes_a_key_that_leaves_gaps_in_the_range() -> None:
+    keys = _guard_keys(
+        pd.DataFrame({"low": [1], "high": [100]}), pd.DataFrame({"held": [40]})
+    )
+    col = _fk_column([1], name="prod_category_id")
+
+    with patch("auto_ontology.semantic.semantic_fk._judge_by_meaning") as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_not_called()
+
+
+def test_guard_passes_values_that_are_not_integers() -> None:
+    keys = _guard_keys(pd.DataFrame({"low": ["A1"], "high": ["Z9"]}))
+    col = _fk_column(["A1"], name="prod_category_id")
+
+    with patch("auto_ontology.semantic.semantic_fk._judge_by_meaning") as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_not_called()
+    assert keys.connector.execute.call_count == 1
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_guard_leaves_a_dense_key_with_unrelated_names_to_the_judge(
+    accepted: bool,
+) -> None:
+    keys = _guard_keys(
+        pd.DataFrame({"low": [203], "high": [205]}), pd.DataFrame({"held": [3]})
+    )
+    col = _fk_column([203, 205], name="prod_category_id")
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "reason"),
+    ) as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is accepted
+    judge.assert_called_once_with(col, "attr", keys.target("attr"))
+    range_sql, count_sql = (c.args[0] for c in keys.connector.execute.call_args_list)
+    assert range_sql == (
+        'SELECT MIN("prod_category_id") AS low, MAX("prod_category_id") AS high '
+        'FROM "public"."orders" WHERE "prod_category_id" IS NOT NULL'
+    )
+    assert count_sql == (
+        'SELECT COUNT(DISTINCT "cust_id") AS held FROM "public"."customers" '
+        'WHERE "cust_id" BETWEEN 203 AND 205'
+    )
+
+
+def test_guard_passes_when_the_range_query_fails() -> None:
+    keys = _guard_keys(RuntimeError("bad"))
+    col = _fk_column([1], name="prod_category_id")
+
+    with patch("auto_ontology.semantic.semantic_fk._judge_by_meaning") as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_not_called()
+
+
+def test_judgement_shows_descriptions_but_no_values() -> None:
+    context = {
+        "attr": {
+            "attr_name": "Customer ID",
+            "attr_description": "Identifies a customer.",
+            "table_description": "One row per customer.",
+            "term_name": "Customer",
+        }
+    }
+    col = {
+        **_fk_column([203, 205], name="prod_category_id"),
+        "description": "Category of the product.",
+        "sample_values": ["203", "205"],
+    }
+    target = {"table_name": "customers", "column_name": "cust_id"}
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_attr_column_contexts",
+            return_value=context,
+        ),
+        patch("auto_ontology.semantic.semantic_fk.get_llm_client"),
+        patch(
+            "auto_ontology.semantic.semantic_fk.invoke_with_structured_output",
+            return_value=semantic_fk.FkMeaningJudgement(
+                references=False, rationale="a category is not a customer"
+            ),
+        ) as invoke,
+    ):
+        assert semantic_fk._judge_by_meaning(col, "attr", target) == (
+            False,
+            "a category is not a customer",
+        )
+    prompt = invoke.call_args.args[1][1].content
+    assert "orders.prod_category_id: Category of the product." in prompt
+    assert "Table customers (Customer): One row per customer." in prompt
+    assert "Key column cust_id: Customer ID: Identifies a customer." in prompt
+    assert "203" not in prompt
+
+
+def test_a_failed_judgement_rejects_the_edge() -> None:
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_attr_column_contexts",
+            return_value={},
+        ),
+        patch("auto_ontology.semantic.semantic_fk.get_llm_client"),
+        patch(
+            "auto_ontology.semantic.semantic_fk.invoke_with_structured_output",
+            side_effect=RuntimeError("429"),
+        ),
+    ):
+        accepted, _ = semantic_fk._judge_by_meaning(
+            _fk_column([1]), "attr", {"table_name": "customers", "column_name": "id"}
+        )
+    assert not accepted
+
+
 def test_column_attribute_embedding_includes_physical_table() -> None:
     rows = _build_rows(
         "database",
@@ -766,7 +919,7 @@ def test_resolution_always_normalizes_join_defaults() -> None:
 
 
 def _run_inferred_resolution(
-    *, join_ok: bool, prevented: bool = False
+    *, join_ok: bool, prevented: bool = False, guard_ok: bool = True
 ) -> tuple[int, MagicMock, MagicMock, MagicMock]:
     candidates = [{"id": "col-1", "name": "customer_ref", "table_name": "orders"}]
     with (
@@ -802,6 +955,10 @@ def _run_inferred_resolution(
             return_value=join_ok,
         ) as join,
         patch(
+            "auto_ontology.semantic.semantic_fk._passes_coincidence_guard",
+            return_value=guard_ok,
+        ),
+        patch(
             "auto_ontology.semantic.semantic_fk.merge_semantic_fk", return_value=True
         ) as merge,
         patch(
@@ -823,6 +980,15 @@ def test_inferred_fk_is_stored_when_the_join_returns_rows() -> None:
 
 def test_inferred_fk_is_dropped_when_the_join_returns_nothing() -> None:
     created, _connector, _join, merge = _run_inferred_resolution(join_ok=False)
+
+    assert created == 0
+    merge.assert_not_called()
+
+
+def test_inferred_fk_is_dropped_when_the_coincidence_guard_rejects_it() -> None:
+    created, _connector, _join, merge = _run_inferred_resolution(
+        join_ok=True, guard_ok=False
+    )
 
     assert created == 0
     merge.assert_not_called()

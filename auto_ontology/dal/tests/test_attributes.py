@@ -806,6 +806,7 @@ def test_contexts_read_semantic_fk_backwards(joined) -> None:
     assert context["table_name"] in {"customers", "orders"}
     assert context["schema_name"] == "public"
     assert context["database_name"] == f"{joined.prefix}-shopdb"
+    assert isinstance(context["table_description"], str)
 
 
 def test_contexts_are_empty_for_an_empty_list() -> None:

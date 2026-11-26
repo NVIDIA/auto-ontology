@@ -31,15 +31,23 @@ Algorithm
       are all very short (``1..16``): only the LLM's pick can stand.
    c. **Validated** — an inferred edge is stored only when joining the two
       columns returns a row.
+   d. **Guarded against coincidental values** — when the target key holds
+      nearly every integer in the FK's range, containment would hold whatever
+      the FK referred to (``products.prod_category_id`` in a dense
+      ``customers.cust_id``). If the two names also share no word, the edge is
+      stored only when an LLM shown names and descriptions, but no values,
+      judges that the column refers to the target.
 
 ``PREVENT_SEMANTIC_FK_DB_QUERIES`` turns off everything that queries the
-warehouse — on-demand probes, the value-only fallback and the join check —
-leaving the LLM's vector-search pick unconfirmed.
+warehouse — on-demand probes, the value-only fallback, the join check and the
+coincidence guard — leaving the LLM's vector-search pick unconfirmed.
 """
 
 from __future__ import annotations
 
 import logging
+import numbers
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
@@ -50,6 +58,7 @@ from sqlglot import exp
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.attributes import (
+    fetch_attr_column_contexts,
     fetch_semantic_fk_join_groups,
     fetch_value_key_candidates,
     find_column_attribute_by_column_id,
@@ -83,6 +92,7 @@ from auto_ontology.utils.sample_values import (
 )
 from auto_ontology.semantic.models import (
     FkHitSelection,
+    FkMeaningJudgement,
     SemanticFkJoinDefaultSelection,
 )
 from auto_ontology.vdb import get_semantic_vdb
@@ -127,6 +137,25 @@ of its integer columns' values.
 """
 # Candidates the value-only search hands the LLM.
 _VALUE_SHORTLIST_SIZE = 5
+# Share of the integers in a FK's value range the target key holds, at or above
+# which the FK's values would be contained whatever they referred to.
+_DENSE_KEY_SHARE = 0.9
+# Words every key name may carry; sharing one says nothing about the entity.
+_GENERIC_NAME_WORDS = frozenset(
+    {"id", "ids", "key", "pk", "fk", "code", "no", "num", "number", "the", "of"}
+)
+_NAME_SPLIT = re.compile(r"[^a-z0-9]+")
+_NAME_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_MEANING_SYSTEM_PROMPT = """\
+You check one inferred foreign key in a relational database. Judge by meaning \
+only: the names and descriptions given. No data values are shown on purpose: \
+the target key holds nearly every value in the foreign key's range, so the \
+values would overlap whatever the column referred to.
+
+Decide whether each value of the source column identifies one row of the \
+target table, the way a foreign key does. A column named after a role (a \
+winner, a captain, a manager) can still point at the entity that plays the role.
+"""
 
 _JOIN_DEFAULT_SYSTEM_PROMPT = """\
 You are choosing the default foreign-key relationship used to join two database
@@ -248,12 +277,11 @@ def _resolve_semantic_fks(database_name: str) -> int:
         _log_start(index, col)
         try:
             attr_id = _resolve_via_vdb(col, retriever, database_name, keys, families)
-            if (
-                attr_id
-                and keys is not None
-                and not _join_returns_rows(keys, col, attr_id)
-            ):
-                return False
+            if attr_id and keys is not None:
+                if not _join_returns_rows(keys, col, attr_id):
+                    return False
+                if not _passes_coincidence_guard(keys, col, attr_id):
+                    return False
             # The VDB where-filter already scopes hits to database_name, but
             # it's a query-time filter over a collection shared by every
             # ingested database, not physical isolation -- the same shape of
@@ -818,6 +846,186 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
         return False
     logger.info("resolve_semantic_fks [join]: %s could not run; not stored", label)
     return False
+
+
+def _passes_coincidence_guard(
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str
+) -> bool:
+    """Whether an inferred edge survives the check for coincidental values.
+
+    An edge whose names share a word, or whose target key leaves gaps in the
+    FK's range, passes as before. Otherwise its values prove nothing, and the
+    meaning-only LLM judgement decides.
+    """
+    target = keys.target(attribute_id)
+    if target is None:
+        return True
+    if _names_share_a_word(
+        str(col.get("name") or ""),
+        str(target["column_name"]),
+        str(target["table_name"]),
+    ):
+        return True
+    share = _dense_key_share(keys.connector, col, target)
+    if share is None or share < _DENSE_KEY_SHARE:
+        return True
+    label = (
+        f"{col.get('table_name')}.{col.get('name')} -> "
+        f"{target['table_name']}.{target['column_name']}"
+    )
+    accepted, rationale = _judge_by_meaning(col, attribute_id, target)
+    logger.info(
+        "resolve_semantic_fks [coincidence]: %s — key holds %.0f%% of the FK's "
+        "range and the names share no word; %s by meaning (%s)",
+        label,
+        share * 100,
+        "kept" if accepted else "not stored",
+        rationale or "no rationale",
+    )
+    return accepted
+
+
+def _name_words(name: str) -> set[str]:
+    """The words of a column or table name, with simple singular forms."""
+    words = set(_NAME_SPLIT.split(_NAME_CAMEL_BOUNDARY.sub("_", name).lower()))
+    words -= _GENERIC_NAME_WORDS | {""}
+    forms = set(words)
+    for word in words:
+        if word.endswith("ies"):
+            forms.add(word[:-3] + "y")
+        elif word.endswith("s"):
+            forms.add(word[:-1])
+    return forms
+
+
+def _names_share_a_word(fk_name: str, key_name: str, table_name: str) -> bool:
+    """Whether the FK's name shares a word with the target key or its table."""
+    return bool(
+        _name_words(fk_name) & (_name_words(key_name) | _name_words(table_name))
+    )
+
+
+def _dense_key_share(
+    connector: SQLDatabase, col: dict[str, Any], target: dict[str, Any]
+) -> float | None:
+    """Share of the integers in *col*'s value range that the target key holds.
+
+    ``None`` when the FK's values are not integers or a query cannot run: the
+    share is defined only over an integer range.
+    """
+    try:
+        bounds = execute_capped(connector, _range_sql(connector, col))
+    except Exception as exc:
+        logger.info(
+            "resolve_semantic_fks [coincidence]: %s.%s range query failed (%s)",
+            col.get("table_name"),
+            col.get("name"),
+            type(exc).__name__,
+        )
+        return None
+    if bounds is None or len(bounds) == 0:
+        return None
+    low, high = bounds.iloc[0, 0], bounds.iloc[0, 1]
+    if not all(
+        isinstance(v, numbers.Real)
+        and not isinstance(v, bool)
+        and float(v).is_integer()
+        for v in (low, high)
+    ):
+        return None
+    low, high = int(low), int(high)
+    try:
+        held = execute_capped(
+            connector, _keys_in_range_sql(connector, target, low, high)
+        )
+    except Exception as exc:
+        logger.info(
+            "resolve_semantic_fks [coincidence]: %s.%s key count failed (%s)",
+            target["table_name"],
+            target["column_name"],
+            type(exc).__name__,
+        )
+        return None
+    if held is None or len(held) == 0:
+        return None
+    return float(held.iloc[0, 0] or 0) / (high - low + 1)
+
+
+def _render(connector: SQLDatabase, expression: exp.Expression) -> str:
+    try:
+        return expression.sql(dialect=getattr(connector, "dialect", None) or None)
+    except ValueError:
+        return expression.sql()
+
+
+def _range_sql(connector: SQLDatabase, col: dict[str, Any]) -> str:
+    """The lowest and highest non-null value of *col*."""
+    fk = _render(connector, exp.column(str(col["name"]), quoted=True))
+    source = connector.qualify(col.get("schema_name"), col["table_name"])
+    return (
+        f"SELECT MIN({fk}) AS low, MAX({fk}) AS high FROM {source} "
+        f"WHERE {fk} IS NOT NULL"
+    )
+
+
+def _keys_in_range_sql(
+    connector: SQLDatabase, target: dict[str, Any], low: int, high: int
+) -> str:
+    """Count the target key's distinct values between *low* and *high*."""
+    key = exp.column(str(target["column_name"]), quoted=True)
+    between = exp.Between(
+        this=key, low=exp.Literal.number(low), high=exp.Literal.number(high)
+    )
+    target_table = connector.qualify(target.get("schema_name"), target["table_name"])
+    return (
+        f"SELECT COUNT(DISTINCT {_render(connector, key)}) AS held "
+        f"FROM {target_table} WHERE {_render(connector, between)}"
+    )
+
+
+def _judge_by_meaning(
+    col: dict[str, Any], attribute_id: str, target: dict[str, Any]
+) -> tuple[bool, str]:
+    """Whether the LLM, shown no values, judges that *col* refers to the target.
+
+    A failed or empty answer counts as a rejection: the edge's values prove
+    nothing, so without the judgement there is no evidence to store it on.
+    """
+    context = fetch_attr_column_contexts([attribute_id], database_name=None).get(
+        attribute_id, {}
+    )
+    human_text = (
+        "SOURCE COLUMN\n"
+        f"{col.get('table_name')}.{col.get('name')}: "
+        f"{col.get('description') or '(no description)'}\n\n"
+        "TARGET\n"
+        f"Table {target['table_name']} ({context.get('term_name') or 'no term'}): "
+        f"{context.get('table_description') or '(no description)'}\n"
+        f"Key column {target['column_name']}: "
+        f"{context.get('attr_name') or target['column_name']}: "
+        f"{context.get('attr_description') or '(no description)'}\n\n"
+        "Does each value of the source column identify one row of the target table?"
+    )
+    try:
+        result = invoke_with_structured_output(
+            get_llm_client(max_tokens=1024),
+            [
+                SystemMessage(content=_MEANING_SYSTEM_PROMPT),
+                HumanMessage(content=human_text),
+            ],
+            FkMeaningJudgement,
+        )
+    except Exception:
+        logger.warning(
+            "resolve_semantic_fks [coincidence]: judgement failed for %s.%s",
+            col.get("table_name"),
+            col.get("name"),
+            exc_info=True,
+        )
+        return False, "judgement failed"
+    if result is None:
+        return False, "no judgement"
+    return bool(result.references), result.rationale
 
 
 def _full_containment(
