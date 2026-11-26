@@ -44,8 +44,7 @@ const themeClasses: Record<SelectButtonTheme, ThemeClasses> = {
 		// against instead of running past the edge.
 		base: `${listItemBase} flex-col items-stretch rounded-lg px-3 py-2 pr-8`,
 		selected: listItemSelected,
-		unselected:
-			'text-body hover:bg-zinc-100 hover:text-heading dark:hover:bg-zinc-800',
+		unselected: 'text-body hover:bg-zinc-100 hover:text-heading dark:hover:bg-zinc-800',
 	},
 	[SelectButtonTheme.SelectField]: {
 		base: 'flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-left text-sm text-body transition-colors hover:border-zinc-400 focus:border-[#76b900] focus:outline-none focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900',
