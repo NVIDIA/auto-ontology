@@ -12,7 +12,7 @@ const themeClasses: Record<ButtonTheme, string> = {
 	[ButtonTheme.Secondary]:
 		'border border-transparent bg-brand-secondary text-brand-secondary-foreground hover:ring-2 hover:ring-brand-secondary/40 disabled:ring-0 disabled:border-transparent disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500',
 	[ButtonTheme.Outline]:
-		'border border-brand bg-white text-brand-hover hover:bg-brand hover:text-brand-foreground dark:bg-zinc-900 dark:hover:bg-brand disabled:border-zinc-300 disabled:bg-transparent disabled:text-disabled dark:disabled:border-zinc-600 dark:disabled:text-zinc-500',
+		'border border-brand-accent bg-white text-heading dark:text-zinc-100 hover:bg-brand hover:text-brand-foreground dark:hover:text-brand-foreground dark:bg-zinc-900 dark:hover:bg-brand disabled:border-zinc-300 disabled:bg-transparent disabled:text-disabled dark:disabled:border-zinc-600 dark:disabled:text-zinc-500',
 	[ButtonTheme.Danger]:
 		'border border-transparent bg-red-600 text-white hover:bg-red-700 disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500',
 	[ButtonTheme.DangerOutline]:

@@ -293,7 +293,7 @@ const RuleTagForm = ({
 										void handleCreateTag();
 									}}
 									disabled={creating}
-									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-brand-strong transition-colors hover:bg-brand/10 disabled:cursor-default disabled:opacity-60 dark:text-brand-light dark:hover:bg-brand/15"
+									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-brand-accent transition-colors hover:bg-brand/10 disabled:cursor-default disabled:opacity-60 dark:hover:bg-brand/15"
 								>
 									<Icon name={IconName.Plus} className="h-4 w-4 shrink-0" />
 									{`${trimmedSearch} (Create Tag - Max. ${MAX_TAG_NAME_LENGTH})`}

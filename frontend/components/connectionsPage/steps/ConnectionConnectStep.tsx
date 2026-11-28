@@ -208,7 +208,7 @@ export const ConnectionConnectStep = ({
 					</Button>
 				)}
 				{testSuccessMessage != null && (
-					<p className="text-sm text-brand-hover dark:text-[#8fd100]">
+					<p className="text-sm text-green-800 dark:text-green-300">
 						{testSuccessMessage}
 					</p>
 				)}

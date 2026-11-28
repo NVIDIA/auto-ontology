@@ -22,5 +22,14 @@ export const BrandName = () => useBranding().name;
 
 export const BrandLogo = ({ className }: { className?: string }) => {
 	const { name, logo } = useBranding();
-	return <Image src={logo} alt={name} width={32} height={32} unoptimized className={className} />;
+	return (
+		<Image
+			src={logo}
+			alt={name}
+			width={32}
+			height={32}
+			unoptimized
+			className={`object-contain ${className ?? ''}`}
+		/>
+	);
 };

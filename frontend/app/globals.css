@@ -13,6 +13,9 @@
 	--color-brand-foreground: var(--branding-foreground);
 	--color-brand-secondary-foreground: var(--branding-secondary-foreground);
 	--color-brand-hover: color-mix(in srgb, var(--branding-primary), black 15%);
+	--color-brand-accent: var(--branding-accent);
+	--color-brand-secondary-accent: var(--branding-secondary-accent);
+	--color-control-focus: var(--control-focus);
 	--color-brand-code: color-mix(in srgb, var(--branding-primary) 45%, white);
 	--color-brand-light: color-mix(in srgb, var(--branding-primary), white 35%);
 	--color-brand-strong: color-mix(in srgb, var(--branding-primary), black 30%);
@@ -468,6 +471,21 @@ body {
 	color: var(--result-chart-muted);
 }
 
+/* Separate surface and focus colors from the administrator’s button colors. */
+:root {
+	--branding-accent: color-mix(in srgb, var(--branding-primary) 35%, black);
+	--branding-secondary-accent: color-mix(in srgb, var(--branding-secondary) 35%, black);
+	--control-focus: #52525b;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--branding-accent: color-mix(in srgb, var(--branding-primary) 45%, white);
+		--branding-secondary-accent: color-mix(in srgb, var(--branding-secondary) 45%, white);
+		--control-focus: #d4d4d8;
+	}
+}
+
 /* Keep native form and keyboard behavior, including on browsers with OS pickers. */
 :root {
 	--select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2385878a' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
@@ -484,7 +502,7 @@ select:not([multiple]):not([size]) {
 }
 
 select:not(:disabled):focus-visible {
-	outline: 2px solid var(--branding-primary);
+	outline: 2px solid var(--control-focus);
 	outline-offset: 2px;
 }
 

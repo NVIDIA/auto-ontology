@@ -50,5 +50,3 @@ export const getBranding = cache(async () => {
 		faviconMode: saved?.faviconMime ? 'upload' : saved?.faviconUrl ? 'url' : 'default',
 	} as const;
 });
-
-export type Branding = Awaited<ReturnType<typeof getBranding>>;

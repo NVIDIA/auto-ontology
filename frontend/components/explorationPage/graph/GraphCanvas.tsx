@@ -4,6 +4,7 @@
 
 'use client';
 
+import { automaticForeground, contrastRatio } from '@/lib/branding-colors';
 import { useEffect, useRef } from 'react';
 import { UndirectedGraph } from 'graphology';
 import Sigma from 'sigma';
@@ -352,13 +353,18 @@ const EDGE_DIMMED_OPACITY_DARK = 0.5;
 const getEdgeColors = (isDark: boolean) => {
 	const brandColor =
 		getComputedStyle(document.documentElement).getPropertyValue('--branding-primary').trim() ||
-		'#007AFF';
+		'#76b900';
 	const alpha = isDark ? EDGE_ALPHA_DARK : EDGE_ALPHA_LIGHT;
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
 	const dimmedOpacity = isDark ? EDGE_DIMMED_OPACITY_DARK : EDGE_DIMMED_OPACITY_LIGHT;
+	const dimmedBrand = mixTowardColor(brandColor, canvasBackground, dimmedOpacity);
+	const edgeColor =
+		contrastRatio(canvasBackground, dimmedBrand) >= 3
+			? brandColor
+			: automaticForeground(canvasBackground);
 	return {
-		base: withAlpha(brandColor, alpha),
-		dimmed: mixTowardColor(brandColor, canvasBackground, dimmedOpacity),
+		base: withAlpha(edgeColor, alpha),
+		dimmed: mixTowardColor(edgeColor, canvasBackground, dimmedOpacity),
 	};
 };
 

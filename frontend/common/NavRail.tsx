@@ -60,7 +60,7 @@ export const NavRail = ({ isAdmin = false }: { isAdmin?: boolean }) => {
 									isExpanded ? 'w-full px-2' : 'w-9 justify-center'
 								} ${
 									isActive
-										? 'bg-brand-secondary/15 text-brand-secondary'
+										? 'bg-brand-secondary/15 text-brand-secondary-accent'
 										: 'text-body hover:bg-zinc-100 hover:text-heading dark:hover:bg-zinc-800 dark:hover:text-zinc-200'
 								}`}
 							>

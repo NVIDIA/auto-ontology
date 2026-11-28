@@ -3,17 +3,15 @@
 'use client';
 
 import Image from 'next/image';
-import { useActionState, useState } from 'react';
+import { startTransition, useActionState, useRef, useState, type CSSProperties } from 'react';
 import { automaticForeground, contrastRatio } from '@/lib/branding-colors';
-import type { Branding } from '@/lib/branding';
+import type { Branding, BrandingImageMode, BrandingSaveState } from '@/types/branding';
 import { saveBranding } from './actions';
 
 const fieldBase =
 	'mt-1 block w-full rounded-md border border-zinc-300 bg-white text-sm dark:border-zinc-700 dark:bg-zinc-900';
 const field = `${fieldBase} px-3 py-2`;
-const colorField = `${fieldBase} brand-color-picker h-9 px-1.5 py-1.5 enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-60`;
-
-type Mode = 'default' | 'url' | 'upload';
+const colorField = `${fieldBase} brand-color-picker h-9 px-1.5 py-1.5 enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-control-focus disabled:opacity-60`;
 
 const AssetField = ({
 	asset,
@@ -24,7 +22,7 @@ const AssetField = ({
 	label: string;
 	branding: Branding;
 }) => {
-	const [mode, setMode] = useState<Mode>(branding[`${asset}Mode`]);
+	const [mode, setMode] = useState<BrandingImageMode>(branding[`${asset}Mode`]);
 	return (
 		<fieldset className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
 			<legend className="px-1 text-sm font-medium">{label}</legend>
@@ -42,7 +40,7 @@ const AssetField = ({
 					className={field}
 					name={`${asset}Mode`}
 					value={mode}
-					onChange={(event) => setMode(event.target.value as Mode)}
+					onChange={(event) => setMode(event.target.value as BrandingImageMode)}
 				>
 					<option value="default">Deployment default</option>
 					<option value="url">Image URL</option>
@@ -135,8 +133,14 @@ const ButtonColors = ({
 			</label>
 			<div className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
 				<span
-					className="inline-flex rounded-lg px-3 py-2 text-sm font-medium"
-					style={{ backgroundColor: background, color: foreground }}
+					className="inline-flex rounded-lg bg-(--preview-background) px-3 py-2 text-sm font-medium text-(--preview-foreground)"
+					// Unsaved colors are runtime values. Tailwind supplies the preview styling.
+					style={
+						{
+							'--preview-background': background,
+							'--preview-foreground': foreground,
+						} as CSSProperties
+					}
 				>
 					{label} button
 				</span>
@@ -171,9 +175,31 @@ const ButtonColors = ({
 };
 
 export const BrandingForm = ({ branding }: { branding: Branding }) => {
-	const [result, action, pending] = useActionState(saveBranding, {});
+	const formRef = useRef<HTMLFormElement>(null);
+	const [result, action, pending] = useActionState(
+		async (previous: BrandingSaveState, data: FormData) => {
+			const result = await saveBranding(previous, data);
+			if (result.saved) {
+				formRef.current
+					?.querySelectorAll<HTMLInputElement>('input[type="file"]')
+					.forEach((input) => {
+						input.value = '';
+					});
+			}
+			return result;
+		},
+		{},
+	);
 	return (
-		<form action={action} className="max-w-2xl space-y-5">
+		<form
+			ref={formRef}
+			onSubmit={(event) => {
+				event.preventDefault();
+				const data = new FormData(event.currentTarget);
+				startTransition(() => action(data));
+			}}
+			className="max-w-2xl space-y-5"
+		>
 			<label className="block text-sm font-medium">
 				Application name
 				<input

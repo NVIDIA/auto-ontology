@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { requireAdmin } from '@/auth/auth-guards';
 import { getPrisma } from '@/lib/prisma';
 
+import type { BrandingSaveState } from '@/types/branding';
+
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i);
 const settings = z.object({
 	name: z.string().trim().min(1).max(80),
@@ -54,9 +56,10 @@ const readAsset = async (form: FormData, asset: 'logo' | 'favicon') => {
 	return { url: null, mime, bytes };
 };
 
-type SaveState = { error?: string; saved?: boolean };
-
-export const saveBranding = async (_previous: SaveState, form: FormData): Promise<SaveState> => {
+export const saveBranding = async (
+	_previous: BrandingSaveState,
+	form: FormData,
+): Promise<BrandingSaveState> => {
 	await requireAdmin();
 	const parsed = settings.safeParse({
 		name: form.get('name'),
