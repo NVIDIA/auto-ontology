@@ -187,20 +187,7 @@ no DNS query names a host outside your network.
    reverse-proxy container attached to both the internal network and a network of
    your choice, set not to forward its own outbound requests.
 
-2. Run a positive control. A check that cannot see traffic proves nothing. From
-   a container on the isolated network, confirm that an outside address fails:
-
-   ```bash
-   docker compose exec auto-ontology python -c \
-     "import urllib.request as u; u.urlopen('https://example.com', timeout=5)"
-   ```
-
-   This must fail. On an internal network the container also has no default
-   route, and an outside name does not resolve. Then repeat the capture below once on a network that does
-   have a route and confirm it does show the outside traffic. If it shows none,
-   fix the capture before you trust it.
-
-3. Start the capture before the containers start, so it sees what they do at
+2. Start the capture before the containers start, so it sees what they do at
    start. Step 1 created the network and the containers without starting them,
    so the network's bridge interface already exists: capture on it from a
    container on the host network, then start the stack. Any image that ships
@@ -227,6 +214,25 @@ no DNS query names a host outside your network.
    A capture that shares one container's network instead (`--net
 container:<name>`) needs that container to be running, so it cannot see the
    container's start and ends when the container is recreated.
+
+3. Run a positive control, now that the containers are running. A check that
+   cannot see traffic proves nothing. From a container on the isolated network,
+   confirm that an outside address fails:
+
+   ```bash
+   docker compose exec auto-ontology python -c \
+     "import urllib.request as u; u.urlopen('https://example.com', timeout=5)"
+   ```
+
+   Read the error. A `urlopen` network error (`URLError`, name resolution
+   failure, timeout) is the expected result. An error from `docker compose exec`
+   itself, such as `service "auto-ontology" is not running` or `no such service`,
+   means the probe did not run and proves nothing: fix that first. On an
+   internal network the container also has no default route, and an outside name
+   does not resolve. The probe's own attempt may show in the capture; ignore it
+   when you read the capture. Then repeat the capture once on a network that
+   does have a route and confirm it does show the outside traffic. If it shows
+   none, fix the capture before you trust it.
 
 4. Exercise everything that calls a model: run an ingest, run semantic
    compilation (this is the only step that calls the rerank endpoint), open the
