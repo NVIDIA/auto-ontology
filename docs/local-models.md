@@ -163,18 +163,54 @@ Set the same values in the chart: `defaultModelsEndpoint`, `defaultModelsModel`,
 Do this once per deployment, and again after you change models or upgrade.
 
 The idea: run the stack on a network that has no route to the internet, watch the
-traffic anyway, and confirm that no packet is addressed to a public address and
-no DNS query names a host outside your network.
+traffic anyway, and confirm that no packet is addressed to a public address.
+Docker's built-in resolver answers inside each container, so a packet capture
+does not show every name lookup. To see them all, point every service at a
+logging DNS resolver that has no upstream, and read its log.
 
 1. Create an isolated network. A Docker network marked `internal` has no route
    out of the host:
 
    ```yaml
    # docker-compose.isolated.yml
+   services:
+     dns-sink:
+       image: <image-with-dnsmasq>
+       # No upstream (--no-resolv): every query is logged and none is answered.
+       command:
+         [
+           "dnsmasq",
+           "--no-daemon",
+           "--log-queries",
+           "--log-facility=-",
+           "--no-resolv",
+           "--no-hosts",
+         ]
+       networks:
+         default:
+           ipv4_address: 172.30.53.53
+     # Repeat for every service of the stack, including pgadmin and the MCP server:
+     auto-ontology:
+       dns: [172.30.53.53]
+     ingestion-service:
+       dns: [172.30.53.53]
+     auto-ontology-frontend:
+       dns: [172.30.53.53]
+     pgadmin:
+       dns: [172.30.53.53]
+
    networks:
      default:
        internal: true
+       ipam:
+         config:
+           - subnet: 172.30.53.0/24
    ```
+
+   Names of other services still resolve through Docker. A name it does not know
+   is passed to the `dns` server, here the sink, which logs it and does not
+   answer. Build or pull the sink image before you start; the isolated network
+   cannot pull.
 
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.isolated.yml up --no-start
@@ -199,6 +235,8 @@ no DNS query names a host outside your network.
      --cap-add NET_ADMIN --cap-add NET_RAW <image-with-tcpdump> \
      tcpdump -ni "$BRIDGE" -w /tmp/egress.pcap
 
+   # The sink first, so it is listening before any other container looks a name up.
+   docker compose -f docker-compose.yml -f docker-compose.isolated.yml start dns-sink
    docker compose -f docker-compose.yml -f docker-compose.isolated.yml start
    ```
 
@@ -229,8 +267,8 @@ container:<name>`) needs that container to be running, so it cannot see the
    itself, such as `service "auto-ontology" is not running` or `no such service`,
    means the probe did not run and proves nothing: fix that first. On an
    internal network the container also has no default route, and an outside name
-   does not resolve. The probe's own attempt may show in the capture; ignore it
-   when you read the capture. Then repeat the capture once on a network that
+   does not resolve. The probe's own attempt may show in the capture and the
+   sink's log (a lookup of `example.com`); ignore it when you read them. Then repeat the capture once on a network that
    does have a route and confirm it does show the outside traffic. If it shows
    none, fix the capture before you trust it.
 
@@ -249,31 +287,41 @@ container:<name>`) needs that container to be running, so it cannot see the
    tcpdump -nr egress.pcap 'ip and not (dst net 10.0.0.0/8 or dst net 172.16.0.0/12 or dst net 192.168.0.0/16 or dst net 127.0.0.0/8 or dst net 169.254.0.0/16)'
    tcpdump -nr egress.pcap 'ip6 and not (dst net ::1/128 or dst net fe80::/10 or dst net fc00::/7 or dst net ff00::/8)'
 
-   # Every DNS query, over UDP and TCP, and DNS over TLS: only names inside your
-   # network should appear.
+   # DNS that crossed the bridge, over UDP and TCP, and DNS over TLS. This is only
+   # what the capture can see; the sink's log below is the record of lookups.
    tcpdump -nr egress.pcap 'port 53 or port 853'
    ```
 
-   Each should list nothing that is not your own. If your model servers use
-   addresses outside the ranges above, add them to the filter. TLS handshakes
+   Read the sink's log, which holds every lookup the services made, including at
+   start:
+
+   ```bash
+   docker logs dns-sink
+   ```
+
+   The address filters should list nothing, and only names inside your network
+   should appear in the DNS output. If your model servers use addresses outside
+   the ranges above, add them to the filter. TLS handshakes
    also show the server name, which you can list with
    `tcpdump -nr egress.pcap 'tcp port 443'` plus a TLS-aware viewer.
 
-6. Optionally, also log DNS on the resolver your containers use and read the
-   queries there. A name that is not one of yours is a lead to follow. DNS logs
-   only supplement the capture: a request to a literal IP address makes no DNS
-   query, so empty DNS logs do not show that nothing left.
+6. Use both records. The capture is the evidence for addresses: a request to a
+   literal IP address makes no DNS query, so DNS logs alone cannot show that
+   nothing left. The sink's log is the evidence for names, because the built-in
+   resolver answers or drops some lookups inside the container, where a bridge
+   capture does not see them.
 
 Also check the start-time lookups. pgAdmin and FastMCP check for new versions
 unless told not to: the Compose file and Helm chart set
 `PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED=False`, and the MCP image sets
 `FASTMCP_CHECK_FOR_UPDATES=off` (set it yourself when you run the MCP server
-outside that image). A DNS query for `pypi.org` or `pgadmin.org` in a capture
-that began before the containers started means the setting is missing; this check
-holds only with the capture order in step 3. Also check that no tracing service is on: `LANGCHAIN_TRACING_V2` or
+outside that image). A lookup for `pypi.org` or `pgadmin.org` in the sink's log means the
+setting is missing. This check holds only when the sink was listening before the
+containers started, as in step 2. Also check that no tracing service is on: `LANGCHAIN_TRACING_V2` or
 `LANGSMITH_TRACING` would send prompts to a hosted tracing service.
 
-What this proves: during the capture, the containers on that network sent
-nothing outside it. What it does not: traffic from containers you did not capture, paths you
+What this proves: during the capture, no packet from the containers on that
+network was addressed outside it, and every name they looked up is in the sink's
+log. DNS names are covered only by that log, not by the capture. What it does not: traffic from containers you did not capture, paths you
 did not exercise, and behavior after an upgrade. Image pulls and package installs
 happen before the run, so they are not covered either.
