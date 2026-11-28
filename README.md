@@ -448,6 +448,36 @@ embedding model the same for ingestion and queries.
 [`.env.example`](./.env.example) documents every variable, with a local-server
 example and the hosted NVIDIA API catalog as an explicit, commented-out choice.
 
+### Run with local models
+
+To keep the schema, sample values, questions, and embeddings on your own
+machines, point the four roles at servers you run: vLLM, Ollama, the llama.cpp
+server, or any OpenAI-compatible server. A minimal `.env`:
+
+```dotenv
+DEFAULT_MODELS_ENDPOINT=http://chat-server:8000/v1   # both chat roles
+DEFAULT_MODELS_MODEL=your-chat-model
+DEFAULT_MODELS_API_KEY=not-needed                    # any non-empty value
+EMBED_ENDPOINT=http://embed-server:8001/v1
+EMBED_MODEL=your-embedding-model                     # 2048-dimension vectors
+EMBED_API_KEY=not-needed
+RERANK_ENDPOINT=http://rerank-server:8002/rerank     # POST /rerank
+RERANK_MODEL=your-rerank-model
+RERANK_API_KEY=not-needed
+STRUCTURED_OUTPUT_MODE=prompt                        # see below
+```
+
+Many local servers reject or ignore the structured-output parameters
+(`response_format`, `guided_json`, `nvext`). Set `STRUCTURED_OUTPUT_MODE=prompt`
+and Auto Ontology puts the JSON schema in the prompt instead, validates the
+reply, retries once, and fails with an error if the reply still does not
+validate. The default, `native`, sends the parameters.
+
+[docs/local-models.md](./docs/local-models.md) has the details: what each role
+needs, embedding and rerank options per server, Helm values, and how to run the
+stack on a Docker network with no route to the internet and check with `tcpdump`
+and DNS logs that nothing leaves.
+
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires
@@ -482,6 +512,7 @@ Auto Ontology,
 | Kubernetes deployment with Helm         | [DEPLOYMENT.md](./DEPLOYMENT.md)                     |
 | Architecture and pipeline steps         | [docs/architecture.md](./docs/architecture.md)       |
 | Connections, scoping, and Vault         | [docs/connections.md](./docs/connections.md)         |
+| Local models and egress check           | [docs/local-models.md](./docs/local-models.md)       |
 | Authentication, SSO, and API tokens     | [docs/authentication.md](./docs/authentication.md)   |
 | Conversation API                        | [docs/conversation-api.md](./docs/conversation-api.md) |
 | MCP server                              | [docs/mcp.md](./docs/mcp.md)                         |
