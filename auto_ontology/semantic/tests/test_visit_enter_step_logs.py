@@ -14,7 +14,12 @@ import pytest
 from pytest import LogCaptureFixture, MonkeyPatch
 
 from auto_ontology.semantic import visit_enter
-from auto_ontology.semantic.models import ColumnAttributeSpec
+from auto_ontology.semantic.models import (
+    ColumnAttributeSpec,
+    TableTermsResult,
+    TermAttributeAssignment,
+    TermProposal,
+)
 
 TABLE = {"id": "t1", "name": "orders", "schema_name": "public", "description": ""}
 CTX = {"columns": [{"name": "status"}, {"name": "total"}], "fks": []}
@@ -30,10 +35,9 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
         datatype="string",
         column_description="Order status",
     )
-    term = SimpleNamespace(
-        name="Order", description="An order", synonyms=[], attributes=[]
-    )
-    assignment = SimpleNamespace(source_column="status")
+    assignment = TermAttributeAssignment(source_column="status", display_name="Status")
+    term = TermProposal(name="Order", description="An order", attributes=[assignment])
+    term_result = TableTermsResult(terms=[term])
 
     monkeypatch.setattr(visit_enter, "_resolve_connector", lambda _db: object())
     monkeypatch.setattr(
@@ -48,9 +52,7 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
         visit_enter, "fill_missing_column_descriptions", lambda *_a, **_k: []
     )
     monkeypatch.setattr(visit_enter, "column_attribute_specs", lambda *_a, **_k: [spec])
-    monkeypatch.setattr(
-        visit_enter, "extract_term", lambda *_a, **_k: SimpleNamespace(terms=[term])
-    )
+    monkeypatch.setattr(visit_enter, "extract_term", lambda *_a, **_k: term_result)
     monkeypatch.setattr(visit_enter, "apply_display_names_to_specs", lambda *_a: None)
     monkeypatch.setattr(
         visit_enter, "terms_with_assignments", lambda *_a: [(term, [assignment])]

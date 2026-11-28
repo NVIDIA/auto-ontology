@@ -63,6 +63,9 @@ def merge_column_attribute(
     attr_name: str,
     datatype: str,
     description: str | None = None,
+    compile_run_id: int | None = None,
+    generation_method: str | None = None,
+    model: str | None = None,
 ) -> str | None:
     """Upsert a ColumnAttribute and link it to its column and Term.
 
@@ -72,6 +75,7 @@ def merge_column_attribute(
     ``description`` is coalesced, not assigned: a merge that has nothing to say
     about the description must not erase a curated one. ``datatype`` *is*
     assigned, as before — it describes the column, not the human's opinion of it.
+    Provenance describes creation and is retained on a merge.
     """
     column = store().query_read(
         select(s.catalog_column.c.id).where(
@@ -96,6 +100,9 @@ def merge_column_attribute(
         source=SEMANTIC_SOURCE,
         datatype=datatype,
         description=description,
+        compile_run_id=compile_run_id,
+        generation_method=generation_method,
+        model=model,
     )
     # One transaction: the attribute and its two links are a single fact. Without
     # this each statement autocommits, so a failure on the second leaves a

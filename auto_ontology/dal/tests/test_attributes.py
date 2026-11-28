@@ -19,10 +19,11 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 
 from auto_ontology.dal import attributes as a  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal import terms  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.dal.tags import PII_TAG_NAME, get_or_create_tag  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
@@ -656,11 +657,19 @@ def test_merge_creates_and_links(world) -> None:
     assert len(linked) == 1
 
 
-def test_merge_is_idempotent_and_preserves_a_curated_description(world) -> None:
+@pytest.mark.parametrize("with_provenance", [False, True])
+def test_merge_is_idempotent_and_preserves_a_curated_description(
+    world, with_provenance: bool
+) -> None:
     """A second merge with nothing to say must not erase what a human wrote."""
     world.table("customers")
     world.column("customers", "id")
-    world.term("Customer")
+    term_id = world.term("Customer")
+    run_id = None
+    if with_provenance:
+        history = s.semantic_compilation_history
+        run_id = _add(history, started_at=func.now())
+        world.created.append((history, run_id))
     common = {
         "term_name": f"{world.prefix}-Customer",
         "table_id": world.tables["customers"],
@@ -668,10 +677,25 @@ def test_merge_is_idempotent_and_preserves_a_curated_description(world) -> None:
         "attr_name": "customer id",
     }
 
-    first = a.merge_column_attribute(**common, datatype="integer", description="mine")
-    second = a.merge_column_attribute(**common, datatype="bigint", description=None)
+    method, model = ("llm", "model-v1") if with_provenance else (None, None)
+    first = a.merge_column_attribute(
+        **common,
+        datatype="integer",
+        description="mine",
+        compile_run_id=run_id,
+        generation_method=method,
+        model=model,
+    )
+    second = a.merge_column_attribute(
+        **common, datatype="bigint", generation_method="llm", model="model-v2"
+    )
 
     assert first == second
+    attr = terms.fetch_column_attributes_by_term_id(term_id)[0]
+    assert attr["id"] == first
+    assert attr["compile_run_id"] == run_id
+    assert attr["generation_method"] == method
+    assert attr["model"] == model
     row = store().query_read(
         select(s.column_attribute.c.description, s.column_attribute.c.datatype).where(
             s.column_attribute.c.id == first

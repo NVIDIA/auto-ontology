@@ -300,6 +300,9 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
             s.column_attribute.c.id,
             s.column_attribute.c.name,
             s.column_attribute.c.description,
+            s.column_attribute.c.compile_run_id,
+            s.column_attribute.c.generation_method,
+            s.column_attribute.c.model,
             s.column__has_attribute.c.column_id,
         )
         .select_from(
@@ -321,6 +324,9 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
                 "name": row["name"],
                 "description": row["description"] or "",
                 "column_id": row["column_id"],
+                "compile_run_id": row["compile_run_id"],
+                "generation_method": row["generation_method"],
+                "model": row["model"],
             }
         )
 
@@ -513,6 +519,9 @@ def assemble_export_document(
                     name=attr.get("name") or "",
                     description=attr.get("description") or "",
                     column_id=str(attr.get("column_id") or ""),
+                    compile_run_id=attr.get("compile_run_id"),
+                    generation_method=attr.get("generation_method"),
+                    model=attr.get("model"),
                 )
                 for attr in (row.get("columns_attributes") or [])
                 if attr.get("id") and str(attr.get("column_id") or "") in column_ids
@@ -1435,6 +1444,9 @@ def _import_column_attributes(
                         "term_name": term.name,
                         "source_column": col_ctx.name if col_ctx else "",
                         "table_id": live_table_id,
+                        # Run IDs belong to the exporting deployment.
+                        "generation_method": "import",
+                        "model": attr.model,
                     },
                 ),
             )

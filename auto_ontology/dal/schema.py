@@ -889,6 +889,17 @@ column_attribute = Table(
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
     *_edited(),
     _imported_id(),
+    Column(
+        "compile_run_id",
+        BigInteger,
+        ForeignKey("semantic_compilation_history.id", ondelete="SET NULL"),
+    ),
+    Column("generation_method", Text),
+    Column("model", Text),
+    CheckConstraint(
+        "generation_method IN ('llm', 'fallback', 'import', 'manual')",
+        name="generation_method_value",
+    ),
     # The 5-part merge key, exactly as merge_column_attribute matches on.
     UniqueConstraint(
         "name",

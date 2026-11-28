@@ -627,6 +627,9 @@ class ColumnAttribute(ApiModel):
     source_column: str | None = None
     datatype: str | None = None
     table_id: str | None = None
+    compile_run_id: int | None = None
+    generation_method: str | None = None
+    model: str | None = None
     sample_values: list[str] | None = None
     certified: bool | None = None
     zones: list[ZoneChip] | None = None

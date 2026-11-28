@@ -44,6 +44,7 @@ class TermAttributeAssignment(BaseModel):
 
     source_column: str
     display_name: str
+    proposed_by_model: bool = False
 
 
 class RawTermProposal(BaseModel):
@@ -94,6 +95,7 @@ class TableTermsResult(BaseModel):
     """Sanitized Terms and column assignments for a single physical table."""
 
     terms: list[TermProposal] = Field(...)
+    assignment_model: str | None = None
 
 
 class SeedSelectionResult(BaseModel):

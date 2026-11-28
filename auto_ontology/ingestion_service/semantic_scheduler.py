@@ -200,7 +200,7 @@ class SemanticScheduler(IntervalScheduler):
                 try:
                     database_started = time.monotonic()
                     tables_processed = await asyncio.to_thread(
-                        run_semantic_compilation, database_name
+                        run_semantic_compilation, database_name, compile_run_id=run_id
                     )
                     succeeded += 1
                     total_tables += tables_processed

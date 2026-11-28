@@ -102,6 +102,13 @@ class ModelColumnAttribute(BaseModel):
     name: str = ""
     description: str = ""
     column_id: str = ""
+    compile_run_id: int | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    generation_method: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    model: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelTerm(BaseModel):

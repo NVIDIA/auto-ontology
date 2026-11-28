@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from auto_ontology.semantic.models import (
@@ -18,7 +20,7 @@ from auto_ontology.semantic import term_extractor
 from auto_ontology.semantic.term_extractor import _sanitize_result
 
 
-def test_sanitize_uses_llm_display_names() -> None:
+def test_extract_term_tracks_only_model_proposed_assignments(monkeypatch) -> None:
     specs = [
         ColumnAttributeSpec(
             source_column="amount",
@@ -46,12 +48,24 @@ def test_sanitize_uses_llm_display_names() -> None:
         ]
     )
 
-    result = _sanitize_result(raw, table={"name": "purchase_orders"}, specs=specs)
+    client = SimpleNamespace(model_name="assignment-model")
+    monkeypatch.setattr(term_extractor, "get_llm_client", lambda **_kwargs: client)
+
+    def invoke(llm, _messages, schema):
+        assert llm is client
+        assert schema is RawTableTermsResult
+        return raw
+
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", invoke)
+    result = term_extractor.extract_term({"name": "purchase_orders"}, {}, specs)
+    assert result.assignment_model == "assignment-model"
 
     assert len(result.terms) == 1
     assert result.terms[0].name == "Purchase Order"
     assigned = {a.source_column: a.display_name for a in result.terms[0].attributes}
     assert assigned == {"amount": "Total Amount", "status": "status"}
+    methods = {a.source_column: a.proposed_by_model for a in result.terms[0].attributes}
+    assert methods == {"amount": True, "status": False}
     assert specs[0].display_name == "Total Amount"
     assert specs[1].display_name == "status"
 

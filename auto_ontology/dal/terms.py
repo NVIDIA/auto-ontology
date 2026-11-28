@@ -1332,6 +1332,9 @@ def fetch_column_attributes_by_term_id(
             s.column_attribute.c.modified,
             s.column_attribute.c.created_by,
             s.column_attribute.c.modified_by,
+            s.column_attribute.c.compile_run_id,
+            s.column_attribute.c.generation_method,
+            s.column_attribute.c.model,
         )
         .where(*_column_attribute_scope(term_id, zone_ids))
         .order_by(s.column_attribute.c.name, s.column_attribute.c.id)
