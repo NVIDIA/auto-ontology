@@ -35,7 +35,7 @@ export const OwnerLabel = ({ owner }: { owner?: OwnerLabelOwner | null }) => {
 					<Icon name={IconName.Users} className="h-3.5 w-3.5" />
 				</span>
 			) : (
-				<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#76b900] text-[10px] font-semibold text-white">
+				<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-[10px] font-semibold text-white">
 					{initials(owner.name)}
 				</span>
 			)}

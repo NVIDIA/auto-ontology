@@ -122,7 +122,7 @@ export const MessageBubble = ({ message }: MessageBubbleProps) => {
 			<div
 				className={`max-w-[80%] rounded-2xl px-4 py-3 ${wideAssistant ? 'w-full' : ''} ${
 					isUser
-						? 'bg-[#76b900] text-white'
+						? 'bg-brand text-brand-foreground'
 						: 'bg-zinc-100 text-heading dark:bg-zinc-800 dark:text-zinc-100'
 				}`}
 			>

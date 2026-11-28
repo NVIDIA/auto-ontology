@@ -10,6 +10,7 @@ import { usePathname } from 'next/navigation';
 type NavItem = { label: string; href: string };
 
 const CONNECTIONS_NAV_ITEM: NavItem = { label: 'Connections', href: '/settings/connections' };
+const BRANDING_NAV_ITEM: NavItem = { label: 'Branding', href: '/settings/branding' };
 const ZONES_NAV_ITEM: NavItem = { label: 'Zones', href: '/settings/zones' };
 const TAGS_NAV_ITEM: NavItem = { label: 'Tags', href: '/settings/tags' };
 const RULES_NAV_ITEM: NavItem = { label: 'Rules', href: '/settings/rules' };
@@ -39,7 +40,7 @@ const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 function rowClassName(selected: boolean) {
 	return `flex min-h-9 items-center rounded-lg px-3 text-sm no-underline transition-colors ${
 		selected
-			? 'bg-[#76b900]/15 font-medium text-heading shadow-sm ring-1 ring-[#76b900]/30 dark:text-zinc-100'
+			? 'bg-brand-secondary/15 font-medium text-heading shadow-sm ring-1 ring-brand-secondary/30 dark:text-zinc-100'
 			: 'text-heading hover:bg-zinc-100/90 dark:text-zinc-200 dark:hover:bg-zinc-800/70'
 	}`;
 }
@@ -62,6 +63,7 @@ export const SettingsNav = ({ connectionsEnvManaged }: SettingsNavProps) => {
 	const items: NavItem[] = [];
 	if (!connectionsEnvManaged) items.push(CONNECTIONS_NAV_ITEM);
 	items.push(
+		BRANDING_NAV_ITEM,
 		ZONES_NAV_ITEM,
 		TAGS_NAV_ITEM,
 		RULES_NAV_ITEM,

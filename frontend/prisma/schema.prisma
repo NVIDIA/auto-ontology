@@ -469,3 +469,21 @@ model Invitation {
   @@map("invitations")
   @@schema("frontend")
 }
+
+model Branding {
+  id                  Int      @id
+  name                String
+  primary             String
+  secondary           String
+  primaryForeground   String?
+  secondaryForeground String?
+  logoUrl             String?
+  logoMime            String?
+  logoBytes           Bytes?
+  faviconUrl          String?
+  faviconMime         String?
+  faviconBytes        Bytes?
+  updatedAt           DateTime @updatedAt
+
+  @@schema("frontend")
+}

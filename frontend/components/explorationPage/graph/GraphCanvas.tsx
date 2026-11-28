@@ -147,8 +147,6 @@ const HOVER_LABEL_BACKGROUND_DARK = '#18181b';
 const prefersDarkMode = () =>
 	typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
 
-const EDGE_BRAND_COLOR = '#76b900';
-
 const hexToRgb = (hex: string) => {
 	const value = hex.replace('#', '');
 	return [
@@ -352,12 +350,15 @@ const EDGE_DIMMED_OPACITY_LIGHT = 0.6;
 const EDGE_DIMMED_OPACITY_DARK = 0.5;
 
 const getEdgeColors = (isDark: boolean) => {
+	const brandColor =
+		getComputedStyle(document.documentElement).getPropertyValue('--branding-primary').trim() ||
+		'#007AFF';
 	const alpha = isDark ? EDGE_ALPHA_DARK : EDGE_ALPHA_LIGHT;
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
 	const dimmedOpacity = isDark ? EDGE_DIMMED_OPACITY_DARK : EDGE_DIMMED_OPACITY_LIGHT;
 	return {
-		base: withAlpha(EDGE_BRAND_COLOR, alpha),
-		dimmed: mixTowardColor(EDGE_BRAND_COLOR, canvasBackground, dimmedOpacity),
+		base: withAlpha(brandColor, alpha),
+		dimmed: mixTowardColor(brandColor, canvasBackground, dimmedOpacity),
 	};
 };
 

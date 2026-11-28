@@ -4,17 +4,17 @@
 
 'use client';
 
+import { BrandLogo, BrandName } from '@/common/Branding';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { invitationsApi } from '@/api/invitations';
 import { authApi } from '@/api/auth';
 import { Button } from '@/common/Button';
-import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { InvitationKind } from '@/enums/invitation';
 
 const inputClass =
-	'w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300';
+	'w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-brand focus:ring-2 focus:ring-brand/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300';
 
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
@@ -72,9 +72,9 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 		<div className="flex h-full w-full items-center justify-center bg-white p-6 dark:bg-zinc-950">
 			<div className="flex w-full max-w-sm flex-col items-center gap-6">
 				<div className="flex items-center gap-2">
-					<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />
+					<BrandLogo className="h-6 w-6" />
 					<span className="text-lg font-semibold text-heading dark:text-zinc-100">
-						Auto Ontology
+						<BrandName />
 					</span>
 				</div>
 				{savedWithoutSession ? (

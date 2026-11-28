@@ -38,7 +38,7 @@ type AnalysisItem = {
 };
 
 const FIELD_INPUT_CLASSNAME =
-	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500';
+	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-brand focus:ring-2 focus:ring-brand/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500';
 
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-medium text-heading dark:text-zinc-100';
 
@@ -452,7 +452,7 @@ export const AnalysisView = () => {
 								id={`analysis-${a.id}`}
 								className={`rounded-2xl border bg-white p-5 shadow-sm dark:bg-zinc-900 ${
 									a.id === focusId
-										? 'border-[#76b900] ring-2 ring-[#76b900]/30 dark:border-[#76b900]'
+										? 'border-brand ring-2 ring-brand/30 dark:border-brand'
 										: 'border-zinc-200 dark:border-zinc-800'
 								}`}
 							>

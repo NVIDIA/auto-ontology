@@ -146,7 +146,7 @@ export type DataTreeProps = {
 function rowClassName(selected: boolean) {
 	return `flex min-h-9 cursor-pointer items-center gap-1 rounded-lg text-left text-sm no-underline transition-colors ${
 		selected
-			? 'bg-[#76b900]/15 font-medium text-heading shadow-sm ring-1 ring-[#76b900]/30 dark:text-zinc-100'
+			? 'bg-brand/15 font-medium text-heading shadow-sm ring-1 ring-brand/30 dark:text-zinc-100'
 			: 'text-heading hover:bg-zinc-100/90 dark:text-zinc-200 dark:hover:bg-zinc-800/70'
 	}`;
 }

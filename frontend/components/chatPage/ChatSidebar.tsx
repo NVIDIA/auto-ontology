@@ -4,6 +4,7 @@
 
 'use client';
 
+import { BrandLogo, BrandName } from '@/common/Branding';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from '@/auth/auth-client';
@@ -85,7 +86,7 @@ function ConversationItem({
 								setEditing(false);
 							}
 						}}
-						className="min-w-0 flex-1 rounded border border-zinc-300 bg-white px-2 py-1 text-sm text-black outline-none focus:border-[#76b900] dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100 dark:focus:border-[#76b900]"
+						className="min-w-0 flex-1 rounded border border-zinc-300 bg-white px-2 py-1 text-sm text-black outline-none focus:border-brand dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100 dark:focus:border-brand"
 					/>
 				</form>
 			</li>
@@ -208,9 +209,9 @@ export const ChatSidebar = ({
 			>
 				<div className="flex h-[65px] w-full shrink-0 items-center border-b border-zinc-200 px-4 dark:border-zinc-800">
 					<Link href="/" className="flex items-center gap-3">
-						<Icon name={IconName.NvidiaLogo} className="h-6 w-auto text-[#76b900]" />
+						<BrandLogo className="h-6 w-auto text-brand" />
 						<span className="text-sm font-semibold tracking-wide text-black dark:text-zinc-100">
-							Auto Ontology
+							<BrandName />
 						</span>
 					</Link>
 				</div>
@@ -224,7 +225,7 @@ export const ChatSidebar = ({
 						iconPosition="left"
 						full
 					>
-						<span className="text-lg leading-none text-[#76b900]">+</span>
+						<span className="text-lg leading-none text-brand">+</span>
 						New Chat
 					</Button>
 				</div>

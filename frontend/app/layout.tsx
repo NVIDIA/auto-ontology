@@ -13,6 +13,9 @@ import {
 	dehydrate,
 	type DehydratedState,
 } from '@tanstack/react-query';
+import { BrandingProvider } from '@/common/Branding';
+import { automaticForeground } from '@/lib/branding-colors';
+import { getBranding } from '@/lib/branding';
 import { NavRail } from '@/common/NavRail';
 import { AppTopBar } from '@/common/AppTopBar';
 import { BreadcrumbProvider } from '@/contexts/BreadcrumbContext';
@@ -42,15 +45,13 @@ const geistMono = Geist_Mono({
 	subsets: ['latin'],
 });
 
-export const metadata: Metadata = {
-	title: {
-		default: 'Auto Ontology — NVIDIA',
-		template: 'Auto Ontology - %s',
-	},
-	description: 'NVIDIA Auto Ontology',
-	icons: {
-		icon: '/favicon.svg',
-	},
+export const generateMetadata = async (): Promise<Metadata> => {
+	const brand = await getBranding();
+	return {
+		title: { default: brand.name, template: `%s · ${brand.name}` },
+		description: brand.name,
+		icons: { icon: brand.favicon },
+	};
 };
 
 /**
@@ -91,7 +92,10 @@ export default async function RootLayout({
 }: Readonly<{
 	children: React.ReactNode;
 }>) {
-	const session = await getCurrentSession();
+	const [session, brand] = await Promise.all([getCurrentSession(), getBranding()]);
+	const { primary, secondary } = brand;
+	const foreground = brand.primaryForeground ?? automaticForeground(primary);
+	const secondaryForeground = brand.secondaryForeground ?? automaticForeground(secondary);
 	const isAdmin = session?.user.role === Role.Admin;
 	// Injected at runtime by the Helm chart from the chart version (.Chart.Version).
 	const appVersion = process.env.APP_VERSION;
@@ -106,26 +110,29 @@ export default async function RootLayout({
 			className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
 		>
 			<body className="flex h-full flex-col bg-white text-heading dark:bg-zinc-950 dark:text-zinc-100">
-				<QueryProvider>
-					<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
-						{showAppChrome ? (
-							// Only the signed-in app reads the shared lists; the login
-							// and consent screens have no picker to fill and no session
-							// to read them with.
-							<HydrationBoundary state={prefetchSharedData(userId)}>
-								<BreadcrumbProvider>
-									<AppTopBar version={appVersion} />
-									<div className="flex min-h-0 flex-1">
-										<NavRail isAdmin={isAdmin} />
-										<div className="min-w-0 flex-1">{children}</div>
-									</div>
-								</BreadcrumbProvider>
-							</HydrationBoundary>
-						) : (
-							children
-						)}
-					</TooltipProvider>
-				</QueryProvider>
+				<style>{`:root{--branding-primary:${primary};--branding-secondary:${secondary};--branding-foreground:${foreground};--branding-secondary-foreground:${secondaryForeground}}`}</style>
+				<BrandingProvider brand={{ name: brand.name, logo: brand.logo }}>
+					<QueryProvider>
+						<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
+							{showAppChrome ? (
+								// Only the signed-in app reads the shared lists; the login
+								// and consent screens have no picker to fill and no session
+								// to read them with.
+								<HydrationBoundary state={prefetchSharedData(userId)}>
+									<BreadcrumbProvider>
+										<AppTopBar version={appVersion} />
+										<div className="flex min-h-0 flex-1">
+											<NavRail isAdmin={isAdmin} />
+											<div className="min-w-0 flex-1">{children}</div>
+										</div>
+									</BreadcrumbProvider>
+								</HydrationBoundary>
+							) : (
+								children
+							)}
+						</TooltipProvider>
+					</QueryProvider>
+				</BrandingProvider>
 			</body>
 		</html>
 	);

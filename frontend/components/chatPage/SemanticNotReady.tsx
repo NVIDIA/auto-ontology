@@ -4,8 +4,8 @@
 
 'use client';
 
+import { BrandLogo } from '@/common/Branding';
 import { EmptyState } from '@/common/EmptyState';
-import { Icon, IconName } from '@/common/icons';
 import { EmptyStateVariant } from '@/enums/emptyState';
 
 // Blocks the chat conversation area when the semantic layer hasn't been
@@ -14,8 +14,8 @@ export const SemanticNotReady = () => (
 	<EmptyState
 		variant={EmptyStateVariant.Welcome}
 		illustration={
-			<div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#76b900]/15">
-				<Icon name={IconName.NvidiaLogo} className="h-6 w-6 text-[#76b900]" />
+			<div className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand/15">
+				<BrandLogo className="h-6 w-6 text-brand" />
 			</div>
 		}
 		title="Semantic Layer Not Ready"

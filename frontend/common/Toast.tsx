@@ -28,7 +28,7 @@ const iconColorClass: Record<ToastVariant, string> = {
 	[ToastVariant.Error]: 'text-red-600 dark:text-red-400',
 	[ToastVariant.Success]: 'text-emerald-600 dark:text-emerald-400',
 	[ToastVariant.Info]: 'text-sky-600 dark:text-sky-400',
-	[ToastVariant.Loading]: 'text-[#76b900]',
+	[ToastVariant.Loading]: 'text-brand',
 };
 
 const VariantIcon = ({ variant }: { variant: ToastVariant }) => {

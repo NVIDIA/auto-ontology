@@ -7,6 +7,17 @@
 /* Load Tailwind. @nvidia/foundations-react-core ships no standalone base.css. */
 @import 'tailwindcss';
 
+@theme inline {
+	--color-brand: var(--branding-primary);
+	--color-brand-secondary: var(--branding-secondary);
+	--color-brand-foreground: var(--branding-foreground);
+	--color-brand-secondary-foreground: var(--branding-secondary-foreground);
+	--color-brand-hover: color-mix(in srgb, var(--branding-primary), black 15%);
+	--color-brand-code: color-mix(in srgb, var(--branding-primary) 45%, white);
+	--color-brand-light: color-mix(in srgb, var(--branding-primary), white 35%);
+	--color-brand-strong: color-mix(in srgb, var(--branding-primary), black 30%);
+}
+
 @theme {
 	--color-foreground: #09090b;
 
@@ -166,8 +177,8 @@
 }
 
 .nv-pagination-page-list .nv-tabs-trigger[data-state='active'] {
-	background-color: rgba(118, 185, 0, 0.15);
-	color: #76b900; /* NVIDIA green */
+	background-color: color-mix(in srgb, var(--branding-primary) 15%, transparent);
+	color: var(--branding-primary);
 }
 
 .nv-pagination-item-range-text {
@@ -218,7 +229,7 @@ body {
 
 /* ── ResultChart (agent-authored ```chart fences) ─────────────────────── */
 :root {
-	--color-brand: #76b900;
+	--color-brand: var(--branding-primary);
 	--result-chart-neutral: #8c8c95;
 	--result-chart-fg: var(--color-heading);
 	--result-chart-muted: var(--color-secondary);
@@ -455,4 +466,99 @@ body {
 	text-align: center;
 	font-size: 0.75rem;
 	color: var(--result-chart-muted);
+}
+
+/* Keep native form and keyboard behavior, including on browsers with OS pickers. */
+:root {
+	--select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2385878a' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+}
+
+select:not([multiple]):not([size]) {
+	appearance: none;
+	color-scheme: light dark;
+	padding-inline-end: 2rem;
+	background-image: var(--select-chevron);
+	background-size: 0.75rem;
+	background-repeat: no-repeat;
+	background-position: right 0.75rem center;
+}
+
+select:not(:disabled):focus-visible {
+	outline: 2px solid var(--branding-primary);
+	outline-offset: 2px;
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+	select:not([multiple]):not([size]),
+	select:not([multiple]):not([size])::picker(select) {
+		appearance: base-select;
+	}
+
+	select:not([multiple]):not([size]) {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		background-image: none;
+		padding-inline-end: 0.75rem;
+	}
+
+	select:not([multiple]):not([size])::picker-icon {
+		content: '';
+		flex: 0 0 0.75rem;
+		width: 0.75rem;
+		height: 0.75rem;
+		background: var(--select-chevron) center / contain no-repeat;
+		transition: rotate 150ms ease;
+	}
+
+	select:not([multiple]):not([size]):open::picker-icon {
+		rotate: 180deg;
+	}
+
+	select::picker(select) {
+		margin-block-start: 0.25rem;
+		padding: 0.25rem;
+		border: 1px solid light-dark(#d4d4d8, #3f3f46);
+		border-radius: 0.625rem;
+		background: light-dark(#fff, #18181b);
+		color: light-dark(#252a30, #f4f4f5);
+		box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+	}
+
+	select:not([multiple]):not([size]) option {
+		gap: 0.5rem;
+		padding: 0.5rem 0.65rem;
+		border-radius: 0.375rem;
+	}
+
+	select:not([multiple]):not([size]) option:is(:checked, :hover, :focus-visible) {
+		background: color-mix(in srgb, var(--branding-primary) 14%, transparent);
+	}
+}
+
+@media (forced-colors: active) {
+	select:not([multiple]):not([size]) {
+		appearance: auto;
+		display: revert;
+		background-image: none;
+	}
+
+	select:not([multiple]):not([size])::picker-icon {
+		content: revert;
+	}
+}
+
+.brand-color-picker::-webkit-color-swatch-wrapper {
+	padding: 0;
+}
+
+.brand-color-picker::-webkit-color-swatch {
+	border: 0;
+	border-radius: 0.25rem;
+}
+
+.brand-color-picker::-moz-color-swatch {
+	border: 0;
+	border-radius: 0.25rem;
 }
