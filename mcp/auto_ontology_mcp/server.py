@@ -24,6 +24,7 @@ from auto_ontology_mcp.auto_ontology_auth import (
     auto_ontology_access_token,
 )
 from auto_ontology_mcp.tools import (
+    TermColumnsCompact,
     apply_description,
     missing_from_spec,
     names_by_operation_id,
@@ -209,6 +210,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, httpx.AsyncClient]:
         auth=build_auto_ontology_auth(settings),
     )
 
+    mcp.add_transform(TermColumnsCompact())
     chat.register(mcp, settings, client)
     readiness.register(mcp, settings, client)
 
