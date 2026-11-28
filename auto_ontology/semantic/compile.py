@@ -20,7 +20,10 @@ from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 
-from auto_ontology.semantic.pipeline import compile_semantic_layer
+from auto_ontology.semantic.pipeline import (
+    TableCompilationError,
+    compile_semantic_layer,
+)
 from auto_ontology.utils.llm_invoke import limit_inflight
 
 logger = logging.getLogger(__name__)
@@ -61,7 +64,10 @@ def run_semantic_compilation(
 ) -> int:
     """Compile semantic taxonomy, embed all nodes into the VDB, then resolve FK edges.
 
-    Returns the number of tables processed.
+    Returns the number of tables processed. Raises
+    :class:`~auto_ontology.semantic.pipeline.TableCompilationError` when any
+    table failed, after the later stages have run over the tables that did
+    compile.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
         return _run_semantic_compilation(database_name, domain_summary=domain_summary)
@@ -85,11 +91,20 @@ def _run_semantic_compilation(
     )
     logger.info("=" * 60)
 
-    count = compile_semantic_layer(
-        database_name,
-        domain_summary=summary,
-        embedder=embedder,
-    )
+    # A failed table must fail the pass, but the stages below still run: they
+    # build on the tables that did compile, and the failed ones are retried on
+    # the next pass because they have no Term yet. The error is re-raised once
+    # those stages are done (or skipped by a cancellation).
+    table_failure: TableCompilationError | None = None
+    try:
+        count = compile_semantic_layer(
+            database_name,
+            domain_summary=summary,
+            embedder=embedder,
+        )
+    except TableCompilationError as exc:
+        table_failure = exc
+        count = exc.compiled
 
     logger.info("=" * 60)
     logger.info("Semantic compilation finished — %d table visits", count)
@@ -111,6 +126,8 @@ def _run_semantic_compilation(
             count,
             time.monotonic() - started,
         )
+        if table_failure is not None:
+            raise table_failure
         return count
 
     try:
@@ -164,14 +181,22 @@ def _run_semantic_compilation(
     # completed compilation logged was the bridge-table count, which is a stage
     # result and not a verdict — there was no way to tell a finished run from one
     # that died after the bridge-table stage. Every stage above propagates its
-    # exceptions, so reaching this means every stage completed.
+    # exceptions, so reaching this means every stage completed -- but only a
+    # pass with no failed table is a success.
+    verdict = (
+        "successfully"
+        if table_failure is None
+        else f"with {len(table_failure.failed_tables)} failed table(s)"
+    )
     logger.info("=" * 60)
-    logger.info(
-        "Semantic calculation finished successfully (database=%r) — "
+    logger.log(
+        logging.INFO if table_failure is None else logging.ERROR,
+        "Semantic calculation finished %s (database=%r) — "
         "%d table(s), %d term family(ies), %d semantic FK edge(s), "
         "%d unmatched FK column(s) attached, "
         "%d SqlAttribute(s), %d bridge table(s), "
         "%d ColumnAttribute(s) described in %.1fs",
+        verdict,
         database_name,
         count,
         family_count,
@@ -184,4 +209,6 @@ def _run_semantic_compilation(
     )
     logger.info("=" * 60)
 
+    if table_failure is not None:
+        raise table_failure
     return count
