@@ -12,6 +12,7 @@ on:
     paths:
       - 'frontend/app/api/**'
       - 'frontend/scripts/generate-openapi.ts'
+      - '.github/workflows/ci-openapi.yml'
       # Also inputs to auto-ontology-api.json: the shared zod shapes are inlined into it,
       # the contract types shape what the declarations may express, and the
       # package version is written to `info.version`.
@@ -28,8 +29,17 @@ jobs:
   # The public spec is generated from the route handlers plus the *committed*
   # backend spec, so this job needs Node only — no Python, no running server.
   public_spec:
-    name: Public spec is up to date
-    runs-on: ubuntu-latest
+    name: Public spec is up to date${{ matrix.os == 'windows-latest' && ' (Windows)' || '' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    # Exercise CRLF route sources on Windows from the initial checkout.
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: ${{ matrix.os == 'windows-latest' && 'true' || 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -60,6 +70,7 @@ jobs:
       # `pnpm openapi` writes the packaged copy too (auto-ontology-mcp reads it at
       # startup and must work outside a checkout), so both paths are diffed.
       - name: Fail if the committed spec drifted
+        shell: bash
         run: |
           git diff --exit-code -- docs/openapi/auto-ontology-api.json mcp/auto_ontology_mcp/auto-ontology-api.json \
             || { echo '::error::the committed OpenAPI spec is stale — run `pnpm openapi` and commit both files'; exit 1; }
