@@ -44,7 +44,15 @@ does not check keys needs none, and a placeholder such as `not-needed` is also
 fine. Any field you leave unset
 falls back to `DEFAULT_MODELS_<FIELD>`, so set `DEFAULT_MODELS_ENDPOINT` and
 `DEFAULT_MODELS_MODEL` once for both chat roles, and set `EMBED_*` and `RERANK_*`
-yourself: those two are different APIs from chat.
+yourself: those two are different APIs from chat. An unset `EMBED_ENDPOINT` or
+`RERANK_ENDPOINT` takes the shared `DEFAULT_MODELS_ENDPOINT` (by design, so one
+server can serve all roles), and every service logs at start, for each role, the
+endpoint it uses and which variable supplied it, with a warning when embeddings
+or rerank inherit the chat endpoint.
+
+`NVIDIA_API_KEY` is the last fallback for every `*_API_KEY`. If you keep a hosted
+`nvapi-` key in the environment and point a role at another server, that key is
+sent to the other server; unset it, or give the role its own key.
 
 The chat endpoint is the base URL of an OpenAI-compatible server, ending in
 `/v1`. A model name that does not start with `openai/`, `azure/` or `aws/` is
@@ -86,13 +94,22 @@ In `prompt` mode Auto Ontology puts the JSON schema in the prompt, sends none of
 those parameters, and checks the reply itself. It removes markdown fences,
 surrounding prose, and `<think>` blocks, then validates the JSON against the
 schema. An invalid reply gets one retry that says what was wrong. A second
-invalid reply is lost: during semantic compilation the table it belongs to is not
-written, so the next run retries it, and the run ends with an error. Elsewhere,
-for example while answering a question, the call returns no result and the
-caller carries on as it does when a model call fails. The default is `native`.
+invalid reply is lost.
 
-A model that cannot follow a JSON schema from the prompt alone fails loudly in
-this mode. Use a larger model for the `REASONING` role.
+What a lost reply does is the same in both modes. During semantic compilation,
+the table it belongs to is not written, the next run retries it, and the run
+ends with an error that says how many replies were lost. In `native` mode this
+includes a server that ignores `response_format` and returns nothing usable: it
+used to make compilation finish with partial output, and now ends with the
+error. Elsewhere, for example while answering a question, the call returns no
+result and the caller carries on as it does when a model call fails. A reply
+lost in a later compilation step, such as table SQL attributes, is not retried
+by a new run.
+
+A table whose reply fails every time, because the model cannot follow the
+schema, ends every scheduled run with the error and repeats its model calls. Use
+a larger model for the `REASONING` role. The default is
+`native`.
 
 ## Example: one OpenAI-compatible server for chat
 
@@ -228,6 +245,9 @@ no DNS query names a host outside your network.
 
 6. Alternatively, log DNS on the resolver your containers use and read the
    queries there. A name that is not one of yours is a lead to follow.
+
+Also check that no tracing service is on: `LANGCHAIN_TRACING_V2` or
+`LANGSMITH_TRACING` would send prompts to a hosted tracing service.
 
 What this proves: during the capture, those containers sent nothing outside the
 network. What it does not: traffic from containers you did not capture, paths you

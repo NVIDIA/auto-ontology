@@ -475,8 +475,11 @@ STRUCTURED_OUTPUT_MODE=prompt                        # see below
 Many local servers reject or ignore the structured-output parameters
 (`response_format`, `guided_json`, `nvext`). Set `STRUCTURED_OUTPUT_MODE=prompt`
 and Auto Ontology puts the JSON schema in the prompt instead, validates the
-reply, retries once, and fails with an error if the reply still does not
-validate. The default, `native`, sends the parameters.
+reply, and retries once. While semantic compilation runs, a reply that still
+does not validate stops its table before it is written and the run ends with an
+error; the same holds in `native` mode, the default, which sends the parameters,
+when the server returns no structured reply. Elsewhere, such as while answering
+a question, the call returns no result and the caller carries on.
 
 [docs/local-models.md](./docs/local-models.md) has the details: what each role
 needs, embedding and rerank options per server, Helm values, and how to run the
