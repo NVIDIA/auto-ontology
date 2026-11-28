@@ -30,6 +30,33 @@ logger = logging.getLogger(__name__)
 
 _WORKERS = 3
 
+# Returned by a table worker whose processing raised, so the run can tell a
+# failed table from one it skipped on purpose (no columns, or cancelled).
+_FAILED = object()
+
+
+class TableCompilationError(RuntimeError):
+    """One or more tables raised during :func:`compile_semantic_layer`.
+
+    Raised only after every table has had its turn, so one bad table still
+    does not stop the others. It carries the count of tables that did compile,
+    so a caller can finish the stages that build on them before re-raising.
+    """
+
+    def __init__(self, failed_tables: list[str], compiled: int, total: int) -> None:
+        self.failed_tables = failed_tables
+        self.compiled = compiled
+        self.total = total
+        super().__init__(
+            f"{len(failed_tables)} of {total} table(s) failed to compile: "
+            f"{', '.join(failed_tables)}"
+        )
+
+
+def _qualified_name(table: dict) -> str:
+    schema = table.get("schema_name")
+    return f"{schema}.{table['name']}" if schema else table["name"]
+
 
 class _OrderedCommitQueue:
     """Coordinate table commit turns without serializing LLM extraction."""
@@ -139,6 +166,10 @@ def compile_semantic_layer(
     extraction run concurrently). Term commits run in canonical table order,
     making ownership of an unqualified colliding name deterministic while
     leaving the expensive LLM work parallel.
+
+    Returns the number of tables compiled. A table that raises does not stop
+    the others; once every table has run, :class:`TableCompilationError` is
+    raised naming the failed ones, so the pass is not reported as a success.
     """
     # A warehouse that was unreachable during an earlier run in this worker
     # must not stay un-sampled for this one.
@@ -177,7 +208,7 @@ def compile_semantic_layer(
 
     def _process(
         table: dict, position: int, display_index: int
-    ) -> ProcessTableResult | None:
+    ) -> ProcessTableResult | object | None:
         commit_slot = _OrderedCommitSlot(commit_queue, position)
         table_name = table["name"]
         # Checked here rather than before submitting: every table is queued up
@@ -222,11 +253,12 @@ def compile_semantic_layer(
             )
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)
-            return None
+            return _FAILED
         finally:
             commit_slot.skip_if_unused()
 
     count = 0
+    failed_tables: list[str] = []
     sql_attr_failures: dict[str, list[str]] = {}
 
     if embedder is not None:
@@ -239,7 +271,9 @@ def compile_semantic_layer(
         }
         for future in as_completed(futures):
             result = future.result()
-            if result is not None:
+            if result is _FAILED:
+                failed_tables.append(_qualified_name(futures[future]))
+            elif result is not None:
                 count += 1
                 logger.debug(
                     "  terms=%s attrs=%s sql_attrs=%s",
@@ -248,9 +282,7 @@ def compile_semantic_layer(
                     result.sql_attr_names,
                 )
                 if result.sql_attr_failed_terms:
-                    table = futures[future]
-                    schema = table.get("schema_name")
-                    qualified = f"{schema}.{table['name']}" if schema else table["name"]
+                    qualified = _qualified_name(futures[future])
                     sql_attr_failures[qualified] = result.sql_attr_failed_terms
 
     if sql_attr_failures:
@@ -270,6 +302,18 @@ def compile_semantic_layer(
             count,
             len(tables),
         )
+    elif failed_tables:
+        logger.error(
+            "Compilation complete with failures — %d table(s) processed, %d failed: %s",
+            count,
+            len(failed_tables),
+            ", ".join(sorted(failed_tables)),
+        )
     else:
         logger.info("Compilation complete — %d table(s) processed", count)
+
+    if failed_tables:
+        # Tables that raised have no Term yet, so the next pass retries them;
+        # until then this pass must not be recorded as a success.
+        raise TableCompilationError(sorted(failed_tables), count, len(tables))
     return count
