@@ -28,9 +28,7 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     monkeypatch.delenv("TEXT_TO_SQL_REACT_SKILLS", raising=False)
     catalog = FakeCatalog(SHOP_CATALOG)
     monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
-    return show_shop_tables(
-        ToolContext(retriever=None, connectors=[SQLiteConnector(SHOP_SCRIPT)])
-    )
+    return show_shop_tables(ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)]))
 
 
 def _skill_then_submit() -> list[AIMessage]:
