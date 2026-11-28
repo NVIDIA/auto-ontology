@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pytest import MonkeyPatch
 
+from auto_ontology.catalog.extract import data_for_populate_tabular
 from auto_ontology.connectors.snowflake import (
     SnowflakeDatabase,
     _parse_connection_string,
@@ -198,3 +199,92 @@ def test_columns_spell_out_the_scale_of_a_number(monkeypatch: MonkeyPatch) -> No
     assert (
         "'NUMBER(' || NUMERIC_PRECISION || ',' || NUMERIC_SCALE || ')'" in captured_sql
     )
+
+
+def test_catalog_extracts_table_view_and_column_comments(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database = SnowflakeDatabase(_connection_string("schema=sales"))
+
+    def execute(sql: str) -> pd.DataFrame:
+        if "FROM INFORMATION_SCHEMA.TABLES" in sql:
+            assert 'COMMENT AS "description"' in sql
+            return pd.DataFrame(
+                [
+                    ("SALES", "ORDERS", "BASE TABLE", "Orders from the web store"),
+                    ("SALES", "RECENT_ORDERS", "VIEW", "Orders from the last 7 days"),
+                    ("SALES", "RETURNS", "BASE TABLE", None),
+                    ("PRIVATE", "ORDERS", "BASE TABLE", "Out of scope"),
+                ],
+                columns=["table_schema", "table_name", "table_type", "description"],
+            )
+        if "FROM INFORMATION_SCHEMA.COLUMNS" in sql:
+            assert 'COMMENT AS "description"' in sql
+            return pd.DataFrame(
+                [
+                    ("SALES", "ORDERS", "ID", "NUMBER(38,0)", False, 1, "Order ID"),
+                    (
+                        "SALES",
+                        "RECENT_ORDERS",
+                        "ID",
+                        "NUMBER(38,0)",
+                        False,
+                        1,
+                        "Recent order ID",
+                    ),
+                    ("SALES", "RETURNS", "ID", "NUMBER(38,0)", False, 1, None),
+                    (
+                        "PRIVATE",
+                        "ORDERS",
+                        "ID",
+                        "NUMBER(38,0)",
+                        False,
+                        1,
+                        "Out of scope",
+                    ),
+                ],
+                columns=[
+                    "table_schema",
+                    "table_name",
+                    "column_name",
+                    "data_type",
+                    "is_nullable",
+                    "ordinal_position",
+                    "description",
+                ],
+            )
+        if sql.startswith("SHOW VIEWS"):
+            return pd.DataFrame(
+                [
+                    (
+                        "SALES",
+                        "RECENT_ORDERS",
+                        "CREATE VIEW RECENT_ORDERS AS SELECT ID FROM ORDERS",
+                    )
+                ],
+                columns=["schema_name", "name", "text"],
+            )
+        if "QUERY_HISTORY" in sql:
+            return pd.DataFrame(columns=["end_time", "query_text"])
+        if sql.startswith(("SHOW PRIMARY KEYS", "SHOW IMPORTED KEYS")):
+            return pd.DataFrame()
+        pytest.fail(f"Unexpected introspection SQL: {sql}")
+
+    monkeypatch.setattr(database, "execute", execute)
+
+    catalog = data_for_populate_tabular(database)
+
+    tables = catalog["tables"].set_index("table_name")
+    assert list(tables.index) == ["ORDERS", "RECENT_ORDERS", "RETURNS"]
+    assert tables.loc["ORDERS", "description"] == "Orders from the web store"
+    assert tables.loc["RECENT_ORDERS", "description"] == "Orders from the last 7 days"
+    assert pd.isna(tables.loc["RETURNS", "description"])
+    columns = catalog["columns"].set_index(["table_name", "column_name"])
+    assert list(columns.index) == [
+        ("ORDERS", "ID"),
+        ("RECENT_ORDERS", "ID"),
+        ("RETURNS", "ID"),
+    ]
+    assert columns.loc[("ORDERS", "ID"), "description"] == "Order ID"
+    assert columns.loc[("RECENT_ORDERS", "ID"), "description"] == "Recent order ID"
+    assert pd.isna(columns.loc[("RETURNS", "ID"), "description"])
