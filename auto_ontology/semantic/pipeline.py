@@ -41,6 +41,11 @@ class TableCompilationError(RuntimeError):
     Raised only after every table has had its turn, so one bad table still
     does not stop the others. It carries the count of tables that did compile,
     so a caller can finish the stages that build on them before re-raising.
+
+    A later pass retries only tables with no Term. A table that raised after
+    its Term was written (``commit_terms`` writes the Term and its column links
+    separately) keeps a partial Term and is not retried; this error is what
+    reports it, but nothing here repairs it.
     """
 
     def __init__(self, failed_tables: list[str], compiled: int, total: int) -> None:
@@ -313,7 +318,6 @@ def compile_semantic_layer(
         logger.info("Compilation complete — %d table(s) processed", count)
 
     if failed_tables:
-        # Tables that raised have no Term yet, so the next pass retries them;
-        # until then this pass must not be recorded as a success.
+        # This pass must not be recorded as a success with tables missing.
         raise TableCompilationError(sorted(failed_tables), count, len(tables))
     return count
