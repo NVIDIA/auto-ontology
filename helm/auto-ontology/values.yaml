@@ -44,8 +44,9 @@ pgadminPassword: admin
 defaultModelsApiKey: ""
 defaultModelsEndpoint: ""
 defaultModelsModel: ""
-# Legacy value names (pre-triplet). Still honored so existing
-# --set nvidiaApiKey / baseUrl / modelName configs keep working.
+# Legacy value names (pre-triplet). Still read as the shared default for the key,
+# endpoint and model; but an endpoint and a model are now required, so a
+# configuration that set only a key must add them.
 nvidiaApiKey: ""
 baseUrl: ""
 modelName: ""
@@ -63,6 +64,14 @@ embedModel: ""
 # explicitly when the default triplet points at a chat server.
 rerankEndpoint: ""
 rerankModel: ""
+# Optional API keys for embed and rerank (default: defaultModelsApiKey).
+embedApiKey: ""
+rerankApiKey: ""
+# Per-role overrides of the chat default. Leave empty to use the default triplet.
+reasoningEndpoint: ""
+reasoningModel: ""
+nonReasoningEndpoint: ""
+nonReasoningModel: ""
 # How structured (JSON) replies are requested: "native" sends response_format /
 # guided decoding parameters; "prompt" puts the JSON schema in the prompt and
 # validates the reply, for local servers that reject those parameters.

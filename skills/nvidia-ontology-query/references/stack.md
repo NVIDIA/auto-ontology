@@ -36,8 +36,10 @@ A revoked API token is a 401; it is not retried as an SSO JWT.
 
 ## Nemotron / NIM (deployment config)
 
-Auto Ontology calls NVIDIA NIM for chat, embeddings, and rerank. That is `.env` /
-Helm values, not a Nemotron training or customize integration.
+Auto Ontology calls the model endpoints you configure for chat, embeddings, and
+rerank: NVIDIA NIM, another OpenAI-compatible server, or a local one. There is
+no built-in endpoint. That is `.env` / Helm values, not a Nemotron training or
+customize integration.
 
 Triplets: `<PREFIX>_ENDPOINT`, `<PREFIX>_API_KEY`, `<PREFIX>_MODEL`. Unset
 fields fall back to `DEFAULT_MODELS_*`. Prefixes: `DEFAULT_MODELS`,
@@ -47,8 +49,7 @@ analysis), `EMBED`, `RERANK` (bridge-table compilation only). `*_API_KEY` also
 falls back to `NVIDIA_API_KEY`.
 
 `EMBED_ENDPOINT` + `EMBED_MODEL` must be the same at ingest and query.
-Defaults in `.env.example` include a Nemotron embed model id; changing it
-without re-ingest breaks retrieval.
+Changing the embedding model without re-ingest breaks retrieval.
 
 ## cuOpt (partner-wired)
 

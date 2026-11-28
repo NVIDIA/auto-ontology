@@ -448,6 +448,11 @@ embedding model the same for ingestion and queries.
 [`.env.example`](./.env.example) documents every variable, with a local-server
 example and the hosted NVIDIA API catalog as an explicit, commented-out choice.
 
+**Upgrading.** Earlier versions fell back to the hosted NVIDIA API catalog when
+an endpoint was not set, so a configuration with only `DEFAULT_MODELS_API_KEY`
+(or `defaultModelsApiKey` in Helm) used to work. It no longer starts: add the
+endpoint and model variables for every role. The error names the missing ones.
+
 ### Run with local models
 
 To keep the schema, sample values, questions, and embeddings on your own
@@ -457,7 +462,7 @@ server, or any OpenAI-compatible server. A minimal `.env`:
 ```dotenv
 DEFAULT_MODELS_ENDPOINT=http://chat-server:8000/v1   # both chat roles
 DEFAULT_MODELS_MODEL=your-chat-model
-DEFAULT_MODELS_API_KEY=not-needed                    # any non-empty value
+DEFAULT_MODELS_API_KEY=not-needed                    # optional for local servers
 EMBED_ENDPOINT=http://embed-server:8001/v1
 EMBED_MODEL=your-embedding-model                     # 2048-dimension vectors
 EMBED_API_KEY=not-needed

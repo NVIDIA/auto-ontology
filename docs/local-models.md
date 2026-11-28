@@ -15,16 +15,20 @@ how to check that nothing leaves your network.
 
 With a hosted endpoint, these go to that endpoint:
 
-- **Compilation:** table and column names, types and descriptions, and up to 20
-  distinct sample values per key column.
+- **Compilation:** table and column names, types and descriptions, and sample
+  values: the most common values of each column that is not tagged PII (5 by
+  default, up to 25 distinct values for a low-cardinality text column), and up to
+  20 distinct values of each suspected key column.
 - **Questions:** the user's question, the metadata and stored values the agent
   retrieves for it, and the results of the queries it runs to look at the data.
 - **Embeddings:** the text of every table, column, term, and SQL attribute, and
   every question.
 
 With local models, the same data goes to the servers you configure and nowhere
-else. The source databases are read by Auto Ontology itself; they never go to a
-model server except as the sample values above.
+else. The source databases are read by Auto Ontology itself. What reaches a
+model server from them is the sample values above and the query results the
+agent reads while it answers; KumoRFM, if you set `KUMO_RFM_API_URL`, is a
+separate hosted service that receives table rows.
 
 ## The four roles
 
@@ -35,27 +39,34 @@ model server except as the sample values above.
 | `EMBED`         | An OpenAI-compatible `/v1/embeddings` endpoint                                          | `EMBED_ENDPOINT`, `EMBED_MODEL`                 |
 | `RERANK`        | A `POST /rerank` endpoint (`query` and `documents` in, `results[].relevance_score` out) | `RERANK_ENDPOINT`, `RERANK_MODEL`               |
 
-Each role also takes `<ROLE>_API_KEY`. A local server that does not check keys
-still needs a non-empty value, such as `not-needed`. Any field you leave unset
+Each role also takes `<ROLE>_API_KEY`. The key is optional: a local server that
+does not check keys needs none, and a placeholder such as `not-needed` is also
+fine. Any field you leave unset
 falls back to `DEFAULT_MODELS_<FIELD>`, so set `DEFAULT_MODELS_ENDPOINT` and
 `DEFAULT_MODELS_MODEL` once for both chat roles, and set `EMBED_*` and `RERANK_*`
 yourself: those two are different APIs from chat.
 
-The chat endpoint is the base URL of an OpenAI-compatible server, usually ending
-in `/v1`. The rerank endpoint is the full URL of the ranking route, ending in
+The chat endpoint is the base URL of an OpenAI-compatible server, ending in
+`/v1`. A model name that does not start with `openai/`, `azure/` or `aws/` is
+called through NVIDIA's client library, which adds `/v1` to a URL that does not
+end in it; set `NVIDIA_APPEND_API_VERSION=false` if your server sits behind a
+different path. The rerank endpoint is the full URL of the ranking route, ending in
 `/rerank`.
 
 Constraints to check before you pick models:
 
 - **Embedding size.** The vector store creates its embedding column with 2048
-  dimensions (the `vector_size` default in `auto_ontology/vdb/postgres.py`). Use
-  an embedding model that returns 2048-dimension vectors. Other sizes have not
-  been tested here and may be refused by Postgres.
+  dimensions (the `vector_size` default in `auto_ontology/vdb/postgres.py`), and
+  Postgres refuses vectors of any other size. Use an embedding model that returns
+  2048-dimension vectors, or one that can be configured to. Many common local
+  embedding models return 768 or 1024 and do not fit.
 - **One embedding model.** Ingest and query must use the same one. If you change
   it, re-ingest.
 - **Embedding request.** Each request also carries `input_type`, `truncate`, and
-  `modality` in the body. Most OpenAI-compatible servers ignore fields they do
-  not know; if yours rejects them, that is a server setting to change.
+  `modality` in the body (`auto_ontology/utils/embedding.py`). A server that
+  rejects fields it does not know will fail on every request, and there is no
+  setting here to omit them. Test your embedding server once with `curl` and
+  those three fields before you ingest.
 
 ## Structured output
 
@@ -75,8 +86,10 @@ In `prompt` mode Auto Ontology puts the JSON schema in the prompt, sends none of
 those parameters, and checks the reply itself. It removes markdown fences,
 surrounding prose, and `<think>` blocks, then validates the JSON against the
 schema. An invalid reply gets one retry that says what was wrong. A second
-invalid reply raises an error, and semantic compilation ends with an error
-instead of a result with missing descriptions. The default is `native`.
+invalid reply is lost: during semantic compilation the table it belongs to is not
+written, so the next run retries it, and the run ends with an error. Elsewhere,
+for example while answering a question, the call returns no result and the
+caller carries on as it does when a model call fails. The default is `native`.
 
 A model that cannot follow a JSON schema from the prompt alone fails loudly in
 this mode. Use a larger model for the `REASONING` role.
@@ -161,7 +174,7 @@ no DNS query names a host outside your network.
    a container on the isolated network, confirm that an outside address fails:
 
    ```bash
-   docker compose exec backend python -c \
+   docker compose exec auto-ontology python -c \
      "import urllib.request as u; u.urlopen('https://example.com', timeout=5)"
    ```
 
@@ -171,8 +184,11 @@ no DNS query names a host outside your network.
    fix the capture before you trust it.
 
 3. Start a capture that shares the network of the container you watch. Any image
-   that ships `tcpdump` works. Run one per container: backend, ingestion service,
-   and frontend.
+   that ships `tcpdump` works. Run one per container: `auto-ontology`,
+   `ingestion-service`, `auto-ontology-frontend`, and `pgadmin`. pgAdmin checks
+   for updates on its own unless `PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED` is
+   `False`, which `docker-compose.yml` and the Helm chart now set; capture it to
+   confirm.
 
    ```bash
    docker run -d --name egress-backend --net container:<backend-container> \
@@ -186,8 +202,9 @@ no DNS query names a host outside your network.
    is inside a virtual machine, so use the per-container capture.
 
 4. Exercise everything that calls a model: run an ingest, run semantic
-   compilation, open the web app, and ask several questions, including one that
-   needs the rerank step and one that uses a follow-up.
+   compilation (this is the only step that calls the rerank endpoint), open the
+   web app, and ask several questions, including a follow-up and one that makes
+   a chart.
 
 5. Stop the capture and read it:
 
@@ -195,15 +212,16 @@ no DNS query names a host outside your network.
    docker stop egress-backend
    docker cp egress-backend:/tmp/egress.pcap .
 
-   # Any packet addressed outside the private ranges.
-   tcpdump -nr egress.pcap \
-     'not (dst net 10.0.0.0/8 or dst net 172.16.0.0/12 or dst net 192.168.0.0/16 or dst net 127.0.0.0/8)'
+   # Any IP packet addressed outside the private, loopback and link-local ranges.
+   tcpdump -nr egress.pcap 'ip and not (dst net 10.0.0.0/8 or dst net 172.16.0.0/12 or dst net 192.168.0.0/16 or dst net 127.0.0.0/8 or dst net 169.254.0.0/16)'
+   tcpdump -nr egress.pcap 'ip6 and not (dst net ::1/128 or dst net fe80::/10 or dst net fc00::/7 or dst net ff00::/8)'
 
-   # Every DNS query: only names inside your network should appear.
-   tcpdump -nr egress.pcap 'udp port 53'
+   # Every DNS query, over UDP and TCP, and DNS over TLS: only names inside your
+   # network should appear.
+   tcpdump -nr egress.pcap 'port 53 or port 853'
    ```
 
-   Both should list nothing that is not your own. If your model servers use
+   Each should list nothing that is not your own. If your model servers use
    addresses outside the ranges above, add them to the filter. TLS handshakes
    also show the server name, which you can list with
    `tcpdump -nr egress.pcap 'tcp port 443'` plus a TLS-aware viewer.

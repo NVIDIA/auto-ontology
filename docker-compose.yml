@@ -31,6 +31,8 @@ services:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
       PGADMIN_CONFIG_SERVER_MODE: "True"
+      # pgAdmin otherwise checks pgadmin.org for new versions on its own.
+      PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED: "False"
     volumes:
       - pgadmin_data:/var/lib/pgadmin
     depends_on:
