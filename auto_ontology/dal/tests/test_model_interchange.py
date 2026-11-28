@@ -24,6 +24,7 @@ import os
 import uuid
 
 import pytest
+import yaml
 
 pytest.importorskip("sqlalchemy")
 
@@ -32,6 +33,8 @@ from sqlalchemy import select  # noqa: E402
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.terms import fetch_column_attributes_by_term_id  # noqa: E402
+from auto_ontology.ingestion_service.history import record_run_start  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -402,6 +405,56 @@ def test_importing_an_export_into_an_empty_store_recreates_it(world) -> None:
         assert copied_semantic_fk == [{"use_in_join_paths": False}]
     finally:
         _cleanup(f"{world.prefix}-copy")
+
+
+def test_export_retains_provenance_and_import_uses_local_creation_method(world) -> None:
+    target = f"{world.prefix}-copy"
+    run_id = record_run_start()
+    assert run_id is not None
+    try:
+        store().query_write(
+            s.column_attribute.update()
+            .where(s.column_attribute.c.id == world.attribute)
+            .values(compile_run_id=run_id, generation_method="llm", model="model-v1")
+        )
+        document = _document(world)
+        yaml_text = yaml.safe_dump(document.model_dump(mode="python"))
+        document = type(document).model_validate(yaml.safe_load(yaml_text))
+        origin = document.semantic_layer.terms[0].columns_attributes[0]
+        assert (origin.compile_run_id, origin.generation_method, origin.model) == (
+            run_id,
+            "llm",
+            "model-v1",
+        )
+
+        mi.apply_import_model(document, replace=False)
+        adopted = fetch_column_attributes_by_term_id(world.term)[0]
+        assert (
+            adopted["compile_run_id"],
+            adopted["generation_method"],
+            adopted["model"],
+        ) == (run_id, "llm", "model-v1")
+
+        document = _reid(document, target)
+        document.data_layer.databases[0].schemas[0].database_name = target
+        mi.apply_import_model(document, replace=False)
+        origin.model = "model-v2"
+        mi.apply_import_model(document, replace=False)
+
+        copy = store().query_read(
+            select(
+                s.column_attribute.c.compile_run_id,
+                s.column_attribute.c.generation_method,
+                s.column_attribute.c.model,
+            ).where(s.column_attribute.c.imported_id == origin.id)
+        )
+        assert copy == [
+            {"compile_run_id": None, "generation_method": "import", "model": "model-v1"}
+        ]
+    finally:
+        _cleanup(target)
+        history = s.semantic_compilation_history
+        store().query_write(history.delete().where(history.c.id == run_id))
 
 
 def test_the_round_trip_is_idempotent(world) -> None:

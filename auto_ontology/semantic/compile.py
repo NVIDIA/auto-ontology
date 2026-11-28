@@ -37,19 +37,23 @@ def run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
+    compile_run_id: int | None = None,
 ) -> int:
     """Compile semantic taxonomy, embed all nodes into the VDB, then resolve FK edges.
 
     Returns the number of tables processed.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+        return _run_semantic_compilation(
+            database_name, domain_summary=domain_summary, compile_run_id=compile_run_id
+        )
 
 
 def _run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
+    compile_run_id: int | None = None,
 ) -> int:
     """Body of :func:`run_semantic_compilation`, run under the concurrency bound."""
     summary = domain_summary or load_domain_summary(database_name)
@@ -68,6 +72,7 @@ def _run_semantic_compilation(
         database_name,
         domain_summary=summary,
         embedder=embedder,
+        compile_run_id=compile_run_id,
     )
 
     logger.info("=" * 60)
@@ -107,7 +112,7 @@ def _run_semantic_compilation(
     logger.info("Attaching unmatched FK columns…")
     logger.info("=" * 60)
     unmatched_count = attach_unmatched_fk_columns(
-        database_name, embedder, domain_summary=summary
+        database_name, embedder, domain_summary=summary, compile_run_id=compile_run_id
     )
     logger.info("Unmatched FK columns attached: %d", unmatched_count)
 

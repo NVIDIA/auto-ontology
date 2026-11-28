@@ -408,7 +408,11 @@ def _patch_semantic_scheduler(
 
     monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: True)
     monkeypatch.setattr(mod, "resolve_database_names", lambda: databases)
-    monkeypatch.setattr(mod, "run_semantic_compilation", run)
+    monkeypatch.setattr(
+        mod,
+        "run_semantic_compilation",
+        lambda database_name, *, compile_run_id: run(database_name),
+    )
 
     async def _record_propagation(_label: str) -> None:
         _PROPAGATED.append(True)
@@ -416,6 +420,33 @@ def _patch_semantic_scheduler(
     _PROPAGATED.clear()
     monkeypatch.setattr(mod, "run_pii_propagation_in_thread", _record_propagation)
     return _stub_rules(monkeypatch, rules)
+
+
+def test_semantic_scheduler_passes_each_run_id_to_all_databases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.ingestion_service.semantic_scheduler as mod
+
+    started = iter([101, 102])
+    compiled = []
+    finished = []
+    _patch_semantic_scheduler(monkeypatch, ["pagila", "chinook"], lambda db: 0)
+    monkeypatch.setattr(mod, "record_run_start", lambda: next(started))
+    monkeypatch.setattr(
+        mod, "record_run_finish", lambda run_id, _: finished.append(run_id)
+    )
+
+    def compile_database(database_name: str, *, compile_run_id: int) -> int:
+        compiled.append((database_name, compile_run_id))
+        return 0
+
+    monkeypatch.setattr(mod, "run_semantic_compilation", compile_database)
+    asyncio.run(SemanticScheduler()._run_once())
+    monkeypatch.setattr(mod, "resolve_database_names", lambda: ["world"])
+    asyncio.run(SemanticScheduler()._run_once())
+
+    assert compiled == [("pagila", 101), ("chinook", 101), ("world", 102)]
+    assert finished == [101, 102]
 
 
 def test_semantic_scheduler_reports_success_and_table_total(

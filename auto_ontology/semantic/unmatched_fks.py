@@ -54,6 +54,7 @@ def attach_unmatched_fk_columns(
     embedder: SemanticEmbedder | None = None,
     *,
     domain_summary: DomainSummary | None = None,
+    compile_run_id: int | None = None,
 ) -> int:
     """Attach every unlinked suspected FK column of *database_name*.
 
@@ -76,7 +77,11 @@ def attach_unmatched_fk_columns(
             break
         try:
             written += _attach_table(
-                table_id, column_names, embedder, domain_summary=domain_summary
+                table_id,
+                column_names,
+                embedder,
+                domain_summary=domain_summary,
+                compile_run_id=compile_run_id,
             )
         except Exception:
             logger.exception(
@@ -91,6 +96,7 @@ def _attach_table(
     embedder: SemanticEmbedder | None,
     *,
     domain_summary: DomainSummary | None,
+    compile_run_id: int | None,
 ) -> int:
     table = fetch_table_by_id(table_id)
     if table is None:
@@ -109,9 +115,11 @@ def _attach_table(
     with term_commit_lock:
         terms, _ = fetch_terms_and_attributes_for_table(table_id)
         if terms:
-            written = _attach_to_term(table, terms, specs)
+            written = _attach_to_term(table, terms, specs, compile_run_id)
         else:
-            written = _attach_to_new_term(table, ctx, specs, domain_summary)
+            written = _attach_to_new_term(
+                table, ctx, specs, domain_summary, compile_run_id
+            )
         if written and embedder is not None:
             _embed_table_terms(table, embedder)
     return written
@@ -121,6 +129,7 @@ def _attach_to_term(
     table: dict[str, Any],
     terms: list[dict[str, Any]],
     specs: list[ColumnAttributeSpec],
+    compile_run_id: int | None,
 ) -> int:
     term = min(terms, key=lambda t: t["name"])
     if len(terms) > 1:
@@ -138,6 +147,8 @@ def _attach_to_term(
             source_column=spec.source_column,
             attr_name=spec.display_name or spec.name,
             datatype=spec.datatype,
+            compile_run_id=compile_run_id,
+            generation_method="fallback",
         ):
             written += 1
     logger.info(
@@ -154,6 +165,7 @@ def _attach_to_new_term(
     ctx: dict[str, Any],
     specs: list[ColumnAttributeSpec],
     domain_summary: DomainSummary | None,
+    compile_run_id: int | None,
 ) -> int:
     term_result = extract_term(table, ctx, specs, domain_summary=domain_summary)
     apply_display_names_to_specs(term_result, specs)
@@ -166,6 +178,8 @@ def _attach_to_new_term(
         table["id"],
         term_names,
         attr_names,
+        compile_run_id=compile_run_id,
+        assignment_model=term_result.assignment_model,
     )
     logger.info(
         "[%s] had no Term; unmatched FK column(s) %s → Terms %s",

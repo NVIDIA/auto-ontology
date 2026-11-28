@@ -185,6 +185,7 @@ def _sanitize_result(
                         raw_attr.display_name,
                         fallback=spec.name,
                     ),
+                    proposed_by_model=True,
                 )
             )
             assigned_columns.add(source_column)
@@ -261,8 +262,9 @@ def extract_term(
         f"{spec_lines}\n"
         f"{domain_block}"
     )
+    llm = get_llm_client(temperature=0.0, max_tokens=4096)
     result = invoke_with_structured_output(
-        get_llm_client(temperature=0.0, max_tokens=4096),
+        llm,
         [SystemMessage(content=_SYSTEM), HumanMessage(content=prompt)],
         RawTableTermsResult,
     )
@@ -270,6 +272,9 @@ def extract_term(
         return _fallback_result(table, specs)
 
     table_result = _sanitize_result(result, table=table, specs=specs)
+    model = getattr(llm, "model_name", None) or getattr(llm, "model", None)
+    if isinstance(model, str) and model:
+        table_result.assignment_model = model
 
     synonyms = _extract_synonyms(description)
     if synonyms:

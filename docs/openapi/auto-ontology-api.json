@@ -8316,6 +8316,17 @@
             ],
             "title": "Certified"
           },
+          "compile_run_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compile Run Id"
+          },
           "created": {
             "anyOf": [
               {
@@ -8361,9 +8372,31 @@
             ],
             "title": "Description"
           },
+          "generation_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Method"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "modified": {
             "anyOf": [

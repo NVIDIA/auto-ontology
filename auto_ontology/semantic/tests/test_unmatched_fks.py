@@ -108,7 +108,10 @@ def test_self_reference_joins_the_tables_term(store) -> None:
     embedder.embed_term_rows.return_value = [{"metadata": {"id": "t1"}}]
 
     with patch(f"{_MODULE}.write_embedded_rows") as write:
-        assert unmatched_fks.attach_unmatched_fk_columns("hr", embedder) == 1
+        assert (
+            unmatched_fks.attach_unmatched_fk_columns("hr", embedder, compile_run_id=42)
+            == 1
+        )
 
     store["merge"].assert_called_once_with(
         term_name="Employee",
@@ -116,6 +119,8 @@ def test_self_reference_joins_the_tables_term(store) -> None:
         source_column="manager_id",
         attr_name="managerId",
         datatype="integer",
+        compile_run_id=42,
+        generation_method="fallback",
     )
     store["extract"].assert_not_called()
     embedder.embed_term_rows.assert_called_once_with(

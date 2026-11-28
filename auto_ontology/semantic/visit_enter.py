@@ -889,6 +889,7 @@ def process_table(
     probe_key_values: bool = True,
     extract_table_sql_attributes: bool = False,
     commit_slot: AbstractContextManager[None] | None = None,
+    compile_run_id: int | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
@@ -1067,6 +1068,8 @@ def process_table(
                 table_id,
                 result_term_names,
                 result_attr_names,
+                compile_run_id=compile_run_id,
+                assignment_model=term_result.assignment_model,
             )
 
         logger.info(
@@ -1144,6 +1147,9 @@ def commit_terms(
     table_id: str,
     result_term_names: list[str],
     result_attr_names: list[str],
+    *,
+    compile_run_id: int | None = None,
+    assignment_model: str | None = None,
 ) -> None:
     """Write table-private Terms and their ColumnAttributes to the store."""
     for term, assignments in persisted_terms:
@@ -1173,6 +1179,9 @@ def commit_terms(
                 source_column=spec.source_column,
                 attr_name=spec.display_name,
                 datatype=spec.datatype,
+                compile_run_id=compile_run_id,
+                generation_method="llm" if assignment.proposed_by_model else "fallback",
+                model=assignment_model if assignment.proposed_by_model else None,
             )
             result_attr_names.append(spec.display_name)
 
