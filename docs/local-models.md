@@ -202,7 +202,8 @@ no DNS query names a host outside your network.
 
 3. Start a capture that shares the network of the container you watch. Any image
    that ships `tcpdump` works. Run one per container: `auto-ontology`,
-   `ingestion-service`, `auto-ontology-frontend`, and `pgadmin`. pgAdmin checks
+   `ingestion-service`, `auto-ontology-frontend`, `pgadmin`, and the MCP server
+   container if you run one. pgAdmin checks
    for updates on its own unless `PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED` is
    `False`, which `docker-compose.yml` and the Helm chart now set; capture it to
    confirm.
@@ -246,7 +247,12 @@ no DNS query names a host outside your network.
 6. Alternatively, log DNS on the resolver your containers use and read the
    queries there. A name that is not one of yours is a lead to follow.
 
-Also check that no tracing service is on: `LANGCHAIN_TRACING_V2` or
+Also check the start-time lookups. pgAdmin and FastMCP check for new versions
+unless told not to: the Compose file and Helm chart set
+`PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED=False`, and the MCP image sets
+`FASTMCP_CHECK_FOR_UPDATES=off` (set it yourself when you run the MCP server
+outside that image). Capture the MCP container too: a DNS query for `pypi.org`
+at start means the setting is missing. Also check that no tracing service is on: `LANGCHAIN_TRACING_V2` or
 `LANGSMITH_TRACING` would send prompts to a hosted tracing service.
 
 What this proves: during the capture, those containers sent nothing outside the

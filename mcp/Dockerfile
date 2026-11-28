@@ -67,7 +67,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:${PATH}" \
     AUTO_ONTOLOGY_MCP_HOST=0.0.0.0 \
-    AUTO_ONTOLOGY_MCP_PORT=3003
+    AUTO_ONTOLOGY_MCP_PORT=3003 \
+    FASTMCP_CHECK_FOR_UPDATES=off
 
 # The pinned base image predates later Ubuntu security fixes (libssl3, gpgv,
 # ...), so apply them before installing anything on top.
