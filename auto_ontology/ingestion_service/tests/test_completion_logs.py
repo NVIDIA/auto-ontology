@@ -408,7 +408,11 @@ def _patch_semantic_scheduler(
 
     monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: True)
     monkeypatch.setattr(mod, "resolve_database_names", lambda: databases)
-    monkeypatch.setattr(mod, "run_semantic_compilation", run)
+    monkeypatch.setattr(
+        mod,
+        "run_semantic_compilation",
+        lambda database_name, *, compile_run_id: run(database_name),
+    )
 
     async def _record_propagation(_label: str) -> None:
         _PROPAGATED.append(True)

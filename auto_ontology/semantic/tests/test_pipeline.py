@@ -37,10 +37,13 @@ def test_compile_processes_all_tables(
         {"columns": [{"name": "name"}], "fks": []},
     ]
 
-    count = compile_semantic_layer("dbx")
+    count = compile_semantic_layer("dbx", compile_run_id=17)
 
     assert count == 2
     assert mock_process.call_count == 2
+    assert all(
+        call.kwargs["compile_run_id"] == 17 for call in mock_process.call_args_list
+    )
 
 
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")

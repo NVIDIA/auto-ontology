@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -163,11 +164,24 @@ class PotentialFkSuggestion(BaseModel):
     )
 
 
+@dataclass(frozen=True)
+class FkScreeningDecision:
+    """The screening result for one physical catalog column."""
+
+    column_id: str
+    outcome: Literal["flagged", "rejected", "not_considered"]
+    reason: str
+    rationale: str | None = None
+
+
 class PotentialFkResult(BaseModel):
     """Sanitized FK suggestions and table-grain classification."""
 
     model_config = ConfigDict(extra="forbid")
 
+    screening_decisions: list[FkScreeningDecision] = Field(
+        default_factory=list, exclude=True
+    )
     suggestions: list[PotentialFkSuggestion] = Field(
         default_factory=list,
         description="Suspected FK columns; empty when none apply.",

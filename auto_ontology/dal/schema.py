@@ -1509,6 +1509,42 @@ semantic_compilation_history = Table(
 )
 
 
+semantic_fk_candidate = Table(
+    "semantic_fk_candidate",
+    METADATA,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column(
+        "column_id",
+        Text,
+        ForeignKey("catalog_column.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "run_id",
+        BigInteger,
+        ForeignKey("semantic_compilation_history.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("stage", Text, nullable=False),
+    Column("outcome", Text, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("measurements", JSONB, nullable=False),
+    CheckConstraint(
+        "outcome IN ('flagged', 'linked', 'rejected', 'not_considered')",
+        name="outcome_value",
+    ),
+)
+
+# Screening has one result per column. Later stages can compare several candidates.
+Index(
+    "ix_semantic_fk_candidate_screening_column",
+    semantic_fk_candidate.c.column_id,
+    unique=True,
+    postgresql_where=text("stage = 'screening'"),
+)
+Index("ix_semantic_fk_candidate_run_id", semantic_fk_candidate.c.run_id)
+
+
 # ---------------------------------------------------------------------------
 # User groups
 # ---------------------------------------------------------------------------
@@ -1811,6 +1847,7 @@ __all__ = [
     "sql_query__table",
     "sql_query__column",
     "semantic_compilation_history",
+    "semantic_fk_candidate",
     "table__join",
     "table__term",
     "term",
