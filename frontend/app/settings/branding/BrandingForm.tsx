@@ -17,14 +17,19 @@ const AssetField = ({
 	asset,
 	label,
 	branding,
+	disabled,
 }: {
 	asset: 'logo' | 'favicon';
 	label: string;
 	branding: Branding;
+	disabled: boolean;
 }) => {
 	const [mode, setMode] = useState<BrandingImageMode>(branding[`${asset}Mode`]);
 	return (
-		<fieldset className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+		<fieldset
+			disabled={disabled}
+			className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800"
+		>
 			<legend className="px-1 text-sm font-medium">{label}</legend>
 			<Image
 				src={branding[asset]}
@@ -211,8 +216,13 @@ export const BrandingForm = ({ branding }: { branding: Branding }) => {
 				/>
 			</label>
 			<div className="grid gap-4 sm:grid-cols-2">
-				<AssetField asset="logo" label="Logo" branding={branding} />
-				<AssetField asset="favicon" label="Favicon" branding={branding} />
+				<AssetField asset="logo" label="Logo" branding={branding} disabled={pending} />
+				<AssetField
+					asset="favicon"
+					label="Favicon"
+					branding={branding}
+					disabled={pending}
+				/>
 			</div>
 			<div className="grid gap-4 sm:grid-cols-2">
 				<ButtonColors
