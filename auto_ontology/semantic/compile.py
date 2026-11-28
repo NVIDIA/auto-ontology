@@ -92,9 +92,9 @@ def _run_semantic_compilation(
     logger.info("=" * 60)
 
     # A failed table must fail the pass, but the stages below still run: they
-    # build on the tables that did compile, and the failed ones are retried on
-    # the next pass because they have no Term yet. The error is re-raised once
-    # those stages are done (or skipped by a cancellation).
+    # build on the tables that did compile. The error is re-raised once those
+    # stages are done (or skipped by a cancellation). A failed table is retried
+    # on the next pass only if it has no Term; see TableCompilationError.
     table_failure: TableCompilationError | None = None
     try:
         count = compile_semantic_layer(
