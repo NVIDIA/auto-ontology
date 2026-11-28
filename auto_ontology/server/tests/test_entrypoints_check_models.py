@@ -16,6 +16,11 @@ from auto_ontology.utils.model_config import MODEL_ROLES, ModelConfigurationErro
 
 @pytest.fixture(autouse=True)
 def key_and_model_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The entrypoints load a repo .env when first imported; it must not restore
+    # what is cleared below.
+    monkeypatch.setattr("auto_ontology.env.load_env", lambda: None)
+    for name in ("NVIDIA_API_KEY", "BASE_URL", "MODEL_NAME"):
+        monkeypatch.delenv(name, raising=False)
     for prefix in ("DEFAULT_MODELS", *MODEL_ROLES):
         for field in ("ENDPOINT", "API_KEY", "MODEL"):
             monkeypatch.delenv(f"{prefix}_{field}", raising=False)

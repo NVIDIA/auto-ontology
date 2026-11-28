@@ -177,7 +177,7 @@ no DNS query names a host outside your network.
    ```
 
    ```bash
-   docker compose -f docker-compose.yml -f docker-compose.isolated.yml up -d
+   docker compose -f docker-compose.yml -f docker-compose.isolated.yml up --no-start
    ```
 
    Put your model servers on the same network, or give the stack a way to reach
@@ -200,24 +200,33 @@ no DNS query names a host outside your network.
    have a route and confirm it does show the outside traffic. If it shows none,
    fix the capture before you trust it.
 
-3. Start a capture that shares the network of the container you watch. Any image
-   that ships `tcpdump` works. Run one per container: `auto-ontology`,
-   `ingestion-service`, `auto-ontology-frontend`, `pgadmin`, and the MCP server
-   container if you run one. pgAdmin checks
-   for updates on its own unless `PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED` is
-   `False`, which `docker-compose.yml` and the Helm chart now set; capture it to
-   confirm.
+3. Start the capture before the containers start, so it sees what they do at
+   start. Step 1 created the network and the containers without starting them,
+   so the network's bridge interface already exists: capture on it from a
+   container on the host network, then start the stack. Any image that ships
+   `tcpdump` works.
 
    ```bash
-   docker run -d --name egress-backend --net container:<backend-container> \
+   BRIDGE=br-$(docker network inspect -f '{{.Id}}' <network> | cut -c1-12)
+   docker run -d --name egress-capture --net host \
      --cap-add NET_ADMIN --cap-add NET_RAW <image-with-tcpdump> \
-     tcpdump -ni any -w /tmp/egress.pcap
+     tcpdump -ni "$BRIDGE" -w /tmp/egress.pcap
+
+   docker compose -f docker-compose.yml -f docker-compose.isolated.yml start
    ```
 
-   On a Linux host you can instead capture the whole network on its bridge
-   interface, `br-` followed by the first 12 characters of
-   `docker network inspect -f '{{.Id}}' <network>`. On Docker Desktop the bridge
-   is inside a virtual machine, so use the per-container capture.
+   One capture on the bridge covers every container on the network: `auto-ontology`,
+   `ingestion-service`, `auto-ontology-frontend`, `pgadmin`, and the MCP server
+   container if you run one on the same network. A container started before
+   the capture has already made its start-time lookups, such as pgAdmin's and
+   FastMCP's update checks, and a clean capture then says nothing about them.
+   If you must capture after the start, restart the containers once the capture
+   runs. On Docker Desktop the bridge is inside a virtual machine; the
+   host-network container above sees it there too.
+
+   A capture that shares one container's network instead (`--net
+container:<name>`) needs that container to be running, so it cannot see the
+   container's start and ends when the container is recreated.
 
 4. Exercise everything that calls a model: run an ingest, run semantic
    compilation (this is the only step that calls the rerank endpoint), open the
@@ -227,8 +236,8 @@ no DNS query names a host outside your network.
 5. Stop the capture and read it:
 
    ```bash
-   docker stop egress-backend
-   docker cp egress-backend:/tmp/egress.pcap .
+   docker stop egress-capture
+   docker cp egress-capture:/tmp/egress.pcap .
 
    # Any IP packet addressed outside the private, loopback and link-local ranges.
    tcpdump -nr egress.pcap 'ip and not (dst net 10.0.0.0/8 or dst net 172.16.0.0/12 or dst net 192.168.0.0/16 or dst net 127.0.0.0/8 or dst net 169.254.0.0/16)'
@@ -244,18 +253,21 @@ no DNS query names a host outside your network.
    also show the server name, which you can list with
    `tcpdump -nr egress.pcap 'tcp port 443'` plus a TLS-aware viewer.
 
-6. Alternatively, log DNS on the resolver your containers use and read the
-   queries there. A name that is not one of yours is a lead to follow.
+6. Optionally, also log DNS on the resolver your containers use and read the
+   queries there. A name that is not one of yours is a lead to follow. DNS logs
+   only supplement the capture: a request to a literal IP address makes no DNS
+   query, so empty DNS logs do not show that nothing left.
 
 Also check the start-time lookups. pgAdmin and FastMCP check for new versions
 unless told not to: the Compose file and Helm chart set
 `PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED=False`, and the MCP image sets
 `FASTMCP_CHECK_FOR_UPDATES=off` (set it yourself when you run the MCP server
-outside that image). Capture the MCP container too: a DNS query for `pypi.org`
-at start means the setting is missing. Also check that no tracing service is on: `LANGCHAIN_TRACING_V2` or
+outside that image). A DNS query for `pypi.org` or `pgadmin.org` in a capture
+that began before the containers started means the setting is missing; this check
+holds only with the capture order in step 3. Also check that no tracing service is on: `LANGCHAIN_TRACING_V2` or
 `LANGSMITH_TRACING` would send prompts to a hosted tracing service.
 
-What this proves: during the capture, those containers sent nothing outside the
-network. What it does not: traffic from containers you did not capture, paths you
+What this proves: during the capture, the containers on that network sent
+nothing outside it. What it does not: traffic from containers you did not capture, paths you
 did not exercise, and behavior after an upgrade. Image pulls and package installs
 happen before the run, so they are not covered either.

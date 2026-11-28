@@ -14,8 +14,8 @@ import re
 import threading
 import time
 import weakref
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Iterator, Type, TypeVar
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, Callable, Iterator, ParamSpec, Type, TypeVar
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
@@ -210,6 +210,8 @@ class _TimeoutSession(_requests.Session):
 
 
 T = TypeVar("T", bound=BaseModel)
+P = ParamSpec("P")
+R = TypeVar("R")
 
 # Each model role is a triplet (endpoint, model, API key) resolved from the
 # environment when a client is built, not when this module is imported, so that
@@ -643,7 +645,9 @@ class ContextThreadPoolExecutor(ThreadPoolExecutor):
     run below, would otherwise be invisible to the work it fans out.
     """
 
-    def submit(self, fn, /, *args, **kwargs):
+    def submit(
+        self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[R]:
         return super().submit(contextvars.copy_context().run, fn, *args, **kwargs)
 
 
