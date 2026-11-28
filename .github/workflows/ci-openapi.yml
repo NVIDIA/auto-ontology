@@ -19,6 +19,7 @@ on:
       - 'frontend/lib/openapiSchemas.ts'
       - 'frontend/types/openapi.ts'
       - 'frontend/package.json'
+      - 'frontend/pnpm-lock.yaml'
       - 'auto_ontology/**'
       - 'dev_tools/generate_backend_openapi.py'
       - 'docs/openapi/**'
