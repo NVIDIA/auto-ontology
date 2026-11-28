@@ -175,7 +175,12 @@ logging DNS resolver that has no upstream, and read its log.
    # docker-compose.isolated.yml
    services:
      dns-sink:
-       image: <image-with-dnsmasq>
+       container_name: dns-sink
+       # Built once, while you still have network access (see below).
+       build:
+         dockerfile_inline: |
+           FROM alpine:3.20
+           RUN apk add --no-cache dnsmasq
        # No upstream (--no-resolv): every query is logged and none is answered.
        command:
          [
@@ -186,35 +191,55 @@ logging DNS resolver that has no upstream, and read its log.
            "--no-resolv",
            "--no-hosts",
          ]
+       healthcheck:
+         test: ["CMD-SHELL", "nc -z 127.0.0.1 53"]
+         interval: 1s
+         timeout: 2s
+         retries: 20
        networks:
          default:
            ipv4_address: 172.30.53.53
-     # Repeat for every service of the stack, including pgadmin and the MCP server:
+     # Every other service of the stack uses the sink. Add the MCP server here
+     # too if you run it from this file.
+     postgres:
+       dns: [172.30.53.53]
+     pgadmin:
+       dns: [172.30.53.53]
      auto-ontology:
        dns: [172.30.53.53]
      ingestion-service:
        dns: [172.30.53.53]
-     auto-ontology-frontend:
+     auto-ontology-migrate:
        dns: [172.30.53.53]
-     pgadmin:
+     frontend-migrate:
+       dns: [172.30.53.53]
+     auto-ontology-frontend:
        dns: [172.30.53.53]
 
    networks:
      default:
+       name: ao-isolated
        internal: true
        ipam:
          config:
            - subnet: 172.30.53.0/24
    ```
 
-   Names of other services still resolve through Docker. A name it does not know
-   is passed to the `dns` server, here the sink, which logs it and does not
-   answer. Build or pull the sink image before you start; the isolated network
-   cannot pull.
+   `COMPOSE_FILE` makes every `docker compose` command below use both files;
+   export it in each terminal you use. Check the file, then build the sink image while you still have network
+   access, and create the containers without starting them:
 
    ```bash
-   docker compose -f docker-compose.yml -f docker-compose.isolated.yml up --no-start
+   export COMPOSE_FILE=docker-compose.yml:docker-compose.isolated.yml
+   docker compose config --quiet
+   docker compose build dns-sink
+   docker compose up --no-start
    ```
+
+   Names of other services still resolve through Docker. A name it does not know
+   is passed to the `dns` server, here the sink, which logs it and does not
+   answer. The isolated network cannot pull images, so every image must be on
+   the machine before the stack starts.
 
    Put your model servers on the same network, or give the stack a way to reach
    them that stays inside your network. Pull every image before you start; an
@@ -230,14 +255,16 @@ logging DNS resolver that has no upstream, and read its log.
    `tcpdump` works.
 
    ```bash
-   BRIDGE=br-$(docker network inspect -f '{{.Id}}' <network> | cut -c1-12)
+   BRIDGE=br-$(docker network inspect -f '{{.Id}}' ao-isolated | cut -c1-12)
    docker run -d --name egress-capture --net host \
      --cap-add NET_ADMIN --cap-add NET_RAW <image-with-tcpdump> \
      tcpdump -ni "$BRIDGE" -w /tmp/egress.pcap
 
-   # The sink first, so it is listening before any other container looks a name up.
-   docker compose -f docker-compose.yml -f docker-compose.isolated.yml start dns-sink
-   docker compose -f docker-compose.yml -f docker-compose.isolated.yml start
+   # The sink first, and wait until it answers, so it is listening before any
+   # other container looks a name up.
+   docker compose start dns-sink
+   until [ "$(docker inspect -f '{{.State.Health.Status}}' dns-sink)" = healthy ]; do sleep 1; done
+   docker compose start
    ```
 
    One capture on the bridge covers every container on the network: `auto-ontology`,
@@ -296,7 +323,7 @@ container:<name>`) needs that container to be running, so it cannot see the
    start:
 
    ```bash
-   docker logs dns-sink
+   docker compose logs dns-sink
    ```
 
    The address filters should list nothing, and only names inside your network
