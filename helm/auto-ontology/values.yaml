@@ -36,9 +36,11 @@ postgresDatabase: auto_ontology
 # pgAdmin
 pgadminEmail: admin@example.com
 pgadminPassword: admin
-# NVIDIA NIM — default triplet; every model triplet falls back to these per field.
-# Leave endpoint/model empty to auto-derive them from the API key prefix
-# (sk- -> inference-api, nvapi- -> integrate/build.nvidia.com).
+# Default model triplet; every model role (reasoning, non-reasoning, embed,
+# rerank) falls back to these per field. There is no built-in endpoint: the
+# backend and ingestion service refuse to start until an endpoint and model are
+# set for every role, here or per role. Point them at your own server, or name
+# a hosted one on purpose (for example https://integrate.api.nvidia.com/v1).
 defaultModelsApiKey: ""
 defaultModelsEndpoint: ""
 defaultModelsModel: ""
@@ -53,10 +55,14 @@ modelName: ""
 # fronts the NIM with an authenticating gateway.
 kumoRfmApiKey: ""
 kumoRfmApiUrl: ""
-# Embedding endpoint/model. Leave empty to inherit from the default triplet /
-# auto-derive from the API key prefix; set to override just the embedder.
+# Embedding endpoint/model. Leave empty to inherit from the default triplet;
+# set to override just the embedder.
 embedEndpoint: ""
 embedModel: ""
+# Rerank endpoint/model. Reranking is a different API from chat, so set these
+# explicitly when the default triplet points at a chat server.
+rerankEndpoint: ""
+rerankModel: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
