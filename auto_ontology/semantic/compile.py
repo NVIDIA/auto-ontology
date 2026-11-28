@@ -22,8 +22,10 @@ from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 from auto_ontology.semantic.pipeline import compile_semantic_layer
 from auto_ontology.utils.llm_invoke import (
     StructuredOutputError,
+    StructuredOutputRun,
+    current_structured_output_run,
     limit_inflight,
-    structured_output_failures,
+    structured_output_run,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,8 +48,30 @@ def run_semantic_compilation(
 
     Returns the number of tables processed.
     """
-    with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
+    # The run scopes structured-output failures to this compilation: not to a
+    # request, an ingest or another database's compilation in the same process.
+    with structured_output_run(), limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
         return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+
+
+def _raise_if_replies_lost(run: StructuredOutputRun | None, database_name: str) -> None:
+    """Fail the compilation when a model reply did not validate (prompt mode).
+
+    In ``STRUCTURED_OUTPUT_MODE=prompt`` such a reply stops the table it belongs
+    to before that table is written, so it is retried on the next run. Stages
+    that run after the tables carry on without it, so reaching the end with any
+    lost means something is missing: say so rather than report a clean run.
+    """
+    if run is None or not run.failures:
+        return
+    raise StructuredOutputError(
+        f"Semantic compilation (database={database_name!r}) lost {run.failures} "
+        "model reply(ies) that did not validate against their JSON schema. "
+        "Tables affected were not written and will be retried on the next run; "
+        "other stages may be missing descriptions or keys. The model could not "
+        "follow the schema given in the prompt (STRUCTURED_OUTPUT_MODE=prompt). "
+        "See the errors logged above; try a larger model."
+    )
 
 
 def _run_semantic_compilation(
@@ -59,7 +83,7 @@ def _run_semantic_compilation(
     summary = domain_summary or load_domain_summary(database_name)
 
     started = time.monotonic()
-    failures_before = structured_output_failures()
+    run = current_structured_output_run()
     embedder = build_semantic_embedder(database_name, reset=False)
 
     logger.info("=" * 60)
@@ -84,6 +108,7 @@ def _run_semantic_compilation(
     # just written to be usable. A cancelled pass skips straight to the summary
     # rather than spending minutes on work nobody is waiting for.
     if is_cancelled():
+        _raise_if_replies_lost(run, database_name)
         logger.info(
             "Semantic compilation cancelled (database=%r) — skipping the term "
             "family, FK, unmatched-FK, SqlAttribute, bridge-table and "
@@ -136,20 +161,7 @@ def _run_semantic_compilation(
     described_count = describe_column_attributes(database_name)
     logger.info("ColumnAttributes described: %d", described_count)
 
-    # In STRUCTURED_OUTPUT_MODE=prompt a model reply that does not validate is
-    # counted, not returned as "no answer", and several stages carry on without
-    # it. Reaching the end with any lost means descriptions, terms or keys are
-    # missing: say so rather than report a clean run. The counter is
-    # process-wide, so this counts failures from anything running alongside.
-    lost = structured_output_failures() - failures_before
-    if lost:
-        raise StructuredOutputError(
-            f"Semantic compilation (database={database_name!r}) lost {lost} model "
-            "reply(ies) that did not validate against their JSON schema, so some "
-            "descriptions, terms or keys are missing. The model could not follow "
-            "the schema given in the prompt (STRUCTURED_OUTPUT_MODE=prompt). "
-            "See the errors logged above; try a larger model."
-        )
+    _raise_if_replies_lost(run, database_name)
 
     # One line carrying every stage's result. Until now the last thing a
     # completed compilation logged was the bridge-table count, which is a stage

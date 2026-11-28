@@ -40,15 +40,24 @@ STRUCTURED_OUTPUT_MODE_ENV = "STRUCTURED_OUTPUT_MODE"
 STRUCTURED_OUTPUT_MODES: tuple[str, ...] = ("native", "prompt")
 
 
-class ModelConfigurationError(RuntimeError):
-    """A model endpoint or setting is missing or invalid."""
+class ModelConfigurationError(ValueError):
+    """A model endpoint or setting is missing or invalid.
+
+    A ``ValueError`` so that the modules which build a client when they are
+    imported, and already tolerate a missing key, tolerate this the same way.
+    """
+
+
+def _env(name: str) -> str:
+    """The value of environment variable *name*, without surrounding whitespace."""
+    return os.environ.get(name, "").strip()
 
 
 def _default(field: str) -> str:
     """Shared default for *field*: ``DEFAULT_MODELS_<field>`` then the legacy name."""
-    value = os.environ.get(f"DEFAULT_MODELS_{field}", "")
+    value = _env(f"DEFAULT_MODELS_{field}")
     if not value and field in _LEGACY_ENV:
-        value = os.environ.get(_LEGACY_ENV[field], "")
+        value = _env(_LEGACY_ENV[field])
     return value
 
 
@@ -57,9 +66,26 @@ def resolve(prefix: str, field: str) -> str:
 
     Order of precedence: the ``<prefix>_<field>`` env var, then the shared
     ``DEFAULT_MODELS_<field>``, then its legacy name. Returns an empty string
-    when none is set; there is no built-in default.
+    when none is set; there is no built-in default. A value of only whitespace
+    counts as unset.
     """
-    return os.environ.get(f"{prefix}_{field}", "") or _default(field)
+    return _env(f"{prefix}_{field}") or _default(field)
+
+
+def require_setting(prefix: str, field: str) -> str:
+    """Like :func:`resolve`, but raises when the field is set nowhere.
+
+    Every place that builds a client for a model endpoint goes through this, so
+    that an empty value can never reach an SDK that would fill in a hosted
+    default of its own.
+    """
+    value = resolve(prefix, field)
+    if not value:
+        raise ModelConfigurationError(
+            f"{prefix}_{field} is not set (nor DEFAULT_MODELS_{field}). Auto "
+            "Ontology has no built-in model endpoint; set it explicitly."
+        )
+    return value
 
 
 def missing_model_variables() -> list[str]:
@@ -74,8 +100,7 @@ def missing_model_variables() -> list[str]:
 
 def structured_output_mode() -> str:
     """The configured structured-output mode: ``native`` (default) or ``prompt``."""
-    mode = os.environ.get(STRUCTURED_OUTPUT_MODE_ENV, "").strip().lower()
-    return mode or "native"
+    return _env(STRUCTURED_OUTPUT_MODE_ENV).lower() or "native"
 
 
 def require_model_configuration() -> None:

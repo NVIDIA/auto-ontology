@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from typing import Any
 
 import pytest
@@ -13,7 +15,14 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel
 
 from auto_ontology.utils import llm_invoke
-from auto_ontology.utils.llm_invoke import StructuredOutputError, parse_json_reply
+from auto_ontology.utils.llm_invoke import (
+    ContextThreadPoolExecutor,
+    StrictLLMOutputModel,
+    StructuredOutputError,
+    extract_json_objects,
+    parse_json_reply,
+    structured_output_run,
+)
 
 
 class _Description(BaseModel):
@@ -164,20 +173,6 @@ def test_two_invalid_replies_raise_instead_of_returning_nothing(
     assert len(llm.calls) == llm_invoke.PROMPT_MODE_ATTEMPTS == 2
 
 
-def test_the_none_wrapper_raises_and_counts_a_reply_that_does_not_validate(
-    prompt_mode: None,
-) -> None:
-    llm = _ScriptedLLM("nope", "still nope")
-    before = llm_invoke.structured_output_failures()
-
-    with pytest.raises(StructuredOutputError):
-        llm_invoke.invoke_with_structured_output(
-            llm, [HumanMessage(content="id")], _Answer
-        )
-
-    assert llm_invoke.structured_output_failures() == before + 1
-
-
 def test_an_empty_reply_is_not_a_valid_answer(prompt_mode: None) -> None:
     with pytest.raises(StructuredOutputError):
         _ask(_ScriptedLLM("", ""))
@@ -201,3 +196,257 @@ def test_native_mode_still_asks_the_client_for_structured_output(
 
     assert seen == ["with_structured_output"]
     assert result.descriptions == []
+
+
+# --- parser edge cases ------------------------------------------------------
+
+
+def test_triple_backticks_inside_a_string_value_do_not_cut_the_object() -> None:
+    reply = (
+        "```json\n"
+        '{"descriptions": [{"column_name": "id", "description": "PK"},'
+        ' {"column_name": "doc", "description": "Use ```sql\\nSELECT 1\\n```"}]}\n'
+        "```"
+    )
+
+    parsed = parse_json_reply(reply)
+
+    assert len(parsed["descriptions"]) == 2
+    assert _Answer.model_validate(parsed)
+
+
+def test_a_non_json_fence_before_the_answer_does_not_win(prompt_mode: None) -> None:
+    reply = f"```sql\nSELECT '{{\"a\": 1}}'::jsonb\n```\n```json\n{_VALID}\n```"
+
+    assert _ask(_ScriptedLLM(reply)).descriptions[0].column_name == "id"
+
+
+def test_an_example_object_in_prose_before_the_answer_does_not_win(
+    prompt_mode: None,
+) -> None:
+    reply = f"Not an empty object {{}}; the answer is: {_VALID}"
+
+    assert _ask(_ScriptedLLM(reply)).descriptions
+
+
+def test_an_empty_object_does_not_beat_the_answer_for_an_all_default_schema() -> None:
+    reply = 'Use {} when unsure. Answer: {"descriptions": [{"column_name": "x", "description": "y"}]}'
+
+    assert parse_json_reply(reply)["descriptions"]
+
+
+def test_nested_objects_are_not_candidates_of_their_own() -> None:
+    assert len(extract_json_objects(_VALID)) == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '<think>Maybe return {"descriptions": []} or wait...',
+        '<think>draft {"descriptions": []}',
+    ],
+)
+def test_a_draft_inside_an_unclosed_think_block_is_not_the_answer(reply: str) -> None:
+    with pytest.raises(StructuredOutputError):
+        parse_json_reply(reply)
+
+
+def test_an_answer_before_an_unclosed_think_block_is_kept() -> None:
+    assert parse_json_reply('{"a": 1} <think>unfinished') == {"a": 1}
+
+
+def test_a_long_reply_with_many_stray_braces_is_rejected_quickly() -> None:
+    with pytest.raises(StructuredOutputError):
+        parse_json_reply("{ " * 5000)
+
+
+# --- the messages sent ------------------------------------------------------
+
+
+def _roles(messages: list[BaseMessage]) -> list[str]:
+    return [m.type for m in messages]
+
+
+def test_the_instruction_joins_the_user_message_instead_of_following_it(
+    prompt_mode: None,
+) -> None:
+    llm = _ScriptedLLM(_VALID)
+
+    _ask(llm)
+
+    assert _roles(llm.calls[0]) == ["system", "human"]
+    assert "id" in llm.calls[0][-1].content
+    assert "JSON Schema" in llm.calls[0][-1].content
+
+
+def test_a_prompt_of_system_messages_only_becomes_one_user_message(
+    prompt_mode: None,
+) -> None:
+    llm = _ScriptedLLM(_VALID)
+
+    llm_invoke.safe_invoke_with_structured_output(
+        llm, [SystemMessage(content="Describe id.")], _Answer
+    )
+
+    assert _roles(llm.calls[0]) == ["human"]
+    assert "Describe id." in llm.calls[0][0].content
+
+
+def test_roles_alternate_on_the_retry(prompt_mode: None) -> None:
+    llm = _ScriptedLLM("nope", _VALID)
+
+    _ask(llm)
+
+    assert _roles(llm.calls[1]) == ["system", "human", "ai", "human"]
+
+
+def test_an_empty_first_reply_is_not_sent_back_as_an_empty_message(
+    prompt_mode: None,
+) -> None:
+    llm = _ScriptedLLM("", _VALID)
+
+    _ask(llm)
+
+    assert llm.calls[1][-2].content.strip()
+
+
+def test_a_runaway_reply_is_cut_before_it_is_sent_back(prompt_mode: None) -> None:
+    llm = _ScriptedLLM("x" * 100_000, _VALID)
+
+    _ask(llm)
+
+    assert len(llm.calls[1][-2].content) <= llm_invoke._MAX_ECHOED_REPLY_CHARS
+
+
+def test_a_list_of_content_blocks_in_the_user_message_is_kept(
+    prompt_mode: None,
+) -> None:
+    llm = _ScriptedLLM(_VALID)
+    blocks = [{"type": "text", "text": "Describe id."}]
+
+    llm_invoke.safe_invoke_with_structured_output(
+        llm, [HumanMessage(content=blocks)], _Answer
+    )
+
+    sent = llm.calls[0][-1].content
+    assert sent[0] == blocks[0] and "JSON Schema" in sent[-1]["text"]
+
+
+# --- what is logged ---------------------------------------------------------
+
+
+class _Strict(StrictLLMOutputModel):
+    name: str
+
+
+def test_a_key_the_model_invented_is_not_echoed_or_logged(
+    prompt_mode: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    leak = '{"name": "n", "alice@example.com": "x"}'
+    llm = _ScriptedLLM(leak, leak)
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(StructuredOutputError) as raised:
+        llm_invoke.safe_invoke_with_structured_output(
+            llm, [HumanMessage(content="q")], _Strict
+        )
+
+    assert "alice@example.com" not in str(raised.value)
+    assert "alice@example.com" not in caplog.text
+    assert "alice@example.com" not in llm.calls[1][-1].content
+
+
+# --- a run: scope, and what it raises ---------------------------------------
+
+
+def _lose_a_reply() -> None:
+    llm_invoke.invoke_with_structured_output(
+        _ScriptedLLM("nope", "nope"), [HumanMessage(content="q")], _Answer
+    )
+
+
+def test_outside_a_run_a_lost_reply_is_none_as_before(prompt_mode: None) -> None:
+    result = llm_invoke.invoke_with_structured_output(
+        _ScriptedLLM("nope", "nope"), [HumanMessage(content="q")], _Answer
+    )
+
+    assert result is None
+
+
+def test_inside_a_run_a_lost_reply_raises_and_is_counted(prompt_mode: None) -> None:
+    with structured_output_run() as run:
+        with pytest.raises(StructuredOutputError):
+            _lose_a_reply()
+
+    assert run.failures == 1
+
+
+def test_two_runs_do_not_share_a_count(prompt_mode: None) -> None:
+    with structured_output_run() as first:
+        with structured_output_run() as second:
+            with pytest.raises(StructuredOutputError):
+                _lose_a_reply()
+        assert second.failures == 1
+        assert first.failures == 0
+
+
+def test_a_failure_in_another_thread_is_not_counted_in_this_run(
+    prompt_mode: None,
+) -> None:
+    outcome: list[Any] = []
+
+    def elsewhere() -> None:
+        outcome.append(
+            llm_invoke.invoke_with_structured_output(
+                _ScriptedLLM("nope", "nope"), [HumanMessage(content="q")], _Answer
+            )
+        )
+
+    with structured_output_run() as run:
+        thread = threading.Thread(target=elsewhere)
+        thread.start()
+        thread.join()
+
+    assert run.failures == 0
+    assert outcome == [None]
+
+
+def test_a_failure_in_a_context_pool_worker_is_counted_in_the_run(
+    prompt_mode: None,
+) -> None:
+    with structured_output_run() as run:
+        with ContextThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(_lose_a_reply)
+            with pytest.raises(StructuredOutputError):
+                future.result()
+
+    assert run.failures == 1
+
+
+def test_a_run_is_over_when_its_block_ends(prompt_mode: None) -> None:
+    with structured_output_run():
+        pass
+
+    assert llm_invoke.current_structured_output_run() is None
+    _lose_a_reply()
+
+
+def test_a_lost_reply_is_not_hidden_by_a_transport_error_on_the_fallback(
+    prompt_mode: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary = _ScriptedLLM("nope", "nope")
+    llm_invoke._remember_non_reasoning(primary)
+
+    class _Down(_ScriptedLLM):
+        def invoke(self, messages: list[BaseMessage], **kwargs: Any) -> Any:
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(llm_invoke, "_get_reasoning_fallback_client", lambda: _Down())
+
+    with structured_output_run() as run:
+        with pytest.raises(StructuredOutputError):
+            llm_invoke.invoke_with_structured_output(
+                primary, [HumanMessage(content="q")], _Answer
+            )
+
+    assert run.failures == 1

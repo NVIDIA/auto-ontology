@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -19,6 +19,8 @@ from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.models import ColumnAttributeSpec, ColumnDescriptionResult
 from auto_ontology.utils.catalog_reembed import refresh_catalog_embeddings
 from auto_ontology.utils.llm_invoke import (
+    ContextThreadPoolExecutor,
+    StructuredOutputError,
     get_llm_client,
     invoke_with_structured_output,
 )
@@ -147,6 +149,10 @@ def describe_columns(
             ],
             ColumnDescriptionResult,
         )
+    except StructuredOutputError:
+        # A reply that did not validate stops this table before it is written
+        # with missing descriptions; see structured_output_run.
+        raise
     except Exception:
         logger.warning(
             "column description batch errored — proceeding without them",
@@ -204,7 +210,7 @@ def _generate_column_descriptions(
         return _describe_column_batch(batches[0], profiling)
 
     max_workers = min(len(batches), _DESCRIPTION_MAX_WORKERS)
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+    with ContextThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [
             pool.submit(_describe_column_batch, batch, profiling) for batch in batches
         ]

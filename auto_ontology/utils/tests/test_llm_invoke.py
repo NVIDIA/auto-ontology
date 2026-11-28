@@ -228,9 +228,15 @@ class _Binding:
         self.bound = bound
 
 
+def _configure_non_reasoning(monkeypatch: Any) -> None:
+    """Name the endpoint and model, which a client is never built without."""
+    monkeypatch.setenv("NON_REASONING_ENDPOINT", "http://models.internal:8000/v1")
+    monkeypatch.setenv("NON_REASONING_MODEL", "local-model")
+
+
 def test_non_reasoning_client_is_marked(monkeypatch: Any) -> None:
     sentinel = object()
-    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "sk-test")
+    _configure_non_reasoning(monkeypatch)
     monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: sentinel)
 
     client = llm_invoke.get_non_reasoning_llm_client()
@@ -341,7 +347,7 @@ def test_structured_fallback_returns_none_when_reasoning_also_fails(
 
     monkeypatch.setattr(llm_invoke, "safe_invoke_with_structured_output", invoke)
     monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)
-    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "sk-test")
+    _configure_non_reasoning(monkeypatch)
     monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: primary)
 
     result = llm_invoke.safe_invoke_structured_nr([], _Schema)
@@ -449,7 +455,7 @@ def test_text_fallback_is_not_attempted_twice(monkeypatch: Any) -> None:
         calls.append(llm)
         raise RuntimeError("429")
 
-    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "sk-test")
+    _configure_non_reasoning(monkeypatch)
     monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: primary)
     monkeypatch.setattr(llm_invoke, "_safe_invoke_text", once)
     monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)

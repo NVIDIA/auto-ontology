@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -69,12 +69,12 @@ from auto_ontology.semantic.visit_enter import (
     execute_capped,
     probe_ascending_distinct_values,
 )
-from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.utils.embedding import get_embed_params
 from auto_ontology.utils.llm_invoke import (
+    ContextThreadPoolExecutor,
     get_llm_client,
     invoke_with_structured_output,
 )
-from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.utils.sample_values import (
     parse_sample_values,
@@ -88,9 +88,6 @@ from auto_ontology.vdb import get_semantic_vdb
 
 logger = logging.getLogger(__name__)
 
-_EMBED_ENDPOINT = resolve("EMBED", "ENDPOINT")
-_EMBED_MODEL = resolve("EMBED", "MODEL")
-_NVIDIA_API_KEY = resolve("EMBED", "API_KEY")
 _WORKERS = 2
 _SYSTEM_PROMPT = """\
 You are a database schema expert. You will be given a foreign-key column \
@@ -222,13 +219,6 @@ def _resolve_semantic_fks(database_name: str) -> int:
         return declared_written
 
     retriever = _build_retriever(database_name)
-    if retriever is None:
-        logger.warning(
-            "resolve_semantic_fks: EMBED_API_KEY not set — skipping LLM/VDB path "
-            "for %d column(s)",
-            len(llm_queue),
-        )
-        return declared_written
     keys: _KeyIndex | None = None
     if is_semantic_fk_db_query_prevented():
         logger.info(
@@ -274,7 +264,7 @@ def _resolve_semantic_fks(database_name: str) -> int:
             )
         return False
 
-    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+    with ContextThreadPoolExecutor(max_workers=_WORKERS) as pool:
         futures = {
             pool.submit(_resolve_one, index, col): col for index, col in llm_queue
         }
@@ -438,18 +428,15 @@ def _resolve_connector(database_name: str) -> SQLDatabase | None:
     return None
 
 
-def _build_retriever(database_name: str) -> Retriever | None:
-    """Build a Retriever backed by the semantic VDB, or None when the API key is absent."""
-    if not _NVIDIA_API_KEY:
-        return None
+def _build_retriever(database_name: str) -> Retriever:
+    """Build a Retriever backed by the semantic VDB.
 
+    Raises when the embedding endpoint or model is not set. The API key is
+    optional: a local server may need none.
+    """
     return Retriever(
         get_semantic_vdb(database_name=database_name),
-        EmbedParams(
-            model_name=_EMBED_MODEL,
-            embed_invoke_url=_EMBED_ENDPOINT,
-            api_key=_NVIDIA_API_KEY,
-        ),
+        get_embed_params(),
     )
 
 

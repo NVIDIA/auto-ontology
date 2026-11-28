@@ -24,24 +24,26 @@ from typing import Any
 
 import httpx
 
-from auto_ontology.utils.model_config import resolve
-
-# Reranking endpoint, set by the operator: a self-hosted vLLM/llama.cpp/NIM
-# ranking server, or a hosted one by explicit choice. Each field falls back to
-# DEFAULT_MODELS_<field> when unset; there is no built-in default.
-_RERANK_ENDPOINT = resolve("RERANK", "ENDPOINT")
-_RERANK_MODEL = resolve("RERANK", "MODEL")
-_RERANK_API_KEY = resolve("RERANK", "API_KEY")
+from auto_ontology.utils.model_config import (
+    ModelConfigurationError,
+    require_setting,
+    resolve,
+)
 
 _TIMEOUT_S = 30.0
 
 
 def get_rerank_kwargs() -> dict[str, str]:
-    """Keyword args for :func:`rerank_hits` (remote NeMo reranking endpoint)."""
+    """Keyword args for :func:`rerank_hits`, from the environment.
+
+    The endpoint is a self-hosted vLLM/llama.cpp/NIM ranking server, or a hosted
+    one by explicit choice. Each field falls back to ``DEFAULT_MODELS_<field>``;
+    there is no built-in default, and a missing endpoint or model raises.
+    """
     return {
-        "rerank_invoke_url": _RERANK_ENDPOINT,
-        "model_name": _RERANK_MODEL,
-        "api_key": _RERANK_API_KEY,
+        "rerank_invoke_url": require_setting("RERANK", "ENDPOINT"),
+        "model_name": require_setting("RERANK", "MODEL"),
+        "api_key": resolve("RERANK", "API_KEY"),
     }
 
 
@@ -111,6 +113,11 @@ def rerank_hits(
     """
     if not hits:
         return hits
+    if not rerank_invoke_url.strip() or not model_name.strip():
+        raise ModelConfigurationError(
+            "Reranking needs an explicit endpoint and model; "
+            "there is no built-in default."
+        )
     scores = _scores(
         query,
         [str(hit.get(text_key) or "") for hit in hits],

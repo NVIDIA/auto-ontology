@@ -136,3 +136,44 @@ def test_the_structured_output_mode_defaults_to_native(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
     assert model_config.structured_output_mode() == "native"
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", "  \n"])
+def test_a_whitespace_only_value_counts_as_unset(
+    clean_env: pytest.MonkeyPatch, blank: str
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", blank)
+    clean_env.setenv("REASONING_MODEL", blank)
+
+    assert model_config.resolve("REASONING", "ENDPOINT") == ""
+    assert model_config.resolve("REASONING", "MODEL") == ""
+    with pytest.raises(ModelConfigurationError, match="REASONING_ENDPOINT"):
+        model_config.require_model_configuration()
+
+
+def test_a_blank_own_value_falls_through_to_the_shared_default(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("EMBED_ENDPOINT", "  ")
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "  http://models.internal/v1  ")
+
+    assert model_config.resolve("EMBED", "ENDPOINT") == "http://models.internal/v1"
+
+
+def test_a_blank_shared_default_falls_through_to_the_legacy_name(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_MODEL", " ")
+    clean_env.setenv("MODEL_NAME", "legacy-model")
+
+    assert model_config.resolve("RERANK", "MODEL") == "legacy-model"
+
+
+def test_require_setting_names_the_variable(clean_env: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ModelConfigurationError, match="EMBED_ENDPOINT"):
+        model_config.require_setting("EMBED", "ENDPOINT")
+
+    clean_env.setenv("EMBED_ENDPOINT", "http://models.internal/v1")
+    assert model_config.require_setting("EMBED", "ENDPOINT") == (
+        "http://models.internal/v1"
+    )
