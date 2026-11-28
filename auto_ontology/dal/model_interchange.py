@@ -21,8 +21,8 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import func, literal, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import any_, func, literal, select, tuple_, update
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.model import CatalogNode
@@ -776,6 +776,8 @@ def make_cached_sql_column_resolver() -> Callable[[str, str | None], list[str]]:
 def _resolve_entities_batch(
     table,
     items: list[tuple[str, dict[str, Any]]],
+    *,
+    lock_existing: bool = False,
 ) -> dict[str, tuple[str, bool]]:
     """``{yaml_id: (live_id, created)}`` for a whole same-table batch.
 
@@ -797,12 +799,17 @@ def _resolve_entities_batch(
         deduped.setdefault(imported_id, create_props)
     imported_ids = list(deduped)
 
-    existing: dict[str, str] = {}
-    for row in store().query_read(
-        select(table.c.id, table.c.imported_id).where(
-            table.c.imported_id.in_(imported_ids) | table.c.id.in_(imported_ids)
+    find_existing = select(table.c.id, table.c.imported_id).where(
+        table.c.imported_id.in_(imported_ids) | table.c.id.in_(imported_ids)
+    )
+    if lock_existing:
+        # Take locks in live ID order before stamping IDs or changing children.
+        # FOR NO KEY UPDATE serializes imports while allowing FK key-share locks.
+        find_existing = find_existing.order_by(table.c.id).with_for_update(
+            key_share=True
         )
-    ):
+    existing: dict[str, str] = {}
+    for row in store().query_read(find_existing):
         # A row can match by either column. Its own id wins only when nothing
         # already claimed that payload id by imported_id, so a row explicitly
         # stamped by a previous import is never shadowed by an id collision.
@@ -988,7 +995,7 @@ def apply_import_model(
         _import_column_attributes(
             document, id_map, created, skipped, embed_buffer, column_meta
         )
-        _import_semantic_fks(document, id_map)
+        _import_semantic_fks(document, id_map, column_meta, replace=replace)
         _import_sql_attributes(
             document, id_map, created, skipped, embed_buffer, term_names, schema_cache
         )
@@ -1046,6 +1053,7 @@ def _import_catalog(
     db_results = _resolve_entities_batch(
         s.catalog_database,
         [(db.id, {"name": db_names[db.id] or db.id}) for db in databases],
+        lock_existing=True,
     )
     live_db_ids: list[str] = []
     for db in databases:
@@ -1490,14 +1498,22 @@ def _import_column_attributes(
 
 
 def _import_semantic_fks(
-    document: AutoOntologyModelDocument, id_map: dict[str, str]
+    document: AutoOntologyModelDocument,
+    id_map: dict[str, str],
+    column_meta: dict[str, ColumnCatalogMeta],
+    *,
+    replace: bool,
 ) -> None:
     rows = []
+    unresolved_sources: set[str] = set()
     for fk in document.semantic_layer.semantic_fks:
         column_id = _remap_optional(id_map, fk.column_id)
         attribute_id = _remap_optional(id_map, fk.column_attribute_id)
         if column_id is None or attribute_id is None:
-            # The pair reaches an attribute whose term fell outside this export.
+            # A partial document can refer to an endpoint outside its scope.
+            # Do not prune a source's links when its intended replacement is unknown.
+            if column_id is not None:
+                unresolved_sources.add(column_id)
             logger.debug(
                 "import: semantic fk %s -> %s is out of scope; skipping",
                 fk.column_id,
@@ -1511,6 +1527,30 @@ def _import_semantic_fks(
                 "use_in_join_paths": fk.use_in_join_paths,
             }
         )
+    if replace:
+        source_ids = {id_map[yaml_id] for yaml_id in column_meta} - unresolved_sources
+        target_ids = {
+            id_map[attr.id]
+            for term in document.semantic_layer.terms
+            for attr in term.columns_attributes
+        }
+        if source_ids and target_ids:
+            # The document can only authoritatively replace a pair it could
+            # export: both endpoints must be represented in the document.
+            edge = s.column__semantic_fk
+            delete = edge.delete().where(
+                edge.c.column_id
+                == any_(literal(sorted(source_ids), ARRAY(edge.c.column_id.type))),
+                edge.c.attribute_id
+                == any_(literal(sorted(target_ids), ARRAY(edge.c.attribute_id.type))),
+            )
+            if rows:
+                keep = [(row["column_id"], row["attribute_id"]) for row in rows]
+                delete = delete.where(
+                    tuple_(edge.c.column_id, edge.c.attribute_id).not_in(keep)
+                )
+            store().query_write(delete)
+
     if rows:
         statement = insert(s.column__semantic_fk).values(rows)
         store().query_write(
