@@ -159,5 +159,10 @@ def _reembed_attributes(
 
 
 if __name__ == "__main__":
+    from auto_ontology.env import load_env
+    from auto_ontology.utils.model_config import require_model_configuration
+
+    load_env()
+    require_model_configuration()
     logging.basicConfig(level=logging.INFO)
     print(withhold_pii_column_values())

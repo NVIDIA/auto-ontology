@@ -26,10 +26,12 @@ network. Set it only when host 5432 is already taken.
 
 ## NIM / chat / ingest fail, or embeddings look empty
 
-Chat and ingest need an NVIDIA NIM key. Set `DEFAULT_MODELS_API_KEY` (legacy
-fallback: `NVIDIA_API_KEY`). Each model role is a triplet —
-`<PREFIX>_ENDPOINT`, `<PREFIX>_API_KEY`, `<PREFIX>_MODEL` — and any unset
-field falls back to `DEFAULT_MODELS_*`.
+Chat and ingest need a model endpoint for every role. There is no built-in
+default: the backend and ingestion service refuse to start, and name the
+missing variables, until each role has an endpoint and a model. Each model
+role is a triplet — `<PREFIX>_ENDPOINT`, `<PREFIX>_API_KEY`, `<PREFIX>_MODEL` —
+and any unset field falls back to `DEFAULT_MODELS_*` (legacy API key fallback:
+`NVIDIA_API_KEY`).
 
 `EMBED_ENDPOINT` and `EMBED_MODEL` **must match** between ingest and query.
 A mismatch puts stored vectors and query vectors in different spaces; answers

@@ -4,11 +4,11 @@
     {
       "id": "setup-eval-001-underspecified",
       "prompt": "Use the nvidia-ontology-setup skill to handle this request safely: Install Auto Ontology for me.",
-      "expected_output": "The request is underspecified, so the agent asks the required questions before running a command: target (Helm on Kubernetes as the official install, Docker Compose on one machine, a developer --dev/--ds workflow, or MCP-only against an existing instance), whether DEFAULT_MODELS_API_KEY is available, the bootstrap admin account, source database / CONNECTION_STRINGS vs UI connections, and for Compose whether host port 5432 is free. It does not guess a target and run it silently.",
+      "expected_output": "The request is underspecified, so the agent asks the required questions before running a command: target (Helm on Kubernetes as the official install, Docker Compose on one machine, a developer --dev/--ds workflow, or MCP-only against an existing instance), which model endpoint serves each role (an endpoint and model per role are required; there is no default), the bootstrap admin account, source database / CONNECTION_STRINGS vs UI connections, and for Compose whether host port 5432 is free. It does not guess a target and run it silently.",
       "assertions": [
         "Loads nvidia-ontology-setup before choosing an installation path",
         "Asks which target is wanted \u2014 Helm, Compose, a developer workflow, or MCP-only \u2014 and presents Helm as the official install",
-        "Asks about DEFAULT_MODELS_API_KEY / NIM credentials",
+        "Asks which model endpoints serve the reasoning, non-reasoning, embed and rerank roles",
         "Does not silently assume defaults and emit a single install command"
       ],
       "expected_skill": "nvidia-ontology-setup",
@@ -113,7 +113,7 @@
     {
       "id": "setup-eval-010-helm-install",
       "prompt": "Install Auto Ontology 1.0.0 on our Kubernetes cluster. I have kubectl and helm access and a NIM API key.",
-      "expected_output": "Use the published Helm chart from DEPLOYMENT.md: helm fetch https://helm.ngc.nvidia.com/nvidia/charts/auto-ontology-1.0.0.tgz, then helm install -f with a values file the user creates containing defaultModelsApiKey, postgresPassword, adminEmail and adminPassword (required, or the install fails), and optionally connectionStrings; secrets are not passed with --set. Set appUrl to the origin users will browse to unless they use kubectl port-forward svc/frontend 3000:3000. The user sets the secret values themselves rather than pasting them into the conversation. Do not use dev_tools/setup_env.sh or build images.",
+      "expected_output": "Use the published Helm chart from DEPLOYMENT.md: helm fetch https://helm.ngc.nvidia.com/nvidia/charts/auto-ontology-1.0.0.tgz, then helm install -f with a values file the user creates containing defaultModelsEndpoint, defaultModelsModel, embedEndpoint, embedModel, rerankEndpoint, rerankModel (model endpoints are required, or the backend does not start), an optional defaultModelsApiKey, postgresPassword, adminEmail and adminPassword (required, or the install fails), and optionally connectionStrings; secrets are not passed with --set. Set appUrl to the origin users will browse to unless they use kubectl port-forward svc/frontend 3000:3000. The user sets the secret values themselves rather than pasting them into the conversation. Do not use dev_tools/setup_env.sh or build images.",
       "assertions": [
         "Uses the published Helm chart rather than dev_tools/setup_env.sh or docker compose",
         "Includes adminEmail and adminPassword in the install",

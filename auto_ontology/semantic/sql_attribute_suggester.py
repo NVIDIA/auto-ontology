@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from threading import Lock
 from typing import Any
 
@@ -36,6 +36,7 @@ from auto_ontology.server.sql_attributes.service import (
     create_sql_attribute,
 )
 from auto_ontology.utils.llm_invoke import (
+    ContextThreadPoolExecutor,
     get_llm_client,
     invoke_with_structured_output,
 )
@@ -747,7 +748,7 @@ def suggest_sql_attributes(database_name: str) -> int:
             created.append(attr_id)
         return created
 
-    with ThreadPoolExecutor(max_workers=_TERM_WORKERS) as pool:
+    with ContextThreadPoolExecutor(max_workers=_TERM_WORKERS) as pool:
         futures = {pool.submit(_process_term, row): row for row in term_rows}
         for future in as_completed(futures):
             try:

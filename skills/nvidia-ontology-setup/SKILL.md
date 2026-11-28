@@ -51,8 +51,16 @@ Ask these if not already clear. Do not guess a default and emit a command.
    recommendation), Docker Compose on one machine, a developer workflow
    (`--dev` / `--ds`, only when changing Auto Ontology itself), or "Auto
    Ontology is already up, I only need MCP"?
-2. **NVIDIA NIM key** — is `DEFAULT_MODELS_API_KEY` (Helm:
-   `defaultModelsApiKey`) available? Chat and ingest need it.
+2. **Model endpoints** — which server answers for each of the four roles
+   (reasoning, non-reasoning, embed, rerank)? There is no built-in default:
+   without an endpoint and a model for each role, `DEFAULT_MODELS_ENDPOINT` /
+   `DEFAULT_MODELS_MODEL` plus `EMBED_*` and `RERANK_*` (Helm:
+   `defaultModelsEndpoint`, `defaultModelsModel`, `embedEndpoint`, `embedModel`,
+   `rerankEndpoint`, `rerankModel`), the backend and ingestion service refuse to
+   start. A hosted catalog is a choice the user makes, and it receives the
+   schema, sample values and questions; a local server keeps them. The API key
+   (`DEFAULT_MODELS_API_KEY` / `defaultModelsApiKey`) is optional for a local
+   server.
 3. **Admin account** — the email and password for the bootstrap admin.
    Self-service sign-up is disabled, so this is the only way to sign in.
 4. **Source database** — a connection string (`CONNECTION_STRINGS` /
@@ -76,7 +84,13 @@ them, and out of git:
 
 ```yaml
 # auto-ontology-values.yaml
-defaultModelsApiKey: <API-KEY>
+defaultModelsEndpoint: <CHAT-ENDPOINT-URL>
+defaultModelsModel: <CHAT-MODEL>
+defaultModelsApiKey: <API-KEY>          # optional for a local server
+embedEndpoint: <EMBEDDING-ENDPOINT-URL>
+embedModel: <EMBEDDING-MODEL>
+rerankEndpoint: <RERANK-ENDPOINT-URL>
+rerankModel: <RERANK-MODEL>
 postgresPassword: <POSTGRES-PASSWORD>
 adminEmail: <ADMIN-EMAIL>
 adminPassword: <ADMIN-PASSWORD>
@@ -112,7 +126,8 @@ docker compose up -d --build
 ```
 
 `AUTH_SECRET` and `APP_URL` are required. Without them every page fails with a
-Better Auth "default secret" error. Fill `DEFAULT_MODELS_API_KEY` and a
+Better Auth "default secret" error. Fill the model endpoints and models (see
+`.env.example`; the services do not start without them) and a
 `CONNECTION_STRINGS` value (or plan to add connections in the UI). The full
 variable list is `.env.example`.
 

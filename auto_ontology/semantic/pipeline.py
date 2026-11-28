@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from types import TracebackType
 
 from auto_ontology.dal.datasources import (
@@ -25,6 +25,7 @@ from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import SemanticEmbedder
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.visit_enter import process_table, reset_sampling_breaker
+from auto_ontology.utils.llm_invoke import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +233,7 @@ def compile_semantic_layer(
     if embedder is not None:
         embedder.vdb.create_index()
 
-    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+    with ContextThreadPoolExecutor(max_workers=_WORKERS) as pool:
         futures = {
             pool.submit(_process, table, position, position + 1): table
             for position, table in enumerate(tables)

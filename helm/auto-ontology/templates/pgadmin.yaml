@@ -55,6 +55,9 @@ spec:
                   key: PGADMIN_PASSWORD
             - name: PGADMIN_CONFIG_SERVER_MODE
               value: "True"
+            # pgAdmin otherwise checks pgadmin.org for new versions on its own.
+            - name: PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED
+              value: "False"
           resources:
             {{- toYaml .Values.pgadmin.resources | nindent 12 }}
 {{- end }}

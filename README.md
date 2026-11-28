@@ -37,8 +37,12 @@ enough.
 
 This runs Auto Ontology with Docker Compose against Wide World Importers,
 Microsoft's sample sales database. You need Docker with Compose v2,
-[uv](https://docs.astral.sh/uv/), and an NVIDIA API key (`nvapi-...`) from
-[build.nvidia.com](https://build.nvidia.com).
+[uv](https://docs.astral.sh/uv/), and model endpoints for the four model roles
+(see [Models](#models)). This quickstart uses the hosted NVIDIA API catalog,
+which needs an NVIDIA API key (`nvapi-...`) from
+[build.nvidia.com](https://build.nvidia.com). The catalog receives the database
+schema, sample values, and your questions. To keep all of that on your own
+machines, use [local models](#run-with-local-models) instead.
 
 1. Clone the repository and create `.env`:
 
@@ -51,6 +55,14 @@ Microsoft's sample sales database. You need Docker with Compose v2,
 
    ```dotenv
    DEFAULT_MODELS_API_KEY=nvapi-...
+   DEFAULT_MODELS_ENDPOINT=https://integrate.api.nvidia.com/v1
+   DEFAULT_MODELS_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+   EMBED_ENDPOINT=https://integrate.api.nvidia.com/v1
+   EMBED_MODEL=nvidia/nemotron-3.5-embed-1b
+   EMBED_API_KEY=nvapi-...
+   RERANK_ENDPOINT=https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-8b/reranking
+   RERANK_MODEL=nvidia/nemotron-3.5-rerank-8b
+   RERANK_API_KEY=nvapi-...
    AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
    APP_URL=http://localhost:3000
    POSTGRES_PASSWORD=<a new password>
@@ -60,9 +72,9 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    ```
 
    Compose publishes Postgres, pgAdmin, and the web app on the host, so replace
-   each default password before you start it. `.env.example` also sets an API
-   key per model role: replace each `nvapi-your-api-key-here` with your key, or
-   delete those lines so they fall back to `DEFAULT_MODELS_API_KEY`.
+   each default password before you start it. The model lines above are
+   commented out in `.env.example`; the services refuse to start until every
+   role has an endpoint and a model.
 
 2. Start Postgres and load the sample database. The seed script lives in
    auto-ontology-eval; pass it the Postgres password you set:
@@ -415,24 +427,64 @@ credential storage.
 
 ### Models
 
-Auto Ontology uses four model roles. With an `nvapi-` key, each defaults to an
-NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
+Auto Ontology uses four model roles. There is no built-in endpoint or model:
+you set each one, and the backend and ingestion service refuse to start until
+every role has an endpoint and a model. The error lists the missing variables.
+Nothing is sent to a hosted service unless you name it.
 
-| Role            | Default model                           | What it does                                                                                                             |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the answering agent and `check_answerable`, builds the ontology, and detects PII                                    |
-| `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
-| `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
-| `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
+| Role            | What it does                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `REASONING`     | Runs the answering agent and `check_answerable`, builds the ontology, and detects PII                                    |
+| `NON_REASONING` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
+| `EMBED`         | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
+| `RERANK`        | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
 
-To use self-hosted NIM or any OpenAI-compatible endpoint, set
-`<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave
-unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
-`DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
-to the legacy `NVIDIA_API_KEY`. Use models
-that support structured output, and keep the embedding model the same for
-ingestion and queries. [`.env.example`](./.env.example) documents every
-variable.
+Set `<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL` for each role. Any
+field you leave unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest
+setup fills in `DEFAULT_MODELS_*` and overrides only what differs (embeddings
+and rerank usually do); `*_API_KEY` also falls back to the legacy
+`NVIDIA_API_KEY`. Use models that support structured output, and keep the
+embedding model the same for ingestion and queries.
+[`.env.example`](./.env.example) documents every variable, with a local-server
+example and the hosted NVIDIA API catalog as an explicit, commented-out choice.
+
+**Upgrading.** Earlier versions fell back to the hosted NVIDIA API catalog when
+an endpoint was not set, so a configuration with only `DEFAULT_MODELS_API_KEY`
+(or `defaultModelsApiKey` in Helm) used to work. It no longer starts: add the
+endpoint and model variables for every role. The error names the missing ones.
+
+### Run with local models
+
+To keep the schema, sample values, questions, and embeddings on your own
+machines, point the four roles at servers you run: vLLM, Ollama, the llama.cpp
+server, or any OpenAI-compatible server. A minimal `.env`:
+
+```dotenv
+DEFAULT_MODELS_ENDPOINT=http://chat-server:8000/v1   # both chat roles
+DEFAULT_MODELS_MODEL=your-chat-model
+DEFAULT_MODELS_API_KEY=not-needed                    # optional for local servers
+EMBED_ENDPOINT=http://embed-server:8001/v1
+EMBED_MODEL=your-embedding-model                     # 2048-dimension vectors
+EMBED_API_KEY=not-needed
+RERANK_ENDPOINT=http://rerank-server:8002/rerank     # POST /rerank
+RERANK_MODEL=your-rerank-model
+RERANK_API_KEY=not-needed
+STRUCTURED_OUTPUT_MODE=prompt                        # see below
+```
+
+Many local servers reject or ignore the structured-output parameters
+(`response_format`, `guided_json`, `nvext`). Set `STRUCTURED_OUTPUT_MODE=prompt`
+and Auto Ontology puts the JSON schema in the prompt instead, validates the
+reply, and retries once. While semantic compilation runs, a reply that still
+does not validate stops its table before it is written and the run ends with an
+error; the same holds in `native` mode, the default, which sends the parameters,
+when the server returns no structured reply. Elsewhere, such as while answering
+a question, the call returns no result and the caller carries on.
+
+[docs/local-models.md](./docs/local-models.md) has the details: what each role
+needs, embedding and rerank options per server, Helm values, and how to run the
+stack on a Docker network with no route to the internet and check with `tcpdump`
+and DNS logs that nothing leaves.
 
 ### Predictions
 
@@ -468,6 +520,7 @@ Auto Ontology,
 | Kubernetes deployment with Helm         | [DEPLOYMENT.md](./DEPLOYMENT.md)                     |
 | Architecture and pipeline steps         | [docs/architecture.md](./docs/architecture.md)       |
 | Connections, scoping, and Vault         | [docs/connections.md](./docs/connections.md)         |
+| Local models and egress check           | [docs/local-models.md](./docs/local-models.md)       |
 | Authentication, SSO, and API tokens     | [docs/authentication.md](./docs/authentication.md)   |
 | Conversation API                        | [docs/conversation-api.md](./docs/conversation-api.md) |
 | MCP server                              | [docs/mcp.md](./docs/mcp.md)                         |
@@ -510,9 +563,10 @@ materials at your own risk.
 
 External materials Auto Ontology interacts with at run time:
 
-- Model endpoints you configure, by default the NVIDIA API catalog
-  (`integrate.api.nvidia.com`, `ai.api.nvidia.com`), under each provider's and
-  model's terms.
+- Model endpoints you configure, under each provider's and model's terms. Auto
+  Ontology has no default: if you choose the NVIDIA API catalog
+  (`integrate.api.nvidia.com`, `ai.api.nvidia.com`), it receives the data
+  described under [Models](#models).
 - The KumoRFM service, only when `KUMO_RFM_API_URL` is set, under Kumo's terms.
 - Your source databases, under your agreements for those systems.
 

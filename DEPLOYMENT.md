@@ -40,7 +40,16 @@ To install the latest published release:
 
    ```yaml
    # auto-ontology-secrets.yaml
-   defaultModelsApiKey: <API-KEY>
+   # Model endpoints are required: there is no built-in default, and the
+   # backend and ingestion pods do not start without them. Name your own
+   # server, or a hosted one on purpose (see docs/local-models.md).
+   defaultModelsEndpoint: <CHAT-ENDPOINT-URL>
+   defaultModelsModel: <CHAT-MODEL>
+   defaultModelsApiKey: <API-KEY>          # optional for a local server
+   embedEndpoint: <EMBEDDING-ENDPOINT-URL>
+   embedModel: <EMBEDDING-MODEL>
+   rerankEndpoint: <RERANK-ENDPOINT-URL>
+   rerankModel: <RERANK-MODEL>
    postgresPassword: <POSTGRES-PASSWORD>
    adminEmail: <ADMIN-EMAIL>
    adminPassword: <ADMIN-PASSWORD>

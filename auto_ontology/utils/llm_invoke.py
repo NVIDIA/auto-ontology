@@ -5,20 +5,34 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import contextvars
+import json
 import logging
 import os
 import random
+import re
 import threading
 import time
 import weakref
-from typing import Iterator, Type, TypeVar
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, Callable, Iterator, ParamSpec, Type, TypeVar
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import (
+    ModelConfigurationError,
+    require_setting,
+    resolve,
+    structured_output_mode,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,19 +210,40 @@ class _TimeoutSession(_requests.Session):
 
 
 T = TypeVar("T", bound=BaseModel)
+P = ParamSpec("P")
+R = TypeVar("R")
 
-# Main (reasoning) model triplet. Each field falls back to DEFAULT_MODELS_<field>
-# (and the API key additionally to the legacy NVIDIA_API_KEY) when unset.
-_BASE_URL = resolve("REASONING", "ENDPOINT")
-_MODEL_NAME = resolve("REASONING", "MODEL")
-_API_KEY = resolve("REASONING", "API_KEY")
+# Each model role is a triplet (endpoint, model, API key) resolved from the
+# environment when a client is built, not when this module is imported, so that
+# nothing is frozen before the environment is loaded. There is no built-in
+# endpoint or model: a client is never built with a blank one, because the SDKs
+# below fill in a hosted default of their own (NVIDIA's catalog for ChatNVIDIA,
+# OpenAI for ChatOpenAI) and would send the request there.
 
-# Non-reasoning model. Kept fully separate (key/endpoint/model) so it can point at
-# a different endpoint than the main model (e.g. inference vs integrate API). Each
-# field falls back to DEFAULT_MODELS_<field> when unset.
-_NON_REASONING_BASE_URL = resolve("NON_REASONING", "ENDPOINT")
-_NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
-_NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
+# Stands in for an absent API key where a client library insists on one. For a
+# local server that does not check keys; never sent to a hosted service because
+# the endpoint is always one the operator named.
+_NO_KEY_PLACEHOLDER = "unused"
+
+
+def _role_settings(prefix: str, model: str | None) -> tuple[str, str, str]:
+    """(endpoint, model, API key) for the role *prefix*; the key may be empty."""
+    endpoint = require_setting(prefix, "ENDPOINT")
+    chosen = (model or "").strip() or require_setting(prefix, "MODEL")
+    return endpoint, chosen, resolve(prefix, "API_KEY")
+
+
+def _pin_nvidia_client(client: BaseChatModel, base_url: str) -> None:
+    """Keep every request of a ChatNVIDIA client on *base_url*.
+
+    The library polls a hosted NVIDIA service after an HTTP 202 reply. Point that
+    at the configured server so no request can leave for another host.
+    """
+    template = base_url.rstrip("/") + "/status/{request_id}"
+    for name in ("_client", "_async_client"):
+        inner = getattr(client, name, None)
+        if inner is not None and hasattr(inner, "polling_url_tmpl"):
+            inner.polling_url_tmpl = template
 
 
 def _build_client(
@@ -223,14 +258,23 @@ def _build_client(
 
     OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
     ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    ``ChatNVIDIA``. Raises :class:`ModelConfigurationError` for a blank
+    *base_url* or *model*, and accepts an empty *api_key* for a server that
+    needs none.
     """
+    base_url = (base_url or "").strip()
+    model = (model or "").strip()
+    if not base_url or not model:
+        raise ModelConfigurationError(
+            "A model client needs an explicit endpoint and model; "
+            "there is no built-in default."
+        )
     if model.startswith(("openai/", "azure/", "aws/")):
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
             model=model,
-            api_key=api_key,
+            api_key=api_key or _NO_KEY_PLACEHOLDER,
             base_url=base_url,
             # temperature omitted: gpt-5.x/o-series reject any explicit value and
             # only allow the server default (1). Unset => langchain sends no
@@ -245,12 +289,13 @@ def _build_client(
 
     client = ChatNVIDIA(
         model=model,
-        api_key=api_key,
+        api_key=api_key or None,
         base_url=base_url,
         temperature=temperature,
         max_tokens=max_tokens,
     )
     client._client.get_session_fn = lambda: _TimeoutSession(LLM_INVOKE_TIMEOUT_S)
+    _pin_nvidia_client(client, base_url)
     return client
 
 
@@ -267,13 +312,11 @@ def get_llm_client(
     model : str | None
         Override the default ``REASONING_MODEL`` env var for this client.
     """
-    if not _API_KEY:
-        raise EnvironmentError("REASONING_API_KEY is not set")
-
+    endpoint, chosen, api_key = _role_settings("REASONING", model)
     return _build_client(
-        model=model or _MODEL_NAME,
-        api_key=_API_KEY,
-        base_url=_BASE_URL,
+        model=chosen,
+        api_key=api_key,
+        base_url=endpoint,
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -296,13 +339,11 @@ def get_non_reasoning_llm_client(
     model : str | None
         Override the default ``NON_REASONING_MODEL`` env var for this client.
     """
-    if not _NON_REASONING_API_KEY:
-        raise EnvironmentError("NON_REASONING_API_KEY is not set")
-
+    endpoint, chosen, api_key = _role_settings("NON_REASONING", model)
     client = _build_client(
-        model=model or _NON_REASONING_MODEL_NAME,
-        api_key=_NON_REASONING_API_KEY,
-        base_url=_NON_REASONING_BASE_URL,
+        model=chosen,
+        api_key=api_key,
+        base_url=endpoint,
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -589,12 +630,340 @@ def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
         return _safe_invoke_text(fallback, prompt)
 
 
+class StructuredOutputError(ValueError):
+    """A model reply could not be turned into the requested schema.
+
+    Raised only in ``STRUCTURED_OUTPUT_MODE=prompt``.
+    """
+
+
+class ContextThreadPoolExecutor(ThreadPoolExecutor):
+    """A thread pool whose tasks run in the context of the code that submitted them.
+
+    ``ThreadPoolExecutor`` does not carry context variables into its workers, so
+    a run-scoped setting made by the submitter, such as the structured-output
+    run below, would otherwise be invisible to the work it fans out.
+    """
+
+    def submit(
+        self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[R]:
+        return super().submit(contextvars.copy_context().run, fn, *args, **kwargs)
+
+
+class StructuredOutputRun:
+    """Replies that failed validation during one bounded stretch of work.
+
+    While a run is active in a context, a reply that does not validate raises
+    :class:`StructuredOutputError` out of :func:`invoke_with_structured_output`
+    and is counted here. Outside a run those callers keep the contract they
+    always had: ``None``, "no answer".
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._failures = 0
+
+    @property
+    def failures(self) -> int:
+        return self._failures
+
+    def record(self) -> None:
+        with self._lock:
+            self._failures += 1
+
+
+_current_run: contextvars.ContextVar[StructuredOutputRun | None] = (
+    contextvars.ContextVar("structured_output_run", default=None)
+)
+
+
+@contextlib.contextmanager
+def structured_output_run() -> Iterator[StructuredOutputRun]:
+    """Open a run: failures inside it, and in pools made with
+    :class:`ContextThreadPoolExecutor`, are counted and raised, and are not
+    mixed up with any other run or caller in the process."""
+    run = StructuredOutputRun()
+    token = _current_run.set(run)
+    try:
+        yield run
+    finally:
+        _current_run.reset(token)
+
+
+def current_structured_output_run() -> StructuredOutputRun | None:
+    """The run active in this context, if any."""
+    return _current_run.get()
+
+
+# How many times prompt mode asks for one answer: the first request, plus one
+# retry that shows the model what was wrong with its reply.
+PROMPT_MODE_ATTEMPTS = 2
+
+# The more guesses at where a JSON object starts, the longer a hopeless reply
+# takes to reject. A reply with more brace-led spans than this is not JSON.
+_MAX_JSON_START_CANDIDATES = 200
+
+# The most of a bad reply that is shown back to the model on the retry.
+_MAX_ECHOED_REPLY_CHARS = 4000
+
+_THINK_TAG = re.compile(r"</?think>", re.IGNORECASE)
+
+
+def _reply_text(response: object) -> str:
+    """Plain text of a chat reply, whether its content is a string or blocks."""
+    content = getattr(response, "content", response)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part
+            if isinstance(part, str)
+            else str(part.get("text", ""))
+            if isinstance(part, dict)
+            else ""
+            for part in content
+        )
+    return str(content)
+
+
+def _scan_json_objects(text: str) -> list[tuple[int, int, dict[str, Any]]]:
+    """(start, end, object) for each top-level JSON object in *text*, in order.
+
+    Decoded with a real JSON parser, so braces and backticks inside a string
+    value do not matter. An object nested in another is not listed on its own.
+    """
+    decoder = json.JSONDecoder()
+    found: list[tuple[int, int, dict[str, Any]]] = []
+    index = 0
+    failed_starts = 0
+    while True:
+        index = text.find("{", index)
+        if index < 0 or failed_starts > _MAX_JSON_START_CANDIDATES:
+            return found
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except ValueError:
+            failed_starts += 1
+            index += 1
+            continue
+        found.append((index, end, value))
+        index = end
+
+
+def _without_reasoning(text: str) -> str:
+    """*text* minus its reasoning blocks, which are never the answer.
+
+    A drafted object inside ``<think>`` is not the reply. A block cut off before
+    its closing tag runs to the end, and a chat template that opens the block
+    itself leaves only the closing tag, so everything before it is reasoning.
+    A tag inside a JSON object is data, not markup: a column that holds the text
+    ``<think>`` must not make the answer vanish.
+    """
+    lowered = text.lower()
+    if "think>" not in lowered:
+        return text
+    spans = [(start, end) for start, end, _ in _scan_json_objects(text)]
+    kept: list[str] = []
+    position = 0
+    in_reasoning = False
+    for tag in _THINK_TAG.finditer(text):
+        if any(start < tag.start() < end for start, end in spans):
+            continue
+        if tag.group().lower() == "<think>":
+            if not in_reasoning:
+                kept.append(text[position : tag.start()])
+                in_reasoning = True
+        elif in_reasoning:
+            in_reasoning = False
+            position = tag.end()
+        else:
+            # A closing tag with no opening one: all before it was reasoning.
+            kept.clear()
+            position = tag.end()
+    if not in_reasoning:
+        kept.append(text[position:])
+    return "".join(kept)
+
+
+def extract_json_objects(text: str) -> list[dict[str, Any]]:
+    """Every top-level JSON object in a model reply, in order.
+
+    Models asked for bare JSON still wrap it: in a markdown fence, in a sentence,
+    after a ``<think>`` block. Markdown fences are not parsed at all. Raises
+    :class:`StructuredOutputError` when there is none.
+    """
+    found = [obj for _, _, obj in _scan_json_objects(_without_reasoning(text))]
+    if not found:
+        raise StructuredOutputError("the reply contains no JSON object")
+    return found
+
+
+def parse_json_reply(text: str) -> dict[str, Any]:
+    """The JSON object in a model reply; the last one when there are several.
+
+    A model puts its answer after any example or echo of the schema.
+    """
+    return extract_json_objects(text)[-1]
+
+
+def _schema_field_names(schema: Type[BaseModel]) -> set[str]:
+    """Every property name the schema declares, at any depth."""
+    names: set[str] = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            properties = node.get("properties")
+            if isinstance(properties, dict):
+                names.update(properties)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(schema.model_json_schema())
+    return names
+
+
+def _validation_summary(error: ValidationError, schema: Type[BaseModel]) -> str:
+    """Where and why *error* failed, without echoing anything the model invented.
+
+    Not the offending values, and not a key the schema does not declare: a weak
+    model can put data it was shown in a key, and the summary is logged.
+    """
+    declared = _schema_field_names(schema)
+
+    def where(loc: tuple[int | str, ...]) -> str:
+        parts = [
+            str(part) if isinstance(part, int) or part in declared else "<key>"
+            for part in loc
+        ]
+        return ".".join(parts) or "(root)"
+
+    return "; ".join(f"{where(item['loc'])}: {item['msg']}" for item in error.errors())
+
+
+def _schema_instruction(schema: Type[BaseModel]) -> str:
+    return (
+        "Reply with ONE JSON object that conforms to this JSON Schema, and nothing "
+        "else: no prose, no markdown fences, no comments.\n"
+        f"JSON Schema:\n{json.dumps(schema.model_json_schema())}"
+    )
+
+
+def _with_instruction(
+    messages: list[BaseMessage], instruction: str
+) -> list[BaseMessage]:
+    """*messages* with *instruction* added to the final user message.
+
+    One user message, not two in a row: chat templates that require roles to
+    alternate reject the second.
+    """
+    out = list(messages)
+    last = out[-1] if out else None
+    if isinstance(last, HumanMessage):
+        if isinstance(last.content, str):
+            merged: Any = f"{last.content}\n\n{instruction}"
+        else:
+            merged = [*last.content, {"type": "text", "text": instruction}]
+        out[-1] = HumanMessage(content=merged)
+    else:
+        out.append(HumanMessage(content=instruction))
+    return out
+
+
+def _first_valid(
+    candidates: list[dict[str, Any]], schema: Type[T]
+) -> tuple[T | None, ValidationError | None]:
+    """The candidate that is the answer, else the last candidate's error.
+
+    A reply can hold several objects: an echo of the schema or of the input, an
+    example in prose, then the answer. Of those that validate, prefer one that
+    carries at least one field the schema declares, since a schema whose fields
+    all have defaults accepts any object, including a copy of the input; among
+    those take the last, because the answer comes after what it quotes.
+    """
+    declared = set(schema.model_fields) | {
+        field.alias
+        for field in schema.model_fields.values()
+        if isinstance(field.alias, str)
+    }
+    valid: list[tuple[bool, T]] = []
+    error: ValidationError | None = None
+    for candidate in candidates:
+        try:
+            parsed = schema.model_validate(candidate)
+        except ValidationError as exc:
+            error = exc
+            continue
+        valid.append((bool(declared & set(candidate)), parsed))
+    if not valid:
+        return None, error
+    with_fields = [parsed for has_field, parsed in valid if has_field]
+    return (with_fields or [parsed for _, parsed in valid])[-1], None
+
+
+def _invoke_structured_via_prompt(
+    llm: BaseChatModel,
+    messages: list[BaseMessage],
+    schema: Type[T],
+) -> T:
+    """Structured call for servers that reject ``response_format``/guided decoding.
+
+    Puts the JSON schema in the prompt, sends none of the structured-output
+    request parameters, and validates the reply itself. One invalid reply earns
+    one retry that quotes the problem; a second raises
+    :class:`StructuredOutputError`.
+    """
+    schema_name = getattr(schema, "__name__", str(schema))
+    base = _ensure_non_system_message(messages.copy())
+    conversation = _with_instruction(base, _schema_instruction(schema))
+    problem = ""
+    for attempt in range(PROMPT_MODE_ATTEMPTS):
+        response = invoke_with_retry(llm, _system_messages_first(llm, conversation))
+        text = _reply_text(response)
+        try:
+            result, error = _first_valid(extract_json_objects(text), schema)
+        except StructuredOutputError as exc:
+            result, problem = None, str(exc)
+        else:
+            if result is not None:
+                return result
+            problem = _validation_summary(error, schema) if error else "invalid"
+        logger.warning(
+            "Reply for %s did not validate on attempt %d/%d (%d characters): %s",
+            schema_name,
+            attempt + 1,
+            PROMPT_MODE_ATTEMPTS,
+            len(text),
+            problem,
+        )
+        conversation = [
+            *conversation,
+            AIMessage(content=text[:_MAX_ECHOED_REPLY_CHARS] or "(no reply)"),
+            HumanMessage(
+                content=(
+                    f"That reply was not valid: {problem}. Reply again with "
+                    "only the corrected JSON object."
+                )
+            ),
+        ]
+    raise StructuredOutputError(
+        f"{schema_name}: the model's reply did not validate after "
+        f"{PROMPT_MODE_ATTEMPTS} attempts ({problem})"
+    )
+
+
 def safe_invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
     schema: Type[T],
 ) -> T:
     """LLM structured call with retry."""
+    if structured_output_mode() == "prompt":
+        return _invoke_structured_via_prompt(llm, messages, schema)
+
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
@@ -685,6 +1054,33 @@ def safe_invoke_with_structured_output(
         return schema.model_validate(result)
 
 
+def _lost_reply(error: StructuredOutputError, schema_name: str) -> None:
+    """Deal with a reply that arrived but did not validate, or never came as JSON.
+
+    Inside a :func:`structured_output_run` it is counted and raised, so the work
+    stops before it writes a half-finished result. Anywhere else the caller is
+    given ``None`` (by the caller of this function), as it always was for a
+    failed call, and carries on.
+    """
+    logger.error("Structured output failed for %s: %s", schema_name, error)
+    run = _current_run.get()
+    if run is not None:
+        run.record()
+        raise error
+
+
+def _as_lost_reply(
+    error: BaseException, schema: Type[BaseModel]
+) -> StructuredOutputError | None:
+    """*error* as a lost reply, when it is one: prompt-mode or native validation."""
+    if isinstance(error, StructuredOutputError):
+        return error
+    if isinstance(error, ValidationError):
+        name = getattr(schema, "__name__", str(schema))
+        return StructuredOutputError(f"{name}: {_validation_summary(error, schema)}")
+    return None
+
+
 def invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -694,30 +1090,52 @@ def invoke_with_structured_output(
 
     A non-reasoning client that still fails after its retries is tried once more
     on the reasoning model. Reasoning clients are not retried on a second model.
+    Inside a :func:`structured_output_run` (semantic compilation opens one), in
+    either structured-output mode, a reply that does not validate, or that the
+    server never returned as structured JSON, raises
+    :class:`StructuredOutputError` instead of returning None, so the work stops
+    rather than carry on with a result missing.
     """
     schema_name = getattr(schema, "__name__", str(schema))
+    lost: StructuredOutputError | None = None
+    result: T | None = None
     try:
-        return safe_invoke_with_structured_output(llm, messages, schema)
+        result = safe_invoke_with_structured_output(llm, messages, schema)
     except Exception as e:
+        lost = _as_lost_reply(e, schema)
         fallback = _reasoning_fallback_client(llm)
         if fallback is not None:
             _log_non_reasoning_fallback(e, schema_name)
             try:
-                return safe_invoke_with_structured_output(fallback, messages, schema)
+                result = safe_invoke_with_structured_output(fallback, messages, schema)
+                lost = None
             except Exception as e2:
+                # A reply from the first model was lost even when the second
+                # could not be reached, so keep whichever loss there is.
+                lost = _as_lost_reply(e2, schema) or lost
                 logger.error(
                     "Reasoning LLM also failed for %s: %s: %s",
                     schema_name,
                     type(e2).__name__,
                     str(e2)[:120],
                 )
-                return None
-        logger.error(
-            f"invoke_with_structured_output failed for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts: "
-            f"{type(e).__name__}: {e}",
-            exc_info=True,
-        )
+        elif lost is None:
+            logger.error(
+                f"invoke_with_structured_output failed for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts: "
+                f"{type(e).__name__}: {e}",
+                exc_info=True,
+            )
+    else:
+        if result is None:
+            # Every attempt came back empty: a server that ignores the
+            # structured-output parameters does exactly this.
+            lost = StructuredOutputError(
+                f"{schema_name}: the model returned no structured reply"
+            )
+    if lost is not None:
+        _lost_reply(lost, schema_name)
         return None
+    return result
 
 
 def safe_invoke_text_nr(prompt: str) -> str:

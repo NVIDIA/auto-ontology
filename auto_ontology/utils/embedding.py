@@ -32,7 +32,11 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
 import httpx
 from openai import APIStatusError, Omit, OpenAI
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import (
+    ModelConfigurationError,
+    require_setting,
+    resolve,
+)
 from auto_ontology.vdb.records import write_embedded_rows
 
 if TYPE_CHECKING:
@@ -51,11 +55,6 @@ InputType = Literal["passage", "query"]
 # the inference-api nvfp4 deployment drops it: the hosted
 # ``nvidia/nemotron-3.5-embed-1b`` on build.nvidia.com honours ``input_type``.
 _TEXT_PREFIXED_MODELS = ("nemotron-3.5-embed-1b-nvfp4",)
-
-# Each field falls back to DEFAULT_MODELS_<field>.
-_EMBED_ENDPOINT = resolve("EMBED", "ENDPOINT")
-_EMBED_MODEL = resolve("EMBED", "MODEL")
-_EMBED_API_KEY = resolve("EMBED", "API_KEY")
 
 # Per-request retries inside the client, for 408/409/429/5xx and dropped
 # connections. They back off for seconds; the chunk-level retry below is the
@@ -99,10 +98,15 @@ class EmbedParams:
 
 
 def get_embed_params() -> EmbedParams:
+    """Where to embed, from the environment. Raises if endpoint or model is unset.
+
+    Each field falls back to ``DEFAULT_MODELS_<field>``; there is no built-in
+    default. The API key may be empty, for a server that needs none.
+    """
     return EmbedParams(
-        embed_invoke_url=_EMBED_ENDPOINT,
-        model_name=_EMBED_MODEL,
-        api_key=_EMBED_API_KEY,
+        embed_invoke_url=require_setting("EMBED", "ENDPOINT"),
+        model_name=require_setting("EMBED", "MODEL"),
+        api_key=resolve("EMBED", "API_KEY"),
     )
 
 
@@ -141,6 +145,12 @@ def _new_client(params: EmbedParams, http_client: httpx.Client | None = None) ->
 
 def _client(params: EmbedParams) -> OpenAI:
     """One client per endpoint and key, so its connection pool is shared."""
+    # A blank URL would make the SDK use its own default host.
+    if not params.embed_invoke_url.strip() or not params.model_name.strip():
+        raise ModelConfigurationError(
+            "Embedding needs an explicit endpoint and model; "
+            "there is no built-in default."
+        )
     key = (_base_url(params.embed_invoke_url), params.api_key)
     with _clients_lock:
         client = _clients.get(key)
