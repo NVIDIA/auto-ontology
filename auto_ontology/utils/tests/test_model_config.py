@@ -2,15 +2,16 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Built-in model defaults, chosen by the API key prefix."""
+"""Model endpoints are explicit: nothing is built in, and a gap stops the start."""
 
 from __future__ import annotations
 
 import pytest
 
 from auto_ontology.utils import model_config
+from auto_ontology.utils.model_config import ModelConfigurationError
 
-_PREFIXES = ("DEFAULT_MODELS", "REASONING", "NON_REASONING", "EMBED", "RERANK")
+_PREFIXES = ("DEFAULT_MODELS", *model_config.MODEL_ROLES)
 _FIELDS = ("ENDPOINT", "API_KEY", "MODEL")
 _LEGACY = ("NVIDIA_API_KEY", "BASE_URL", "MODEL_NAME")
 
@@ -25,49 +26,86 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     return monkeypatch
 
 
-NVAPI_DEFAULTS = {
-    ("REASONING", "MODEL"): "nvidia/nemotron-3.5-lightning-30b-a3b",
-    ("REASONING", "ENDPOINT"): "https://integrate.api.nvidia.com/v1",
-    ("NON_REASONING", "MODEL"): "nvidia/nemotron-3.5-lightning-30b-a3b",
-    ("NON_REASONING", "ENDPOINT"): "https://integrate.api.nvidia.com/v1",
-    ("EMBED", "MODEL"): "nvidia/nemotron-3.5-embed-1b",
-    ("EMBED", "ENDPOINT"): "https://integrate.api.nvidia.com/v1",
-    ("RERANK", "MODEL"): "nvidia/nemotron-3.5-rerank-8b",
-    ("RERANK", "ENDPOINT"): (
-        "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-8b/reranking"
-    ),
-}
+def _set_every_endpoint(env: pytest.MonkeyPatch) -> None:
+    for role in model_config.MODEL_ROLES:
+        env.setenv(f"{role}_ENDPOINT", "http://models.internal:8000/v1")
+        env.setenv(f"{role}_MODEL", "local-model")
 
 
-@pytest.mark.parametrize(("role", "field"), sorted(NVAPI_DEFAULTS))
-def test_an_nvapi_key_selects_the_nemotron_3_5_defaults(
+@pytest.mark.parametrize("role", model_config.MODEL_ROLES)
+@pytest.mark.parametrize("field", ["ENDPOINT", "MODEL"])
+def test_an_unset_field_has_no_built_in_default(
     clean_env: pytest.MonkeyPatch, role: str, field: str
 ) -> None:
+    # A key that used to select a hosted default must not select anything now.
     clean_env.setenv("DEFAULT_MODELS_API_KEY", "nvapi-test")
 
-    assert model_config.resolve(role, field) == NVAPI_DEFAULTS[(role, field)]
+    assert model_config.resolve(role, field) == ""
 
 
-def test_an_sk_key_keeps_the_inference_api_defaults(
+def test_an_explicit_setting_wins_over_the_shared_default(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
-    clean_env.setenv("DEFAULT_MODELS_API_KEY", "sk-test")
+    clean_env.setenv("DEFAULT_MODELS_MODEL", "shared-model")
+    clean_env.setenv("REASONING_MODEL", "own-model")
 
-    assert model_config.resolve("REASONING", "MODEL") == (
-        "azure/anthropic/claude-opus-5-5"
-    )
-    assert model_config.resolve("NON_REASONING", "MODEL") == (
-        "azure/anthropic/claude-sonnet-5-5"
-    )
-    assert model_config.resolve("EMBED", "MODEL") == (
-        "nvidia/nvidia/nemotron-3.5-embed-1b-nvfp4"
-    )
+    assert model_config.resolve("REASONING", "MODEL") == "own-model"
+    assert model_config.resolve("EMBED", "MODEL") == "shared-model"
 
 
-def test_an_explicit_setting_wins_over_the_default(
+def test_the_legacy_names_still_fill_the_shared_default(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
+    clean_env.setenv("BASE_URL", "http://legacy.internal/v1")
+    clean_env.setenv("MODEL_NAME", "legacy-model")
+
+    assert model_config.resolve("RERANK", "ENDPOINT") == "http://legacy.internal/v1"
+    assert model_config.resolve("RERANK", "MODEL") == "legacy-model"
+
+
+def test_start_is_refused_when_nothing_is_set(clean_env: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ModelConfigurationError) as raised:
+        model_config.require_model_configuration()
+
+    message = str(raised.value)
+    for role in model_config.MODEL_ROLES:
+        assert f"{role}_ENDPOINT" in message
+        assert f"{role}_MODEL" in message
+
+
+def test_the_error_lists_only_what_is_missing(clean_env: pytest.MonkeyPatch) -> None:
+    _set_every_endpoint(clean_env)
+    clean_env.delenv("RERANK_ENDPOINT")
+
+    with pytest.raises(ModelConfigurationError) as raised:
+        model_config.require_model_configuration()
+
+    message = str(raised.value)
+    assert "RERANK_ENDPOINT" in message
+    assert "RERANK_MODEL" not in message
+    assert "REASONING_ENDPOINT" not in message
+
+
+def test_a_key_alone_does_not_satisfy_the_check(clean_env: pytest.MonkeyPatch) -> None:
     clean_env.setenv("DEFAULT_MODELS_API_KEY", "nvapi-test")
-    clean_env.setenv("REASONING_MODEL", "nvidia/some-other-model")
+    clean_env.setenv("NVIDIA_API_KEY", "nvapi-test")
 
-    assert model_config.resolve("REASONING", "MODEL") == "nvidia/some-other-model"
+    with pytest.raises(ModelConfigurationError):
+        model_config.require_model_configuration()
+
+
+def test_one_shared_endpoint_and_model_satisfy_every_role(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "http://models.internal:8000/v1")
+    clean_env.setenv("DEFAULT_MODELS_MODEL", "local-model")
+
+    model_config.require_model_configuration()
+
+
+def test_start_is_allowed_with_every_endpoint_set_and_no_key(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    _set_every_endpoint(clean_env)
+
+    model_config.require_model_configuration()

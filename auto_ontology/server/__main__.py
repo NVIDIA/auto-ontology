@@ -47,10 +47,17 @@ from auto_ontology.server.model_interchange.router import (  # noqa: E402
     router as model_interchange_router,
 )
 from auto_ontology.server.search.router import router as search_router  # noqa: E402
+from auto_ontology.utils.model_config import require_model_configuration  # noqa: E402
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Refuse to serve unless every model endpoint is named explicitly: there is
+    # no built-in hosted default to fall back to, so a missing one would
+    # otherwise surface as a failure on the first question. Placed in the
+    # lifespan for the same reason as the schema check below.
+    require_model_configuration()
+
     # Before anything else: refuse to serve against a schema this build does not
     # expect. Here rather than in `create_app` deliberately — the OpenAPI spec
     # generator builds the app with no database at all (see that docstring), so

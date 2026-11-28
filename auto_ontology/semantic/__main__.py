@@ -41,7 +41,9 @@ def main() -> None:
     )
 
     from auto_ontology.semantic.compile import run_semantic_compilation
+    from auto_ontology.utils.model_config import require_model_configuration
 
+    require_model_configuration()
     run_semantic_compilation(args.database_name)
 
 

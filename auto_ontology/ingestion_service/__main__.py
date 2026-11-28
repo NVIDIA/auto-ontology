@@ -43,6 +43,7 @@ from auto_ontology.ingestion_service.config import (  # noqa: E402
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
 from auto_ontology.ingestion_service.router import router  # noqa: E402
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler  # noqa: E402
+from auto_ontology.utils.model_config import require_model_configuration  # noqa: E402
 from auto_ontology.version import get_app_version  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,10 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Fail at start, not hours later: compilation sends schema and sample values
+    # to the configured model endpoints, and there is no built-in default.
+    require_model_configuration()
+
     # Same gate as the API server: this service writes the catalog, so against a
     # schema it does not expect every ingest fails partway through instead of
     # not starting. Worse here than there, because a scheduler runs unattended —

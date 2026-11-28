@@ -6,12 +6,12 @@
 
 Mirrors :mod:`auto_ontology.utils.embedding`: the endpoint, model, and API key
 are read from the environment here. Two request schemas are in use, picked by
-the URL, and each built-in default uses a different one:
+the URL:
 
-* ``…/rerank`` (inference-api, ``sk-`` keys) --
+* ``…/rerank`` (vLLM, llama.cpp and other Cohere-style servers) --
   ``{"query": str, "documents": [str], "top_n"}``, scored by
   ``results[].relevance_score``.
-* ``…/reranking`` or ``…/ranking`` (NIM, ``nvapi-`` keys) --
+* ``…/reranking`` or ``…/ranking`` (NVIDIA NIM) --
   ``{"query": {"text"}, "passages": [{"text"}], "truncate"}``, scored by
   ``rankings[].logit``.
 
@@ -26,9 +26,9 @@ import httpx
 
 from auto_ontology.utils.model_config import resolve
 
-# Hosted NeMo reranking endpoint — no local GPU required. Override RERANK_ENDPOINT
-# to point at a self-hosted vLLM/NIM ranking server. Each field falls back to
-# DEFAULT_MODELS_<field> when unset.
+# Reranking endpoint, set by the operator: a self-hosted vLLM/llama.cpp/NIM
+# ranking server, or a hosted one by explicit choice. Each field falls back to
+# DEFAULT_MODELS_<field> when unset; there is no built-in default.
 _RERANK_ENDPOINT = resolve("RERANK", "ENDPOINT")
 _RERANK_MODEL = resolve("RERANK", "MODEL")
 _RERANK_API_KEY = resolve("RERANK", "API_KEY")
