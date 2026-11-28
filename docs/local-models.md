@@ -242,7 +242,8 @@ logging DNS resolver that has no upstream, and read its log.
    the machine before the stack starts.
 
    Put your model servers on the same network, or give the stack a way to reach
-   them that stays inside your network. Pull every image before you start; an
+   them that stays inside your network. Run them on a host or network with no
+   route out; this check does not cover them (see the end of this section). Pull every image before you start; an
    isolated network cannot pull. Published ports may not work on an
    internal network (check on your Docker version), so reach the web app from a container on the same network, or from a
    reverse-proxy container attached to both the internal network and a network of
@@ -349,6 +350,11 @@ containers started, as in step 2. Also check that no tracing service is on: `LAN
 
 What this proves: during the capture, no packet from the containers on that
 network was addressed outside it, and every name they looked up is in the sink's
-log. DNS names are covered only by that log, not by the capture. What it does not: traffic from containers you did not capture, paths you
+log. DNS names are covered only by that log, not by the capture. The conclusion
+covers the Auto Ontology containers only. A model server that runs outside this
+compose project, or that is also attached to a second network, is not on the
+sink and its traffic on the other network is not on the captured bridge: it
+needs its own egress check, by the same method (its own DNS sink, and a capture
+on each of its networks). What it does not cover: traffic from containers you did not capture, paths you
 did not exercise, and behavior after an upgrade. Image pulls and package installs
 happen before the run, so they are not covered either.
