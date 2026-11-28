@@ -23,6 +23,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
             monkeypatch.delenv(f"{prefix}_{field}", raising=False)
     for name in _LEGACY:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(model_config.STRUCTURED_OUTPUT_MODE_ENV, raising=False)
     return monkeypatch
 
 
@@ -109,3 +110,29 @@ def test_start_is_allowed_with_every_endpoint_set_and_no_key(
     _set_every_endpoint(clean_env)
 
     model_config.require_model_configuration()
+
+
+def test_an_unknown_structured_output_mode_is_refused(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    _set_every_endpoint(clean_env)
+    clean_env.setenv("STRUCTURED_OUTPUT_MODE", "json")
+
+    with pytest.raises(ModelConfigurationError, match="STRUCTURED_OUTPUT_MODE"):
+        model_config.require_model_configuration()
+
+
+@pytest.mark.parametrize("mode", ["native", "prompt", "PROMPT", " prompt "])
+def test_a_known_structured_output_mode_is_accepted(
+    clean_env: pytest.MonkeyPatch, mode: str
+) -> None:
+    _set_every_endpoint(clean_env)
+    clean_env.setenv("STRUCTURED_OUTPUT_MODE", mode)
+
+    model_config.require_model_configuration()
+
+
+def test_the_structured_output_mode_defaults_to_native(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    assert model_config.structured_output_mode() == "native"

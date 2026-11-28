@@ -5,20 +5,27 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import json
 import logging
 import os
 import random
+import re
 import threading
 import time
 import weakref
-from typing import Iterator, Type, TypeVar
+from typing import Any, Iterator, Type, TypeVar
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import resolve, structured_output_mode
 
 logger = logging.getLogger(__name__)
 
@@ -589,12 +596,174 @@ def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
         return _safe_invoke_text(fallback, prompt)
 
 
+class StructuredOutputError(ValueError):
+    """A model reply could not be turned into the requested schema.
+
+    Raised only in ``STRUCTURED_OUTPUT_MODE=prompt``. Unlike a transport error it
+    is not swallowed into ``None``: a reply that does not validate must stop the
+    caller, not leave a field empty.
+    """
+
+
+# How many times prompt mode asks for one answer: the first request, plus one
+# retry that shows the model what was wrong with its reply.
+PROMPT_MODE_ATTEMPTS = 2
+
+# The more guesses at where a JSON object starts, the longer a hopeless reply
+# takes to reject. A reply with more brace-led spans than this is not JSON.
+_MAX_JSON_START_CANDIDATES = 200
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_CODE_FENCE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
+
+_structured_failures = 0
+_structured_failures_lock = threading.Lock()
+
+
+def structured_output_failures() -> int:
+    """How many structured replies have failed validation since the process began.
+
+    A caller that wants to know whether a stretch of work lost any reads this
+    before and after; the difference is the number lost in between.
+    """
+    return _structured_failures
+
+
+def _record_structured_output_failure() -> None:
+    global _structured_failures
+    with _structured_failures_lock:
+        _structured_failures += 1
+
+
+def _reply_text(response: object) -> str:
+    """Plain text of a chat reply, whether its content is a string or blocks."""
+    content = getattr(response, "content", response)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part
+            if isinstance(part, str)
+            else str(part.get("text", ""))
+            if isinstance(part, dict)
+            else ""
+            for part in content
+        )
+    return str(content)
+
+
+def parse_json_reply(text: str) -> dict[str, Any]:
+    """The first JSON object in a model reply.
+
+    Models asked for bare JSON still wrap it: in a markdown fence, in a sentence,
+    after a ``<think>`` block. Strip those and take the first span that parses
+    as an object. Raises :class:`StructuredOutputError` when there is none.
+    """
+    stripped = _THINK_BLOCK.sub("", text)
+    # A chat template that opens the reasoning block itself leaves only the
+    # closing tag in the reply.
+    stripped = re.sub(r"^.*?</think>", "", stripped, flags=re.DOTALL | re.IGNORECASE)
+    candidates = [m.strip() for m in _CODE_FENCE.findall(stripped)]
+    candidates.append(stripped.strip())
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        try:
+            whole = json.loads(candidate)
+        except ValueError:
+            whole = None
+        if isinstance(whole, dict):
+            return whole
+        tried = 0
+        for start, char in enumerate(candidate):
+            if char != "{":
+                continue
+            tried += 1
+            if tried > _MAX_JSON_START_CANDIDATES:
+                break
+            try:
+                found, _ = decoder.raw_decode(candidate[start:])
+            except ValueError:
+                continue
+            if isinstance(found, dict):
+                return found
+    raise StructuredOutputError("the reply contains no JSON object")
+
+
+def _validation_summary(error: ValidationError) -> str:
+    """Where and why *error* failed, without echoing any of the reply's values."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or '(root)'}: {item['msg']}"
+        for item in error.errors()
+    )
+
+
+def _schema_instruction(schema: Type[BaseModel]) -> str:
+    return (
+        "Reply with ONE JSON object that conforms to this JSON Schema, and nothing "
+        "else: no prose, no markdown fences, no comments.\n"
+        f"JSON Schema:\n{json.dumps(schema.model_json_schema())}"
+    )
+
+
+def _invoke_structured_via_prompt(
+    llm: BaseChatModel,
+    messages: list[BaseMessage],
+    schema: Type[T],
+) -> T:
+    """Structured call for servers that reject ``response_format``/guided decoding.
+
+    Puts the JSON schema in the prompt, sends none of the structured-output
+    request parameters, and validates the reply itself. One invalid reply earns
+    one retry that quotes the problem; a second raises
+    :class:`StructuredOutputError`.
+    """
+    schema_name = getattr(schema, "__name__", str(schema))
+    conversation = _ensure_non_system_message(messages.copy())
+    conversation.append(HumanMessage(content=_schema_instruction(schema)))
+    problem = ""
+    for attempt in range(PROMPT_MODE_ATTEMPTS):
+        response = invoke_with_retry(llm, _system_messages_first(llm, conversation))
+        text = _reply_text(response)
+        try:
+            return schema.model_validate(parse_json_reply(text))
+        except StructuredOutputError as exc:
+            problem = str(exc)
+        except ValidationError as exc:
+            problem = _validation_summary(exc)
+        logger.warning(
+            "Reply for %s did not validate on attempt %d/%d (%d characters): %s",
+            schema_name,
+            attempt + 1,
+            PROMPT_MODE_ATTEMPTS,
+            len(text),
+            problem,
+        )
+        conversation.extend(
+            [
+                AIMessage(content=text),
+                HumanMessage(
+                    content=(
+                        f"That reply was not valid: {problem}. Reply again with "
+                        "only the corrected JSON object."
+                    )
+                ),
+            ]
+        )
+    raise StructuredOutputError(
+        f"{schema_name}: the model's reply did not validate after "
+        f"{PROMPT_MODE_ATTEMPTS} attempts ({problem})"
+    )
+
+
 def safe_invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
     schema: Type[T],
 ) -> T:
     """LLM structured call with retry."""
+    if structured_output_mode() == "prompt":
+        return _invoke_structured_via_prompt(llm, messages, schema)
+
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
@@ -685,6 +854,17 @@ def safe_invoke_with_structured_output(
         return schema.model_validate(result)
 
 
+def _fail_loudly(error: StructuredOutputError, schema_name: str) -> None:
+    """Count and re-raise a reply that did not validate, instead of returning None.
+
+    ``None`` means "no answer" to the callers, which carry on without it; for a
+    reply that arrived but did not validate that would be a silent loss.
+    """
+    _record_structured_output_failure()
+    logger.error("Structured output failed for %s: %s", schema_name, error)
+    raise error
+
+
 def invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -705,6 +885,8 @@ def invoke_with_structured_output(
             try:
                 return safe_invoke_with_structured_output(fallback, messages, schema)
             except Exception as e2:
+                if isinstance(e2, StructuredOutputError):
+                    _fail_loudly(e2, schema_name)
                 logger.error(
                     "Reasoning LLM also failed for %s: %s: %s",
                     schema_name,
@@ -712,6 +894,8 @@ def invoke_with_structured_output(
                     str(e2)[:120],
                 )
                 return None
+        if isinstance(e, StructuredOutputError):
+            _fail_loudly(e, schema_name)
         logger.error(
             f"invoke_with_structured_output failed for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts: "
             f"{type(e).__name__}: {e}",

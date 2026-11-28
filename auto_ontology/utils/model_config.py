@@ -36,6 +36,9 @@ _LEGACY_ENV: dict[str, str] = {
     "MODEL": "MODEL_NAME",
 }
 
+STRUCTURED_OUTPUT_MODE_ENV = "STRUCTURED_OUTPUT_MODE"
+STRUCTURED_OUTPUT_MODES: tuple[str, ...] = ("native", "prompt")
+
 
 class ModelConfigurationError(RuntimeError):
     """A model endpoint or setting is missing or invalid."""
@@ -69,6 +72,12 @@ def missing_model_variables() -> list[str]:
     ]
 
 
+def structured_output_mode() -> str:
+    """The configured structured-output mode: ``native`` (default) or ``prompt``."""
+    mode = os.environ.get(STRUCTURED_OUTPUT_MODE_ENV, "").strip().lower()
+    return mode or "native"
+
+
 def require_model_configuration() -> None:
     """Refuse to start unless every model endpoint is set explicitly.
 
@@ -87,6 +96,12 @@ def require_model_configuration() -> None:
             + "\nA shared DEFAULT_MODELS_ENDPOINT / DEFAULT_MODELS_MODEL fills "
             "every role that does not set its own. See .env.example for local "
             "and hosted examples."
+        )
+    mode = structured_output_mode()
+    if mode not in STRUCTURED_OUTPUT_MODES:
+        problems.append(
+            f"{STRUCTURED_OUTPUT_MODE_ENV}={mode!r} is not valid. "
+            f"Use one of: {', '.join(STRUCTURED_OUTPUT_MODES)}."
         )
     if problems:
         raise ModelConfigurationError("\n\n".join(problems))

@@ -63,6 +63,10 @@ embedModel: ""
 # explicitly when the default triplet points at a chat server.
 rerankEndpoint: ""
 rerankModel: ""
+# How structured (JSON) replies are requested: "native" sends response_format /
+# guided decoding parameters; "prompt" puts the JSON schema in the prompt and
+# validates the reply, for local servers that reject those parameters.
+structuredOutputMode: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
