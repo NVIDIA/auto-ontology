@@ -13,6 +13,7 @@ column so it can be used as a delete/search filter.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -55,7 +56,7 @@ def _row_id(metadata: dict[str, Any]) -> str | None:
 class _UnusableEmbeddings(Embeddings):
     """Placeholder used when no query-side embedder is supplied.
 
-    Ingestion via :meth:`PGVectorStore.add_embeddings` does not call this — it
+    Writing precomputed vectors does not call this — it
     only fires if someone tries to run :meth:`PostgresVDB.retrieval` without
     passing an ``embeddings`` instance to the constructor.
     """
@@ -161,8 +162,8 @@ class PostgresVDB:
     Each record becomes a :class:`Document` whose ``page_content`` is
     the searchable text and whose ``metadata`` carries the original record
     metadata plus ``document_type``. Embeddings produced upstream by the NIM
-    pipeline are bulk-loaded into PGVectorStore via ``add_embeddings`` so we
-    don't re-run the embedder on the write path.
+    pipeline are written directly with PostgreSQL COPY for appends, and
+    through PGVectorStore for upserts.
 
     The metadata field ``database_name`` is promoted to a real column on the
     underlying table so it can be used as a filter for bulk deletes and
@@ -374,6 +375,7 @@ class PostgresVDB:
     ) -> int:
         """Bulk-insert records, returning the number of rows written.
 
+        Appends send up to *batch_size* rows per COPY in one transaction.
         With *upsert*, each row's id is derived from its metadata ``id``, so
         writing a record again replaces its vector rather than adding a copy
         beside it. Off by default: it relies on that ``id`` naming one row.
@@ -408,17 +410,20 @@ class PostgresVDB:
         store = self._get_store()
         assert store is not None  # vector_size was provided
 
-        inserted = 0
-        for start in range(0, len(documents), batch_size):
-            chunk_docs = documents[start : start + batch_size]
-            chunk_embs = embeddings[start : start + batch_size]
-            store.add_embeddings(
-                texts=[d.page_content for d in chunk_docs],
-                embeddings=chunk_embs,
-                metadatas=[d.metadata for d in chunk_docs],
-                ids=[_row_id(d.metadata) for d in chunk_docs] if upsert else None,
-            )
-            inserted += len(chunk_docs)
+        if upsert:
+            inserted = 0
+            for start in range(0, len(documents), batch_size):
+                chunk_docs = documents[start : start + batch_size]
+                chunk_embs = embeddings[start : start + batch_size]
+                store.add_embeddings(
+                    texts=[d.page_content for d in chunk_docs],
+                    embeddings=chunk_embs,
+                    metadatas=[d.metadata for d in chunk_docs],
+                    ids=[_row_id(d.metadata) for d in chunk_docs],
+                )
+                inserted += len(chunk_docs)
+        else:
+            inserted = self._copy_embeddings(documents, embeddings, batch_size)
 
         logger.info(
             "PostgresVDB.write_to_index: inserted %d rows into %s (skipped %d)",
@@ -426,6 +431,52 @@ class PostgresVDB:
             self.collection_name,
             skipped,
         )
+        return inserted
+
+    def _copy_embeddings(
+        self,
+        documents: list[Document],
+        embeddings: list[list[float]],
+        batch_size: int,
+    ) -> int:
+        """Append batches in one transaction using the LangChain table layout."""
+        metadata_columns = (_DATABASE_METADATA_COLUMN, _LABEL_METADATA_COLUMN)
+        columns = (
+            "langchain_id",
+            _CONTENT_COLUMN,
+            "embedding",
+            *metadata_columns,
+            "langchain_metadata",
+        )
+        statement = sql.SQL("COPY {} ({}) FROM STDIN").format(
+            sql.Identifier(self.schema_name, self.collection_name),
+            sql.SQL(", ").join(map(sql.Identifier, columns)),
+        )
+        inserted = 0
+        with psycopg.connect(self.connection_string) as conn, conn.cursor() as cur:
+            for start in range(0, len(documents), batch_size):
+                stop = min(start + batch_size, len(documents))
+                with cur.copy(statement) as copy:
+                    for index in range(start, stop):
+                        document = documents[index]
+                        extra = document.metadata.copy()
+                        # PGVectorStore serializes dicts in text columns.
+                        promoted = [
+                            json.dumps(value) if isinstance(value, dict) else value
+                            for value in (
+                                extra.pop(column, None) for column in metadata_columns
+                            )
+                        ]
+                        copy.write_row(
+                            (
+                                uuid.uuid4(),
+                                document.page_content,
+                                str(embeddings[index]),
+                                *promoted,
+                                json.dumps(extra),
+                            )
+                        )
+                inserted += stop - start
         return inserted
 
     def delete_by_database(self, database_name: str) -> list[str]:
