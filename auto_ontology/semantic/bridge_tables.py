@@ -32,6 +32,7 @@ from auto_ontology.dal.terms import get_term_record_for_table
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
 from auto_ontology.server.sql_attributes.service import create_sql_attribute
 from auto_ontology.utils.llm_invoke import (
+    StructuredOutputError,
     get_llm_client,
     invoke_with_structured_output,
 )
@@ -247,7 +248,17 @@ def build_bridge_tables_sql_attributes(database_name: str) -> int:
             )
             continue
 
-        proposal = _generate_bridge_sql_attribute(candidate)
+        try:
+            proposal = _generate_bridge_sql_attribute(candidate)
+        except StructuredOutputError:
+            # The reply is already counted in the compilation run, which fails at
+            # its end. One bad reply must not end the step for the other bridge
+            # tables, nor skip the stages after it.
+            logger.warning(
+                "Bridge table %r: the model's reply did not validate — skipping.",
+                table_name,
+            )
+            continue
         if proposal is None:
             logger.warning(
                 "Bridge table %r: LLM returned no proposal — skipping.", table_name

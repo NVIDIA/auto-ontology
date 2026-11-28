@@ -229,6 +229,10 @@ def test_an_example_object_in_prose_before_the_answer_does_not_win(
     assert _ask(_ScriptedLLM(reply)).descriptions
 
 
+def test_the_last_object_is_the_answer() -> None:
+    assert parse_json_reply('{"a": 1} then {"b": 2}') == {"b": 2}
+
+
 def test_an_empty_object_does_not_beat_the_answer_for_an_all_default_schema() -> None:
     reply = 'Use {} when unsure. Answer: {"descriptions": [{"column_name": "x", "description": "y"}]}'
 
@@ -450,3 +454,152 @@ def test_a_lost_reply_is_not_hidden_by_a_transport_error_on_the_fallback(
             )
 
     assert run.failures == 1
+
+
+# --- choosing among several objects -----------------------------------------
+
+
+class _Synonyms(BaseModel):
+    """Every field has a default and unknown keys are ignored, as in the repo."""
+
+    model_config = {"extra": "ignore"}
+    synonyms: list[str] = []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        'You asked for this schema: {"type": "object", "properties": {"synonyms": '
+        '{"type": "array"}}, "title": "S"}\nAnswer: {"synonyms": ["SKU", "Stock"]}',
+        'Example from the prompt: {"column_name": "sku", "sample_values": ["a"], '
+        '"note": "x"} -> {"synonyms": ["SKU", "Stock"]}',
+        'Input was {"name": "sku", "kind": "text", "extra": [1, 2, 3, 4, 5, 6]} '
+        '{"synonyms": ["SKU", "Stock"]}',
+    ],
+)
+def test_a_copied_input_object_does_not_replace_the_answer(
+    prompt_mode: None, reply: str
+) -> None:
+    result = llm_invoke.safe_invoke_with_structured_output(
+        _ScriptedLLM(reply), [HumanMessage(content="q")], _Synonyms
+    )
+
+    assert result.synonyms == ["SKU", "Stock"]
+
+
+def test_an_answer_that_is_an_empty_object_is_still_accepted(
+    prompt_mode: None,
+) -> None:
+    result = llm_invoke.safe_invoke_with_structured_output(
+        _ScriptedLLM("{}"), [HumanMessage(content="q")], _Synonyms
+    )
+
+    assert result.synonyms == []
+
+
+def test_the_last_object_with_a_declared_field_wins(prompt_mode: None) -> None:
+    reply = '{"synonyms": ["draft"]} then {"synonyms": ["final"]}'
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        _ScriptedLLM(reply), [HumanMessage(content="q")], _Synonyms
+    )
+
+    assert result.synonyms == ["final"]
+
+
+# --- a literal think tag in the data ----------------------------------------
+
+
+def test_a_think_tag_inside_a_json_string_does_not_erase_the_answer(
+    prompt_mode: None,
+) -> None:
+    reply = (
+        '{"descriptions": [{"column_name": "tag", '
+        '"description": "HTML like <think> markers and </think> too"}]}'
+    )
+
+    result = _ask(_ScriptedLLM(reply))
+
+    assert "<think>" in result.descriptions[0].description
+
+
+def test_reasoning_before_the_answer_is_still_dropped() -> None:
+    reply = f'<think>draft {{"descriptions": []}}</think>{_VALID}'
+
+    assert parse_json_reply(reply) == extract_json_objects(_VALID)[0]
+
+
+def test_a_block_that_a_template_opened_for_the_model_is_dropped() -> None:
+    reply = f'I should answer with {{"x": 1}}.\n</think>\n{_VALID}'
+
+    assert extract_json_objects(reply) == extract_json_objects(_VALID)
+
+
+def test_an_unfinished_block_after_the_answer_is_dropped() -> None:
+    assert extract_json_objects('{"a": 1} <think>and {"b": 2} maybe') == [{"a": 1}]
+
+
+# --- native mode: the same loss, counted ------------------------------------
+
+
+class _NativeEmpty(_ScriptedLLM):
+    """A server that ignores response_format and never returns a parsed object."""
+
+    def with_structured_output(self, *_args: Any, **_kwargs: Any) -> Any:
+        return self
+
+    def invoke(self, messages: list[BaseMessage], **kwargs: Any) -> Any:
+        return None
+
+
+@pytest.fixture
+def native_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("STRUCTURED_OUTPUT_MODE", raising=False)
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+
+
+def test_native_mode_outside_a_run_still_returns_none(native_mode: None) -> None:
+    result = llm_invoke.invoke_with_structured_output(
+        _NativeEmpty(), [HumanMessage(content="q")], _Answer
+    )
+
+    assert result is None
+
+
+def test_native_mode_counts_and_raises_inside_a_run(native_mode: None) -> None:
+    with structured_output_run() as run:
+        with pytest.raises(StructuredOutputError, match="no structured reply"):
+            llm_invoke.invoke_with_structured_output(
+                _NativeEmpty(), [HumanMessage(content="q")], _Answer
+            )
+
+    assert run.failures == 1
+
+
+def test_native_validation_failures_are_counted_too(
+    native_mode: None,
+) -> None:
+    class _Invalid(_NativeEmpty):
+        def invoke(self, messages: list[BaseMessage], **kwargs: Any) -> Any:
+            return {"descriptions": "not a list"}
+
+    with structured_output_run() as run:
+        with pytest.raises(StructuredOutputError):
+            llm_invoke.invoke_with_structured_output(
+                _Invalid(), [HumanMessage(content="q")], _Answer
+            )
+
+    assert run.failures == 1
+
+
+def test_native_mode_success_inside_a_run_is_not_counted(native_mode: None) -> None:
+    class _Fine(_NativeEmpty):
+        def invoke(self, messages: list[BaseMessage], **kwargs: Any) -> Any:
+            return _Answer(descriptions=[])
+
+    with structured_output_run() as run:
+        result = llm_invoke.invoke_with_structured_output(
+            _Fine(), [HumanMessage(content="q")], _Answer
+        )
+
+    assert result is not None and run.failures == 0

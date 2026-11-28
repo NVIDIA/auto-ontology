@@ -703,7 +703,7 @@ _MAX_JSON_START_CANDIDATES = 200
 # The most of a bad reply that is shown back to the model on the retry.
 _MAX_ECHOED_REPLY_CHARS = 4000
 
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_TAG = re.compile(r"</?think>", re.IGNORECASE)
 
 
 def _reply_text(response: object) -> str:
@@ -723,57 +723,84 @@ def _reply_text(response: object) -> str:
     return str(content)
 
 
-def _without_reasoning(text: str) -> str:
-    """*text* minus any reasoning block, which is never the answer.
+def _scan_json_objects(text: str) -> list[tuple[int, int, dict[str, Any]]]:
+    """(start, end, object) for each top-level JSON object in *text*, in order.
 
-    A drafted object inside ``<think>`` is not the reply. A block cut off before
-    its closing tag leaves nothing after it, and a chat template that opens the
-    block itself leaves only the closing tag.
+    Decoded with a real JSON parser, so braces and backticks inside a string
+    value do not matter. An object nested in another is not listed on its own.
     """
-    text = _THINK_BLOCK.sub("", text)
-    closing = text.lower().rfind("</think>")
-    if closing >= 0:
-        text = text[closing + len("</think>") :]
-    opening = text.lower().find("<think>")
-    if opening >= 0:
-        text = text[:opening]
-    return text
-
-
-def extract_json_objects(text: str) -> list[dict[str, Any]]:
-    """Every top-level JSON object in a model reply, in order.
-
-    Models asked for bare JSON still wrap it: in a markdown fence, in a sentence,
-    after a ``<think>`` block. Markdown fences are not parsed at all: scanning for
-    objects and decoding each with a real JSON parser is not fooled by backticks
-    inside a string value. An object nested in another is not returned on its
-    own. Raises :class:`StructuredOutputError` when there is none.
-    """
-    text = _without_reasoning(text)
     decoder = json.JSONDecoder()
-    found: list[dict[str, Any]] = []
+    found: list[tuple[int, int, dict[str, Any]]] = []
     index = 0
     failed_starts = 0
     while True:
         index = text.find("{", index)
         if index < 0 or failed_starts > _MAX_JSON_START_CANDIDATES:
-            break
+            return found
         try:
             value, end = decoder.raw_decode(text, index)
         except ValueError:
             failed_starts += 1
             index += 1
             continue
-        found.append(value)
+        found.append((index, end, value))
         index = end
+
+
+def _without_reasoning(text: str) -> str:
+    """*text* minus its reasoning blocks, which are never the answer.
+
+    A drafted object inside ``<think>`` is not the reply. A block cut off before
+    its closing tag runs to the end, and a chat template that opens the block
+    itself leaves only the closing tag, so everything before it is reasoning.
+    A tag inside a JSON object is data, not markup: a column that holds the text
+    ``<think>`` must not make the answer vanish.
+    """
+    lowered = text.lower()
+    if "think>" not in lowered:
+        return text
+    spans = [(start, end) for start, end, _ in _scan_json_objects(text)]
+    kept: list[str] = []
+    position = 0
+    in_reasoning = False
+    for tag in _THINK_TAG.finditer(text):
+        if any(start < tag.start() < end for start, end in spans):
+            continue
+        if tag.group().lower() == "<think>":
+            if not in_reasoning:
+                kept.append(text[position : tag.start()])
+                in_reasoning = True
+        elif in_reasoning:
+            in_reasoning = False
+            position = tag.end()
+        else:
+            # A closing tag with no opening one: all before it was reasoning.
+            kept.clear()
+            position = tag.end()
+    if not in_reasoning:
+        kept.append(text[position:])
+    return "".join(kept)
+
+
+def extract_json_objects(text: str) -> list[dict[str, Any]]:
+    """Every top-level JSON object in a model reply, in order.
+
+    Models asked for bare JSON still wrap it: in a markdown fence, in a sentence,
+    after a ``<think>`` block. Markdown fences are not parsed at all. Raises
+    :class:`StructuredOutputError` when there is none.
+    """
+    found = [obj for _, _, obj in _scan_json_objects(_without_reasoning(text))]
     if not found:
         raise StructuredOutputError("the reply contains no JSON object")
     return found
 
 
 def parse_json_reply(text: str) -> dict[str, Any]:
-    """The JSON object in a model reply, the largest when there are several."""
-    return max(extract_json_objects(text), key=lambda obj: len(json.dumps(obj)))
+    """The JSON object in a model reply; the last one when there are several.
+
+    A model puts its answer after any example or echo of the schema.
+    """
+    return extract_json_objects(text)[-1]
 
 
 def _schema_field_names(schema: Type[BaseModel]) -> set[str]:
@@ -845,22 +872,32 @@ def _with_instruction(
 def _first_valid(
     candidates: list[dict[str, Any]], schema: Type[T]
 ) -> tuple[T | None, ValidationError | None]:
-    """The fullest candidate that validates, else the last one's error.
+    """The candidate that is the answer, else the last candidate's error.
 
-    A reply can hold several objects, such as an example in prose before the
-    answer. Of those that validate, the largest is the answer: an empty ``{}``
-    validates against a schema whose fields all have defaults.
+    A reply can hold several objects: an echo of the schema or of the input, an
+    example in prose, then the answer. Of those that validate, prefer one that
+    carries at least one field the schema declares, since a schema whose fields
+    all have defaults accepts any object, including a copy of the input; among
+    those take the last, because the answer comes after what it quotes.
     """
-    valid: list[tuple[int, T]] = []
+    declared = set(schema.model_fields) | {
+        field.alias
+        for field in schema.model_fields.values()
+        if isinstance(field.alias, str)
+    }
+    valid: list[tuple[bool, T]] = []
     error: ValidationError | None = None
     for candidate in candidates:
         try:
-            valid.append((len(json.dumps(candidate)), schema.model_validate(candidate)))
+            parsed = schema.model_validate(candidate)
         except ValidationError as exc:
             error = exc
-    if valid:
-        return max(valid, key=lambda item: item[0])[1], None
-    return None, error
+            continue
+        valid.append((bool(declared & set(candidate)), parsed))
+    if not valid:
+        return None, error
+    with_fields = [parsed for has_field, parsed in valid if has_field]
+    return (with_fields or [parsed for _, parsed in valid])[-1], None
 
 
 def _invoke_structured_via_prompt(
@@ -1014,17 +1051,30 @@ def safe_invoke_with_structured_output(
 
 
 def _lost_reply(error: StructuredOutputError, schema_name: str) -> None:
-    """Deal with a reply that arrived but did not validate.
+    """Deal with a reply that arrived but did not validate, or never came as JSON.
 
     Inside a :func:`structured_output_run` it is counted and raised, so the work
     stops before it writes a half-finished result. Anywhere else the caller is
-    given ``None``, as it always was for a failed call, and carries on.
+    given ``None`` (by the caller of this function), as it always was for a
+    failed call, and carries on.
     """
     logger.error("Structured output failed for %s: %s", schema_name, error)
     run = _current_run.get()
     if run is not None:
         run.record()
         raise error
+
+
+def _as_lost_reply(
+    error: BaseException, schema: Type[BaseModel]
+) -> StructuredOutputError | None:
+    """*error* as a lost reply, when it is one: prompt-mode or native validation."""
+    if isinstance(error, StructuredOutputError):
+        return error
+    if isinstance(error, ValidationError):
+        name = getattr(schema, "__name__", str(schema))
+        return StructuredOutputError(f"{name}: {_validation_summary(error, schema)}")
+    return None
 
 
 def invoke_with_structured_output(
@@ -1036,41 +1086,52 @@ def invoke_with_structured_output(
 
     A non-reasoning client that still fails after its retries is tried once more
     on the reasoning model. Reasoning clients are not retried on a second model.
-    In ``STRUCTURED_OUTPUT_MODE=prompt``, inside a :func:`structured_output_run`,
-    a reply that does not validate raises :class:`StructuredOutputError` rather
-    than returning None.
+    Inside a :func:`structured_output_run` (semantic compilation opens one), in
+    either structured-output mode, a reply that does not validate, or that the
+    server never returned as structured JSON, raises
+    :class:`StructuredOutputError` instead of returning None, so the work stops
+    rather than carry on with a result missing.
     """
     schema_name = getattr(schema, "__name__", str(schema))
+    lost: StructuredOutputError | None = None
+    result: T | None = None
     try:
-        return safe_invoke_with_structured_output(llm, messages, schema)
+        result = safe_invoke_with_structured_output(llm, messages, schema)
     except Exception as e:
+        lost = _as_lost_reply(e, schema)
         fallback = _reasoning_fallback_client(llm)
         if fallback is not None:
             _log_non_reasoning_fallback(e, schema_name)
             try:
-                return safe_invoke_with_structured_output(fallback, messages, schema)
+                result = safe_invoke_with_structured_output(fallback, messages, schema)
+                lost = None
             except Exception as e2:
-                # The first model's reply did not validate and the second could
-                # not be reached: a reply was still lost.
-                lost = e2 if isinstance(e2, StructuredOutputError) else e
-                if isinstance(lost, StructuredOutputError):
-                    _lost_reply(lost, schema_name)
+                # A reply from the first model was lost even when the second
+                # could not be reached, so keep whichever loss there is.
+                lost = _as_lost_reply(e2, schema) or lost
                 logger.error(
                     "Reasoning LLM also failed for %s: %s: %s",
                     schema_name,
                     type(e2).__name__,
                     str(e2)[:120],
                 )
-                return None
-        if isinstance(e, StructuredOutputError):
-            _lost_reply(e, schema_name)
-            return None
-        logger.error(
-            f"invoke_with_structured_output failed for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts: "
-            f"{type(e).__name__}: {e}",
-            exc_info=True,
-        )
+        elif lost is None:
+            logger.error(
+                f"invoke_with_structured_output failed for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts: "
+                f"{type(e).__name__}: {e}",
+                exc_info=True,
+            )
+    else:
+        if result is None:
+            # Every attempt came back empty: a server that ignores the
+            # structured-output parameters does exactly this.
+            lost = StructuredOutputError(
+                f"{schema_name}: the model returned no structured reply"
+            )
+    if lost is not None:
+        _lost_reply(lost, schema_name)
         return None
+    return result
 
 
 def safe_invoke_text_nr(prompt: str) -> str:

@@ -75,6 +75,9 @@ def lookup(host, *a, **k):
     seen.append(["dns", str(host)]); raise OSError("blocked")
 def connect(self, address):
     seen.append(["connect", str(address)]); raise OSError("blocked")
+import dotenv
+# A developer's own .env must not fill in what this test deleted.
+dotenv.load_dotenv = lambda *a, **k: False
 socket.getaddrinfo = lookup
 socket.socket.connect = connect
 for name in list(os.environ):

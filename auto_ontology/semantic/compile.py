@@ -66,11 +66,14 @@ def _raise_if_replies_lost(run: StructuredOutputRun | None, database_name: str) 
         return
     raise StructuredOutputError(
         f"Semantic compilation (database={database_name!r}) lost {run.failures} "
-        "model reply(ies) that did not validate against their JSON schema. "
-        "Tables affected were not written and will be retried on the next run; "
-        "other stages may be missing descriptions or keys. The model could not "
-        "follow the schema given in the prompt (STRUCTURED_OUTPUT_MODE=prompt). "
-        "See the errors logged above; try a larger model."
+        "model reply(ies) that did not validate against their JSON schema, or "
+        "that the server did not return as structured JSON. A table whose own "
+        "step lost a reply was not written and is retried on the next run; a "
+        "reply lost in a later step, such as table SQL attributes, is not "
+        "retried by a new run, and its stage may be missing descriptions or "
+        "keys. Check that the server supports structured output "
+        "(STRUCTURED_OUTPUT_MODE=native) or set STRUCTURED_OUTPUT_MODE=prompt, "
+        "and see the errors logged above; try a larger model."
     )
 
 

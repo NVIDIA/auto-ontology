@@ -160,6 +160,15 @@ def _get_chart_llm() -> Any:
                     logger.warning(
                         "Chart generation: failed to init %s LLM: %s", label, e
                     )
+                except Exception as e:  # noqa: BLE001 — charts are best-effort
+                    # Nothing is cached on this path: a server that was down for a moment
+                    # should not leave charts off until the next restart.
+                    logger.warning(
+                        "Chart generation: could not reach the %s LLM server: %s",
+                        label,
+                        e,
+                    )
+                    return None
             _chart_llm_built = True
         return _chart_llm
 
@@ -364,18 +373,17 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
         return None
 
     charts: list[dict[str, Any]] | None = None
-    llm = _get_chart_llm()
-    if llm is not None:
-        try:
-            if is_visualization_enabled():
-                charts = analyze_and_visualize(
-                    llm=llm,
-                    question=slot.question,
-                    sql=str(answer.get("sql_code") or ""),
-                    sql_response_from_db=sql_response_from_db,
-                )
-        except Exception:  # noqa: BLE001 — charts are best-effort
-            logger.exception("Chart generation failed")
+    try:
+        llm = _get_chart_llm()
+        if llm is not None and is_visualization_enabled():
+            charts = analyze_and_visualize(
+                llm=llm,
+                question=slot.question,
+                sql=str(answer.get("sql_code") or ""),
+                sql_response_from_db=sql_response_from_db,
+            )
+    except Exception:  # noqa: BLE001 — charts are best-effort
+        logger.exception("Chart generation failed")
 
     if slot.cancelled.is_set():
         return None

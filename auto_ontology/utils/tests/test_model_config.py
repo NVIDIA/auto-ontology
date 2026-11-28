@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from auto_ontology.utils import model_config
@@ -177,3 +179,74 @@ def test_require_setting_names_the_variable(clean_env: pytest.MonkeyPatch) -> No
     assert model_config.require_setting("EMBED", "ENDPOINT") == (
         "http://models.internal/v1"
     )
+
+
+# --- which endpoint each role uses, and where it came from -------------------
+
+
+def test_setting_source_names_the_variable_used(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "http://a/v1")
+    clean_env.setenv("EMBED_ENDPOINT", "http://b/v1")
+    clean_env.setenv("BASE_URL", "http://c/v1")
+
+    assert model_config.setting_source("EMBED", "ENDPOINT") == "EMBED_ENDPOINT"
+    assert (
+        model_config.setting_source("RERANK", "ENDPOINT") == "DEFAULT_MODELS_ENDPOINT"
+    )
+    clean_env.delenv("DEFAULT_MODELS_ENDPOINT")
+    assert model_config.setting_source("RERANK", "ENDPOINT") == "BASE_URL"
+    clean_env.delenv("BASE_URL")
+    assert model_config.setting_source("RERANK", "ENDPOINT") == ""
+
+
+def test_start_logs_each_roles_endpoint_and_source(
+    clean_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "http://chat.internal:8000/v1")
+    clean_env.setenv("DEFAULT_MODELS_MODEL", "chat-model")
+    clean_env.setenv("EMBED_ENDPOINT", "http://embed.internal:8001/v1")
+    clean_env.setenv("EMBED_MODEL", "embed-model")
+    clean_env.setenv("RERANK_ENDPOINT", "http://rerank.internal:8002/rerank")
+    caplog.set_level(logging.INFO)
+
+    model_config.require_model_configuration()
+
+    text = caplog.text
+    assert "Model role REASONING: endpoint http://chat.internal:8000/v1" in text
+    assert "(from DEFAULT_MODELS_ENDPOINT)" in text
+    assert (
+        "Model role EMBED: endpoint http://embed.internal:8001/v1 (from EMBED_ENDPOINT)"
+        in text
+    )
+    assert "API key not set" in text
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+
+
+def test_an_inherited_embed_or_rerank_endpoint_is_warned_about(
+    clean_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "http://chat.internal:8000/v1")
+    clean_env.setenv("DEFAULT_MODELS_MODEL", "chat-model")
+    caplog.set_level(logging.INFO)
+
+    model_config.require_model_configuration()
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("EMBED_ENDPOINT is not set" in w for w in warnings)
+    assert any("RERANK_ENDPOINT is not set" in w for w in warnings)
+    assert not any("REASONING" in w for w in warnings)
+
+
+def test_credentials_in_an_endpoint_url_are_not_logged(
+    clean_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clean_env.setenv(
+        "DEFAULT_MODELS_ENDPOINT", "http://user:s3cret@chat.internal:8000/v1?k=1"
+    )
+    clean_env.setenv("DEFAULT_MODELS_MODEL", "chat-model")
+    caplog.set_level(logging.INFO)
+
+    model_config.require_model_configuration()
+
+    assert "s3cret" not in caplog.text
+    assert "chat.internal:8000/v1" in caplog.text

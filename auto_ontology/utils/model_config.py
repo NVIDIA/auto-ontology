@@ -21,7 +21,11 @@ remains available as an explicit choice; see ``.env.example``.
 
 from __future__ import annotations
 
+import logging
 import os
+from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
 
 # The four model roles and the fields that must be set for each. The API key is
 # not listed: a local server may not need one.
@@ -88,6 +92,66 @@ def require_setting(prefix: str, field: str) -> str:
     return value
 
 
+def setting_source(prefix: str, field: str) -> str:
+    """Name of the environment variable that supplies ``<prefix>_<field>``.
+
+    Empty when it is set nowhere.
+    """
+    own = f"{prefix}_{field}"
+    if _env(own):
+        return own
+    shared = f"DEFAULT_MODELS_{field}"
+    if _env(shared):
+        return shared
+    legacy = _LEGACY_ENV.get(field, "")
+    return legacy if legacy and _env(legacy) else ""
+
+
+def _shown(endpoint: str) -> str:
+    """*endpoint* without any user name, password, query or fragment."""
+    parts = urlsplit(endpoint)
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return f"{parts.scheme}://{host}{parts.path}" if parts.scheme else endpoint
+
+
+def log_model_configuration() -> None:
+    """Log, per role, which endpoint and model are used and where they come from.
+
+    An unset ``EMBED_ENDPOINT`` is filled from ``DEFAULT_MODELS_ENDPOINT``, which
+    is by design; this makes that visible instead of silent. Embeddings and
+    rerank are different APIs from chat, so inheriting the chat endpoint for them
+    is called out.
+    """
+    for role in MODEL_ROLES:
+        endpoint = resolve(role, "ENDPOINT")
+        model = resolve(role, "MODEL")
+        if not endpoint or not model:
+            continue
+        endpoint_source = setting_source(role, "ENDPOINT")
+        model_source = setting_source(role, "MODEL")
+        logger.info(
+            "Model role %s: endpoint %s (from %s), model %s (from %s), API key %s",
+            role,
+            _shown(endpoint),
+            endpoint_source,
+            model,
+            model_source,
+            "set" if resolve(role, "API_KEY") else "not set",
+        )
+        if role in ("EMBED", "RERANK") and endpoint_source != f"{role}_ENDPOINT":
+            logger.warning(
+                "%s_ENDPOINT is not set, so %s uses the shared endpoint from %s. "
+                "Embeddings and rerank are different APIs from chat: set "
+                "%s_ENDPOINT unless one server serves both.",
+                role,
+                role,
+                endpoint_source,
+                role,
+            )
+
+
 def missing_model_variables() -> list[str]:
     """Names of the endpoint and model variables that are set nowhere."""
     return [
@@ -130,3 +194,4 @@ def require_model_configuration() -> None:
         )
     if problems:
         raise ModelConfigurationError("\n\n".join(problems))
+    log_model_configuration()
