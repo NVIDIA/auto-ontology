@@ -225,7 +225,9 @@ export const ChatSidebar = ({
 						iconPosition="left"
 						full
 					>
-						<span aria-hidden="true" className="text-lg leading-none">+</span>
+						<span aria-hidden="true" className="text-lg leading-none">
+							+
+						</span>
 						New Chat
 					</Button>
 				</div>
