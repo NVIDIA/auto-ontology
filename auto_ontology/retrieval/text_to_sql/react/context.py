@@ -18,6 +18,18 @@ from typing import Any
 from auto_ontology.connectors.base import SQLDatabase
 
 
+@dataclass(frozen=True)
+class SqlRun:
+    """A query ``run_sql`` ran: its SQL as submitted, where, and the frame it got.
+
+    The frame is the connector's, before its columns are deduplicated.
+    """
+
+    sql: str
+    connector: SQLDatabase
+    frame: Any
+
+
 @dataclass
 class ToolContext:
     """Per-question inputs and memory for the ReAct tools.
@@ -80,6 +92,10 @@ class ToolContext:
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
+
+    ``last_run`` is the latest ``run_sql`` call that returned rows, kept so a
+    ``submit`` of the same SQL on the same connector takes its result instead
+    of running the query a second time.
     """
 
     connectors: list[SQLDatabase]
@@ -114,6 +130,7 @@ class ToolContext:
     empty_result_checked: set[str] = field(default_factory=set)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    last_run: SqlRun | None = None
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

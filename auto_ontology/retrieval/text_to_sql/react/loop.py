@@ -29,9 +29,11 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
+    response_for_frame,
 )
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
@@ -145,7 +147,7 @@ def submit(
         submission = Submission(sql, (response or "").strip(), assumptions, unrun)
         ctx.submitted_database = getattr(connector, "database_name", None)
         return "Accepted without running it: no budget left for a query.", submission
-    db_response = _run_sql(
+    db_response = _last_run_response(ctx, sql, connector) or _run_sql(
         sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
     )
     if db_response.error:
@@ -166,6 +168,22 @@ def submit(
     submission = Submission(sql, response, assumptions, db_response)
     ctx.submitted_database = getattr(connector, "database_name", None)
     return "Accepted.", submission
+
+
+def _last_run_response(
+    ctx: ToolContext, sql: str, connector: SQLDatabase
+) -> QueryResponse | None:
+    """The result of the latest ``run_sql`` when it ran this same *sql* here.
+
+    The model usually tests its final query with ``run_sql`` and then submits
+    it unchanged; running it again would only repeat the cost.
+    """
+    last = ctx.last_run
+    if last is None or last.sql != sql or last.connector is not connector:
+        return None
+    return response_for_frame(
+        sql, connector, last.frame, record_numeric_kinds=ctx.numeric_type_alignment
+    )
 
 
 def _clip(text: str, limit: int) -> str:
