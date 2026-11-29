@@ -156,6 +156,72 @@ def test_dialect_specific_output_alias_visibility(dialect: str, sql: str) -> Non
     assert find_unresolved_columns(sql, dialect, _schemas()) == []
 
 
+@pytest.mark.parametrize(
+    ("dialect", "expected"),
+    [
+        ("duckdb", []),
+        ("snowflake", []),
+        ("redshift", []),
+        ("databricks", []),
+        ("postgres", ["a"]),
+    ],
+)
+def test_lateral_column_alias_visibility(dialect: str, expected: list[str]) -> None:
+    sql = "SELECT amount AS a, a + 1 AS b FROM orders"
+    assert find_unresolved_columns(sql, dialect, _schemas()) == expected
+
+
+@pytest.mark.parametrize("dialect", ["duckdb", "snowflake", "redshift", "databricks"])
+def test_lateral_column_alias_must_be_defined_earlier(dialect: str) -> None:
+    sql = "SELECT a + 1 AS b, amount AS a FROM orders"
+    assert find_unresolved_columns(sql, dialect, _schemas()) == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "name"),
+    [
+        ("sqlite", "rowid"),
+        ("sqlite", "oid"),
+        ("sqlite", "_rowid_"),
+        ("postgres", "ctid"),
+        ("postgres", "xmin"),
+        ("postgres", "xmax"),
+        ("postgres", "cmin"),
+        ("postgres", "cmax"),
+        ("postgres", "tableoid"),
+        ("oracle", "rowid"),
+        ("oracle", "rownum"),
+    ],
+)
+def test_dialect_pseudo_columns_are_not_reported(dialect: str, name: str) -> None:
+    references = [name]
+    if not (dialect == "oracle" and name == "rownum"):
+        references.append(f"orders.{name}")
+    sql = f"SELECT {', '.join(references)} FROM orders"
+    assert find_unresolved_columns(sql, dialect, _schemas()) == []
+
+
+@pytest.mark.parametrize(
+    ("dialect", "name"),
+    [("sqlite", "rowid"), ("postgres", "ctid"), ("oracle", "rowid")],
+)
+def test_source_pseudo_columns_do_not_escape_derived_tables(
+    dialect: str, name: str
+) -> None:
+    derived = f"SELECT {name}, d.{name} FROM (SELECT amount FROM orders) AS d"
+    cte = f"WITH t AS (SELECT amount FROM orders) SELECT {name}, t.{name} FROM t"
+    assert find_unresolved_columns(derived, dialect, _schemas()) == [
+        name,
+        f"d.{name}",
+    ]
+    assert find_unresolved_columns(cte, dialect, _schemas()) == [name, f"t.{name}"]
+
+
+def test_oracle_rownum_belongs_to_each_query_block() -> None:
+    sql = "SELECT rownum FROM (SELECT amount FROM orders) d"
+    assert find_unresolved_columns(sql, "oracle", _schemas()) == []
+
+
 def test_alias_name_inside_aggregate_is_an_input_column() -> None:
     sql = "SELECT amount AS missing FROM orders GROUP BY amount HAVING SUM(missing) > 1"
     assert find_unresolved_columns(sql, "duckdb", _schemas()) == ["missing"]

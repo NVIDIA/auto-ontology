@@ -26,6 +26,19 @@ from sqlglot.optimizer.scope import Scope, traverse_scope
 
 _CatalogColumns = dict[tuple[str, str], set[str]]
 
+_LATERAL_COLUMN_ALIAS_DIALECTS = {
+    "databricks",
+    "duckdb",
+    "redshift",
+    "snowflake",
+}
+
+_PSEUDO_COLUMNS_BY_DIALECT = {
+    "oracle": {"rowid"},
+    "postgres": {"cmax", "cmin", "ctid", "tableoid", "xmax", "xmin"},
+    "sqlite": {"_rowid_", "oid", "rowid"},
+}
+
 
 def _catalog_columns(all_schemas: dict) -> _CatalogColumns:
     """Return ``{(schema, table): {column, ...}}``, all lower-cased."""
@@ -131,6 +144,56 @@ def _is_output_alias_reference(
     return False
 
 
+def _is_lateral_column_alias_reference(
+    column: exp.Column, query: exp.Select, dialect: str | None
+) -> bool:
+    """Whether *column* references an earlier alias in the SELECT list."""
+    normalized_dialect = dialect.lower() if dialect else ""
+    if normalized_dialect not in _LATERAL_COLUMN_ALIAS_DIALECTS:
+        return False
+
+    projection: exp.Expression = column
+    while projection.parent is not query:
+        if projection.parent is None:
+            return False
+        projection = projection.parent
+
+    earlier_aliases: set[str] = set()
+    for select in query.selects:
+        if select is projection:
+            return column.name.lower() in earlier_aliases
+        if isinstance(select, exp.Alias):
+            earlier_aliases.add(select.alias.lower())
+    return False
+
+
+def _is_pseudo_column(column: exp.Column, dialect: str | None, scope: Scope) -> bool:
+    """Whether *column* is supplied by a visible base table or the query."""
+    normalized_dialect = dialect.lower() if dialect else ""
+    name = column.name.lower()
+    qualifier = column.table.lower()
+
+    # ROWNUM belongs to an Oracle query block rather than one of its sources.
+    if normalized_dialect == "oracle" and name == "rownum" and not qualifier:
+        return True
+    if name not in _PSEUDO_COLUMNS_BY_DIALECT.get(normalized_dialect, set()):
+        return False
+
+    current: Scope | None = scope
+    while current is not None:
+        sources = current.selected_sources
+        if qualifier:
+            selected = sources.get(qualifier)
+            if selected is not None and isinstance(selected[1], exp.Table):
+                return True
+        elif any(isinstance(source, exp.Table) for _node, source in sources.values()):
+            return True
+        if not current.can_be_correlated:
+            break
+        current = current.parent
+    return False
+
+
 def find_unresolved_columns(
     sql: str, dialect: str | None, all_schemas: dict
 ) -> list[str]:
@@ -173,6 +236,8 @@ def find_unresolved_columns(
                 continue
             name = column.name.lower()
             table = column.table.lower()
+            if _is_pseudo_column(column, dialect, scope):
+                continue
             if table:
                 known = sources.get(table)
                 if known is None or name in known:
@@ -181,7 +246,10 @@ def find_unresolved_columns(
             else:
                 if not bare_verifiable or (
                     name in aliases
-                    and _is_output_alias_reference(column, query, dialect)
+                    and (
+                        _is_output_alias_reference(column, query, dialect)
+                        or _is_lateral_column_alias_reference(column, query, dialect)
+                    )
                 ):
                     continue
                 if any(name in cols for cols in visible if cols is not None):
