@@ -372,3 +372,27 @@ def test_only_thousands_separators_are_dropped_from_numeric_text() -> None:
     )
     assert df["total"].tolist() == [1234, -12.5]
     assert df["ratio"].tolist() == ["1,2", "3"]
+
+
+def test_non_numeric_sentinel_keeps_numeric_looking_text_as_text() -> None:
+    df = _parsed([{"total": "1,234"}, {"total": "N/A"}])
+
+    assert df["total"].tolist() == ["1,234", "N/A"]
+
+
+def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None:
+    df = _parsed(
+        [
+            {"zip_code": 2134, "orders": 8},
+            {"zip_code": "02134", "orders": 5},
+        ]
+    )
+    assert df["zip_code"].tolist() == [2134, "02134"]
+
+    spec = build_chart_spec(df, _plot(x="zip_code", y="orders"))
+
+    assert spec is not None
+    assert spec["data"] == [
+        {"zip_code": 2134, "orders": 8},
+        {"zip_code": "02134", "orders": 5},
+    ]
