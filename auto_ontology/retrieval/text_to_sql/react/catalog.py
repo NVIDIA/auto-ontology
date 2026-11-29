@@ -509,7 +509,11 @@ def _hop_text(hop: dict) -> str:
     right = ".".join(
         p for p in (hop.get("target_schema"), hop.get("target_table")) if p
     )
-    return f"{left}.{hop.get('source_column')} = {right}.{hop.get('target_column')}"
+    source = f"{left}.{hop.get('source_column')}"
+    target = f"{right}.{hop.get('target_column')}"
+    if hop.get("trim"):
+        return f"TRIM({source}) = TRIM({target})"
+    return f"{source} = {target}"
 
 
 def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:

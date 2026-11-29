@@ -35,6 +35,8 @@ from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
+from auto_ontology.semantic.fk_values import is_padded
+from auto_ontology.utils.sample_values import parse_sample_values
 
 logger = logging.getLogger(__name__)
 
@@ -1068,6 +1070,28 @@ def _name_columns(node_ids: list[str]) -> dict[str, str]:
     }
 
 
+def _padded_columns(node_ids: list[str]) -> set[str]:
+    """The columns whose stored values carry surrounding whitespace.
+
+    A join on them matches only when both sides are trimmed, as
+    ``resolve_semantic_fks`` compared them when it confirmed the edge.
+    """
+    if not node_ids:
+        return set()
+    return {
+        r["id"]
+        for r in store().query_read(
+            select(
+                s.catalog_column.c.id,
+                s.catalog_column.c.distinct_values,
+                s.catalog_column.c.sample_values,
+            ).where(s.catalog_column.c.id.in_(node_ids))
+        )
+        if is_padded(parse_sample_values(r["distinct_values"]))
+        or is_padded(parse_sample_values(r["sample_values"]))
+    }
+
+
 def _name_tables(node_ids: list[str]) -> dict[str, str]:
     if not node_ids:
         return {}
@@ -1268,6 +1292,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
 
     col_ids = list(dict.fromkeys(col_id for pair in hop_pairs for col_id in pair))
     names = _name_columns(col_ids)
+    padded = _padded_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
     hops: list[dict] = []
@@ -1284,6 +1309,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
                 "target_schema": target_context.get("schema_name", ""),
                 "target_table": target_context.get("table_name", ""),
                 "target_column": names.get(target_id, ""),
+                "trim": source_id in padded or target_id in padded,
             }
         )
     return hops
@@ -1586,6 +1612,7 @@ def find_table_bridge(
 
         col_ids = list(dict.fromkeys(cid for pair in hop_pairs for cid in pair))
         names = _name_columns(col_ids)
+        padded = _padded_columns(col_ids)
         col_ctx = fetch_col_table_contexts(col_ids)
 
         # Every hop's target table is the next table on the path; the last
@@ -1622,6 +1649,7 @@ def find_table_bridge(
                     "target_schema": target_context.get("schema_name", ""),
                     "target_table": target_context.get("table_name", ""),
                     "target_column": names.get(target_id, ""),
+                    "trim": source_id in padded or target_id in padded,
                 }
             )
         table_names = _name_tables(bridge_ids)
