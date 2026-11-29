@@ -302,6 +302,20 @@ def test_full_containment_counts_distinct_values_over_both_columns() -> None:
     assert semantic_fk._full_containment(keys, column, "events-id") == 0.5
 
 
+def test_full_containment_tests_membership_without_a_left_join() -> None:
+    """ClickHouse fills an unmatched LEFT JOIN row with 0, not NULL."""
+    connector = MagicMock()
+    connector.dialect = "clickhouse"
+    connector.qualify.side_effect = lambda _schema, table: table
+    column = {**_fk_column(None, name="table_id"), "table_name": "cards"}
+    target = {"table_name": "events", "column_name": "id"}
+
+    sql = semantic_fk._containment_sql(connector, column, target, as_text=False)
+
+    assert "LEFT JOIN" not in sql.upper()
+    assert " IN (SELECT" in sql
+
+
 def test_short_values_cannot_confirm_a_hit_the_llm_did_not_pick() -> None:
     """`votes.VoteTypeId` in 1..16 is contained in `comments.Id` by coincidence."""
     keys = _keys([_key_row("comments-id", "table-2", list(range(1, 21)))])

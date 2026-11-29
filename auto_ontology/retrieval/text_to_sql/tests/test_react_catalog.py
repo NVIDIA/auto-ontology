@@ -270,6 +270,23 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
     assert calls["join"] == [("customers.customer_id", "orders.order_id")]
 
 
+def test_a_join_on_padded_values_is_shown_trimmed() -> None:
+    hop = {
+        "source_schema": "main",
+        "source_table": "M_Cast",
+        "source_column": "PID",
+        "target_schema": "main",
+        "target_table": "Person",
+        "target_column": "PID",
+    }
+
+    assert tool._hop_text(hop) == "main.M_Cast.PID = main.Person.PID"
+    assert (
+        tool._hop_text({**hop, "trim": True})
+        == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+    )
+
+
 def test_a_table_already_shown_is_not_repeated_in_full(calls: dict) -> None:
     ctx = _ctx()
     tool.retrieve(ctx, "customer status")

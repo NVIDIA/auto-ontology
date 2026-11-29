@@ -13,6 +13,7 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 from __future__ import annotations
 
 import os
+from typing import Any
 import uuid
 
 import pytest
@@ -76,12 +77,15 @@ class World:
         self.tables[name] = tid
         return tid
 
-    def column(self, table: str, name: str, position: int = 1) -> str:
+    def column(
+        self, table: str, name: str, position: int = 1, **properties: Any
+    ) -> str:
         cid = _add(
             s.catalog_column,
             table_id=self.tables[table],
             name=name,
             ordinal_position=position,
+            **properties,
         )
         self.columns[f"{table}.{name}"] = cid
         return cid
@@ -249,8 +253,23 @@ def test_a_two_column_join_is_one_hop(joined) -> None:
             "target_schema": "public",
             "target_table": "customers",
             "target_column": "id",
+            "trim": False,
         }
     ]
+
+
+def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
+    """`M_Cast.PID` stores `" nm0000288"` for `Person.PID`'s `"nm0000288"`."""
+    world.table("person", pk=["pid"])
+    world.column("person", "pid", distinct_values='["nm0000288", "nm0000289"]')
+    world.table("m_cast")
+    world.column("m_cast", "pid", distinct_values='[" nm0000288", " nm0000289"]')
+    world.attribute("person-id", owner="person.pid")
+    world.references("m_cast.pid", "person-id")
+
+    hops = a.find_join_path(world.columns["m_cast.pid"], world.columns["person.pid"])
+
+    assert [hop["trim"] for hop in hops] == [True]
 
 
 def test_join_path_uses_only_the_selected_parallel_semantic_fk(world) -> None:
@@ -477,6 +496,7 @@ def test_endpoints_are_tables_to_connect_not_required_join_columns(world) -> Non
             "target_schema": "public",
             "target_table": "addresses",
             "target_column": "id",
+            "trim": False,
         }
     ]
 

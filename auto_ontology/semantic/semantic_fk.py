@@ -1284,7 +1284,12 @@ def _containment_sql(
     as_text: bool,
     trim: bool = False,
 ) -> str:
-    """Count *col*'s distinct values, and those the target column holds."""
+    """Count *col*'s distinct values, and those the target column holds.
+
+    Membership is tested with ``IN`` rather than a ``LEFT JOIN``: ClickHouse
+    fills an unmatched join row with the type's default instead of NULL unless
+    ``join_use_nulls`` is set, which would count every FK value as held.
+    """
     dialect = getattr(connector, "dialect", None) or None
     fk = _compared(
         exp.Column(this=exp.to_identifier(str(col["name"]), quoted=True)),
@@ -1306,11 +1311,13 @@ def _containment_sql(
     source = connector.qualify(col.get("schema_name"), col["table_name"])
     target_table = connector.qualify(target.get("schema_name"), target["table_name"])
     return (
-        "SELECT COUNT(*) AS total, COUNT(k.v) AS matched FROM "
+        # The membership test sits below the aggregate: SQL Server refuses a
+        # subquery inside one.
+        "SELECT COUNT(*) AS total, SUM(m.held) AS matched FROM "
+        "(SELECT CASE WHEN f.v IN "
+        f"(SELECT {render(key)} FROM {target_table}) THEN 1 ELSE 0 END AS held FROM "
         f"(SELECT DISTINCT {render(fk)} AS v FROM {source} "
-        f"WHERE {render(exp.column(str(col['name']), quoted=True))} IS NOT NULL) f "
-        f"LEFT JOIN (SELECT DISTINCT {render(key)} AS v FROM {target_table}) k "
-        "ON f.v = k.v"
+        f"WHERE {render(exp.column(str(col['name']), quoted=True))} IS NOT NULL) f) m"
     )
 
 
