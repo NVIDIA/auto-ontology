@@ -54,16 +54,27 @@ def _clean_column(col: pd.Series) -> pd.Series:
     # "02134" with "2134" and mix types within the column.
     if any(isinstance(v, str) and not _NUMBER_TEXT.fullmatch(v) for v in col):
         return col.map(_as_text)
-    return col.map(clean_and_convert)
+    converted = [clean_and_convert(value) for value in col]
+    present = [value for value in converted if not _is_missing(value)]
+    if present and all(isinstance(value, int) for value in present):
+        try:
+            return pd.Series(converted, index=col.index, dtype="Int64")
+        except (OverflowError, TypeError):
+            return pd.Series(converted, index=col.index, dtype=object)
+    return pd.Series(converted, index=col.index)
 
 
 def _as_text(value: Any) -> Any:
     """Render a text-column value consistently while preserving missing cells."""
-    if pd.api.types.is_scalar(value) and pd.isna(value):
+    if _is_missing(value):
         return value
     if isinstance(value, str):
         return value
     return str(clean_and_convert(value))
+
+
+def _is_missing(value: Any) -> bool:
+    return bool(pd.api.types.is_scalar(value) and pd.isna(value))
 
 
 def _norm_col(name: str) -> str:

@@ -395,6 +395,30 @@ def test_large_integer_text_keeps_its_exact_value() -> None:
     assert df.iloc[0]["identifier"] == 9007199254740993
 
 
+def test_sql_null_does_not_round_distinct_large_integer_categories() -> None:
+    df = _parsed(
+        [
+            {"identifier": "9007199254740992", "orders": 3},
+            {"identifier": "9007199254740993", "orders": 5},
+            {"identifier": None, "orders": 7},
+        ]
+    )
+
+    assert str(df["identifier"].dtype) == "Int64"
+    assert df["identifier"].tolist() == [
+        9007199254740992,
+        9007199254740993,
+        pd.NA,
+    ]
+
+    spec = build_chart_spec(df, _plot(x="identifier", y="orders"))
+    assert spec is not None
+    assert spec["data"] == [
+        {"identifier": 9007199254740992, "orders": 3},
+        {"identifier": 9007199254740993, "orders": 5},
+    ]
+
+
 def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None:
     df = _parsed(
         [
