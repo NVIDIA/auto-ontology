@@ -41,7 +41,15 @@ def _schemas() -> dict:
             ["missing"],
         ),
         ("WITH t AS (SELECT customer_id FROM orders) SELECT total FROM t", ["total"]),
+        (
+            "WITH t AS (SELECT missing FROM orders) SELECT missing FROM t",
+            ["missing"],
+        ),
         ("SELECT d.nope FROM (SELECT SUM(amount) AS tot FROM orders) AS d", ["d.nope"]),
+        (
+            "SELECT d.missing FROM (SELECT missing FROM orders) AS d",
+            ["missing"],
+        ),
         ("SELECT id FROM orders UNION ALL SELECT nope FROM customers", ["nope"]),
         ("SELECT id FROM customers WHERE id IN (SELECT nope FROM orders)", ["nope"]),
         (
@@ -66,7 +74,9 @@ def _schemas() -> dict:
         "qualified",
         "join",
         "cte-output",
+        "cte-does-not-see-enclosing-output",
         "derived-output",
+        "derived-does-not-see-enclosing-output",
         "union-branch",
         "in-subquery",
         "correlated-subquery",

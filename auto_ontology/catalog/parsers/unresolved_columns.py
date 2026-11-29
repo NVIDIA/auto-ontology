@@ -96,6 +96,8 @@ def _visible_sources(scope: Scope, catalog: _CatalogColumns) -> list[set[str] | 
     current: Scope | None = scope
     while current is not None:
         visible.extend(_scope_sources(current, catalog).values())
+        if not current.can_be_correlated:
+            break
         current = current.parent
     return visible
 
