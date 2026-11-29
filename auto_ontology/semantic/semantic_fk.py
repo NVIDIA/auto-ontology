@@ -22,9 +22,12 @@ Algorithm
       whose stored values cannot be compared, is taken only when the full
       columns' containment holds. Below that, the LLM's pick alone still stands
       when the names share a word and its values match far more often than
-      chance would (``_beats_chance``): sampled data drops parent rows. Text
-      with surrounding whitespace is compared trimmed, here and in the join
-      check. When no hit is confirmed, every key column
+      values that cannot refer to the key do (``_beats_chance``): sampled data
+      drops parent rows. Integers are compared with themselves shifted by a
+      few, text with unrelated key columns of similar length. Text with
+      surrounding whitespace is compared trimmed, here and in the join check.
+      A count that times out is retried once over a capped set of FK values,
+      never as text. When no hit is confirmed, every key column
       whose stored values hold the FK's is shortlisted and the LLM picks from
       that list instead. Neither path offers another term family's copy of a
       table the column's own family has. A key on the column's own table is
@@ -50,7 +53,6 @@ coincidence guard — leaving the LLM's vector-search pick unconfirmed.
 from __future__ import annotations
 
 import logging
-import math
 import numbers
 import re
 import threading
@@ -58,6 +60,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
+import sqlglot
 from sqlglot import exp
 
 from auto_ontology.connectors import get_connectors
@@ -72,6 +75,7 @@ from auto_ontology.dal.attributes import (
     set_semantic_fk_join_default,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
+from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
 from auto_ontology.semantic.fk_values import (
@@ -147,20 +151,24 @@ _VALUE_SHORTLIST_SIZE = 5
 # which the FK's values would be contained whatever they referred to.
 _DENSE_KEY_SHARE = 0.9
 # Below MIN_CONTAINMENT, the LLM's pick still stands when its names share a
-# word and its matches are too many to be chance: sampled data drops parent
-# rows, so ``parties.case_id`` finds only 1% of its values in
-# ``collisions.case_id`` — where chance would find none. The binomial tail
-# P(at least the matches seen | chance) has to fall below this.
-_CHANCE_P_VALUE = 1e-6
-# Chance assumes FK values spread evenly over their range; auto-increment
-# columns crowd low and overlap more, so the share also has to beat chance
-# by this factor.
+# word and its values match far more often than values that cannot refer to
+# the key: sampled data drops parent rows, so ``parties.case_id`` finds only
+# 1% of its values in ``collisions.case_id``. Its share has to be this many
+# times the best share of the comparisons.
 _CHANCE_FACTOR = 3.0
+# Integer FK values shifted by these no longer refer to the rows they named,
+# but land in a dense key as often as the real ones would by chance.
+_VALUE_SHIFTS = (1, -1, 2, -2, 3, -3, 4, -4, 5, -5)
+# Text has no shift: it is compared with up to this many key columns of other
+# tables whose names share no word with the FK's and whose stored values are
+# about as long, within this many characters of the FK's median length.
+_DECOY_COLUMNS = 3
+_DECOY_LENGTH_SLACK = 2
 # A match or two may be a typo or a shared sentinel (``0``, ``-1``).
 _MIN_MATCHED_VALUES = 3
-# Text values at least this long, and not all digits, almost never coincide
-# (hashes, ``nm0000288``); shorter codes (``U001``) do.
-_DISTINCTIVE_TEXT_LENGTH = 8
+# Distinct FK values a containment count is capped to once the full count
+# has timed out.
+_CAPPED_FK_VALUES = 1000
 # Words every key name may carry; sharing one says nothing about the entity.
 _GENERIC_NAME_WORDS = frozenset(
     {"id", "ids", "key", "pk", "fk", "code", "no", "num", "number", "the", "of"}
@@ -750,7 +758,9 @@ def _confirm_by_values(
             if (
                 attribute_id == selected
                 and counts
-                and _beats_chance(keys, col, attribute_id, fk_values, *counts)
+                and _beats_chance(
+                    keys, col, attribute_id, fk_values, *counts, trim=trim
+                )
             ):
                 return attribute_id
             logger.info(
@@ -841,8 +851,9 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
     """Whether joining *col* to the attribute's column returns a row.
 
     Retried with both sides cast to text when the plain join fails, as it does
-    when the warehouse refuses to compare the two types; a join that runs and
-    returns nothing is final. When either column's stored values carry
+    when the warehouse refuses to compare the two types, but not after a
+    timeout or a lost connection, which the text join would repeat at the same
+    cost; a join that runs and returns nothing is final. When either column's stored values carry
     surrounding whitespace, the join compares trimmed text only.
     """
     target = keys.target(attribute_id)
@@ -873,6 +884,8 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
                 " as text" if as_text else "",
                 type(exc).__name__,
             )
+            if _timed_out(exc):
+                break
             continue
         if df is not None and len(df) > 0:
             return True
@@ -1071,14 +1084,18 @@ def _beats_chance(
     fk_values: list[Any],
     matched: int,
     total: int,
+    *,
+    trim: bool = False,
 ) -> bool:
     """Whether the pick's low containment is still far more than chance.
 
-    Chance is the share of the FK's integer range the key occupies: the
-    matches must be unlikely under it (:func:`_binomial_tail`) and beat it by
-    :data:`_CHANCE_FACTOR`. For text values long enough to be distinctive it
-    is taken as nil. The names have to share a word, and at least
-    :data:`_MIN_MATCHED_VALUES` values have to match.
+    Chance is measured, not assumed: the share of values that cannot refer to
+    the key yet land in it. For integers those are the FK's own values shifted
+    by :data:`_VALUE_SHIFTS`; for text, the FK's values looked up in unrelated
+    key columns (:func:`_decoys`). The real share has to be
+    :data:`_CHANCE_FACTOR` times the best of them, the names have to share a
+    word, and at least :data:`_MIN_MATCHED_VALUES` values have to match.
+    Without a comparison the pick is not taken.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1090,20 +1107,35 @@ def _beats_chance(
     ):
         return False
     share = matched / total
-    density = _dense_key_share(keys.connector, col, target)
-    if density is not None:
-        tail = _binomial_tail(matched, total, density)
-        beats = share >= _CHANCE_FACTOR * density and tail < _CHANCE_P_VALUE
-        chance = f"{density:.2%} by chance, p={tail:.1e}"
+    if not trim and _all_integers(fk_values):
+        kind = "shifted values"
+        comparisons = [
+            lambda shift=shift: _full_counts(keys, col, attribute_id, offset=shift)
+            for shift in _VALUE_SHIFTS
+        ]
     else:
-        rendered = [str(v).strip() for v in fk_values]
-        beats = all(
-            len(v) >= _DISTINCTIVE_TEXT_LENGTH and not v.isdigit() for v in rendered
-        )
-        chance = "distinctive text" if beats else "short or numeric text"
+        kind = "unrelated key columns"
+        comparisons = [
+            lambda decoy=decoy: _full_counts(
+                keys,
+                col,
+                decoy,
+                trim=trim or is_padded(keys.values(decoy)),
+            )
+            for decoy in _decoys(keys, col, attribute_id, fk_values)
+        ]
+    best: float | None = None
+    for compare in comparisons:
+        counts = compare()
+        if counts is None:
+            continue
+        best = max(best or 0.0, counts[0] / counts[1])
+        if share < _CHANCE_FACTOR * best:
+            break
+    beats = best is not None and share >= _CHANCE_FACTOR * best
     logger.info(
         "resolve_semantic_fks [chance]: %s.%s -> %s.%s holds %d/%d of its values "
-        "(%.1f%%, %s); %s",
+        "(%.1f%%; %s hold %s); %s",
         col.get("table_name"),
         col.get("name"),
         target["table_name"],
@@ -1111,40 +1143,58 @@ def _beats_chance(
         matched,
         total,
         share * 100,
-        chance,
+        kind,
+        "nothing measurable" if best is None else f"up to {best:.1%}",
         "taken" if beats else "not taken",
     )
     return beats
 
 
-def _binomial_tail(matched: int, total: int, chance: float) -> float:
-    """P(at least *matched* of *total* values match), each matching by *chance*.
+def _all_integers(values: list[Any]) -> bool:
+    return bool(values) and all(
+        isinstance(v, numbers.Integral) and not isinstance(v, bool) for v in values
+    )
 
-    Summed in log space from *matched* up, stopping once the terms no longer
-    add to the sum: past the mean they only shrink.
+
+def _median_length(values: list[Any] | None) -> float | None:
+    lengths = sorted(len(str(v).strip()) for v in values or [] if v is not None)
+    return lengths[len(lengths) // 2] if lengths else None
+
+
+def _decoys(
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str, fk_values: list[Any]
+) -> list[str]:
+    """Key columns *col* cannot refer to whose text is about as long as its own.
+
+    On tables other than *col*'s and the pick's, and named with no word in
+    common with *col*; closest in median length first.
     """
-    if matched <= 0:
-        return 1.0
-    if chance <= 0.0:
-        return 0.0
-    if chance >= 1.0:
-        return 1.0
-    log_p, log_q = math.log(chance), math.log1p(-chance)
-    log_total = math.lgamma(total + 1)
-    terms: list[float] = []
-    for count in range(matched, total + 1):
-        term = (
-            log_total
-            - math.lgamma(count + 1)
-            - math.lgamma(total - count + 1)
-            + count * log_p
-            + (total - count) * log_q
+    length = _median_length(fk_values)
+    if length is None:
+        return []
+    target = keys.target(attribute_id) or {}
+    own_tables = {col.get("table_id"), target.get("table_id")}
+    fk_name = str(col.get("name") or "")
+    scored: list[tuple[float, str, str, str]] = []
+    for row, values in keys.stored():
+        if row["attribute_id"] == attribute_id or row["table_id"] in own_tables:
+            continue
+        if not values or not all(isinstance(v, str) for v in values):
+            continue
+        if _names_share_a_word(fk_name, row["column_name"], row["table_name"]):
+            continue
+        decoy_length = _median_length(values)
+        if decoy_length is None or abs(decoy_length - length) > _DECOY_LENGTH_SLACK:
+            continue
+        scored.append(
+            (
+                abs(decoy_length - length),
+                row["table_name"],
+                row["column_name"],
+                row["attribute_id"],
+            )
         )
-        terms.append(term)
-        if count > total * chance and term < max(terms) - 40:
-            break
-    peak = max(terms)
-    return min(1.0, math.exp(peak) * sum(math.exp(t - peak) for t in terms))
+    return [attribute for *_, attribute in sorted(scored)[:_DECOY_COLUMNS]]
 
 
 def _full_containment(
@@ -1156,40 +1206,73 @@ def _full_containment(
 
 
 def _full_counts(
-    keys: _KeyIndex, col: dict[str, Any], attribute_id: str, *, trim: bool = False
+    keys: _KeyIndex,
+    col: dict[str, Any],
+    attribute_id: str,
+    *,
+    trim: bool = False,
+    offset: int = 0,
 ) -> tuple[int, int] | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
-    Computed over the whole of both columns, not their stored lowest values.
-    Retried with both sides cast to text when the plain comparison fails;
-    with *trim*, compared as trimmed text only. ``None`` when the target is
-    unknown, the query cannot run, or *col* holds no values.
+    Computed over the whole of both columns, not their stored lowest values;
+    with *offset*, each FK value is shifted by it first. Retried with both
+    sides cast to text when the plain comparison fails; with *trim*, compared
+    as trimmed text only. A count that times out or loses its connection is
+    retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
+    and never as text, which would cost as much again. ``None`` when the
+    target is unknown, the query cannot run, or *col* holds no values.
     """
     target = keys.target(attribute_id)
     if target is None:
         return None
     for as_text in (True,) if trim else (False, True):
-        sql = _containment_sql(keys.connector, col, target, as_text=as_text, trim=trim)
-        try:
-            df = execute_capped(keys.connector, sql)
-        except Exception as exc:
-            logger.info(
-                "resolve_semantic_fks [containment]: %s.%s -> %s.%s failed%s (%s)",
-                col.get("table_name"),
-                col.get("name"),
-                target["table_name"],
-                target["column_name"],
-                " as text" if as_text else "",
-                type(exc).__name__,
+        for limit in (None, _CAPPED_FK_VALUES):
+            sql = _containment_sql(
+                keys.connector,
+                col,
+                target,
+                as_text=as_text,
+                trim=trim,
+                offset=offset,
+                limit=limit,
             )
-            continue
-        if df is None or len(df) == 0:
-            return None
-        total, matched = df.iloc[0, 0], df.iloc[0, 1]
-        if not total:
-            return None
-        return int(matched or 0), int(total)
+            try:
+                df = execute_capped(keys.connector, sql)
+            except Exception as exc:
+                logger.info(
+                    "resolve_semantic_fks [containment]: %s.%s -> %s.%s failed%s%s (%s)",
+                    col.get("table_name"),
+                    col.get("name"),
+                    target["table_name"],
+                    target["column_name"],
+                    " as text" if as_text else "",
+                    f" over {limit} values" if limit else "",
+                    type(exc).__name__,
+                )
+                if not _timed_out(exc):
+                    break
+                if limit:
+                    return None
+                continue
+            if df is None or len(df) == 0:
+                return None
+            total, matched = df.iloc[0, 0], df.iloc[0, 1]
+            if not total:
+                return None
+            return int(matched or 0), int(total)
     return None
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """Whether *exc* is the warehouse giving up, not the SQL being wrong."""
+    text = str(exc).lower()
+    return (
+        isinstance(exc, TimeoutError)
+        or is_infrastructure_error(exc)
+        or "timeout" in text
+        or "timed out" in text
+    )
 
 
 def _compared(
@@ -1210,8 +1293,13 @@ def _containment_sql(
     *,
     as_text: bool,
     trim: bool = False,
+    offset: int = 0,
+    limit: int | None = None,
 ) -> str:
     """Count *col*'s distinct values, and those the target column holds.
+
+    With *offset*, each FK value is shifted by it before the lookup; with
+    *limit*, at most that many distinct FK values are counted.
 
     Membership is tested with ``IN`` rather than a ``LEFT JOIN``: ClickHouse
     fills an unmatched join row with the type's default instead of NULL unless
@@ -1237,15 +1325,29 @@ def _containment_sql(
 
     source = connector.qualify(col.get("schema_name"), col["table_name"])
     target_table = connector.qualify(target.get("schema_name"), target["table_name"])
+    values = (
+        f"SELECT DISTINCT {render(fk)} AS v FROM {source} "
+        f"WHERE {render(exp.column(str(col['name']), quoted=True))} IS NOT NULL"
+    )
+    if limit:
+        values = _limited(values, limit, dialect)
+    shifted = f"f.v {'-' if offset < 0 else '+'} {abs(offset)}" if offset else "f.v"
     return (
         # The membership test sits below the aggregate: SQL Server refuses a
         # subquery inside one.
         "SELECT COUNT(*) AS total, SUM(m.held) AS matched FROM "
-        "(SELECT CASE WHEN f.v IN "
+        f"(SELECT CASE WHEN {shifted} IN "
         f"(SELECT {render(key)} FROM {target_table}) THEN 1 ELSE 0 END AS held FROM "
-        f"(SELECT DISTINCT {render(fk)} AS v FROM {source} "
-        f"WHERE {render(exp.column(str(col['name']), quoted=True))} IS NOT NULL) f) m"
+        f"({values}) f) m"
     )
+
+
+def _limited(sql: str, limit: int, dialect: str | None) -> str:
+    """*sql* returning at most *limit* rows, in the dialect's own syntax."""
+    try:
+        return sqlglot.parse_one(sql, read=dialect).limit(limit).sql(dialect=dialect)
+    except (sqlglot.errors.SqlglotError, ValueError):
+        return f"{sql} LIMIT {limit}"
 
 
 def _join_probe_sql(

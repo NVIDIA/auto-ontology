@@ -334,7 +334,9 @@ def test_short_values_cannot_confirm_a_hit_the_llm_did_not_pick() -> None:
     )
 
 
-def _sqlite_keys(script: str, key_row: dict) -> tuple[semantic_fk._KeyIndex, MagicMock]:
+def _sqlite_keys(
+    script: str, key_row: dict | list[dict]
+) -> tuple[semantic_fk._KeyIndex, MagicMock]:
     import sqlite3
 
     conn = sqlite3.connect(":memory:")
@@ -344,7 +346,8 @@ def _sqlite_keys(script: str, key_row: dict) -> tuple[semantic_fk._KeyIndex, Mag
     connector.supports_statement_timeout = False
     connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
     connector.execute.side_effect = lambda sql: pd.read_sql_query(sql, conn)
-    return _keys([key_row], connector), connector
+    rows = key_row if isinstance(key_row, list) else [key_row]
+    return _keys(rows, connector), connector
 
 
 def _rows(table: str, values: list) -> str:
@@ -423,71 +426,131 @@ def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
     beats.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("fk_name", "values", "matched", "beats"),
-    [
-        ("seller_id", ["377bc18334c78dd2f1535ef22a3ad225"], 380, True),
-        ("user_id", ["U006", "U003"], 380, False),
-        ("seller_id", ["77001", "77002"], 380, False),
-        ("seller_id", ["377bc18334c78dd2f1535ef22a3ad225"], 2, False),
-        ("vendor_ref", ["377bc18334c78dd2f1535ef22a3ad225"], 380, False),
-    ],
-    ids=["distinctive-text", "short-codes", "digits", "too-few", "names-differ"],
-)
-def test_chance_for_text_values(
-    fk_name: str, values: list, matched: int, beats: bool
-) -> None:
-    keys = _keys(
+def _text_key_row(attr_id: str, table: str, column: str, values: list) -> dict:
+    return {
+        **_key_row(
+            attr_id, f"{table}-id", values, table_name=table, column_name=column
+        ),
+        "data_type": "TEXT",
+    }
+
+
+_SELLERS = [f"S{i:07d}" for i in range(100)]
+
+
+def _seller_keys(decoy_values: list) -> tuple[semantic_fk._KeyIndex, MagicMock]:
+    """`orders.seller_id` finds 40 of its 100 values in `sellers.seller_id`.
+
+    None of them among its lowest, so the stored values cannot decide.
+    """
+    return _sqlite_keys(
+        "CREATE TABLE sellers (seller_id TEXT);"
+        + _rows("sellers", _SELLERS[50:90])
+        + "CREATE TABLE orders (seller_id TEXT);"
+        + _rows("orders", _SELLERS)
+        + "CREATE TABLE products (sku TEXT);"
+        + _rows("products", decoy_values),
         [
-            _key_row(
-                "seller-id",
-                "table-2",
-                values,
-                table_name="sellers",
-                column_name="seller_id",
-            )
-        ]
+            _text_key_row("seller-id", "sellers", "seller_id", _SELLERS[50:70]),
+            _text_key_row("sku", "products", "sku", sorted(decoy_values)[:20]),
+        ],
     )
-    with patch(
-        "auto_ontology.semantic.semantic_fk._dense_key_share", return_value=None
-    ):
-        result = semantic_fk._beats_chance(
-            keys, _fk_column(values, name=fk_name), "seller-id", values, matched, 842
-        )
-
-    assert result is beats
 
 
-def test_binomial_tail() -> None:
-    assert semantic_fk._binomial_tail(0, 10, 0.5) == 1.0
-    assert semantic_fk._binomial_tail(10, 10, 0.5) == pytest.approx(0.5**10)
-    assert semantic_fk._binomial_tail(6, 10, 0.5) == pytest.approx(386 / 1024)
-    assert semantic_fk._binomial_tail(3, 1000, 0.0) == 0.0
-    assert semantic_fk._binomial_tail(24, 244, 0.1) > 0.5
-    assert semantic_fk._binomial_tail(100, 1000, 0.0178) < 1e-40
+def _seller_pick(keys: semantic_fk._KeyIndex) -> str | None:
+    column = {
+        **_fk_column(None, name="seller_id"),
+        "table_id": "orders-id",
+        "table_name": "orders",
+    }
+    return semantic_fk._confirm_by_values(
+        column, _SELLERS[:20], [_hit("seller-id", "sellers-id")], "seller-id", keys
+    )
 
 
-@pytest.mark.parametrize(
-    ("matched", "density", "beats"),
-    [
-        (100, 0.0178, True),
-        (101, 0.0431, False),
-        (24, 0.1008, False),
-        (10, 1e-14, True),
-        (2, 1e-14, False),
-    ],
-    ids=["6x-chance", "2x-chance", "chance", "near-nil-chance", "too-few"],
-)
-def test_chance_for_integer_values(matched: int, density: float, beats: bool) -> None:
-    keys = _keys([_key_row("job-id", "table-2", [1], column_name="job_id")])
-    with patch(
-        "auto_ontology.semantic.semantic_fk._dense_key_share", return_value=density
-    ):
-        result = semantic_fk._beats_chance(
-            keys, _fk_column([1], name="job_id"), "job-id", [1], matched, 1000
-        )
+def test_text_pick_held_far_more_often_than_an_unrelated_column_stands() -> None:
+    keys, _ = _seller_keys([f"P{i:07d}" for i in range(100)])
 
-    assert result is beats
+    assert _seller_pick(keys) == "seller-id"
+
+
+def test_text_pick_held_as_often_as_an_unrelated_column_is_not_taken() -> None:
+    keys, _ = _seller_keys(_SELLERS[:40])
+
+    assert _seller_pick(keys) is None
+
+
+def test_text_pick_without_an_unrelated_column_to_compare_is_not_taken() -> None:
+    keys, _ = _seller_keys(["short"])
+
+    assert _seller_pick(keys) is None
+
+
+def test_a_timed_out_count_is_retried_capped_and_never_as_text() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    connector = keys.connector
+    connector.supports_statement_timeout = False
+    answer = pd.DataFrame({"total": [1000], "matched": [990]})
+    connector.execute.side_effect = [TimeoutError("statement timeout"), answer]
+
+    counts = semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
+
+    assert counts == (990, 1000)
+    capped = connector.execute.call_args_list[1].args[0]
+    assert "LIMIT 1000" in capped and "CAST" not in capped
+
+
+def test_a_count_that_times_out_capped_gives_up() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = TimeoutError("statement timeout")
+
+    assert (
+        semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
+        is None
+    )
+    assert keys.connector.execute.call_count == 2
+
+
+def test_a_type_mismatch_is_retried_as_text() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    answer = pd.DataFrame({"total": [10], "matched": [10]})
+    keys.connector.execute.side_effect = [
+        ValueError("operator does not exist: integer = text"),
+        answer,
+    ]
+
+    assert semantic_fk._full_counts(
+        keys, _fk_column([1], name="case_id"), "case-id"
+    ) == (10, 10)
+    assert "CAST" in keys.connector.execute.call_args_list[1].args[0]
+
+
+def test_a_timed_out_join_check_is_not_retried_as_text() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = TimeoutError("statement timeout")
+
+    assert not semantic_fk._join_returns_rows(
+        keys, _fk_column([1], name="case_id"), "case-id"
+    )
+    assert keys.connector.execute.call_count == 1
+
+
+def test_a_capped_shifted_count_is_written_in_the_dialect() -> None:
+    connector = MagicMock()
+    connector.dialect = "tsql"
+    connector.qualify.side_effect = lambda _schema, table: table
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    target = {"table_name": "collisions", "column_name": "case_id"}
+
+    sql = semantic_fk._containment_sql(
+        connector, column, target, as_text=False, offset=-3, limit=1000
+    )
+
+    assert "TOP 1000" in sql and "LIMIT" not in sql
+    assert "f.v - 3 IN (SELECT" in sql
 
 
 _PADDED_SCRIPT = (
