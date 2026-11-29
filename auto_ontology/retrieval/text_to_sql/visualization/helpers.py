@@ -50,8 +50,17 @@ def _clean_column(col: pd.Series) -> pd.Series:
     # makes the column text: converting only its number-like cells would merge
     # "02134" with "2134" and mix types within the column.
     if any(isinstance(v, str) and not _NUMBER_TEXT.fullmatch(v) for v in col):
-        return col.map(lambda v: v if isinstance(v, str) else clean_and_convert(v))
+        return col.map(_as_text)
     return col.map(clean_and_convert)
+
+
+def _as_text(value: Any) -> Any:
+    """Render a text-column value consistently while preserving missing cells."""
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return value
+    if isinstance(value, str):
+        return value
+    return str(clean_and_convert(value))
 
 
 def _norm_col(name: str) -> str:

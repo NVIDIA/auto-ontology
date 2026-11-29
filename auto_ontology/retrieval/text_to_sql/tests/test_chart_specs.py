@@ -383,16 +383,17 @@ def test_non_numeric_sentinel_keeps_numeric_looking_text_as_text() -> None:
 def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None:
     df = _parsed(
         [
-            {"zip_code": 2134, "orders": 8},
+            {"zip_code": 2134, "orders": 3},
+            {"zip_code": "2134", "orders": 5},
             {"zip_code": "02134", "orders": 5},
         ]
     )
-    assert df["zip_code"].tolist() == [2134, "02134"]
+    assert df["zip_code"].tolist() == ["2134", "2134", "02134"]
 
     spec = build_chart_spec(df, _plot(x="zip_code", y="orders"))
 
     assert spec is not None
     assert spec["data"] == [
-        {"zip_code": 2134, "orders": 8},
+        {"zip_code": "2134", "orders": 8},
         {"zip_code": "02134", "orders": 5},
     ]
