@@ -28,7 +28,6 @@ _TEXT_TYPES = frozenset(
         "nchar",
         "nvarchar",
         "nvarchar2",
-        "varying",
         "text",
         "ntext",
         "tinytext",
@@ -50,8 +49,14 @@ _TEXT_TYPES = frozenset(
 
 # Type names tokenize on word boundaries rather than by substring search: every
 # candidate token is matched whole, so `interval` does not read as `int` and a
-# two-word name like `character varying` still resolves.
+# two-word name like `character varying` still resolves (on `character`; a bare
+# `varying` would also admit Postgres's `bit varying`).
 _TYPE_TOKEN = re.compile(r"[a-z][a-z0-9_]*")
+
+# Where a type's parameters begin: `varchar(255)`, or the element types of
+# `ARRAY<STRING>`, `struct<a:string>` and `map<string,int>` on BigQuery, Spark
+# and Hive, which must not lend the container their text element's name.
+_TYPE_PARAMS = re.compile(r"[(<]")
 
 
 def sample_values_editable(data_type: str | None) -> bool:
@@ -72,7 +77,7 @@ def sample_values_editable(data_type: str | None) -> bool:
     # stand for, whatever its element type is.
     if lowered.endswith("[]") or lowered.startswith("_"):
         return False
-    base, _, _params = lowered.partition("(")
+    base = _TYPE_PARAMS.split(lowered, maxsplit=1)[0]
     return bool(set(_TYPE_TOKEN.findall(base)) & _TEXT_TYPES)
 
 

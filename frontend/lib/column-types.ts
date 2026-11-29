@@ -20,7 +20,6 @@ const TEXT_TYPES: ReadonlySet<string> = new Set([
 	'nchar',
 	'nvarchar',
 	'nvarchar2',
-	'varying',
 	'text',
 	'ntext',
 	'tinytext',
@@ -42,7 +41,8 @@ const TEXT_TYPES: ReadonlySet<string> = new Set([
 /**
  * Type names tokenize on word boundaries rather than by substring search: every
  * candidate token is matched whole, so `interval` does not read as `int` and a
- * two-word name like `character varying` still resolves.
+ * two-word name like `character varying` still resolves (on `character`; a bare
+ * `varying` would also admit Postgres's `bit varying`).
  */
 const TYPE_TOKEN = /[a-z][a-z0-9_]*/g;
 
@@ -58,7 +58,9 @@ export const sampleValuesEditable = (dataType: string | null | undefined): boole
 	// An array or composite column holds no single string a text box could
 	// stand for, whatever its element type is.
 	if (lowered.endsWith('[]') || lowered.startsWith('_')) return false;
-	const base = lowered.split('(')[0];
+	// Parameters start at `(` or, for `ARRAY<STRING>`/`map<string,int>`, at `<`:
+	// a container must not lend itself its text element's name.
+	const base = lowered.split(/[(<]/)[0];
 	return (base.match(TYPE_TOKEN) ?? []).some((token) => TEXT_TYPES.has(token));
 };
 
