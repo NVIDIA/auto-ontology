@@ -27,7 +27,10 @@ def clean_and_convert(value: Any) -> Any:
     if isinstance(value, str):
         cleaned = value.strip()
         if _NUMBER_TEXT.fullmatch(cleaned):
-            number = float(cleaned.replace(",", ""))
+            normalized = cleaned.replace(",", "")
+            if "." not in normalized:
+                return int(normalized)
+            number = float(normalized)
             return int(number) if number == int(number) else number
         return cleaned
     if isinstance(value, (int, float)) and pd.notnull(value):
@@ -40,7 +43,7 @@ def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
     out = df.map(lambda x: x.strip() if isinstance(x, str) else x)
-    out = out.replace("NULL", pd.NA)
+    out = out.replace({"NULL": pd.NA, "N/A": pd.NA})
     out = out.dropna(how="all")
     return out.apply(_clean_column)
 

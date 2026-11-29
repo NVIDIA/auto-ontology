@@ -374,10 +374,25 @@ def test_only_thousands_separators_are_dropped_from_numeric_text() -> None:
     assert df["ratio"].tolist() == ["1,2", "3"]
 
 
-def test_non_numeric_sentinel_keeps_numeric_looking_text_as_text() -> None:
-    df = _parsed([{"total": "1,234"}, {"total": "N/A"}])
+def test_na_sentinel_preserves_a_numeric_column() -> None:
+    df = _parsed(
+        [
+            {"category": "A", "total": "1,234"},
+            {"category": "B", "total": "N/A"},
+        ]
+    )
 
-    assert df["total"].tolist() == ["1,234", "N/A"]
+    assert df.iloc[0]["total"] == 1234
+    assert pd.isna(df.iloc[1]["total"])
+
+    spec = build_chart_spec(df, _plot(x="category", y="total"))
+    assert spec is not None
+
+
+def test_large_integer_text_keeps_its_exact_value() -> None:
+    df = _parsed([{"identifier": "9007199254740993"}])
+
+    assert df.iloc[0]["identifier"] == 9007199254740993
 
 
 def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None:
