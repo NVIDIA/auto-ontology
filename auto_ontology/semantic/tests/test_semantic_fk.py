@@ -920,102 +920,6 @@ def test_a_failed_judgement_rejects_the_edge() -> None:
     assert not accepted
 
 
-def _attributed_column(name: str = "case_id") -> dict:
-    return {
-        "id": f"{name}-col",
-        "name": name,
-        "table_id": "parties-table",
-        "table_name": "parties",
-        "schema_name": "public",
-        "is_unique": True,
-        "fk_target_col_id": None,
-    }
-
-
-def _uniqueness_connector(*results: object) -> MagicMock:
-    connector = MagicMock(dialect="postgres")
-    connector.qualify.side_effect = lambda schema, table: f'"{schema}"."{table}"'
-    connector.supports_statement_timeout = False
-    connector.execute.side_effect = list(results)
-    return connector
-
-
-def test_a_profiled_unique_column_that_repeats_is_resolved_as_a_fk() -> None:
-    connector = _uniqueness_connector(
-        pd.DataFrame({"total": [186692], "distinct_values": [185584]})
-    )
-    with (
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_profiled_unique_attributed_columns",
-            return_value=[_attributed_column()],
-        ),
-        patch("auto_ontology.semantic.semantic_fk.store_column_uniqueness") as store,
-    ):
-        (row,) = semantic_fk._repeating_attributed_columns("database", connector)
-
-    assert row["id"] == "case_id-col"
-    assert row["is_unique"] is False
-    store.assert_called_once_with("parties-table", {"case_id": False})
-    assert connector.execute.call_args.args[0] == (
-        'SELECT COUNT("case_id") AS total, COUNT(DISTINCT "case_id") AS distinct_values '
-        'FROM "public"."parties"'
-    )
-
-
-def test_a_repeating_column_not_named_like_an_identifier_is_only_re_marked() -> None:
-    connector = _uniqueness_connector(
-        pd.DataFrame({"total": [94243], "distinct_values": [90000]})
-    )
-    with (
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_profiled_unique_attributed_columns",
-            return_value=[_attributed_column("latitude")],
-        ),
-        patch("auto_ontology.semantic.semantic_fk.store_column_uniqueness") as store,
-    ):
-        assert semantic_fk._repeating_attributed_columns("database", connector) == []
-
-    store.assert_called_once_with("parties-table", {"latitude": False})
-
-
-@pytest.mark.parametrize(
-    ("name", "identifier"),
-    [
-        ("case_id", True),
-        ("CaseID", True),
-        ("company_id", True),
-        ("id", True),
-        ("item_code", True),
-        ("latitude", False),
-        ("order_moment_created", False),
-        ("paid", False),
-    ],
-)
-def test_looks_like_identifier(name: str, identifier: bool) -> None:
-    assert semantic_fk._looks_like_identifier(name) is identifier
-
-
-@pytest.mark.parametrize(
-    "result",
-    [pd.DataFrame({"total": [10], "distinct_values": [10]}), RuntimeError("timeout")],
-    ids=["unique", "count-failed"],
-)
-def test_a_column_that_is_unique_or_cannot_be_counted_keeps_its_profile(
-    result: object,
-) -> None:
-    connector = _uniqueness_connector(result)
-    with (
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_profiled_unique_attributed_columns",
-            return_value=[_attributed_column()],
-        ),
-        patch("auto_ontology.semantic.semantic_fk.store_column_uniqueness") as store,
-    ):
-        assert semantic_fk._repeating_attributed_columns("database", connector) == []
-
-    store.assert_not_called()
-
-
 def test_column_attribute_embedding_includes_physical_table() -> None:
     rows = _build_rows(
         "database",
@@ -1258,10 +1162,6 @@ def _run_inferred_resolution(
             return_value=MagicMock(),
         ) as resolve_connector,
         patch(
-            "auto_ontology.semantic.semantic_fk._repeating_attributed_columns",
-            return_value=[],
-        ),
-        patch(
             "auto_ontology.semantic.semantic_fk.fetch_value_key_candidates",
             return_value=[],
         ),
@@ -1310,84 +1210,6 @@ def test_inferred_fk_is_dropped_when_the_coincidence_guard_rejects_it() -> None:
 
     assert created == 0
     merge.assert_not_called()
-
-
-def test_repeating_attributed_columns_join_the_inferred_queue() -> None:
-    repeating = {"id": "case-col", "name": "case_id", "table_name": "parties"}
-    with (
-        patch(
-            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
-            return_value=[],
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._resolve_connector",
-            return_value=MagicMock(),
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk.is_semantic_fk_db_query_prevented",
-            return_value=False,
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._repeating_attributed_columns",
-            return_value=[repeating],
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._build_retriever",
-            return_value=MagicMock(),
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_table_families",
-            return_value={},
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_value_key_candidates",
-            return_value=[],
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._resolve_via_vdb", return_value="attr"
-        ) as resolve,
-        patch(
-            "auto_ontology.semantic.semantic_fk._join_returns_rows", return_value=True
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._passes_coincidence_guard",
-            return_value=True,
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk.merge_semantic_fk", return_value=True
-        ) as merge,
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
-            return_value=[],
-        ),
-    ):
-        assert semantic_fk.resolve_semantic_fks("database") == 1
-
-    assert resolve.call_args.args[0] == repeating
-    merge.assert_called_once_with("case-col", "attr")
-
-
-def test_prevented_db_queries_skip_the_uniqueness_check() -> None:
-    with (
-        patch(
-            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
-            return_value=[],
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk.is_semantic_fk_db_query_prevented",
-            return_value=True,
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._repeating_attributed_columns"
-        ) as repeating,
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
-            return_value=[],
-        ),
-    ):
-        assert semantic_fk.resolve_semantic_fks("database") == 0
-
-    repeating.assert_not_called()
 
 
 def test_prevented_db_queries_store_the_pick_without_validation() -> None:
