@@ -249,10 +249,12 @@ def test_a_two_column_join_is_one_hop(joined) -> None:
             "source_schema": "public",
             "source_table": "orders",
             "source_column": "customer_id",
+            "source_type": "",
             "target_database": f"{joined.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "customers",
             "target_column": "id",
+            "target_type": "",
             "trim": False,
         }
     ]
@@ -270,6 +272,24 @@ def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
     hops = a.find_join_path(world.columns["m_cast.pid"], world.columns["person.pid"])
 
     assert [hop["trim"] for hop in hops] == [True]
+
+
+def test_a_hop_carries_each_sides_data_type(world) -> None:
+    """A text key on an integer column is joined as text, which needs both types."""
+    world.table("customers", pk=["id"])
+    world.column("customers", "id", data_type="integer")
+    world.table("orders")
+    world.column("orders", "customer_ref", data_type="character varying")
+    world.attribute("customer-id", owner="customers.id")
+    world.references("orders.customer_ref", "customer-id")
+
+    hops = a.find_join_path(
+        world.columns["orders.customer_ref"], world.columns["customers.id"]
+    )
+
+    assert [(hop["source_type"], hop["target_type"]) for hop in hops] == [
+        ("character varying", "integer")
+    ]
 
 
 def test_join_path_uses_only_the_selected_parallel_semantic_fk(world) -> None:
@@ -492,10 +512,12 @@ def test_endpoints_are_tables_to_connect_not_required_join_columns(world) -> Non
             "source_schema": "public",
             "source_table": "customers",
             "source_column": "address_id",
+            "source_type": "",
             "target_database": f"{world.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "addresses",
             "target_column": "id",
+            "target_type": "",
             "trim": False,
         }
     ]

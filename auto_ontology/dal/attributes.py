@@ -1070,6 +1070,19 @@ def _name_columns(node_ids: list[str]) -> dict[str, str]:
     }
 
 
+def _column_data_types(node_ids: list[str]) -> dict[str, str]:
+    if not node_ids:
+        return {}
+    return {
+        r["id"]: r["data_type"] or ""
+        for r in store().query_read(
+            select(s.catalog_column.c.id, s.catalog_column.c.data_type).where(
+                s.catalog_column.c.id.in_(node_ids)
+            )
+        )
+    }
+
+
 def _padded_columns(node_ids: list[str]) -> set[str]:
     """The columns whose stored values carry surrounding whitespace.
 
@@ -1292,6 +1305,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
 
     col_ids = list(dict.fromkeys(col_id for pair in hop_pairs for col_id in pair))
     names = _name_columns(col_ids)
+    types = _column_data_types(col_ids)
     padded = _padded_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
@@ -1305,10 +1319,12 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
                 "source_schema": source_context.get("schema_name", ""),
                 "source_table": source_context.get("table_name", ""),
                 "source_column": names.get(source_id, ""),
+                "source_type": types.get(source_id, ""),
                 "target_database": target_context.get("database_name", ""),
                 "target_schema": target_context.get("schema_name", ""),
                 "target_table": target_context.get("table_name", ""),
                 "target_column": names.get(target_id, ""),
+                "target_type": types.get(target_id, ""),
                 "trim": source_id in padded or target_id in padded,
             }
         )
@@ -1612,6 +1628,7 @@ def find_table_bridge(
 
         col_ids = list(dict.fromkeys(cid for pair in hop_pairs for cid in pair))
         names = _name_columns(col_ids)
+        types = _column_data_types(col_ids)
         padded = _padded_columns(col_ids)
         col_ctx = fetch_col_table_contexts(col_ids)
 
@@ -1646,9 +1663,11 @@ def find_table_bridge(
                     "source_schema": source_context.get("schema_name", ""),
                     "source_table": source_context.get("table_name", ""),
                     "source_column": names.get(source_id, ""),
+                    "source_type": types.get(source_id, ""),
                     "target_schema": target_context.get("schema_name", ""),
                     "target_table": target_context.get("table_name", ""),
                     "target_column": names.get(target_id, ""),
+                    "target_type": types.get(target_id, ""),
                     "trim": source_id in padded or target_id in padded,
                 }
             )
