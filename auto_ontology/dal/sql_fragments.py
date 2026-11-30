@@ -64,13 +64,21 @@ def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElemen
     )
 
 
-def column_description_expr(column=s.catalog_column) -> ColumnElement:
+def column_description_expr(
+    column=s.catalog_column, *, prefer_attributes: bool = False
+) -> ColumnElement:
     """A column's description, falling back through its attributes.
 
     Prefers the column's own description; then a ``HAS_ATTRIBUTE`` attribute's;
     then a ``SEMANTIC_FK`` one's. The order matters and is not alphabetical: an
     attribute the column *is* an instance of describes it better than one it
     merely *references*.
+
+    *prefer_attributes* puts the ``HAS_ATTRIBUTE`` attribute's first instead,
+    then the column's own, and never the ``SEMANTIC_FK`` one's, for a prompt:
+    an attribute's text is written from the column's values and its table,
+    where a source's own description can be no more than the name, and a
+    referenced attribute describes the target, not the column pointing at it.
 
     Takes the **table or alias** the caller is selecting from, not an id. Both
     are needed — ``description`` for the first branch and ``id`` to correlate
@@ -80,10 +88,12 @@ def column_description_expr(column=s.catalog_column) -> ColumnElement:
     catches that as a cardinality violation rather than returning a wrong
     answer, which is the good outcome; passing the alias avoids it entirely.
     """
+    own = _non_blank(column.c.description)
+    owned = _attribute_description(column.c.id, s.column__has_attribute)
+    if prefer_attributes:
+        return func.coalesce(owned, own)
     return func.coalesce(
-        _non_blank(column.c.description),
-        _attribute_description(column.c.id, s.column__has_attribute),
-        _attribute_description(column.c.id, s.column__semantic_fk),
+        own, owned, _attribute_description(column.c.id, s.column__semantic_fk)
     )
 
 

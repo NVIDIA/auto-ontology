@@ -4089,7 +4089,7 @@
         "columns": [
           {
             "data_type": "integer",
-            "description": "Primary key of customer.",
+            "description": null,
             "format": null,
             "is_nullable": false,
             "name": "customer_id",

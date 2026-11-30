@@ -83,11 +83,11 @@ def _attribute(prefix: str, description: str | None) -> str:
     )
 
 
-def _describe_column(column_id: str) -> str | None:
+def _describe_column(column_id: str, *, prefer_attributes: bool = False) -> str | None:
     rows = store().query_read(
-        select(column_description_expr().label("d")).where(
-            s.catalog_column.c.id == column_id
-        )
+        select(
+            column_description_expr(prefer_attributes=prefer_attributes).label("d")
+        ).where(s.catalog_column.c.id == column_id)
     )
     return rows[0]["d"]
 
@@ -123,6 +123,42 @@ def test_the_columns_own_description_wins(fixture) -> None:
         )
     )
     assert _describe_column(fixture["column"]) == "from the column"
+
+
+def test_preferring_attributes_puts_an_owned_one_before_the_columns_own(
+    fixture,
+) -> None:
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == fixture["column"])
+        .values(description="from the column")
+    )
+    owned = _attribute(fixture["prefix"], "owned")
+    store().query_write(
+        s.column__has_attribute.insert().values(
+            column_id=fixture["column"], attribute_id=owned
+        )
+    )
+    assert _describe_column(fixture["column"], prefer_attributes=True) == "owned"
+    assert _describe_column(fixture["column"]) == "from the column"
+
+
+def test_preferring_attributes_never_takes_a_referenced_ones(fixture) -> None:
+    referenced = _attribute(fixture["prefix"], "referenced")
+    store().query_write(
+        s.column__semantic_fk.insert().values(
+            column_id=fixture["column"], attribute_id=referenced
+        )
+    )
+    assert _describe_column(fixture["column"], prefer_attributes=True) is None
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == fixture["column"])
+        .values(description="from the column")
+    )
+    assert (
+        _describe_column(fixture["column"], prefer_attributes=True) == "from the column"
+    )
 
 
 def test_falls_back_to_has_attribute(fixture) -> None:
