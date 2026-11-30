@@ -1070,39 +1070,35 @@ def _name_columns(node_ids: list[str]) -> dict[str, str]:
     }
 
 
-def _column_data_types(node_ids: list[str]) -> dict[str, str]:
-    if not node_ids:
-        return {}
-    return {
-        r["id"]: r["data_type"] or ""
-        for r in store().query_read(
-            select(s.catalog_column.c.id, s.catalog_column.c.data_type).where(
-                s.catalog_column.c.id.in_(node_ids)
-            )
-        )
-    }
+def _join_columns(
+    node_ids: list[str],
+) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """The join columns' names and data types, and those whose values are padded.
 
-
-def _padded_columns(node_ids: list[str]) -> set[str]:
-    """The columns whose stored values carry surrounding whitespace.
-
-    A join on them matches only when both sides are trimmed, as
-    ``resolve_semantic_fks`` compared them when it confirmed the edge.
+    A join on a column whose stored values carry surrounding spaces matches
+    only when both sides are trimmed, as ``resolve_semantic_fks`` compared
+    them when it confirmed the edge.
     """
     if not node_ids:
-        return set()
-    return {
+        return {}, {}, set()
+    rows = store().query_read(
+        select(
+            s.catalog_column.c.id,
+            s.catalog_column.c.name,
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.distinct_values,
+            s.catalog_column.c.sample_values,
+        ).where(s.catalog_column.c.id.in_(node_ids))
+    )
+    names = {r["id"]: r["name"] for r in rows}
+    types = {r["id"]: r["data_type"] or "" for r in rows}
+    padded = {
         r["id"]
-        for r in store().query_read(
-            select(
-                s.catalog_column.c.id,
-                s.catalog_column.c.distinct_values,
-                s.catalog_column.c.sample_values,
-            ).where(s.catalog_column.c.id.in_(node_ids))
-        )
+        for r in rows
         if is_padded(parse_sample_values(r["distinct_values"]))
         or is_padded(parse_sample_values(r["sample_values"]))
     }
+    return names, types, padded
 
 
 def _name_tables(node_ids: list[str]) -> dict[str, str]:
@@ -1304,9 +1300,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
         return []
 
     col_ids = list(dict.fromkeys(col_id for pair in hop_pairs for col_id in pair))
-    names = _name_columns(col_ids)
-    types = _column_data_types(col_ids)
-    padded = _padded_columns(col_ids)
+    names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
     hops: list[dict] = []
@@ -1627,9 +1621,7 @@ def find_table_bridge(
             continue
 
         col_ids = list(dict.fromkeys(cid for pair in hop_pairs for cid in pair))
-        names = _name_columns(col_ids)
-        types = _column_data_types(col_ids)
-        padded = _padded_columns(col_ids)
+        names, types, padded = _join_columns(col_ids)
         col_ctx = fetch_col_table_contexts(col_ids)
 
         # Every hop's target table is the next table on the path; the last
