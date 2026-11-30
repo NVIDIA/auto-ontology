@@ -188,8 +188,8 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
   uses them, and the next compilation keeps them: it compiles only tables that
   don't have a term yet. One exception: every compilation re-selects which
   semantic foreign key each join uses, so turning one off doesn't stick.
-- When a model step fails for a table, compilation stores a placeholder term
-  (generation status `fallback`) and logs its name. The table then has a term,
+- When the model fails to name a term, compilation stores a placeholder term
+  (generation status `fallback`) instead and logs its name. The table then has a term,
   so later compilations skip it; edit the placeholder by hand, or reset the
   semantic layer to regenerate it.
 - Certifying a name, description, or attribute marks it as reviewed in the UI
@@ -258,10 +258,12 @@ tool result and decides what to do next, and the deterministic checks in
 
 Two more `submit` checks are off by default.
 `TEXT_TO_SQL_REACT_FANOUT_CHECK=true` sends a query back once when a join
-repeats the rows an aggregate adds up.
-`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs each filter of an empty result
-on its own and, once per query, sends back the stored values for any filter
-that matches nothing.
+repeats the rows an aggregate adds up. It flags only what profiling proves: a
+single-column join on a column whose sampled values repeat.
+`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs up to four filters of an empty
+result on their own and, once per query, sends back the stored values for
+those that match nothing. Neither runs on the last answer attempt, and the
+empty-result check doesn't probe where queries are charged.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
