@@ -56,6 +56,7 @@ import logging
 import numbers
 import re
 import threading
+from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -652,10 +653,13 @@ def _resolve_via_vdb(
     fk_values = parse_sample_values(col.get("distinct_values"))
     if not fk_values:
         return selected
-    confirmed = _confirm_by_values(col, fk_values, hits, selected, keys)
+    rejected: set[str] = set()
+    confirmed = _confirm_by_values(
+        col, fk_values, hits, selected, keys, rejected=rejected
+    )
     if confirmed:
         return confirmed
-    return _match_by_values_only(col, fk_values, keys, families)
+    return _match_by_values_only(col, fk_values, keys, families, rejected=rejected)
 
 
 def _vector_hits(
@@ -716,6 +720,8 @@ def _confirm_by_values(
     hits: list[dict[str, Any]],
     selected: str | None,
     keys: _KeyIndex,
+    *,
+    rejected: set[str] | None = None,
 ) -> str | None:
     """The first hit — the LLM's pick, then by distance — whose values hold *col*'s.
 
@@ -729,6 +735,9 @@ def _confirm_by_values(
     hit when *col*'s values are ones any surrogate key holds
     (:func:`is_value_search_ambiguous`) — ``votes.VoteTypeId`` in ``1..16``
     is contained in ``comments.Id`` without referring to it.
+
+    Hits the full columns reject are added to *rejected*, so the value-only
+    search does not offer them again on their stored values.
     """
     ordered = [selected] if selected else []
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
@@ -771,6 +780,8 @@ def _confirm_by_values(
                 attribute_id,
                 "an unknown share" if full is None else f"{full:.0%}",
             )
+            if rejected is not None and full is not None:
+                rejected.add(attribute_id)
             continue
         if attribute_id != selected:
             logger.info(
@@ -800,14 +811,21 @@ def _match_by_values_only(
     fk_values: list[Any],
     keys: _KeyIndex,
     families: _Families,
+    *,
+    rejected: Set[str] = frozenset(),
 ) -> str | None:
-    """Pick among the key columns whose stored values hold *col*'s."""
+    """Pick among the key columns whose stored values hold *col*'s.
+
+    Key columns in *rejected* were already refused over the full columns.
+    """
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
         return None
     scored: list[tuple[float, dict[str, Any], list[Any]]] = []
     for row, values in keys.stored():
-        if row["column_id"] == col.get("id") or families.crosses(
-            col.get("table_id"), row["table_id"]
+        if (
+            row["column_id"] == col.get("id")
+            or row["attribute_id"] in rejected
+            or families.crosses(col.get("table_id"), row["table_id"])
         ):
             continue
         share = containment(fk_values, values, limit=KEY_DISTINCT_VALUES_LIMIT)

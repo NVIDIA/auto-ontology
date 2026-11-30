@@ -252,6 +252,40 @@ def test_a_hit_overruling_the_llm_needs_the_full_columns() -> None:
     assert selected == "tables-id"
 
 
+def test_a_hit_the_full_columns_reject_is_not_offered_again_by_values() -> None:
+    """``Events.id`` holds ``Cards.table_id``'s lowest values but 39% of all of them."""
+    keys = _keys(
+        [
+            _key_row("events-id", "table-2", list(range(1, 21))),
+            _key_row("tables-id", "table-3", list(range(1, 200, 10))),
+        ]
+    )
+    offered: list[list[str]] = []
+
+    def pick(_col, candidates, **kwargs):
+        if kwargs.get("source") != "matched by values":
+            return None
+        offered.append([c["metadata"]["id"] for c in candidates])
+        return candidates[0]["metadata"]["id"]
+
+    with (
+        patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", side_effect=pick),
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            side_effect=lambda _keys, _col, attr, **_: {"events-id": (39, 100)}[attr],
+        ),
+    ):
+        selected = semantic_fk._resolve_via_vdb(
+            _fk_column(list(range(1, 200, 10)), name="table_id"),
+            _retriever(_hit("events-id", "table-2")),
+            "database",
+            keys,
+        )
+
+    assert offered == [["tables-id"]]
+    assert selected == "tables-id"
+
+
 def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
     """``manager.player_id`` starts after ``player.player_id``'s 20 lowest ids."""
     key_values = [f"aa{i:02d}" for i in range(20)]
