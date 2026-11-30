@@ -300,4 +300,27 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             url += f"?{'&'.join(params)}"
         return url
 
+    if conn_type == "athena":
+        region = _require(connection, "region")
+        catalog = _require(connection, "database")
+        # Required here even though the connector can fall back to the AWS
+        # default credential chain: that chain is the pod's own identity, and a
+        # connection saved through the API must not be able to borrow it.
+        access_key_id = _require(connection, "user")
+        secret_access_key = _require(connection, "password")
+        params = []
+        # ``session_token`` accompanies a temporary key pair; without it AWS
+        # rejects the other two.
+        for key in ("workgroup", "output_location", "schema", "session_token"):
+            value = str(connection.get(key) or "").strip()
+            if value:
+                params.append(f"{key}={_enc(value)}")
+        url = (
+            f"athena://{_enc(access_key_id)}:{_enc(secret_access_key)}"
+            f"@{_enc(region)}/{_enc(catalog)}"
+        )
+        if params:
+            url += f"?{'&'.join(params)}"
+        return url
+
     raise ValueError(f"Unsupported connection type: {conn_type!r}")

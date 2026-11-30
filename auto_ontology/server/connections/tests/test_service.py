@@ -238,6 +238,93 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
     assert updated["host"] == "hive2.example.com"
 
 
+def _athena_connection(**extra: object) -> dict[str, object]:
+    return {
+        "type": "athena",
+        "database": "database",
+        "region": "us-east-1",
+        "user": "ASIATEMPORARY",
+        "password": "secret",
+        "session_token": "token",
+        **extra,
+    }
+
+
+def _updated_athena_connection(
+    stored_type: str = "athena", **changes: object
+) -> dict[str, object]:
+    stored = _athena_connection(type=stored_type)
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="database",
+            connection=_athena_connection(
+                **{
+                    "type": stored_type,
+                    "password": "",
+                    "session_token": "",
+                    **changes,
+                }
+            ),
+        )
+    return json.loads(insert_connection.call_args.kwargs["connection"])
+
+
+def test_update_connection_keeps_the_stored_session_token() -> None:
+    """Correcting another field must not cost the operator their credentials."""
+    updated = _updated_athena_connection(workgroup="analytics")
+
+    assert updated["password"] == "secret"
+    assert updated["session_token"] == "token"
+
+
+def test_update_connection_drops_a_session_token_its_keys_have_outlived() -> None:
+    """A token is rejected with any key pair but its own, so new long-lived keys
+    with no token must not be saved alongside the old one."""
+    updated = _updated_athena_connection(user="AKIALONGLIVED", password="long-lived")
+
+    assert updated["user"] == "AKIALONGLIVED"
+    assert updated["password"] == "long-lived"
+    assert not updated.get("session_token")
+
+
+def test_update_connection_refuses_a_new_access_key_id_without_its_secret() -> None:
+    """An access key ID works only with the secret it was issued with; saving
+    it beside the old one would store credentials that can never authenticate."""
+    # The type is stored as it was typed, and any casing of it connects.
+    for stored_type in ("athena", "Athena"):
+        try:
+            _updated_athena_connection(stored_type, user="AKIALONGLIVED")
+        except ValueError as exc:
+            assert "secret access key" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the unpaired key ID")
+
+
+def test_testing_an_edit_refuses_a_new_access_key_id_without_its_secret() -> None:
+    """The test runs on what the update would save, so it stops at the same point."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_athena_connection()),
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        try:
+            service.test_connection(
+                _athena_connection(user="AKIALONGLIVED", password="", session_token=""),
+                replacing="database",
+            )
+        except ValueError as exc:
+            assert "secret access key" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the unpaired access key ID")
+
+    create_connector.assert_not_called()
+
+
 def test_update_connection_reingests_even_when_a_cache_refresh_fails() -> None:
     """Caches are refreshed after the write lands, so a failure there must not
     swallow the ingest: the new allowlist is already stored, and a retry would

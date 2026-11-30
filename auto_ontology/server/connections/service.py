@@ -41,9 +41,14 @@ SECRET_FIELDS = frozenset(
         "password_env",
         "private_key",
         "private_key_passphrase",
+        "session_token",
         "truststore_password",
     }
 )
+
+# Types whose ``user`` and ``password`` are an access key pair: the ID is issued
+# with its secret and authenticates with no other.
+KEY_PAIR_TYPES = frozenset({"athena"})
 
 
 def _database_already_connected(database_name: str) -> bool:
@@ -74,9 +79,26 @@ def _with_stored_secrets(
     The UI never gets credentials back, so it cannot send them back either.
     Taking blank literally would mean re-typing an access token just to correct
     a hostname, and would silently wipe the credential of anyone who didn't.
+
+    A session token is the exception once the secret it came with is replaced.
+    It is issued with one key pair and rejected with any other, so a new secret
+    and a blank token mean long-lived keys are taking over from temporary ones.
+
+    Raises:
+        ValueError: the update names a different access key ID and no secret,
+            which would save the new ID alongside the old key's secret.
     """
     merged = dict(connection)
-    for field in SECRET_FIELDS:
+    new_secret = bool(str(connection.get("password") or "").strip())
+    # Lower-cased as ``build_connection_string`` reads it: "Athena" is stored
+    # as typed and connects all the same.
+    stored_type = str(stored.get("type") or "").strip().lower()
+    if not new_secret and stored_type in KEY_PAIR_TYPES:
+        user = str(connection.get("user") or "").strip()
+        if user and user != str(stored.get("user") or "").strip():
+            raise ValueError("A new access key ID needs its secret access key")
+    restorable = SECRET_FIELDS - {"session_token"} if new_secret else SECRET_FIELDS
+    for field in restorable:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged

@@ -64,6 +64,10 @@ dependencies = [
     "python-multipart>=0.0.32",
     "regex>=2026.7.19",
     "google-cloud-bigquery>=3.30.0",
+    # The Athena connector (auto_ontology/connectors/athena.py). Already
+    # installed through snowflake-connector-python; declared so an upgrade there
+    # cannot take it away.
+    "boto3>=1.35.0",
 ]
 
 [project.optional-dependencies]
