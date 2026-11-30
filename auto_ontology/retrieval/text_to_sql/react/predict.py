@@ -103,8 +103,12 @@ _ORIGIN_MARKER = re.compile(
 )
 _ORIGIN_DATE = r"(?<![\w-])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\w/-]| +[0-9]{1,2}:)"
 _FILTER_CLAUSE = re.compile(r"\b(?:where|whose|who|which|that)\b", re.IGNORECASE)
+_STATE_FILTER = re.compile(
+    r"\b(?:active|inactive|eligible|existing|current|open|closed|valid)\s*$",
+    re.IGNORECASE,
+)
 _SECOND_DATE = re.compile(
-    rf"\s*(?:,|/|to\s|or\s|and\s|through\s)\s*{_DATE_LIKE}", re.IGNORECASE
+    rf"\s*(?:,|/|to\s|or\s|and\s|through\s)\s*{_ORIGIN_DATE}", re.IGNORECASE
 )
 _POSTFIX_ORIGIN_MARKER = re.compile(
     rf"(?P<date>{_ORIGIN_DATE})\s+(?:as\s+)?(?:the\s+)?(?:"
@@ -121,10 +125,14 @@ def _prediction_origins(
     candidates: dict[str, set[str]] = {"forecast": set(), "context": set()}
     for marker in _ORIGIN_MARKER.finditer(question):
         if marker.group("as_of"):
-            clause = question[: marker.start()].rsplit(",", 1)[-1]
+            clause = re.split(r"[,.;!?]", question[: marker.start()])[-1]
             # A relative clause can describe the input population as of a date.
-            # Prefer an explicit origin label when a date could serve either role.
-            if _FILTER_CLAUSE.search(clause.lstrip(), 1):
+            # A state adjective can do the same without "who" ("customers active
+            # as of ..."). Prefer an explicit origin label when a date could serve
+            # either role.
+            if _FILTER_CLAUSE.search(clause.lstrip(), 1) or _STATE_FILTER.search(
+                clause
+            ):
                 continue
         kind = "context" if marker.group("context") else "forecast"
         tail = question[marker.end() :]
@@ -151,7 +159,9 @@ def _prediction_origins(
             if value not in candidates[kind]:
                 raise ValueError(
                     f"The {kind} origin must be explicitly identified as an origin "
-                    "in the question."
+                    "in the question. Use 'forecast origin YYYY-MM-DD'; a date in "
+                    "a population filter such as 'customers active as of YYYY-MM-DD' "
+                    "is not a forecast origin."
                 )
             candidates[kind].add(value)
         if len(candidates[kind]) > 1:

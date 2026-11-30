@@ -331,10 +331,13 @@ def test_a_prediction_and_an_unanswered_episode_report_retrieved_analyses(
     [
         "Forecast from sales data for Q2 2025.",
         "Forecast for customers who were active as of 2024-03-31.",
+        "Forecast for customers active as of 2024-03-31.",
         "Forecast for customers who signed up between 2024-01-01 and 2024-06-01.",
     ],
 )
-def test_a_filter_or_source_is_not_a_forecast_origin(kumo_calls, question) -> None:
+def test_a_filter_or_source_is_not_a_forecast_origin(
+    kumo_calls: dict[str, Any], question: str
+) -> None:
     predict(_ctx(question=question, seen_tables={"t1": CUSTOMERS}))
 
     assert kumo_calls["origins"] == {}
@@ -352,13 +355,17 @@ def test_a_filter_or_source_is_not_a_forecast_origin(kumo_calls, question) -> No
             "2024-03-31",
         ),
         (
+            "Forecast for customers active as of 2024-03-31.",
+            "2024-03-31",
+        ),
+        (
             "Forecast customers who signed up between 2024-01-01 and 2024-06-01.",
             "2024-01-01",
         ),
     ],
 )
 def test_the_planner_cannot_promote_a_filter_date_to_forecast_origin(
-    kumo_calls, question, filter_date
+    kumo_calls: dict[str, Any], question: str, filter_date: str
 ) -> None:
     ctx = _ctx(question=question, seen_tables={"t1": CUSTOMERS})
 
@@ -366,11 +373,44 @@ def test_the_planner_cannot_promote_a_filter_date_to_forecast_origin(
 
     assert prediction is None
     assert "explicitly identified as an origin" in observation
+    assert "forecast origin YYYY-MM-DD" in observation
     assert kumo_calls["build"] is None
     assert kumo_calls["run"] is None
 
 
-def test_a_dated_prediction_keeps_the_two_dates_separate(kumo_calls) -> None:
+def test_an_earlier_sentence_filter_does_not_hide_the_forecast_origin(
+    kumo_calls: dict[str, Any],
+) -> None:
+    ctx = _ctx(
+        question=(
+            "Which customers who joined in 2023 will churn? Forecast as of 2024-03-31."
+        ),
+        seen_tables={"t1": CUSTOMERS},
+    )
+
+    _, prediction = predict(ctx)
+
+    assert prediction == Prediction(PREDICTED)
+    assert kumo_calls["origins"] == {"anchor_time": pd.Timestamp("2024-03-31")}
+
+
+def test_a_numeric_horizon_is_not_a_second_forecast_origin(
+    kumo_calls: dict[str, Any],
+) -> None:
+    ctx = _ctx(
+        question="Forecast churn as of 2024-03-31, 30 days ahead.",
+        seen_tables={"t1": CUSTOMERS},
+    )
+
+    _, prediction = predict(ctx)
+
+    assert prediction == Prediction(PREDICTED)
+    assert kumo_calls["origins"] == {"anchor_time": pd.Timestamp("2024-03-31")}
+
+
+def test_a_dated_prediction_keeps_the_two_dates_separate(
+    kumo_calls: dict[str, Any],
+) -> None:
     ctx = _ctx(
         question="Forecast churn as of 2024-03-31 with a context cutoff of 2024-02-29.",
         seen_tables={"t1": CUSTOMERS},
