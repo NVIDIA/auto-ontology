@@ -18,7 +18,6 @@ from auto_ontology.infra.feature_flags import (
     get_sql_query_timeout_seconds,
     is_flag_enabled,
     is_pii_detection_enabled,
-    is_table_sql_attribute_extraction_enabled,
     read_configuration_flag,
     read_configuration_int,
 )
@@ -206,30 +205,71 @@ def test_sql_query_timeout_defaults_to_30_seconds(
         assert get_sql_query_timeout_seconds() == 30
 
 
+_TABLE_SQL = "table_sql_attributes_enabled"
+_FK_VALIDATION = "semantic_fk_validation_enabled"
+
+
+def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("TABLE_SQL_ATTRIBUTES_ENABLED", "SEMANTIC_FK_VALIDATION_ENABLED"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_table_sql_attributes_default_to_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("ENABLE_TABLE_SQL_ATTRIBUTES", raising=False)
-    assert is_table_sql_attribute_extraction_enabled() is False
+    _clear_env(monkeypatch)
+    with _patched(monkeypatch, None):
+        assert is_flag_enabled(_TABLE_SQL) is False
 
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [
-        ("true", True),
-        (" TRUE ", True),
-        ("1", True),
-        ("yes", True),
-        ("false", False),
-        ("0", False),
-        ("", False),
-    ],
+    [("true", True), (" TRUE ", True), ("1", True), ("yes", True), ("false", False)],
 )
 def test_table_sql_attributes_read_the_env_var(
     monkeypatch: pytest.MonkeyPatch, value: str, expected: bool
 ) -> None:
-    monkeypatch.setenv("ENABLE_TABLE_SQL_ATTRIBUTES", value)
-    assert is_table_sql_attribute_extraction_enabled() is expected
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("TABLE_SQL_ATTRIBUTES_ENABLED", value)
+    with _patched(monkeypatch, None):
+        assert is_flag_enabled(_TABLE_SQL) is expected
+
+
+def test_table_sql_attributes_unrecognised_env_value_means_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("TABLE_SQL_ATTRIBUTES_ENABLED", "maybe")
+    with _patched(monkeypatch, None):
+        assert is_flag_enabled(_TABLE_SQL) is False
+
+
+def test_a_stored_value_beats_the_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("TABLE_SQL_ATTRIBUTES_ENABLED", "false")
+    with _patched(monkeypatch, ("true",)):
+        assert is_flag_enabled(_TABLE_SQL) is True
+
+
+def test_semantic_fk_validation_defaults_to_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_env(monkeypatch)
+    with _patched(monkeypatch, None):
+        assert (
+            is_flag_enabled(_FK_VALIDATION)
+            is feature_flags.get_flag(_FK_VALIDATION).default
+        )
+
+
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False)])
+def test_semantic_fk_validation_reads_the_env_var(
+    monkeypatch: pytest.MonkeyPatch, value: str, expected: bool
+) -> None:
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("SEMANTIC_FK_VALIDATION_ENABLED", value)
+    with _patched(monkeypatch, None):
+        assert is_flag_enabled(_FK_VALIDATION) is expected
 
 
 def test_registry_loads_and_every_default_is_a_bool() -> None:

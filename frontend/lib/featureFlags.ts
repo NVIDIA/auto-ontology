@@ -19,6 +19,14 @@ export type { FeatureFlagKey } from '@/lib/featureFlags.generated';
 const ENV_TRUE = new Set(['1', 'true', 'yes', 'on']);
 const ENV_FALSE = new Set(['0', 'false', 'no', 'off']);
 
+function readEnvFlag(name: string): boolean | undefined {
+	const raw = process.env[name]?.trim().toLowerCase();
+	if (raw === undefined) return undefined;
+	if (ENV_TRUE.has(raw)) return true;
+	if (ENV_FALSE.has(raw)) return false;
+	return undefined;
+}
+
 /**
  * Resolve a registered flag the way `is_flag_enabled` in
  * `auto_ontology/infra/feature_flags.py` does, first decision wins:
@@ -38,9 +46,8 @@ export function readFlag(key: FeatureFlagKey, value: string | null | undefined):
 	if (stored === 'true') return true;
 	if (stored === 'false') return false;
 
-	const fromEnv = process.env[key.toUpperCase()]?.trim().toLowerCase();
-	if (fromEnv !== undefined && ENV_TRUE.has(fromEnv)) return true;
-	if (fromEnv !== undefined && ENV_FALSE.has(fromEnv)) return false;
+	const fromEnv = readEnvFlag(key.toUpperCase());
+	if (fromEnv !== undefined) return fromEnv;
 
 	return FEATURE_FLAG_DEFAULTS[key];
 }

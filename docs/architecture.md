@@ -158,7 +158,7 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | Write column descriptions | LLM (`semantic/deterministic.py`) | On | — |
 | Name terms, with descriptions, synonyms, and display names | LLM (`semantic/term_extractor.py`) | On | — |
 | Embed terms | `EMBED` (`semantic/embed.py`) | On | — |
-| Propose derived-metric SQL attributes from each term's columns | LLM + rules (`semantic/sql_attribute_extractor.py`) | Off | `ENABLE_TABLE_SQL_ATTRIBUTES` |
+| Propose derived-metric SQL attributes from each term's columns | LLM + rules (`semantic/sql_attribute_extractor.py`) | Off | `table_sql_attributes_enabled` flag (env `TABLE_SQL_ATTRIBUTES_ENABLED`) |
 
 ### Cross-table pass
 
@@ -167,7 +167,7 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | Step | Kind | Default | Code |
 | --- | --- | --- | --- |
 | Group tables that are copies of one schema told apart by a name prefix (`OLD_ROOMS`, `NEW_ROOMS`) into term families, so later stages can tell the copies apart | Rules (+ `EMBED` to re-index changed attributes) | On | `semantic/term_families.py` (`resolve_term_families`) |
-| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' distinct values, then a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns returns a row (retried with both sides cast to text), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On (`PREVENT_SEMANTIC_FK_DB_QUERIES` turns off the value and join checks) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
+| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' distinct values, then a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns returns a row (retried with both sides cast to text), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value and join checks run only when the `semantic_fk_validation_enabled` flag is on (off by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
 | Choose one default join per group of alternative links | LLM, deterministic fallback | On | `select_semantic_fk_join_defaults` |
 | Attach foreign key columns no link was found for to their table's term, or to a new term for a junction table | LLM + `EMBED` | On | `semantic/unmatched_fks.py` (`attach_unmatched_fk_columns`) |
 | Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `semantic/sql_attribute_suggester.py` |
@@ -333,6 +333,6 @@ user to clarify.
 | Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `DEFAULT_MODELS_*` | Every model call |
 | Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_PREDICTION_ENABLED`, `KUMO_MAX_*` | Predictions |
 | Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) |
-| Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `PREVENT_SEMANTIC_FK_DB_QUERIES`, `ENABLE_TABLE_SQL_ATTRIBUTES` | Compilation concurrency, whether foreign key inference queries the source, and whether terms get table-derived SQL attributes |
+| Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `SEMANTIC_FK_VALIDATION_ENABLED`, `TABLE_SQL_ATTRIBUTES_ENABLED` | Compilation concurrency, whether foreign key inference queries the source, and whether terms get table-derived SQL attributes |
 
 [`.env.example`](../.env.example) documents every environment variable.

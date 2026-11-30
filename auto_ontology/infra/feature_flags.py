@@ -99,8 +99,8 @@ def is_flag_enabled(key: str, *, default: bool | None = None) -> bool:
     Checked in order, first decision wins:
 
     1. Postgres: a stored ``"true"``/``"false"`` in ``configurations``.
-    2. Environment: the flag's env var set to a true/false value
-       (``1/true/yes/on`` or ``0/false/no/off``).
+    2. Environment: the flag's env var (its key in upper case) set to a
+       true/false value (``1/true/yes/on`` or ``0/false/no/off``).
     3. *default* if given, else the default recorded in the registry.
 
     A missing row, unreadable DB, unset env var or junk value in either place
@@ -194,36 +194,6 @@ def _read_stored_flag(key: str) -> bool | None:
         "Configuration %s holds unrecognised value %r; ignoring it", key, row[0]
     )
     return None
-
-
-#: An environment variable rather than a ``configurations`` row: it is an
-#: operator's decision about one warehouse's cost, made at deploy time.
-PREVENT_SEMANTIC_FK_DB_QUERIES_ENV = "PREVENT_SEMANTIC_FK_DB_QUERIES"
-
-
-def is_semantic_fk_db_query_prevented() -> bool:
-    """Whether semantic FK creation must not query the warehouse.
-
-    Covers the distinct-value probes on suspected key columns and the join
-    check an inferred FK must pass before it is stored. Unset means allowed.
-    """
-    value = os.environ.get(PREVENT_SEMANTIC_FK_DB_QUERIES_ENV, "")
-    return value.strip().lower() in {"true", "1", "yes"}
-
-
-#: An environment variable rather than a ``configurations`` row, like
-#: :data:`PREVENT_SEMANTIC_FK_DB_QUERIES_ENV`: it is a deploy-time choice.
-TABLE_SQL_ATTRIBUTES_ENABLED_ENV = "ENABLE_TABLE_SQL_ATTRIBUTES"
-
-
-def is_table_sql_attribute_extraction_enabled() -> bool:
-    """Whether compilation proposes SqlAttributes from each term's columns.
-
-    These are LLM-derived row-level metrics (``source="table"``), one LLM call
-    per term with at least two mapped columns. Opt-in: unset means off.
-    """
-    value = os.environ.get(TABLE_SQL_ATTRIBUTES_ENABLED_ENV, "")
-    return value.strip().lower() in {"true", "1", "yes"}
 
 
 def is_pii_detection_enabled() -> bool:

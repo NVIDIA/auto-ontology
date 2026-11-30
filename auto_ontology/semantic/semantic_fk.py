@@ -30,7 +30,7 @@ Algorithm
    c. **Validated** — an inferred edge is stored only when joining the two
       columns returns a row.
 
-``PREVENT_SEMANTIC_FK_DB_QUERIES`` turns off everything that queries the
+Turning the ``semantic_fk_validation_enabled`` flag off turns off everything that queries the
 warehouse — on-demand probes, the value-only fallback and the join check —
 leaving the LLM's vector-search pick unconfirmed.
 """
@@ -57,7 +57,7 @@ from auto_ontology.dal.attributes import (
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
 from auto_ontology.dal.term_families import fetch_table_families
-from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
@@ -230,9 +230,9 @@ def _resolve_semantic_fks(database_name: str) -> int:
         )
         return declared_written
     keys: _KeyIndex | None = None
-    if is_semantic_fk_db_query_prevented():
+    if not is_flag_enabled("semantic_fk_validation_enabled"):
         logger.info(
-            "resolve_semantic_fks: PREVENT_SEMANTIC_FK_DB_QUERIES is set — "
+            "resolve_semantic_fks: semantic_fk_validation is off — "
             "inferred FKs are neither confirmed by values nor validated by a join"
         )
     else:

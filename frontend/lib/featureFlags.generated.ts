@@ -16,6 +16,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	date_time_format_detection_enabled: false,
 	pk_fk_candidates_enabled: true,
 	pii_detection_enabled: false,
+	table_sql_attributes_enabled: false,
 	rules_based_taxonomy_labels_enabled: false,
 	junction_tables_enabled: false,
 	bridge_tables_enabled: false,

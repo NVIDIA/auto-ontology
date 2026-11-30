@@ -64,6 +64,13 @@
       "description": "Rules-first classification of columns as PII, with an LLM fallback."
     },
     {
+      "key": "table_sql_attributes_enabled",
+      "name": "SQL Attribute - Table Aggregations",
+      "group": "Semantic Per Table",
+      "default": false,
+      "description": "LLM proposes derived-metric SQL attributes from each term's columns."
+    },
+    {
       "key": "rules_based_taxonomy_labels_enabled",
       "name": "Rules Based Taxonomies Labels",
       "group": "Semantic Per Table",
@@ -103,7 +110,7 @@
       "name": "Validate Semantic Foreign Keys Relations",
       "group": "Semantic Cross Tables",
       "default": false,
-      "description": "Validates relations via db probe and removes those returning no results."
+      "description": "Queries the warehouse to confirm inferred foreign keys: value probes on key columns and a join check before an inferred FK is stored."
     },
     {
       "key": "sql_attributes_from_history_enabled",

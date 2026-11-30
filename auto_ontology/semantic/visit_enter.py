@@ -897,11 +897,11 @@ def process_table(
     DISTINCT`` probes; the bounded row sample always runs. Defaults to True so
     a direct caller keeps the historical behaviour.
 
-    ``probe_key_values`` is the inverse of ``PREVENT_SEMANTIC_FK_DB_QUERIES``:
+    ``probe_key_values`` mirrors the ``semantic_fk_validation_enabled`` flag:
     whether the suspected FK and PK columns get their ascending distinct values
     probed for semantic FK resolution.
 
-    ``extract_table_sql_attributes`` mirrors ``ENABLE_TABLE_SQL_ATTRIBUTES``:
+    ``extract_table_sql_attributes`` mirrors the ``table_sql_attributes_enabled`` flag:
     whether each Term with at least two mapped columns gets LLM-proposed
     derived-metric SqlAttributes (``source="table"``). Off by default.
 
