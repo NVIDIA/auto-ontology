@@ -45,10 +45,12 @@
         "source_database": "pagila",
         "source_schema": "public",
         "source_table": "inventory",
+        "source_type": "integer",
         "target_column": "film_id",
         "target_database": "pagila",
         "target_schema": "public",
         "target_table": "film",
+        "target_type": "integer",
         "trim": false
       }
     ],
@@ -58,10 +60,12 @@
         "source_database": "pagila",
         "source_schema": "public",
         "source_table": "rental",
+        "source_type": "integer",
         "target_column": "customer_id",
         "target_database": "pagila",
         "target_schema": "public",
         "target_table": "customer",
+        "target_type": "integer",
         "trim": false
       }
     ],
