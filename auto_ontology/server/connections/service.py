@@ -56,6 +56,17 @@ def _database_already_connected(database_name: str) -> bool:
     )
 
 
+def _catalog_connection(connection: dict[str, Any], vault_configured: bool) -> str:
+    if not vault_configured:
+        return json.dumps(connection)
+    if not is_file_database(connection.get("type")):
+        return ""
+    # Keep the reference and its ingestion scope available even if a Vault key is
+    # subsequently absent. Only persist known, non-credential file settings.
+    fields = ("type", "database", "file_path", *FILTER_KEYS)
+    return json.dumps({key: connection[key] for key in fields if key in connection})
+
+
 def validate_file_connection(connection: dict[str, Any]) -> dict[str, Any]:
     """Read the catalog using the same driver and identity as ingestion."""
     with create_connector(build_connection_string(connection)) as connector:
@@ -245,7 +256,7 @@ def create_connection(
         if vault_configured:
             write_secret(database_name, connection)
         insert_connection(
-            connection=json.dumps(connection) if not vault_configured else "",
+            connection=_catalog_connection(connection, vault_configured),
             database_name=database_name,
         )
 
@@ -306,7 +317,10 @@ def update_connection(
             write_secret(database_name, updated)
             # Blank out any credentials the row still carries from before Vault was
             # configured, so there is only ever one copy of them.
-            insert_connection(connection="", database_name=database_name)
+            insert_connection(
+                connection=_catalog_connection(updated, True),
+                database_name=database_name,
+            )
         else:
             insert_connection(
                 connection=json.dumps(updated),

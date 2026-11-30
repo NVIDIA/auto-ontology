@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/common/Button';
 import { SearchInput } from '@/common/SearchInput';
 import { ButtonTheme, Size } from '@/enums/button';
-import type { RetainedUpload } from '@/api/connections';
+import type { RetainedUpload } from '@/types/connection';
 import { ConnectionType, connectionDisplayName } from '@/enums/connection';
 import { uploadName, uploadVersion } from '@/lib/database-uploads';
 import {

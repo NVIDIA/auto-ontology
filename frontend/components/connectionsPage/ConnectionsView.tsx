@@ -149,6 +149,10 @@ export const ConnectionsView = () => {
 					);
 					return;
 				}
+				if (res.failed?.length) {
+					setDeleteError('Could not remove the uploaded file. Please retry.');
+					return;
+				}
 				if (res.in_use.length) setFilesInUse(true);
 			}
 			setDeletingConnection(null);

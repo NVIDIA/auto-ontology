@@ -10,6 +10,7 @@ import { Button } from '@/common/Button';
 import { DatabaseFileField } from './DatabaseFileField';
 import { Size, ButtonTheme } from '@/enums/button';
 import {
+	connectionFieldIsVisible,
 	connectionFieldsFor,
 	connectionDisplayName,
 	type ConnectionFieldKey,
@@ -22,6 +23,7 @@ export type ConnectionConnectStepProps = {
 	connectionType: ConnectionType;
 	values: Partial<Record<ConnectionFieldKey, string>>;
 	onUploaded: (path: string) => void;
+	onUploadingChange: (uploading: boolean) => void;
 	onFieldChange: (key: ConnectionFieldKey, value: string) => void;
 	/** Shown but not editable — the connection's identity on the backend. */
 	readOnlyKeys?: ReadonlySet<ConnectionFieldKey>;
@@ -38,6 +40,7 @@ export const ConnectionConnectStep = ({
 	connectionType,
 	values,
 	onUploaded,
+	onUploadingChange,
 	onFieldChange,
 	readOnlyKeys = EMPTY_KEYS,
 	keepCurrentKeys = EMPTY_KEYS,
@@ -56,7 +59,9 @@ export const ConnectionConnectStep = ({
 	}
 
 	const testButtonDisabled = testDisabled || testingConnection;
-	const fields = connectionFieldsFor(connectionType);
+	const fields = connectionFieldsFor(connectionType).filter((field) =>
+		connectionFieldIsVisible(connectionType, field, values),
+	);
 
 	return (
 		<div className="flex flex-1 flex-col gap-4 p-2">
@@ -77,12 +82,42 @@ export const ConnectionConnectStep = ({
 							<DatabaseFileField
 								key={connectionType}
 								onUploaded={onUploaded}
+								onUploadingChange={onUploadingChange}
 								type={connectionType}
 								field={field}
 								value={values.file_path ?? ''}
 								onChange={(value) => onFieldChange('file_path', value)}
 								className={inputClassName}
 							/>
+						);
+					}
+
+					if (field.options != null) {
+						return (
+							<label key={field.key} className="flex flex-col gap-1.5">
+								<span className="text-sm font-medium text-heading dark:text-zinc-200">
+									{field.label}
+								</span>
+								<select
+									value={values[field.key] ?? field.defaultValue ?? ''}
+									onChange={({ target }) =>
+										onFieldChange(field.key, target.value)
+									}
+									data-testid={`connection-field-${field.key}`}
+									className={inputClassName}
+								>
+									{field.options.map((option) => (
+										<option key={option.value} value={option.value}>
+											{option.label}
+										</option>
+									))}
+								</select>
+								{field.hint != null && (
+									<span className="text-xs text-secondary dark:text-zinc-400">
+										{field.hint}
+									</span>
+								)}
+							</label>
 						);
 					}
 

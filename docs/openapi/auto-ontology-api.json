@@ -8505,6 +8505,13 @@
             "title": "Already Missing",
             "type": "array"
           },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
           "in_use": {
             "items": {
               "type": "string"
@@ -8520,7 +8527,7 @@
             "type": "array"
           }
         },
-        "required": ["removed", "already_missing", "in_use"],
+        "required": ["removed", "already_missing", "in_use", "failed"],
         "title": "CleanupResult",
         "type": "object"
       },

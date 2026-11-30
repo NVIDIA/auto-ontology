@@ -14,7 +14,7 @@ import {
 } from './UploadedDatabaseFiles';
 import { filesForDraftCleanup, uploadName } from '@/lib/database-uploads';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { connectionsApi, type RetainedUpload } from '@/api/connections';
+import { connectionsApi } from '@/api/connections';
 import { ConfirmModal, ModalWithSteps, type StepperFooterAction } from '@/common/modal';
 import { ConnectorLogo } from './ConnectorLogo';
 import { ConnectionConnectStep } from '@/components/connectionsPage/steps/ConnectionConnectStep';
@@ -22,11 +22,17 @@ import { ConnectionSelectDataStep } from '@/components/connectionsPage/steps/Con
 import { ConnectionTypeStep } from '@/components/connectionsPage/steps/ConnectionTypeStep';
 import {
 	CONNECTION_EITHER_FIELDS,
+	connectionFieldIsVisible,
 	connectionFieldsFor,
 	ConnectionType,
 	type ConnectionFieldKey,
 } from '@/enums/connection';
-import type { Connection, ConnectionInput, ConnectionParams } from '@/types/connection';
+import type {
+	Connection,
+	ConnectionInput,
+	ConnectionParams,
+	RetainedUpload,
+} from '@/types/connection';
 
 const TYPE_STEP = 'Select Connector';
 const CONNECT_STEP = 'Connect';
@@ -38,7 +44,6 @@ const SCHEMA_STEP = 'Select Schemas';
  * and ingest everything the credentials can see.
  */
 const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
-	ConnectionType.BIGQUERY,
 	ConnectionType.DATABRICKS,
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
@@ -47,18 +52,41 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 
 type FieldValues = Partial<Record<ConnectionFieldKey, string>>;
 
+const defaultFieldValues = (type: ConnectionType): FieldValues =>
+	Object.fromEntries(
+		connectionFieldsFor(type)
+			.filter((field) => field.defaultValue != null)
+			.map((field) => [field.key, field.defaultValue]),
+	);
+
 /** The form stores every value as a string; a checkbox is 'true'/''. */
 const toFieldValue = (raw: unknown): string => {
 	if (typeof raw === 'boolean') return raw ? 'true' : '';
+	if (Array.isArray(raw)) {
+		return raw.filter((value): value is string => typeof value === 'string').join('\n');
+	}
 	return typeof raw === 'string' ? raw : '';
 };
 
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;
+	const normalized =
+		params.type === ConnectionType.BIGQUERY
+			? {
+					...stored,
+					project: stored.project ?? stored.database,
+					datasets: stored.datasets ?? stored.schemas,
+				}
+			: stored;
 	return Object.fromEntries(
 		connectionFieldsFor(params.type)
-			.filter((field) => stored[field.key] != null)
-			.map((field) => [field.key, toFieldValue(stored[field.key])]),
+			.filter((field) => normalized[field.key] != null || field.defaultValue != null)
+			.map((field) => [
+				field.key,
+				normalized[field.key] == null
+					? (field.defaultValue ?? '')
+					: toFieldValue(normalized[field.key]),
+			]),
 	);
 };
 
@@ -89,6 +117,7 @@ export const ConnectionModal = ({
 	const [draftUploads, setDraftUploads] = useState<string[]>([]);
 	const [confirmExit, setConfirmExit] = useState(false);
 	const [removeUploads, setRemoveUploads] = useState(false);
+	const [uploading, setUploading] = useState(false);
 	const [cleaning, setCleaning] = useState(false);
 	const [cleanupError, setCleanupError] = useState('');
 	const [checkedFiles, setCheckedFiles] = useState<Set<string>>(() => new Set());
@@ -96,7 +125,9 @@ export const ConnectionModal = ({
 	const [cleanupNotice, setCleanupNotice] = useState('');
 	const [fileSelection, setFileSelection] = useState({ path: '', revision: 0 });
 	const [values, setValues] = useState<FieldValues>(() =>
-		connection == null ? {} : toFieldValues(connection.connection),
+		connection == null
+			? defaultFieldValues(ConnectionType.POSTGRESQL)
+			: toFieldValues(connection.connection),
 	);
 	const filesOnExit = filesForDraftCleanup(draftUploads, fileSelection.path, values.file_path);
 	const {
@@ -115,12 +146,12 @@ export const ConnectionModal = ({
 		setDraftUploads((paths) => (paths.includes(path) ? paths : [...paths, path]));
 	const requestCancel = useCallback(() => {
 		if (loading) return;
-		if (filesOnExit.length) {
+		if (filesOnExit.length || uploading) {
 			setRemoveUploads(false);
 			setCleanupError('');
 			setConfirmExit(true);
 		} else onCancel();
-	}, [filesOnExit.length, loading, onCancel]);
+	}, [filesOnExit.length, loading, onCancel, uploading]);
 
 	const finishCancel = async () => {
 		if (removeUploads) {
@@ -134,6 +165,10 @@ export const ConnectionModal = ({
 					return;
 				}
 				if (res.in_use.length) onFilesInUse();
+				if (res.failed?.length) {
+					setCleanupError('Could not remove: ' + res.failed.map(uploadName).join(', '));
+					return;
+				}
 			} catch {
 				setCleanupError('Could not clean up uploaded files. Please retry.');
 				return;
@@ -174,9 +209,17 @@ export const ConnectionModal = ({
 	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
 		if (connection == null) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
+		const bigQueryUsesAdc =
+			connection.connection.type === ConnectionType.BIGQUERY &&
+			(stored.auth_mode ?? 'service_account') === 'adc';
 		return new Set(
 			connectionFieldsFor(connection.connection.type)
-				.filter((field) => field.secret === true && stored[field.key] == null)
+				.filter(
+					(field) =>
+						field.secret === true &&
+						stored[field.key] == null &&
+						!(bigQueryUsesAdc && field.key === 'credentials_json'),
+				)
 				.map((field) => field.key),
 		);
 	}, [connection]);
@@ -187,7 +230,6 @@ export const ConnectionModal = ({
 	);
 
 	const supportsSchemaSelection = SCHEMA_SELECTION_TYPES.has(connectionType);
-	const selectDatasets = connectionType === ConnectionType.BIGQUERY;
 
 	// Naming a schema on the form replaces picking one from a list: the test has
 	// already confirmed it exists, so there is nothing left to choose.
@@ -212,7 +254,9 @@ export const ConnectionModal = ({
 				field.key,
 				// Checkbox fields go over the wire as real booleans; the form
 				// stores them as 'true'/'' like every other value.
-				field.boolean ? values[field.key] === 'true' : (values[field.key] ?? '').trim(),
+				field.boolean
+					? values[field.key] === 'true'
+					: (values[field.key] ?? field.defaultValue ?? '').trim(),
 			]);
 			const base = { type: connectionType, ...Object.fromEntries(entries) };
 			if (supportsSchemaSelection) {
@@ -224,6 +268,13 @@ export const ConnectionModal = ({
 					return { ...base, schemas: selectedSchemas } as ConnectionInput;
 				}
 			}
+			if (connectionType === ConnectionType.BIGQUERY) {
+				const datasets = (values.datasets ?? '')
+					.split(/[\n,]/)
+					.map((dataset) => dataset.trim())
+					.filter(Boolean);
+				return { ...base, datasets } as ConnectionInput;
+			}
 			return base as ConnectionInput;
 		},
 		[connectionType, values, supportsSchemaSelection, selectedSchemas, explicitSchema],
@@ -232,9 +283,10 @@ export const ConnectionModal = ({
 	const fieldsComplete = useMemo(() => {
 		const allRequiredPresent = connectionFieldsFor(connectionType).every(
 			(field) =>
+				!connectionFieldIsVisible(connectionType, field, values) ||
 				field.optional ||
 				keepCurrentKeys.has(field.key) ||
-				(values[field.key] ?? '').trim().length > 0,
+				(values[field.key] ?? field.defaultValue ?? '').trim().length > 0,
 		);
 		// Alternative credentials are each optional on their own, so the "every
 		// required field" check above cannot see that one of them is still needed.
@@ -273,7 +325,7 @@ export const ConnectionModal = ({
 		testRevision.current++;
 		setTestingConnection(false);
 		setConnectionType(type);
-		setValues({});
+		setValues(defaultFieldValues(type));
 		setAlert(null);
 		setIsConnectionTested(false);
 		setTestSuccessMessage(null);
@@ -318,7 +370,11 @@ export const ConnectionModal = ({
 				);
 				return;
 			}
-			const cleared = new Set(paths.filter((path) => !result.in_use.includes(path)));
+			const cleared = new Set(
+				paths.filter(
+					(path) => !result.in_use.includes(path) && !result.failed?.includes(path),
+				),
+			);
 			setDraftUploads((draft) => draft.filter((path) => !cleared.has(path)));
 			if (values.file_path && cleared.has(values.file_path))
 				handleFieldChange('file_path', '');
@@ -332,6 +388,19 @@ export const ConnectionModal = ({
 				messages.push(
 					`Files in use were kept: ${result.in_use.map(uploadName).join(', ')}.`,
 				);
+			if (result.failed?.length) {
+				setPendingCleanup(
+					pendingCleanup.filter((file) => result.failed?.includes(file.file_path)),
+				);
+				setCheckedFiles(new Set(result.failed));
+				setCleanupError(
+					[
+						...messages,
+						'Could not remove: ' + result.failed.map(uploadName).join(', '),
+					].join(' '),
+				);
+				return;
+			}
 			setCleanupNotice(messages.join(' '));
 			setCheckedFiles(new Set());
 			setPendingCleanup(null);
@@ -414,6 +483,7 @@ export const ConnectionModal = ({
 					<ConnectionConnectStep
 						key={fileSelection.revision}
 						onUploaded={rememberUpload}
+						onUploadingChange={setUploading}
 						connectionType={connectionType}
 						values={values}
 						onFieldChange={handleFieldChange}
@@ -431,12 +501,9 @@ export const ConnectionModal = ({
 				return (
 					<div className="flex flex-col gap-2">
 						<p className="px-2 text-xs text-secondary dark:text-zinc-400">
-							{selectDatasets
-								? 'Leave empty to ingest all datasets.'
-								: 'Leave empty to ingest all schemas.'}
+							Leave empty to ingest all schemas.
 						</p>
 						<ConnectionSelectDataStep
-							selectDatasets={selectDatasets}
 							availableDatabases={availableSchemas}
 							selectedDatabases={selectedSchemas}
 							onSelectionChange={setSelectedSchemas}
@@ -492,45 +559,17 @@ export const ConnectionModal = ({
 		testingConnection,
 	]);
 
-	if (confirmExit) {
-		return (
-			<ConfirmModal
-				open={open}
-				title={editing ? 'Discard connection changes?' : 'Cancel new connection?'}
-				message={
-					<UploadCleanupChoice
-						paths={filesOnExit}
-						remove={removeUploads}
-						onChange={setRemoveUploads}
-						disabled={cleaning}
-					/>
-				}
-				cancelLabel="Continue configuring"
-				confirmLabel={removeUploads ? 'Delete files and exit' : 'Keep files and exit'}
-				onCancel={() => {
-					if (!cleaning) setConfirmExit(false);
-				}}
-				onConfirm={finishCancel}
-				confirming={cleaning}
-				tone={removeUploads ? 'danger' : 'default'}
-				error={cleanupError || null}
-			/>
-		);
-	}
-
 	return (
 		<>
 			<ModalWithSteps
-				inert={pendingCleanup !== null}
+				inert={confirmExit || pendingCleanup !== null}
 				open={open}
 				onClose={requestCancel}
 				titleIcon={
 					onTypeStep ? undefined : <ConnectorLogo type={connectionType} size={20} />
 				}
 				title={editing ? `Edit ${connection.database_name}` : 'Create New Connection'}
-				steps={steps.map((step) =>
-					selectDatasets && step === SCHEMA_STEP ? 'Select Datasets' : step,
-				)}
+				steps={steps}
 				activeStep={activeStep}
 				onActiveStepChange={(step) => {
 					setCheckedFiles(new Set());
@@ -596,6 +635,30 @@ export const ConnectionModal = ({
 					))}
 				{renderStepContent(activeStep)}
 			</ModalWithSteps>
+			{confirmExit && (
+				<ConfirmModal
+					open={open}
+					title={editing ? 'Discard connection changes?' : 'Cancel new connection?'}
+					message={
+						<UploadCleanupChoice
+							paths={filesOnExit}
+							remove={removeUploads}
+							onChange={setRemoveUploads}
+							disabled={cleaning}
+						/>
+					}
+					cancelLabel="Continue configuring"
+					confirmLabel={removeUploads ? 'Delete files and exit' : 'Keep files and exit'}
+					onCancel={() => {
+						if (!cleaning) setConfirmExit(false);
+					}}
+					onConfirm={finishCancel}
+					confirmDisabled={removeUploads && uploading}
+					confirming={cleaning}
+					tone={removeUploads ? 'danger' : 'default'}
+					error={cleanupError || null}
+				/>
+			)}
 			{pendingCleanup && (
 				<ConfirmModal
 					open={open}

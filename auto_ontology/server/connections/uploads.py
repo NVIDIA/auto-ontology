@@ -6,6 +6,7 @@
 
 import errno
 import hashlib
+import hmac
 import os
 import logging
 from pathlib import Path
@@ -13,7 +14,8 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 
 import anyio
-from fastapi import APIRouter, HTTPException, Request
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -22,8 +24,31 @@ from auto_ontology.server.connections import upload_files
 from auto_ontology.server.connections.service import validate_file_connection
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
 MAX_UPLOAD_BYTES = 1024**3
+
+
+def require_upload_manager(request: Request) -> None:
+    """Accept a short-lived assertion from the connection-management route."""
+    secret = os.getenv("AUTH_SECRET", "").encode()
+    if len(secret) < 32:
+        raise HTTPException(
+            503, "Configure a shared authentication secret for database uploads."
+        )
+    key = hmac.digest(secret, b"auto-ontology:connection-uploads:v1", "sha256")
+    try:
+        jwt.decode(
+            request.headers.get("x-auto-ontology-upload-grant", ""),
+            key,
+            algorithms=["HS256"],
+            issuer="auto-ontology-frontend",
+            audience=f"{request.method} {request.url.path.rstrip('/')}",
+            options={"require": ["exp", "iat", "sub", "aud", "iss"]},
+        )
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(403, "Connection management permission required.") from exc
+
+
+router = APIRouter(dependencies=[Depends(require_upload_manager)])
 
 
 class UploadedDatabase(BaseModel):
@@ -92,13 +117,14 @@ async def upload_database(
     ):
         raise HTTPException(422, "Invalid database filename.")
 
-    root = file_connections_dir()
+    root = await run_in_threadpool(file_connections_dir)
     uploads = root / ".uploads"
-    if not upload_files.storage_enabled():
+    if not await run_in_threadpool(upload_files.storage_enabled):
         raise HTTPException(503, "Shared database upload storage is not configured.")
     try:
-        with TemporaryDirectory(dir=uploads) as staging:
-            source = Path(staging) / filename
+        staging = await run_in_threadpool(TemporaryDirectory, dir=uploads)
+        try:
+            source = Path(staging.name) / filename
             digest = hashlib.sha256()
             received = 0
             async with await anyio.open_file(source, "xb") as output:
@@ -118,6 +144,9 @@ async def upload_database(
                 _publish, source, root, kind, digest.hexdigest()
             )
             return UploadedDatabase(file_path=path)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(staging.cleanup)
     except OSError as exc:
         if exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise HTTPException(507, "Database upload storage is full.") from exc

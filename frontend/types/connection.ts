@@ -9,17 +9,6 @@ type DatabaseFileInput = {
 	file_path: string;
 };
 
-export type BigQueryConnectionParams = {
-	type: ConnectionType.BIGQUERY;
-	/** BigQuery project ID, used as the connection identity. */
-	database: string;
-	location?: string;
-	/** Omitted from reads. An empty key on edit keeps the stored credential. */
-	credentials_json?: string;
-	/** Dataset IDs selected for ingestion. */
-	schemas?: string[];
-};
-
 export type DatabricksConnectionParams = {
 	type: ConnectionType.DATABRICKS;
 	host: string;
@@ -89,6 +78,22 @@ export type HeavyDBConnectionParams = {
 	protocol: string;
 };
 
+export type BigQueryConnectionParams = {
+	type: ConnectionType.BIGQUERY;
+	/** Unique connection identity, represented by the BigQuery URL path. */
+	database: string;
+	/** Google Cloud project billed for queries. */
+	project: string;
+	/** Defaults to service_account for backward compatibility. */
+	auth_mode: 'service_account' | 'adc';
+	/** Required for service_account; omitted when the backend uses ADC. */
+	credentials_json?: string;
+	/** Fully qualified project.dataset values available through this connection. */
+	datasets: string[];
+	/** Optional BigQuery processing location, such as US or EU. */
+	location?: string;
+};
+
 /**
  * Ingestion filters offered on every connector, regardless of type.
  *
@@ -106,12 +111,12 @@ export type TableFilterParams = {
 /** Structured connection form fields, discriminated by `type`. */
 export type ConnectionParams = (
 	| (DatabaseFileInput & { database: string })
-	| BigQueryConnectionParams
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
 	| MySqlConnectionParams
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams
+	| BigQueryConnectionParams
 ) &
 	TableFilterParams;
 
@@ -123,3 +128,10 @@ export type Connection = {
 
 /** User-provided fields for testing or creating a connection. */
 export type ConnectionInput = ConnectionParams | (DatabaseFileInput & TableFilterParams);
+
+export type RetainedUpload = {
+	kind: ConnectionType.DUCKDB | ConnectionType.SQLITE;
+	file_path: string;
+	size: number;
+	modified_at: number;
+};

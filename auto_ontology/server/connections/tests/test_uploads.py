@@ -3,6 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import hashlib
+import hmac
+import secrets
+from time import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import jwt
 import json
 import sqlite3
 from contextlib import closing
@@ -15,23 +24,45 @@ from fastapi.testclient import TestClient
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.registry import create_connector
-from auto_ontology.server.connections import service
+from auto_ontology.server.connections import service, upload_files
 from auto_ontology.server.connections.router import router
 from auto_ontology.server.connections.uploads import MAX_UPLOAD_BYTES
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     (tmp_path / ".uploads").mkdir()
     monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
     monkeypatch.setenv("DATABASE_UPLOADS_ENABLED", "true")
     app = FastAPI()
     app.include_router(router)
+    secret = secrets.token_hex(32)
+    monkeypatch.setenv("AUTH_SECRET", secret)
+
+    def grant(request: httpx.Request) -> None:
+        now = int(time())
+        request.headers["x-auto-ontology-upload-grant"] = jwt.encode(
+            {
+                "iss": "auto-ontology-frontend",
+                "aud": f"{request.method} {request.url.path}",
+                "sub": "fixture",
+                "iat": now,
+                "exp": now + 60,
+            },
+            hmac.digest(
+                secret.encode(), b"auto-ontology:connection-uploads:v1", "sha256"
+            ),
+            algorithm="HS256",
+        )
+
     with TestClient(app) as client:
+        client.event_hooks["request"].append(grant)
         yield client
 
 
-def upload(client, kind, name, data, size=None):
+def upload(
+    client: TestClient, kind: str, name: str, data: bytes, size: int | None = None
+) -> httpx.Response:
     return client.post(
         "/connections/uploads",
         params={
@@ -46,13 +77,13 @@ def upload(client, kind, name, data, size=None):
 
 @pytest.mark.parametrize("kind", ["sqlite", "duckdb"])
 def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
-    kind, client, tmp_path, monkeypatch
-):
+    kind: str, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Exercise the real file drivers and route handlers. Only the external
     # catalog and ingestion services are substituted.
     catalog = {}
 
-    def store(connection, database_name):
+    def store(connection: str, database_name: str) -> None:
         catalog[database_name] = json.loads(connection)
 
     monkeypatch.setattr(service, "insert_connection", store)
@@ -71,7 +102,7 @@ def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
         db.execute("INSERT INTO orders VALUES (1)")
         db.commit()
 
-    def published():
+    def published() -> dict[str, str]:
         data = source.read_bytes()
         result = upload(client, kind, source.name, data)
         assert result.status_code == 201, result.text
@@ -118,19 +149,24 @@ def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
         ("a\\b.db", b"x", None, 422),
     ],
 )
-def test_rejected_uploads_leave_no_files(client, tmp_path, name, data, size, status):
+def test_rejected_uploads_leave_no_files(
+    client: TestClient, tmp_path: Path, name: str, data: bytes, size: int, status: int
+) -> None:
     assert upload(client, "sqlite", name, data, size).status_code == status
     assert list((tmp_path / ".uploads").iterdir()) == []
 
 
-def test_requires_configured_storage(client, monkeypatch):
+def test_requires_configured_storage(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("DATABASE_UPLOADS_ENABLED", "false")
     assert upload(client, "duckdb", "source.db", b"x").status_code == 503
 
 
 @pytest.mark.parametrize("kind", ["sqlite", "duckdb"])
-def test_keep_reuse_delete_and_cleanup(kind, client, tmp_path, monkeypatch):
-    from auto_ontology.server.connections import upload_files
+def test_keep_reuse_delete_and_cleanup(
+    kind: str, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
 
     source = tmp_path / "sample.data"
     connect = sqlite3.connect if kind == "sqlite" else duckdb.connect
@@ -161,10 +197,10 @@ def test_keep_reuse_delete_and_cleanup(kind, client, tmp_path, monkeypatch):
 
     path = upload(client, kind, source.name, source.read_bytes()).json()["file_path"]
 
-    def cleanup():
+    def cleanup() -> httpx.Response:
         return client.post("/connections/uploads/cleanup", json={"file_paths": [path]})
 
-    def listed():
+    def listed() -> list[dict[str, Any]]:
         return client.get("/connections/uploads").json()
 
     assert [(file["kind"], file["file_path"]) for file in listed()] == [(kind, path)]
@@ -177,25 +213,40 @@ def test_keep_reuse_delete_and_cleanup(kind, client, tmp_path, monkeypatch):
             "removed": [],
             "already_missing": [],
             "in_use": [path],
+            "failed": [],
         }
         assert client.delete("/connections/sample").status_code == 200
         assert listed()[0]["file_path"] == path
 
     monkeypatch.setenv("CONNECTION_STRINGS", f"{kind}+file:///{path}")
-    assert cleanup().json() == {"removed": [], "already_missing": [], "in_use": [path]}
+    assert cleanup().json() == {
+        "removed": [],
+        "already_missing": [],
+        "in_use": [path],
+        "failed": [],
+    }
     assert not listed()
     monkeypatch.delenv("CONNECTION_STRINGS")
-    assert cleanup().json() == {"removed": [path], "already_missing": [], "in_use": []}
-    assert cleanup().json() == {"removed": [], "already_missing": [path], "in_use": []}
+    assert cleanup().json() == {
+        "removed": [path],
+        "already_missing": [],
+        "in_use": [],
+        "failed": [],
+    }
+    assert cleanup().json() == {
+        "removed": [],
+        "already_missing": [path],
+        "in_use": [],
+        "failed": [],
+    }
     assert listed() == []
     assert source.is_file()
     assert not (tmp_path / path).exists()
 
 
 def test_batch_cleanup_preserves_unselected_and_newly_referenced_files(
-    client, tmp_path, monkeypatch
-):
-    from auto_ontology.server.connections import upload_files
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
 
     source = tmp_path / "sample.sqlite"
     with closing(sqlite3.connect(source)) as db:
@@ -203,7 +254,7 @@ def test_batch_cleanup_preserves_unselected_and_newly_referenced_files(
         db.commit()
     data = source.read_bytes()
 
-    def publish(kind, name, contents):
+    def publish(kind: str, name: str, contents: bytes) -> str:
         result = upload(client, kind, name, contents)
         assert result.status_code == 201
         return result.json()["file_path"]
@@ -230,6 +281,7 @@ def test_batch_cleanup_preserves_unselected_and_newly_referenced_files(
         "removed": [sqlite_path, duckdb_path],
         "already_missing": [missing],
         "in_use": [in_use],
+        "failed": [],
     }
     assert not (tmp_path / sqlite_path).exists()
     assert not (tmp_path / duckdb_path).exists()
@@ -241,8 +293,9 @@ def test_batch_cleanup_preserves_unselected_and_newly_referenced_files(
     ] == [unchecked]
 
 
-def test_cleanup_constrained_to_published_files(client, tmp_path, monkeypatch):
-    from auto_ontology.server.connections import upload_files
+def test_cleanup_constrained_to_published_files(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
 
     monkeypatch.setattr(upload_files, "referenced_files", set)
     outside = tmp_path / "source.db"
@@ -266,8 +319,9 @@ def test_cleanup_constrained_to_published_files(client, tmp_path, monkeypatch):
     assert client.get("/connections/uploads").json() == []
 
 
-def test_cleanup_keeps_file_when_references_unavailable(client, tmp_path, monkeypatch):
-    from auto_ontology.server.connections import upload_files
+def test_cleanup_keeps_file_when_references_unavailable(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
 
     path = ".uploads/" + "a" * 64 + "/sample.sqlite"
     target = tmp_path / path
@@ -287,10 +341,15 @@ def test_cleanup_keeps_file_when_references_unavailable(client, tmp_path, monkey
     assert target.exists()
 
 
-def test_cleanup_waits_for_concurrent_file_save(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize("uploads_enabled", [True, False])
+def test_cleanup_waits_for_concurrent_file_save(
+    uploads_enabled: bool,
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    from auto_ontology.server.connections import upload_files
 
     source = tmp_path / "race.db"
     with closing(sqlite3.connect(source)) as db:
@@ -299,15 +358,16 @@ def test_cleanup_waits_for_concurrent_file_save(client, tmp_path, monkeypatch):
     path = upload(client, "sqlite", source.name, source.read_bytes()).json()[
         "file_path"
     ]
+    monkeypatch.setenv("DATABASE_UPLOADS_ENABLED", str(uploads_enabled))
     catalog = []
     inserting, release, cleaning = Event(), Event(), Event()
 
-    def insert(*, database_name, connection):
+    def insert(*, database_name: str, connection: str) -> None:
         inserting.set()
         assert release.wait(5)
         catalog.append(json.loads(connection))
 
-    def cleanup():
+    def cleanup() -> upload_files.CleanupResult:
         cleaning.set()
         return upload_files.cleanup_uploads([path])
 
@@ -330,3 +390,33 @@ def test_cleanup_waits_for_concurrent_file_save(client, tmp_path, monkeypatch):
         assert save.result()["database"] == "race"
         assert remove.result().in_use == [path]
         assert (tmp_path / path).is_file()
+
+
+def test_snapshot_routes_require_a_manager_grant(client: TestClient) -> None:
+    client.event_hooks["request"].clear()
+    assert client.get("/connections/uploads").status_code == 403
+
+
+def test_partial_cleanup_returns_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(upload_files, "referenced_files", set)
+    directory = tmp_path / ".uploads" / ("a" * 64)
+    directory.mkdir(parents=True)
+    good, busy = directory / "first.db", directory / "second.db"
+    for path in (good, busy):
+        path.write_bytes(b"SQLite format 3\x00")
+    unlink = Path.unlink
+
+    def unlink_if_available(path: Path, *, missing_ok: bool = False) -> None:
+        if path == busy:
+            raise PermissionError("file busy")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_if_available)
+    paths = [p.relative_to(tmp_path).as_posix() for p in (good, busy)]
+    result = upload_files.cleanup_uploads(paths)
+    assert result.removed == paths[:1]
+    assert result.failed == paths[1:]
+    assert busy.exists()

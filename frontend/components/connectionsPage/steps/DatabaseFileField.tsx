@@ -15,6 +15,7 @@ type Props = {
 	value: string;
 	onChange: (value: string) => void;
 	onUploaded: (path: string) => void;
+	onUploadingChange: (uploading: boolean) => void;
 	className: string;
 };
 
@@ -24,6 +25,7 @@ export const DatabaseFileField = ({
 	value,
 	onChange,
 	onUploaded,
+	onUploadingChange,
 	className,
 }: Props) => {
 	const [mode, setMode] = useState<'upload' | 'path'>(() =>
@@ -31,6 +33,11 @@ export const DatabaseFileField = ({
 	);
 	const [progress, setProgress] = useState<number | null>(null);
 	const [error, setError] = useState('');
+	const uploading = progress !== null;
+	useEffect(() => {
+		onUploadingChange(uploading);
+		return () => onUploadingChange(false);
+	}, [onUploadingChange, uploading]);
 	const pending = useRef<AbortController | null>(null);
 	useEffect(() => () => pending.current?.abort(), []);
 

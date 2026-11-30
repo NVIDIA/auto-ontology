@@ -13,6 +13,8 @@
 // authorization boundary, so the backend's own `zone_ids` default (unscoped)
 // is what every proxied call gets.
 
+import { createHmac } from 'node:crypto';
+import { SignJWT } from 'jose';
 import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
 
 const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
@@ -43,7 +45,11 @@ export const PROXY_CACHE_CONTROL = 'private, no-store';
  */
 export async function proxyToBackend(
 	req: Request,
-	{ userId, streamBody = false }: { userId?: string; streamBody?: boolean } = {},
+	{
+		userId,
+		streamBody = false,
+		uploadManager,
+	}: { userId?: string; streamBody?: boolean; uploadManager?: string } = {},
 ): Promise<Response> {
 	const incoming = new URL(req.url);
 	const target = `${PYTHON_API_URL}${incoming.pathname}${incoming.search}`;
@@ -52,6 +58,27 @@ export async function proxyToBackend(
 	const contentType = req.headers.get('content-type');
 	if (contentType) headers['Content-Type'] = contentType;
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));
+
+	if (uploadManager) {
+		const secret = process.env.AUTH_SECRET ?? '';
+		if (Buffer.byteLength(secret) < 32) {
+			return Response.json(
+				{ detail: 'Configure a shared authentication secret for database uploads.' },
+				{ status: 503 },
+			);
+		}
+		const key = createHmac('sha256', secret)
+			.update('auto-ontology:connection-uploads:v1')
+			.digest();
+		headers['x-auto-ontology-upload-grant'] = await new SignJWT({})
+			.setProtectedHeader({ alg: 'HS256' })
+			.setSubject(uploadManager)
+			.setIssuer('auto-ontology-frontend')
+			.setAudience(req.method + ' ' + incoming.pathname.replace(/\/$/, ''))
+			.setIssuedAt()
+			.setExpirationTime('60s')
+			.sign(key);
+	}
 
 	const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
 	const init: RequestInit & { duplex?: 'half' } = { method: req.method, headers };

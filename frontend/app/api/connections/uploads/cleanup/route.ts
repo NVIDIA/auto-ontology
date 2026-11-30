@@ -5,4 +5,6 @@
 import { withPermission } from '@/auth/with-auth';
 import { proxyToBackend } from '@/auth/proxy-backend';
 
-export const POST = withPermission({ connection: ['manage'] })((req) => proxyToBackend(req));
+export const POST = withPermission({ connection: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { uploadManager: user.id }),
+);

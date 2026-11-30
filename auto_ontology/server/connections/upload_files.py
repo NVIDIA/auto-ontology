@@ -6,6 +6,7 @@
 
 import errno
 import fcntl
+import logging
 import os
 import re
 from collections.abc import Iterator
@@ -23,6 +24,8 @@ from auto_ontology.connectors.file_database import (
 from auto_ontology.connectors.registry import parse_connection_strings
 from auto_ontology.dal.connections import list_connections_for_cleanup
 
+logger = logging.getLogger(__name__)
+
 DIGEST = re.compile(r"[a-f0-9]{64}")
 
 
@@ -37,6 +40,7 @@ class CleanupResult(BaseModel):
     removed: list[str]
     already_missing: list[str]
     in_use: list[str]
+    failed: list[str]
 
 
 def upload_directory() -> Path:
@@ -63,7 +67,7 @@ def upload_lock() -> Iterator[None]:
 def file_save_lock(connection: dict[str, Any]) -> AbstractContextManager[None]:
     if is_file_database(connection.get("type")) and connection.get("file_path"):
         path = (file_connections_dir() / str(connection["file_path"]).strip()).resolve()
-        if path.is_relative_to(upload_directory()) and storage_enabled():
+        if path.is_relative_to(upload_directory()):
             return upload_lock()
     return nullcontext()
 
@@ -153,23 +157,38 @@ def cleanup_uploads(file_paths: list[str]) -> CleanupResult:
         targets.append((value, uploads / parts[1] / parts[2]))
     with upload_lock():
         in_use = referenced_files()
-        result = CleanupResult(removed=[], already_missing=[], in_use=[])
+        result = CleanupResult(removed=[], already_missing=[], in_use=[], failed=[])
+        deletable = []
         for value, path in targets:
-            if path.parent.is_symlink() or path.is_symlink():
-                raise ValueError("Invalid uploaded database path.")
-            if path in in_use:
-                result.in_use.append(value)
-                continue
-            if not path.exists():
-                result.already_missing.append(value)
-                continue
-            if not path.is_file() or not database_kind(path):
-                raise ValueError("Invalid uploaded database path.")
-            path.unlink()
-            result.removed.append(value)
             try:
-                path.parent.rmdir()
-            except OSError as exc:
-                if exc.errno != errno.ENOTEMPTY:
-                    raise
+                if path.parent.is_symlink() or path.is_symlink():
+                    raise ValueError("Invalid uploaded database path.")
+                if path in in_use:
+                    result.in_use.append(value)
+                elif not path.exists():
+                    result.already_missing.append(value)
+                elif path.is_file() and database_kind(path):
+                    deletable.append((value, path))
+                else:
+                    raise ValueError("Invalid uploaded database path.")
+            except OSError:
+                logger.exception("Cannot inspect a selected database file")
+                result.failed.append(value)
+        for value, path in deletable:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                result.already_missing.append(value)
+            except OSError:
+                logger.exception("Cannot remove a selected database file")
+                result.failed.append(value)
+            else:
+                result.removed.append(value)
+                try:
+                    path.parent.rmdir()
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+                        logger.warning(
+                            "Could not remove an empty upload directory", exc_info=True
+                        )
     return result

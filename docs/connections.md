@@ -67,6 +67,12 @@ changes in the write-ahead log are included. After the upload completes, click
 **Test Connection**, then **Create**. The database opens read-only. Each
 connection needs a unique database name, derived from the filename.
 
+The frontend and API must share a randomly generated `AUTH_SECRET` of at least
+32 bytes for snapshot management. Helm supplies one by default. For Compose or
+standalone deployments, set it in the shared environment before starting both
+services (for example, generate it with `openssl rand -hex 32`). Rotating an
+existing secret invalidates existing login sessions.
+
 Compose persists uploads in the `connection_uploads` volume. For Helm, set
 `connectionUploads.existingClaim` to a shared ReadWriteMany PVC writable by
 UID/GID 1000. Configure any ingress request-size and timeout limits for the
@@ -111,18 +117,19 @@ The API accepts `type` and `file_path` in the connection object. A managed
 DuckDB connection reads native database contents with external access disabled.
 Deployments using `CONNECTION_STRINGS` can continue using their existing URLs.
 
+#### Before downgrading a deployment with managed file connections
+
+Before switching to an older release, back up the catalog, saved settings (including Vault if configured), and the shared file volume. In Settings, remove each UI-managed DuckDB or SQLite connection while running the current version. Keep the uploaded files when prompted. Removal schedules cleanup of the ingested catalog for that connection, so wait for it to finish. Remove any managed `duckdb+file:///` or `sqlite+file:///` URLs from `CONNECTION_STRINGS`. Check that unrelated connections are still listed before deploying the older version. Older versions cannot load catalog settings for managed files. After upgrading again, reuse the retained snapshots, restore their settings, and ingest them again.
+
 ### BigQuery
 
 A BigQuery connection binds one project, and its datasets are the schemas.
-In **Settings → Connections**, select **BigQuery**, enter the project ID and
-service-account JSON key, and optionally set the dataset location. Test the
-connection to list datasets, then select which to ingest or leave the selection
-empty to ingest all of them. A connection saved through
-`POST /api/connections` (`type: bigquery`) must carry a service-account JSON
-key in `credentials_json`; the account needs **BigQuery Data Viewer** and
-**BigQuery Job User** on the project. A `CONNECTION_STRINGS` URL can instead
-point at a key file, or omit credentials and run as the pod's Application
-Default Credentials:
+In **Settings → Connections**, select **BigQuery**, enter the connection name,
+billing project and fully qualified datasets, and select service-account JSON
+or Application Default Credentials. ADC uses the backend workload identity.
+The location is optional. Test the connection before saving it. The identity
+needs permission to read the selected datasets and run jobs in the billing project.
+An environment URL can use a key file or Application Default Credentials:
 
 ```text
 bigquery://my-project?location=US&credentials=<URL-safe base64 JSON key>
@@ -132,9 +139,7 @@ bigquery://my-project?schema=analytics&credentials_file=/secrets/sa.json
 To query datasets that live in another project (public datasets such as
 `bigquery-public-data`, say), give the connection a name in the path and list
 its datasets. Jobs are billed to the host project, and `dataset.table` in
-generated SQL resolves to the dataset's own project. Only a `CONNECTION_STRINGS`
-URL can do this: a connection saved through the API has no `dataset=`
-parameters and reads only its own project's datasets.
+generated SQL resolves to the dataset's own project. In Settings, enter each fully qualified dataset on a separate line.
 
 ```text
 bigquery://my-billing-project/austin?dataset=bigquery-public-data.austin_311&dataset=bigquery-public-data.austin_crime

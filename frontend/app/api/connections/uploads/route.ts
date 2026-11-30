@@ -5,11 +5,13 @@
 import { withPermission } from '@/auth/with-auth';
 import { proxyToBackend } from '@/auth/proxy-backend';
 
-export const POST = withPermission({ connection: ['manage'] })((req) =>
-	proxyToBackend(req, { streamBody: true }),
+export const POST = withPermission({ connection: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { streamBody: true, uploadManager: user.id }),
 );
 
-export const GET = withPermission({ connection: ['manage'] })((req) => proxyToBackend(req));
+export const GET = withPermission({ connection: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { uploadManager: user.id }),
+);
 
 // A file such as uploads.sqlite has this literal route as its connection URL.
 export { DELETE, PUT } from '../[database_name]/route';

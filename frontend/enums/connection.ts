@@ -4,7 +4,6 @@
 
 /** Connector kinds supported in the new-connection wizard. */
 export enum ConnectionType {
-	BIGQUERY = 'bigquery',
 	DATABRICKS = 'databricks',
 	DUCKDB = 'duckdb',
 	SQLITE = 'sqlite',
@@ -15,10 +14,10 @@ export enum ConnectionType {
 	KYUUBI = 'kyuubi',
 	TRINO = 'trino',
 	CLICKHOUSE = 'clickhouse',
+	BIGQUERY = 'bigquery',
 }
 
 export const connectionDisplayName: Record<ConnectionType, string> = {
-	[ConnectionType.BIGQUERY]: 'BigQuery',
 	[ConnectionType.DATABRICKS]: 'Databricks',
 	[ConnectionType.DUCKDB]: 'DuckDB',
 	[ConnectionType.SQLITE]: 'SQLite',
@@ -29,14 +28,13 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.KYUUBI]: 'Apache Kyuubi',
 	[ConnectionType.TRINO]: 'Trino',
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
+	[ConnectionType.BIGQUERY]: 'BigQuery',
 };
 
 export const isConnectionType = (value: string | null | undefined): value is ConnectionType =>
 	typeof value === 'string' && (Object.values(ConnectionType) as string[]).includes(value);
 
 export type ConnectionFieldKey =
-	| 'credentials_json'
-	| 'location'
 	| 'host'
 	| 'http_path'
 	| 'port'
@@ -56,13 +54,29 @@ export type ConnectionFieldKey =
 	| 'schema'
 	| 'http_scheme'
 	| 'sso_federation'
+	| 'auth_mode'
+	| 'credentials_json'
+	| 'project'
+	| 'datasets'
+	| 'location'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
+
+export type ConnectionFieldOption = {
+	value: string;
+	label: string;
+};
 
 export type ConnectionField = {
 	key: ConnectionFieldKey;
 	label: string;
 	placeholder?: string;
+	/** Initial value used for new connections when the user has not changed it. */
+	defaultValue?: string;
+	/** Render this field as a select instead of a free-form text input. */
+	options?: ConnectionFieldOption[];
+	/** Only show and require this field when another field has this value. */
+	visibleWhen?: { key: ConnectionFieldKey; value: string };
 	secret?: boolean;
 	/** Optional fields are not required to enable Test/Create. */
 	optional?: boolean;
@@ -103,17 +117,6 @@ const databaseFileField: ConnectionField = {
 export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 	[ConnectionType.DUCKDB]: [{ ...databaseFileField, placeholder: 'analytics.duckdb' }],
 	[ConnectionType.SQLITE]: [{ ...databaseFileField, placeholder: 'customers.sqlite' }],
-	[ConnectionType.BIGQUERY]: [
-		{ key: 'database', label: 'Project ID', placeholder: 'my-project' },
-		{ key: 'location', label: 'Dataset Location', placeholder: 'US', optional: true },
-		{
-			key: 'credentials_json',
-			label: 'Service Account Key (JSON)',
-			hint: 'Paste the complete JSON key for the service account.',
-			secret: true,
-			multiline: true,
-		},
-	],
 	[ConnectionType.DATABRICKS]: [
 		{
 			key: 'host',
@@ -291,6 +294,53 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			hint: 'Leave empty to infer from the port: https on 443 and 8443, http otherwise. Set https explicitly for a TLS listener on any other port — unlike Trino, a password alone does not imply TLS here.',
 		},
 	],
+	[ConnectionType.BIGQUERY]: [
+		{
+			key: 'database',
+			label: 'Connection Name',
+			placeholder: 'austin',
+			hint: 'Unique name used to identify and route this connection.',
+		},
+		{
+			key: 'project',
+			label: 'Billing Project',
+			placeholder: 'my-gcp-project',
+			hint: 'Google Cloud project billed for BigQuery queries.',
+		},
+		{
+			key: 'auth_mode',
+			label: 'Authentication',
+			defaultValue: 'service_account',
+			options: [
+				{ value: 'service_account', label: 'Service Account Key' },
+				{ value: 'adc', label: 'Application Default Credentials (ADC)' },
+			],
+			hint: 'ADC uses the identity of the backend process, container, or pod—not the browser user.',
+		},
+		{
+			key: 'credentials_json',
+			label: 'Service Account JSON',
+			placeholder: '{\n  "type": "service_account",\n  ...\n}',
+			secret: true,
+			multiline: true,
+			visibleWhen: { key: 'auth_mode', value: 'service_account' },
+			hint: 'Paste the full JSON key for a dedicated service account.',
+		},
+		{
+			key: 'datasets',
+			label: 'Datasets',
+			placeholder: 'bigquery-public-data.austin_311\nbigquery-public-data.austin_crime',
+			multiline: true,
+			hint: 'One fully qualified project.dataset per line. Commas are also accepted.',
+		},
+		{
+			key: 'location',
+			label: 'Location',
+			placeholder: 'US',
+			optional: true,
+			hint: 'Optional BigQuery processing location, for example US or EU.',
+		},
+	],
 };
 
 /**
@@ -322,3 +372,14 @@ export const connectionFieldsFor = (type: ConnectionType): ConnectionField[] => 
 	...CONNECTION_FIELDS[type],
 	...COMMON_CONNECTION_FIELDS,
 ];
+
+export const connectionFieldIsVisible = (
+	type: ConnectionType,
+	field: ConnectionField,
+	values: Partial<Record<ConnectionFieldKey, string>>,
+): boolean =>
+	field.visibleWhen == null ||
+	(values[field.visibleWhen.key] ??
+		CONNECTION_FIELDS[type].find((candidate) => candidate.key === field.visibleWhen?.key)
+			?.defaultValue ??
+		'') === field.visibleWhen.value;

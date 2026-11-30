@@ -121,6 +121,13 @@
             "title": "Already Missing",
             "type": "array"
           },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
           "in_use": {
             "items": {
               "type": "string"
@@ -139,7 +146,8 @@
         "required": [
           "removed",
           "already_missing",
-          "in_use"
+          "in_use",
+          "failed"
         ],
         "title": "CleanupResult",
         "type": "object"

@@ -2,18 +2,9 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ConnectionType } from '@/enums/connection';
 import { requests } from './requests';
-import type { Connection } from '@/types/connection';
-import type { ConnectionInput } from '@/types/connection';
+import type { Connection, ConnectionInput, RetainedUpload } from '@/types/connection';
 import type { ApiError, ApiResponse, ResponseWithCount } from './types';
-
-export type RetainedUpload = {
-	kind: ConnectionType.DUCKDB | ConnectionType.SQLITE;
-	file_path: string;
-	size: number;
-	modified_at: number;
-};
 
 type CreateResponse = ApiError | { data: Connection };
 // A successful test also returns the connection's schemas (for the picker).
@@ -34,10 +25,12 @@ export const connectionsApi = {
 	},
 
 	cleanupUploads: (paths: string[]) =>
-		requests.post<{ removed?: string[]; already_missing?: string[]; in_use: string[] }>(
-			'connections/uploads/cleanup',
-			{ file_paths: paths },
-		),
+		requests.post<{
+			removed?: string[];
+			already_missing?: string[];
+			in_use: string[];
+			failed?: string[];
+		}>('connections/uploads/cleanup', { file_paths: paths }),
 
 	upload: (
 		kind: string,

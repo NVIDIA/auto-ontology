@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import hvac
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -12,7 +13,7 @@ import duckdb
 import pytest
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
-from auto_ontology.connectors import registry
+from auto_ontology.connectors import registry, vault
 from auto_ontology.connectors.registry import create_connector
 from auto_ontology.server.connections import service
 
@@ -94,3 +95,53 @@ def test_unavailable_file_does_not_hide_other_connections(
         assert [c.database_name for c in registry.get_connectors()] == ["orders"]
     finally:
         registry.invalidate_connectors_cache()
+
+
+def test_managed_file_retries_without_reopening_healthy_connectors(
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 0.0
+    monkeypatch.setattr(registry, "monotonic", lambda: now)
+    monkeypatch.setattr(registry, "_connectors", None)
+    missing = {**file_source, "file_path": "back.db"}
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections", lambda: [missing, file_source]
+    )
+    try:
+        (healthy,) = registry.get_connectors()
+        root = tmp_path / "sources"
+        (root / "back.db").write_bytes((root / file_source["file_path"]).read_bytes())
+        assert registry.get_connectors() == [healthy]
+        now += 2
+        recovered, cached = registry.get_connectors()
+        assert recovered.database_name == "back" and cached is healthy
+    finally:
+        registry.invalidate_connectors_cache()
+
+
+def test_strict_vault_distinguishes_login_from_absent_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(vault, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(
+        vault, "get_client", Mock(side_effect=hvac.exceptions.InvalidPath())
+    )
+    with pytest.raises(hvac.exceptions.InvalidPath):
+        vault.read_secret("sample", strict=True)
+    client = Mock()
+    client.secrets.kv.v1.read_secret.side_effect = hvac.exceptions.InvalidPath()
+    monkeypatch.setattr(vault, "get_client", lambda: client)
+    assert vault.read_secret("sample", strict=True) == ""
+
+
+def test_vault_catalog_retains_only_file_settings() -> None:
+    settings = {
+        "type": "sqlite",
+        "database": "sample",
+        "file_path": "sample.db",
+        "table_allow_regex": "^tbl",
+        "password": "unused",
+    }
+    assert json.loads(service._catalog_connection(settings, True)) == {
+        key: value for key, value in settings.items() if key != "password"
+    }

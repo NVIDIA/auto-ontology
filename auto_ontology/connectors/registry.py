@@ -9,6 +9,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass
+from threading import RLock
+from time import monotonic
 from urllib.parse import urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -57,7 +60,18 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "bigquery": BigQueryDatabase,
 }
 
-_connectors: list[SQLDatabase] | None = None
+
+@dataclass
+class _PendingFile:
+    url: str
+    schemas: list[str] | None
+    table_filter: TableFilter
+    retry_at: float
+    delay: float = 1.0
+
+
+_cache_lock = RLock()
+_connectors: list[SQLDatabase | _PendingFile] | None = None
 
 
 def parse_connection_strings(raw: str) -> list[str]:
@@ -124,13 +138,18 @@ def _table_filter(connection: dict) -> TableFilter:
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
     global _connectors
-    if _connectors is not None:
-        for connector in _connectors:
-            try:
-                connector.close()
-            except Exception:
-                logger.exception("Failed to close connector during cache invalidation")
-    _connectors = None
+    with _cache_lock:
+        if _connectors is not None:
+            for connector in _connectors:
+                if isinstance(connector, _PendingFile):
+                    continue
+                try:
+                    connector.close()
+                except Exception:
+                    logger.exception(
+                        "Failed to close connector during cache invalidation"
+                    )
+        _connectors = None
 
 
 def create_connector(
@@ -269,6 +288,11 @@ def get_connectors() -> list[SQLDatabase]:
     returned list — use ``metadata_database`` on Snowflake URLs (or distinct
     physical databases) when wiring multiple connections.
     """
+    with _cache_lock:
+        return _load_connectors()
+
+
+def _load_connectors() -> list[SQLDatabase]:
     global _connectors
     if _connectors is None:
         from auto_ontology.dal.connections import list_connections
@@ -305,7 +329,7 @@ def get_connectors() -> list[SQLDatabase]:
             )
             return []
 
-        loaded: list[SQLDatabase] = []
+        loaded: list[SQLDatabase | _PendingFile] = []
         seen_database_names: set[str] = set()
         for cs, schemas, table_filter in specs:
             try:
@@ -316,6 +340,9 @@ def get_connectors() -> list[SQLDatabase]:
                 # A removed or writer-locked source file must not take the other
                 # databases offline. create_connector already logs the failure.
                 if cs.startswith(("duckdb+file:///", "sqlite+file:///")):
+                    loaded.append(
+                        _PendingFile(cs, schemas, table_filter, monotonic() + 1)
+                    )
                     continue
                 raise
             database_name = connector.database_name
@@ -329,4 +356,15 @@ def get_connectors() -> list[SQLDatabase]:
             seen_database_names.add(database_name)
             loaded.append(connector)
         _connectors = loaded
-    return list(_connectors)
+    else:
+        for index, entry in enumerate(_connectors):
+            if not isinstance(entry, _PendingFile) or monotonic() < entry.retry_at:
+                continue
+            try:
+                _connectors[index] = create_connector(
+                    entry.url, schemas=entry.schemas, table_filter=entry.table_filter
+                )
+            except Exception:
+                entry.delay = min(60.0, 2 * entry.delay)
+                entry.retry_at = monotonic() + entry.delay
+    return [entry for entry in _connectors if not isinstance(entry, _PendingFile)]

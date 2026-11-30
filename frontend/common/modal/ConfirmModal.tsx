@@ -20,6 +20,7 @@ export type ConfirmModalProps = {
 	onConfirm: () => void | Promise<void>;
 	onCancel: () => void;
 	confirming?: boolean;
+	confirmDisabled?: boolean;
 	error?: string | null;
 	tone?: Tone;
 	className?: string;
@@ -34,6 +35,7 @@ export const ConfirmModal = ({
 	onConfirm,
 	onCancel,
 	confirming = false,
+	confirmDisabled = false,
 	error = null,
 	tone = 'danger',
 	className = 'w-full max-w-sm',
@@ -83,6 +85,7 @@ export const ConfirmModal = ({
 							void onConfirm();
 						}}
 						loading={confirming}
+						disabled={confirmDisabled || confirming}
 						theme={tone === 'danger' ? ButtonTheme.Danger : ButtonTheme.Primary}
 						size={Size.REGULAR}
 					>

@@ -94,13 +94,13 @@ def read_secret(database_name: str, *, strict: bool = False) -> dict[str, str] |
     mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
     try:
         client = get_client()
-        response = client.secrets.kv.v1.read_secret(
-            path=database_name,
-            mount_point=mount_point,
-        )
+        try:
+            response = client.secrets.kv.v1.read_secret(
+                path=database_name, mount_point=mount_point
+            )
+        except hvac.exceptions.InvalidPath:
+            return ""
         return json.loads(response["data"]["connection"])
-    except hvac.exceptions.InvalidPath:
-        return ""
     except Exception:
         if strict:
             raise

@@ -24,7 +24,7 @@ export type ModalWithStepsProps = {
 	onClose: () => void;
 	title: string;
 	titleIcon?: IconName | ReactElement;
-	steps: string[];
+	steps: readonly string[];
 	activeStep: number;
 	onActiveStepChange?: (step: number) => void;
 	disabledSteps?: number[];
