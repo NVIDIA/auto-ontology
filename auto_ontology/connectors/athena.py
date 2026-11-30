@@ -81,6 +81,12 @@ _POLL_INITIAL_S = 0.2
 _POLL_MAX_S = 2.0
 _POLL_BACKOFF = 1.5
 
+# Every Athena call is a small control-plane request, so a silent socket is a
+# stalled one. botocore's defaults (60 seconds, per attempt) would let a single
+# status poll outlast a short statement timeout many times over.
+_CONNECT_TIMEOUT_S = 5
+_READ_TIMEOUT_S = 20
+
 _RESULT_PAGE_SIZE = 1000
 _HISTORY_BATCH_SIZE = 50
 _QUERY_HISTORY_LIMIT = 10_000
@@ -445,6 +451,8 @@ class AthenaDatabase(SQLDatabase):
                     endpoint_url=self._settings["endpoint_url"],
                     config=Config(
                         user_agent_extra="auto-ontology",
+                        connect_timeout=_CONNECT_TIMEOUT_S,
+                        read_timeout=_READ_TIMEOUT_S,
                         retries={"mode": "standard", "max_attempts": 5},
                     ),
                 )
@@ -549,21 +557,26 @@ class AthenaDatabase(SQLDatabase):
     ) -> dict[str, Any]:
         """Poll until the statement reaches a terminal state and return it.
 
+        The deadline is read before each status request, not after it, so a
+        statement past its cap is stopped without first waiting on one more
+        call. A request already in flight is bounded by the client's own
+        timeouts, not by *timeout_s*.
+
         Raises:
             StatementTimeout: *timeout_s* passed first. The caller stops the query.
         """
         delay = _POLL_INITIAL_S
         while True:
-            execution = client.get_query_execution(QueryExecutionId=query_execution_id)[
-                "QueryExecution"
-            ]
-            if execution["Status"]["State"] in _TERMINAL_STATES:
-                return execution
             if timeout_s is not None:
                 remaining = timeout_s - (time.monotonic() - started)
                 if remaining <= 0:
                     raise StatementTimeout(timeout_s)
                 delay = min(delay, remaining)
+            execution = client.get_query_execution(QueryExecutionId=query_execution_id)[
+                "QueryExecution"
+            ]
+            if execution["Status"]["State"] in _TERMINAL_STATES:
+                return execution
             _sleep(delay)
             delay = min(delay * _POLL_BACKOFF, _POLL_MAX_S)
 
@@ -641,7 +654,17 @@ class AthenaDatabase(SQLDatabase):
 
         if not columns:
             return pd.DataFrame()
-        return pd.DataFrame(rows, columns=columns)
+        frame = pd.DataFrame(rows, columns=columns)
+        # pandas reads integers beside a NULL as float64, which rounds anything
+        # past 2**53: a BIGINT key would come back as a different key. Such a
+        # column keeps its Python ints and None instead. By position, because
+        # a result may repeat a column name.
+        for position, convert in enumerate(converters):
+            if convert is int and any(row[position] is None for row in rows):
+                frame.isetitem(
+                    position, pd.Series([row[position] for row in rows], dtype=object)
+                )
+        return frame
 
     # ------------------------------------------------------------------
     # Schema introspection
@@ -804,8 +827,7 @@ class AthenaDatabase(SQLDatabase):
         and leave the next contributing only its first page.
         """
         client = self._client()
-        # Executions are listed newest first by submission time, so the first one
-        # submitted this long before the window ends the walk.
+        # Nothing submitted this long before the window can have ended inside it.
         oldest_submission = window_start - timedelta(hours=_MAX_QUERY_HOURS)
 
         rows: list[tuple[datetime, str]] = []
@@ -819,13 +841,17 @@ class AthenaDatabase(SQLDatabase):
             if not ids:
                 continue
             batch = client.batch_get_query_execution(QueryExecutionIds=ids)
-            past_window = False
+            # Athena lists executions newest first in practice, but the API
+            # does not promise it. So one old execution does not end the walk;
+            # a whole page with nothing recent on it does. Without that stop a
+            # busy workgroup would be walked to the scan limit on every run.
+            past_window = True
             for execution in batch.get("QueryExecutions", []):
                 examined += 1
                 submitted = execution.get("Status", {}).get("SubmissionDateTime")
                 if submitted is not None and submitted < oldest_submission:
-                    past_window = True
                     continue
+                past_window = False
                 row = self._history_row(execution, window_start)
                 if row is not None:
                     rows.append(row)

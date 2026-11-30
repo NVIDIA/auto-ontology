@@ -104,6 +104,21 @@ def _with_stored_secrets(
     return merged
 
 
+def _require_buildable(connection: dict[str, Any]) -> None:
+    """Refuse an Athena connection whose connection string cannot be built.
+
+    Saving does not go through :func:`test_connection`, so without this a
+    record missing its access key ID or secret is stored, and then fails every
+    time the saved connections are loaded. Limited to the key-pair types so
+    that saving any other type behaves as it did.
+
+    Raises:
+        ValueError: a required field is missing.
+    """
+    if str(connection.get("type") or "").strip().lower() in KEY_PAIR_TYPES:
+        build_connection_string(connection)
+
+
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     """Everything that decides *what* ingestion pulls in.
 
@@ -229,6 +244,7 @@ def create_connection(
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
     from_connection(connection)
+    _require_buildable(connection)
 
     if _database_already_connected(database_name):
         raise ValueError(f"A connection for database {database_name!r} already exists")
@@ -291,6 +307,7 @@ def update_connection(
         },
         stored,
     )
+    _require_buildable(updated)
 
     if is_vault_configured():
         write_secret(database_name, updated)

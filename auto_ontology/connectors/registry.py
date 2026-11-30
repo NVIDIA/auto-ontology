@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from urllib.parse import urlparse
+from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
@@ -87,11 +87,22 @@ def _redact(connection_string: str) -> str:
         r"(truststore_data=)[^&]+", r"\1<keystore>", connection_string
     )
     connection_string = re.sub(r"(credentials=)[^&]+", r"\1***", connection_string)
-    connection_string = re.sub(r"(session_token=)[^&]+", r"\1***", connection_string)
+    connection_string = _SESSION_TOKEN_PAIR.sub(_mask_session_token, connection_string)
     parsed = urlparse(connection_string)
     if not parsed.password:
         return connection_string
     return connection_string.replace(parsed.password, "***", 1)
+
+
+# One ``name=value`` pair of a query string. The name is matched after decoding,
+# as the connector's own parser reads it, so ``session%5Ftoken=`` is masked too.
+_SESSION_TOKEN_PAIR = re.compile(r"(?<=[?&])([^=&#]+)=([^&#]*)")
+
+
+def _mask_session_token(pair: re.Match[str]) -> str:
+    if unquote_plus(pair.group(1)) != "session_token":
+        return pair.group(0)
+    return f"{pair.group(1)}=***"
 
 
 def _schema_filter(connection: dict) -> list[str] | None:
@@ -283,18 +294,29 @@ def get_connectors() -> list[SQLDatabase]:
         # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, and Athena); it is inert for retrieval,
         # which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
+        specs: list[tuple[str, list[str] | None, TableFilter]] = []
         try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
-                (
-                    build_connection_string(conn),
-                    _schema_filter(conn),
-                    _table_filter(conn),
-                )
-                for conn in list_connections()
-            ]
+            saved = list_connections()
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")
-            specs = []
+            saved = []
+        # One at a time: a saved connection that cannot be built (a required
+        # field missing, say) is skipped, not allowed to take the others with it.
+        for conn in saved:
+            try:
+                specs.append(
+                    (
+                        build_connection_string(conn),
+                        _schema_filter(conn),
+                        _table_filter(conn),
+                    )
+                )
+            except Exception:
+                logger.exception(
+                    "Skipping saved connection %r: its connection string "
+                    "cannot be built",
+                    conn.get("database"),
+                )
         if not specs:
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter.

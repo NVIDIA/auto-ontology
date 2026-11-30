@@ -337,6 +337,42 @@ def test_credentials_are_masked_in_logs() -> None:
     assert redacted == "athena://AKIA:***@us-east-1/lake?session_token=***"
 
 
+def test_a_session_token_is_masked_however_its_name_is_spelled() -> None:
+    """The parser decodes parameter names, so the mask has to as well."""
+    url = "athena://AKIA:s3cret@us-east-1/lake?workgroup=w&session%5Ftoken=tok%2Ben&schema=s"
+
+    assert _parse_connection_string(url)["session_token"] == "tok+en"
+    assert _redact(url) == (
+        "athena://AKIA:***@us-east-1/lake?workgroup=w&session%5Ftoken=***&schema=s"
+    )
+
+
+def test_one_unbuildable_saved_connection_does_not_drop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An Athena record saved without its secret cannot be built. The healthy
+    connection saved beside it must still load."""
+    from auto_ontology.connectors import registry
+    from auto_ontology.dal import connections as dal_connections
+
+    saved = [_connection(password=""), _connection(database="lake")]
+    built: list[str] = []
+
+    def create(connection_string: str, **_: object) -> object:
+        built.append(connection_string)
+        return type("Connector", (), {"database_name": "lake"})()
+
+    monkeypatch.setattr(dal_connections, "list_connections", lambda: saved)
+    monkeypatch.setattr(registry, "create_connector", create)
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
+
+    connectors = registry.get_connectors()
+
+    assert [connector.database_name for connector in connectors] == ["lake"]
+    assert len(built) == 1 and built[0].endswith("/lake")
+
+
 def test_building_a_connector_makes_no_aws_call() -> None:
     database = AthenaDatabase(URL)
 
@@ -661,6 +697,36 @@ def test_a_statement_past_the_cap_is_stopped(clock: _Clock) -> None:
     assert sum(clock.slept) == pytest.approx(5)
 
 
+def test_the_deadline_is_read_before_each_status_request(clock: _Clock) -> None:
+    """Past the cap, the statement is stopped without one more status call,
+    which could itself stall."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.states = ["RUNNING"]
+    polls: list[float] = []
+    poll = fake.get_query_execution
+
+    def counted(QueryExecutionId: str) -> dict[str, Any]:  # noqa: N803
+        polls.append(clock.now)
+        return poll(QueryExecutionId)
+
+    fake.get_query_execution = counted  # type: ignore[method-assign]
+
+    with pytest.raises(StatementTimeout):
+        database.execute("SELECT 1", timeout_s=0.5)
+
+    assert polls and max(polls) < 0.5
+    assert fake.stopped == ["q1"]
+
+
+def test_requests_do_not_wait_on_a_silent_socket_for_botocores_default() -> None:
+    database, _ = _stubbed("athena://AKIAEXAMPLE:secret@us-east-1")
+
+    config = database._client().meta.config  # noqa: SLF001
+
+    assert (config.connect_timeout, config.read_timeout) == (5, 20)
+
+
 def test_a_statement_inside_the_cap_is_not_stopped(clock: _Clock) -> None:
     database = AthenaDatabase(URL)
     fake = _wire(database)
@@ -792,15 +858,39 @@ def test_nullability_is_a_boolean() -> None:
                 ("is_nullable", "boolean"),
                 ("ordinal_position", "bigint"),
             ],
-            [["sales", "orders", "id", "bigint", "true", "1"]],
+            [
+                ["sales", "orders", "id", "bigint", "true", "1"],
+                ["sales", "orders", "placed_at", "timestamp", "false", "2"],
+            ],
         )
     ]
 
     frame = database.get_columns()
 
     assert "is_nullable = 'YES' AS is_nullable" in fake.started[0]["QueryString"]
-    assert bool(frame["is_nullable"].iloc[0]) is True
-    assert frame["ordinal_position"].tolist() == [1]
+    assert frame["is_nullable"].dtype == bool
+    assert frame["is_nullable"].tolist() == [True, False]
+    assert frame["ordinal_position"].tolist() == [1, 2]
+
+
+def test_a_bigint_beside_a_null_keeps_its_exact_value() -> None:
+    """pandas would read the column as float64 and round past 2**53. The name
+    is repeated because a result may do that too."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.pages = [
+        _page(
+            [("id", "bigint"), ("id", "bigint"), ("n", "integer")],
+            [["9007199254740993", "1", "7"], [None, "2", "8"]],
+        )
+    ]
+
+    frame = database.execute("SELECT 1")
+
+    assert frame.iloc[:, 0].tolist() == [9007199254740993, None]
+    assert frame.iloc[:, 1].tolist() == [1, 2]
+    assert frame.iloc[:, 1].dtype == "int64"
+    assert frame["n"].dtype == "int64"
 
 
 def test_rows_outside_the_allowlist_are_dropped_whatever_their_case() -> None:
@@ -1055,6 +1145,27 @@ def test_history_reads_the_text_of_executions_without_a_substatement_type() -> N
     assert sorted(database.get_queries()["query_text"]) == sorted(kept)
 
 
+def test_one_old_execution_does_not_end_the_history_walk() -> None:
+    """The API does not promise newest-first, so only a page with nothing
+    recent on it ends the walk."""
+    database = AthenaDatabase(URL)
+    fake = _with_history(
+        database,
+        "primary",
+        [
+            _execution("SELECT 1", ended_hours_ago=1),
+            _execution("SELECT stray", ended_hours_ago=40),
+            _execution("SELECT 2", ended_hours_ago=2),
+            _execution("SELECT 3", ended_hours_ago=3),
+        ],
+    )
+
+    frame = database.get_queries(hours=24)
+
+    assert fake.batches == [["h0", "h1"], ["h2", "h3"]]
+    assert frame["query_text"].tolist() == ["SELECT 1", "SELECT 2", "SELECT 3"]
+
+
 def test_history_stops_walking_once_past_the_window() -> None:
     database = AthenaDatabase(URL)
     fake = _with_history(
@@ -1244,7 +1355,7 @@ def test_a_timeout_matches_the_athena_api_model(clock: _Clock) -> None:
     running = {
         "QueryExecution": {"QueryExecutionId": "q-1", "Status": {"State": "RUNNING"}}
     }
-    stub.add_response("get_query_execution", running, {"QueryExecutionId": "q-1"})
+    # One status request: the deadline is read before the next one is sent.
     stub.add_response("get_query_execution", running, {"QueryExecutionId": "q-1"})
     stub.add_response("stop_query_execution", {}, {"QueryExecutionId": "q-1"})
 

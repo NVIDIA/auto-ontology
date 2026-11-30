@@ -117,7 +117,7 @@ athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
 | Parameter           | Meaning |
 | ------------------- | ------- |
 | `workgroup`         | Workgroup that runs the queries. Defaults to `primary`. |
-| `output_location`   | `s3://` location for query results. Needed only when the workgroup does not set one. |
+| `output_location`   | `s3://` location for query results. Needed only when the workgroup stores results in your own bucket and does not set a location itself. Leave it out for a workgroup with Athena-managed query results. |
 | `schema`            | Pin the connection to one Glue database. |
 | `profile`           | Named AWS profile to take credentials from. |
 | `history_workgroup` | Workgroup to read query history from. Repeat it for several. Defaults to `workgroup`. |
@@ -135,11 +135,22 @@ engines; `schema=` is the `CONNECTION_STRINGS` form.
 **Permissions.** The identity needs `athena:StartQueryExecution`,
 `athena:GetQueryExecution`, `athena:GetQueryResults` and
 `athena:StopQueryExecution` on the workgroup, read access to the Glue Data
-Catalog and to the data in S3 (through IAM or Lake Formation), and read and
-write access to the query result location: Athena writes results there, and
-`GetQueryResults` reads them back with the caller's own `s3:GetObject`. Query history additionally needs
+Catalog and to the data in S3 (through IAM or Lake Formation). When the
+workgroup stores results in your own S3 bucket, it also needs read and write
+access to that location: Athena writes results there, and `GetQueryResults`
+reads them back with the caller's own `s3:GetObject`. A workgroup with
+Athena-managed query results needs no result bucket and no access to one.
+Query history additionally needs
 `athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`; without them
 history is skipped and ingestion continues.
+
+**One connection per catalog name.** Generated SQL is routed to a connection by
+its catalog name, as for the other engines, so two connections cannot share
+one. Two AWS accounts or regions that both use the default `AwsDataCatalog`
+therefore cannot both be connected under that name: register the second
+account's Glue catalog in Athena as a data catalog with its own name, and
+point the second connection at that. A saved connection whose catalog name is
+already connected is rejected.
 
 **Cost.** Athena bills by bytes scanned and has no per-query cap a client can
 set. Run the connection in a dedicated workgroup with a per-query data usage

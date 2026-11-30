@@ -306,6 +306,37 @@ def test_update_connection_refuses_a_new_access_key_id_without_its_secret() -> N
             raise AssertionError("expected a ValueError for the unpaired key ID")
 
 
+def test_an_athena_connection_that_cannot_be_built_is_not_saved() -> None:
+    """Saving skips the connection test, so a record without its key pair
+    would be stored and then fail every time the saved connections load."""
+    for missing in ("user", "password"):
+        with (
+            patch.object(service, "_database_already_connected", return_value=False),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "insert_connection") as insert_connection,
+        ):
+            try:
+                service.create_connection(
+                    connection=_athena_connection(**{missing: ""})
+                )
+            except ValueError as exc:
+                assert missing in str(exc)
+            else:
+                raise AssertionError(f"expected a ValueError for the missing {missing}")
+        insert_connection.assert_not_called()
+
+
+def test_update_connection_refuses_to_blank_the_access_key_id() -> None:
+    """A blank secret means "unchanged", but the access key ID is not a secret
+    and is sent back by the form: blank there would be saved as blank."""
+    try:
+        _updated_athena_connection(user="")
+    except ValueError as exc:
+        assert "user" in str(exc)
+    else:
+        raise AssertionError("expected a ValueError for the blank access key ID")
+
+
 def test_testing_an_edit_refuses_a_new_access_key_id_without_its_secret() -> None:
     """The test runs on what the update would save, so it stops at the same point."""
     with (
