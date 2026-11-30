@@ -388,14 +388,28 @@ QUESTION
 
 NUDGE = "Call a tool: retrieve, run_sql, or submit your final query."
 
+RECAP_AFTER_RETRIEVE = (
+    "Before you write the final query, check it answers the question below."
+)
+
 ANCHORS_AFTER_RETRIEVE = (
-    "Before you write the final query, check its filters against these."
+    "Before you write the final query, check it answers the question below "
+    "and check its filters against the values after it."
 )
 
 ANCHORS_BEFORE_SUBMIT = (
-    "Not submitted yet. Check this query's filters against the values below, "
-    "then submit it again, changed or not."
+    "Not submitted yet. Check this query answers the question below and check "
+    "its filters against the values after it, then submit it again, changed or "
+    "not."
 )
+
+
+def question_recap(question: str, evidence: str | None) -> str:
+    """The question and its evidence again, for once retrieval is done."""
+    evidence = (evidence or "").strip()
+    evidence_block = f"\nEVIDENCE\n{evidence}" if evidence else ""
+    return f"QUESTION\n{question.strip()}{evidence_block}"
+
 
 INFORMATION_NUDGE = (
     "Call a tool: retrieve, run_sql, or submit your final query. If this is an "
