@@ -4,7 +4,10 @@
 
 /** Connector kinds supported in the new-connection wizard. */
 export enum ConnectionType {
+	BIGQUERY = 'bigquery',
 	DATABRICKS = 'databricks',
+	DUCKDB = 'duckdb',
+	SQLITE = 'sqlite',
 	POSTGRESQL = 'postgresql',
 	MYSQL = 'mysql',
 	SNOWFLAKE = 'snowflake',
@@ -15,7 +18,10 @@ export enum ConnectionType {
 }
 
 export const connectionDisplayName: Record<ConnectionType, string> = {
+	[ConnectionType.BIGQUERY]: 'BigQuery',
 	[ConnectionType.DATABRICKS]: 'Databricks',
+	[ConnectionType.DUCKDB]: 'DuckDB',
+	[ConnectionType.SQLITE]: 'SQLite',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
 	[ConnectionType.MYSQL]: 'MySQL',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
@@ -29,6 +35,8 @@ export const isConnectionType = (value: string | null | undefined): value is Con
 	typeof value === 'string' && (Object.values(ConnectionType) as string[]).includes(value);
 
 export type ConnectionFieldKey =
+	| 'credentials_json'
+	| 'location'
 	| 'host'
 	| 'http_path'
 	| 'port'
@@ -39,6 +47,7 @@ export type ConnectionFieldKey =
 	| 'private_key'
 	| 'private_key_passphrase'
 	| 'database'
+	| 'file_path'
 	| 'protocol'
 	| 'ssa_url'
 	| 'truststore'
@@ -84,8 +93,27 @@ export const CONNECTION_EITHER_FIELDS: Partial<Record<ConnectionType, Connection
 	[ConnectionType.SNOWFLAKE]: ['password', 'private_key'],
 };
 
-/** Form fields rendered per connector type. `database` is the connection identity. */
+const databaseFileField: ConnectionField = {
+	key: 'file_path',
+	label: 'Database File Path',
+	hint: 'Enter a path relative to the shared database directory on the server. The file is opened read-only and supplies the connection name.',
+};
+
+/** Form fields rendered per connector type. File connectors obtain their identity from the driver. */
 export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
+	[ConnectionType.DUCKDB]: [{ ...databaseFileField, placeholder: 'analytics.duckdb' }],
+	[ConnectionType.SQLITE]: [{ ...databaseFileField, placeholder: 'customers.sqlite' }],
+	[ConnectionType.BIGQUERY]: [
+		{ key: 'database', label: 'Project ID', placeholder: 'my-project' },
+		{ key: 'location', label: 'Dataset Location', placeholder: 'US', optional: true },
+		{
+			key: 'credentials_json',
+			label: 'Service Account Key (JSON)',
+			hint: 'Paste the complete JSON key for the service account.',
+			secret: true,
+			multiline: true,
+		},
+	],
 	[ConnectionType.DATABRICKS]: [
 		{
 			key: 'host',
@@ -268,7 +296,7 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 /**
  * Fields offered for every connector, appended after the type-specific ones.
  *
- * Kept separate rather than copied into all eight lists: they are enforced
+ * Kept separate rather than copied into each list: they are enforced
  * centrally at catalog extraction (`auto_ontology/catalog/table_filter.py`), so
  * every connector honours them identically and none may drift.
  */

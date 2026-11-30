@@ -30,6 +30,7 @@
     "clear_connection": "(*, database_name: 'str') -> 'None'",
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
+    "list_connections_for_cleanup": "() -> 'list[dict[str, Any]]'",
     "verify_connectivity": "() -> 'None'"
   },
   "custom_analyses": {

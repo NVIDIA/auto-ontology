@@ -42,6 +42,8 @@ services:
       dockerfile: Dockerfile
     image: auto-ontology:latest
     container_name: auto-ontology
+    volumes:
+      - connection_uploads:/data/connections/.uploads
     restart: unless-stopped
     ports:
       - "3001:3001"
@@ -70,6 +72,8 @@ services:
       dockerfile: Dockerfile
     image: auto-ontology:latest
     container_name: auto-ontology-ingestion-service
+    volumes:
+      - connection_uploads:/data/connections/.uploads:ro
     restart: unless-stopped
     command: ["ingestion_service"]
     ports:
@@ -173,5 +177,6 @@ services:
         condition: service_completed_successfully
 
 volumes:
+  connection_uploads:
   postgres_data:
   pgadmin_data:

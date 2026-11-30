@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
@@ -20,16 +20,17 @@ export type StepperFooterAction = {
 
 export type ModalWithStepsProps = {
 	open: boolean;
+	inert?: boolean;
 	onClose: () => void;
 	title: string;
-	titleIcon?: IconName;
+	titleIcon?: IconName | ReactElement;
 	steps: string[];
 	activeStep: number;
 	onActiveStepChange?: (step: number) => void;
 	disabledSteps?: number[];
 	children: ReactNode;
 	footerActions: StepperFooterAction[];
-	alert?: string | null;
+	alert?: ReactNode;
 	className?: string;
 };
 
@@ -57,6 +58,7 @@ const getStepStatus = (index: number, activeStep: number, disabledSteps: number[
 
 export const ModalWithSteps = ({
 	open,
+	inert,
 	onClose,
 	title,
 	titleIcon = IconName.Database,
@@ -67,7 +69,7 @@ export const ModalWithSteps = ({
 	children,
 	footerActions,
 	alert = null,
-	className = 'flex w-[650px] max-w-full flex-col',
+	className = 'flex max-h-[calc(100dvh-2rem)] w-[650px] max-w-full flex-col',
 }: ModalWithStepsProps) => {
 	const contentRef = useRef<HTMLDivElement>(null);
 
@@ -76,10 +78,14 @@ export const ModalWithSteps = ({
 	}, [activeStep]);
 
 	return (
-		<Modal open={open} onClose={onClose} className={className}>
-			<div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
+		<Modal open={open} inert={inert} onClose={onClose} className={className}>
+			<div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
 				<div className="flex items-center gap-2">
-					<Icon name={titleIcon} className="h-5 w-5 text-body dark:text-zinc-300" />
+					{typeof titleIcon === 'string' ? (
+						<Icon name={titleIcon} className="h-5 w-5 text-body dark:text-zinc-300" />
+					) : (
+						titleIcon
+					)}
 					<h3 className="text-sm font-semibold text-heading dark:text-zinc-100">
 						{title}
 					</h3>
@@ -98,7 +104,7 @@ export const ModalWithSteps = ({
 			</div>
 
 			<nav
-				className="flex min-h-[42px] flex-wrap items-center gap-1 px-5 py-2"
+				className="flex min-h-[42px] shrink-0 flex-wrap items-center gap-1 px-5 py-2"
 				aria-label="Connection wizard steps"
 			>
 				{steps.map((label, index) => {
@@ -129,24 +135,26 @@ export const ModalWithSteps = ({
 				})}
 			</nav>
 
-			<div className="border-t border-zinc-200 dark:border-zinc-700" />
+			<div className="shrink-0 border-t border-zinc-200 dark:border-zinc-700" />
 
 			<div
 				ref={contentRef}
-				className="flex min-h-[405px] max-h-[min(70vh,520px)] flex-col overflow-y-auto p-3"
+				className="flex h-[min(70vh,520px)] min-h-0 flex-col overflow-y-auto p-3"
 			>
 				{children}
 			</div>
 
-			<div className="border-t border-zinc-200 dark:border-zinc-700" />
+			<div className="shrink-0 border-t border-zinc-200 dark:border-zinc-700" />
 
-			<div className="flex min-h-[60px] items-center gap-3 px-4 py-3">
+			<div className="flex min-h-[60px] shrink-0 flex-col items-stretch gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3">
 				{alert != null && (
-					<p className="min-w-0 flex-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+					<div className="max-h-[24dvh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm wrap-anywhere text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
 						{alert}
-					</p>
+					</div>
 				)}
-				<div className={`flex flex-1 justify-end gap-2 ${alert == null ? '' : 'shrink-0'}`}>
+				<div
+					className={`flex flex-1 flex-wrap justify-end gap-2 ${alert == null ? '' : 'shrink-0'}`}
+				>
 					{footerActions.map((action) => {
 						const isPrimary = action.variant !== 'outline';
 						return (

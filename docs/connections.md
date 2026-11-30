@@ -52,16 +52,72 @@ The URL scheme selects the connector:
 | BigQuery      | `bigquery://`               | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
-| DuckDB        | `duckdb://`                 | no            |
-| SQLite        | `sqlite://`                 | no            |
+| DuckDB        | `duckdb://`                 | yes           |
+| SQLite        | `sqlite://`                 | yes           |
 
 The registry lives in
 [`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
 
+### DuckDB and SQLite
+
+In **Settings → Connections**, create a DuckDB or SQLite connection, select
+**Upload database file** and choose a local file (up to 1 GiB). Use a standalone
+snapshot. Close the writing application or export a backup first so that any
+changes in the write-ahead log are included. After the upload completes, click
+**Test Connection**, then **Create**. The database opens read-only. Each
+connection needs a unique database name, derived from the filename.
+
+Compose persists uploads in the `connection_uploads` volume. For Helm, set
+`connectionUploads.existingClaim` to a shared ReadWriteMany PVC writable by
+UID/GID 1000. Configure any ingress request-size and timeout limits for the
+files you intend to upload. For standalone deployments, mount the same volume
+at `$FILE_CONNECTIONS_DIR/.uploads` on the API (writable) and ingestion service
+(read-only). When cancelling a new connection or removing a saved one, choose
+whether to keep its uploaded files or delete them from the server. Keeping is
+the default. The next **New Connection** dialog lists unused snapshots and
+lets you select one, test it and save it again. Search by part of a filename
+or filter by database type. Use **Sort by** to order the matches by filename,
+file size or modification time in either direction. The default is newest first.
+Changing the order preserves the search, type filter and checked files. The
+summary shows a count and total size for both the matches and the checked
+files. If nothing matches, **Clear filters** restores the list and keeps the
+current sort order.
+Reopening **New Connection** restores the last search, type filter and sort order
+for your account in this browser. Each new dialog starts with all files unchecked.
+**Reset** clears the search and checked files, selects all database types and saves
+the newest-first sort order for the next time you open the dialog.
+Choose **Reuse** beside a file to open its connector configuration. The current
+filename and version identify the snapshot to test and save. Switching files
+requires a new test. If you cancel, the cleanup choice covers files uploaded
+in this dialog and the retained file currently chosen for the connection.
+
+To clean up unused snapshots, check their boxes
+individually or use **Select all** to select the matching files. Changing a
+filter clears the checkboxes of files it hides. **Deselect all** clears
+the selection. Choose **Delete selected files** to review the filenames, count
+and total size before confirming. The result distinguishes files removed by
+this request, files already gone, and files kept because a connection uses them.
+Shared-directory sources are managed by
+the operator. Identical files uploaded with the same name reuse a copy. Upload a new snapshot to refresh the data.
+
+For files already on the server, select **Shared directory path** and enter
+the relative path, for example `sales/orders.duckdb` or `customers.sqlite`.
+Mount the source directory on both services at `/data/connections`, or set
+`FILE_CONNECTIONS_DIR` in both services to use a different directory.
+When bind-mounting this parent read-only, create an empty `.uploads` directory
+inside it as the mount point for the separate upload volume.
+
+The API accepts `type` and `file_path` in the connection object. A managed
+DuckDB connection reads native database contents with external access disabled.
+Deployments using `CONNECTION_STRINGS` can continue using their existing URLs.
+
 ### BigQuery
 
 A BigQuery connection binds one project, and its datasets are the schemas.
-There is no UI form for it yet. A connection saved through
+In **Settings → Connections**, select **BigQuery**, enter the project ID and
+service-account JSON key, and optionally set the dataset location. Test the
+connection to list datasets, then select which to ingest or leave the selection
+empty to ingest all of them. A connection saved through
 `POST /api/connections` (`type: bigquery`) must carry a service-account JSON
 key in `credentials_json`; the account needs **BigQuery Data Viewer** and
 **BigQuery Job User** on the project. A `CONNECTION_STRINGS` URL can instead

@@ -94,6 +94,24 @@ export const requests = {
 			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>;
 	},
 
+	postFile: <OutputType>(
+		url: string,
+		file: File,
+		params: QueryParams,
+		signal: AbortSignal,
+		onProgress: (percent: number) => void,
+	) =>
+		api
+			.post<OutputType>(url, file, {
+				params,
+				signal,
+				headers: { 'Content-Type': 'application/octet-stream' },
+				onUploadProgress: ({ loaded }) =>
+					onProgress(Math.min(100, Math.round((100 * loaded) / file.size))),
+			})
+			.then(responseBody)
+			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>,
+
 	put: <OutputType>(url: string, data: unknown = {}, abortController?: AbortController) => {
 		return api
 			.put<OutputType>(url, data, {

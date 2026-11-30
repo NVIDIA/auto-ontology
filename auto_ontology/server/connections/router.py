@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.server.connections import service
+from auto_ontology.server.connections.uploads import router as uploads_router
 from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionResponse,
@@ -25,6 +26,7 @@ from auto_ontology.server.responses import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(uploads_router)
 
 
 class ConnectionBody(BaseModel):

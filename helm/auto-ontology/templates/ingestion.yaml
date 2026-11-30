@@ -40,11 +40,25 @@ spec:
       {{- end }}
     spec:
       {{- include "auto-ontology.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.connectionUploads.existingClaim }}
+      securityContext:
+        fsGroup: 1000
+      volumes:
+        - name: connection-uploads
+          persistentVolumeClaim:
+            claimName: {{ . | quote }}
+      {{- end }}
       initContainers:
         {{- include "auto-ontology.waitForDeps" . | nindent 8 }}
         {{- include "auto-ontology.waitForCatalogSchema" . | nindent 8 }}
       containers:
         - name: ingestion
+          {{- with .Values.connectionUploads.existingClaim }}
+          volumeMounts:
+            - name: connection-uploads
+              mountPath: /data/connections/.uploads
+              readOnly: true
+          {{- end }}
           image: "{{ include "auto-ontology.image" .Values.ingestion.image }}"
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           args: ["ingestion_service"]

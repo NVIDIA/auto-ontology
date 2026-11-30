@@ -2,10 +2,18 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ConnectionType } from '@/enums/connection';
 import { requests } from './requests';
 import type { Connection } from '@/types/connection';
 import type { ConnectionInput } from '@/types/connection';
 import type { ApiError, ApiResponse, ResponseWithCount } from './types';
+
+export type RetainedUpload = {
+	kind: ConnectionType.DUCKDB | ConnectionType.SQLITE;
+	file_path: string;
+	size: number;
+	modified_at: number;
+};
 
 type CreateResponse = ApiError | { data: Connection };
 // A successful test also returns the connection's schemas (for the picker).
@@ -18,6 +26,32 @@ export const connectionsApi = {
 		requests.get<ResponseWithCount<Connection[]>>('connections'),
 
 	isEnvSource: () => requests.get<boolean>('connections/source'),
+
+	retainedUploads: async (): Promise<RetainedUpload[]> => {
+		const res = await requests.get<RetainedUpload[]>('connections/uploads');
+		if (res.error) throw new Error(res.message ?? 'Could not load retained database files.');
+		return res;
+	},
+
+	cleanupUploads: (paths: string[]) =>
+		requests.post<{ removed?: string[]; already_missing?: string[]; in_use: string[] }>(
+			'connections/uploads/cleanup',
+			{ file_paths: paths },
+		),
+
+	upload: (
+		kind: string,
+		file: File,
+		signal: AbortSignal,
+		onProgress: (percent: number) => void,
+	) =>
+		requests.postFile<{ file_path: string }>(
+			'connections/uploads',
+			file,
+			{ kind, filename: file.name, size: file.size },
+			signal,
+			onProgress,
+		),
 
 	create: (input: ConnectionInput): Promise<CreateResponse> =>
 		requests.post<{ data: Connection }>('connections', { connection: input }),

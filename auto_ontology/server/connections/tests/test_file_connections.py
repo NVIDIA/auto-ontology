@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, andersonlin
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import Mock
+
+import duckdb
+import pytest
+
+from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors import registry
+from auto_ontology.connectors.registry import create_connector
+from auto_ontology.server.connections import service
+
+
+@pytest.fixture(params=["duckdb", "sqlite"])
+def file_source(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, str]:
+    root = tmp_path / "sources"
+    folder = root / "sales #1%"
+    folder.mkdir(parents=True)
+    kind = request.param
+    path = folder / f"orders.{kind}"
+    connect = duckdb.connect if kind == "duckdb" else sqlite3.connect
+    with closing(connect(str(path))) as conn:
+        conn.execute("CREATE TABLE orders (id INTEGER)")
+        conn.execute("INSERT INTO orders VALUES (1)")
+        conn.commit()
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(root))
+    monkeypatch.setattr(service, "list_connections", lambda: [])
+    return {"type": kind, "file_path": str(path.relative_to(root))}
+
+
+def test_test_save_reopen_and_edit_file(
+    file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    insert, ingest = Mock(), Mock()
+    monkeypatch.setattr(service, "is_vault_configured", lambda: False)
+    monkeypatch.setattr(service, "insert_connection", insert)
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    monkeypatch.setattr(service, "trigger_ingest", ingest)
+    assert service.test_connection(file_source) == []
+    insert.assert_not_called()
+    stored = service.create_connection(connection=file_source)
+    assert json.loads(insert.call_args.kwargs["connection"]) == stored
+    assert insert.call_args.kwargs["database_name"] == "orders"
+    ingest.assert_called_once_with(stored)
+    with create_connector(build_connection_string(stored)) as connector:
+        assert connector.database_name == stored["database"] == "orders"
+        assert list(connector.execute("SELECT id FROM orders")["id"]) == [1]
+        with pytest.raises((duckdb.Error, sqlite3.Error), match="(?i)read[ -]?only"):
+            connector.execute("DELETE FROM orders")
+    monkeypatch.setattr(service, "list_connections", lambda: [stored])
+    with pytest.raises(ValueError, match="already exists"):
+        service.test_connection(file_source)
+    assert service.test_connection(file_source, replacing="orders") == []
+    updated = service.update_connection(
+        database_name="orders", connection={**file_source, "table_allow_regex": "^ord"}
+    )
+    assert updated["file_path"] == stored["file_path"]
+    ingest.assert_called_with(updated)
+
+
+def test_rejects_missing_invalid_and_out_of_scope_files(
+    file_source: dict[str, str], tmp_path: Path
+) -> None:
+    root = tmp_path / "sources"
+    (root / "invalid.db").write_text("This is not a database")
+    (root / "outside").symlink_to(tmp_path)
+    for path in ("../secret.db", str(tmp_path / "secret.db"), "outside/secret.db"):
+        with pytest.raises(ValueError, match="relative path"):
+            service.test_connection({**file_source, "file_path": path})
+    with pytest.raises(ValueError, match="not found"):
+        service.test_connection({**file_source, "file_path": "missing.db"})
+    assert not (root / "missing.db").exists()
+    with pytest.raises((duckdb.Error, sqlite3.Error, ValueError)):
+        service.create_connection(connection={**file_source, "file_path": "invalid.db"})
+
+
+def test_unavailable_file_does_not_hide_other_connections(
+    file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [{**file_source, "file_path": "removed.db"}, file_source],
+    )
+    try:
+        assert [c.database_name for c in registry.get_connectors()] == ["orders"]
+    finally:
+        registry.invalidate_connectors_cache()

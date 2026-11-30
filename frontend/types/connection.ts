@@ -4,6 +4,22 @@
 
 import { ConnectionType } from '@/enums/connection';
 
+type DatabaseFileInput = {
+	type: ConnectionType.DUCKDB | ConnectionType.SQLITE;
+	file_path: string;
+};
+
+export type BigQueryConnectionParams = {
+	type: ConnectionType.BIGQUERY;
+	/** BigQuery project ID, used as the connection identity. */
+	database: string;
+	location?: string;
+	/** Omitted from reads. An empty key on edit keeps the stored credential. */
+	credentials_json?: string;
+	/** Dataset IDs selected for ingestion. */
+	schemas?: string[];
+};
+
 export type DatabricksConnectionParams = {
 	type: ConnectionType.DATABRICKS;
 	host: string;
@@ -89,6 +105,8 @@ export type TableFilterParams = {
 
 /** Structured connection form fields, discriminated by `type`. */
 export type ConnectionParams = (
+	| (DatabaseFileInput & { database: string })
+	| BigQueryConnectionParams
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
 	| MySqlConnectionParams
@@ -104,4 +122,4 @@ export type Connection = {
 };
 
 /** User-provided fields for testing or creating a connection. */
-export type ConnectionInput = ConnectionParams;
+export type ConnectionInput = ConnectionParams | (DatabaseFileInput & TableFilterParams);

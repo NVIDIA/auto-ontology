@@ -59,6 +59,9 @@ embedEndpoint: ""
 embedModel: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
+# Shared ReadWriteMany PVC for database files uploaded through the connections UI.
+connectionUploads:
+  existingClaim: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
 vaultAddr: ""
 vaultNamespace: ""

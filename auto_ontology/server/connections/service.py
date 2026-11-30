@@ -11,6 +11,7 @@ import logging
 from typing import Any
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     create_connector,
@@ -21,6 +22,7 @@ from auto_ontology.connectors.vault import (
     is_vault_configured,
     write_secret,
 )
+from auto_ontology.server.connections.upload_files import file_save_lock
 from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
 from auto_ontology.dal.connections import (
@@ -52,6 +54,19 @@ def _database_already_connected(database_name: str) -> bool:
         str(conn.get("database") or "").strip().lower() == database_name.lower()
         for conn in list_connections()
     )
+
+
+def validate_file_connection(connection: dict[str, Any]) -> dict[str, Any]:
+    """Read the catalog using the same driver and identity as ingestion."""
+    with create_connector(build_connection_string(connection)) as connector:
+        # SQLite can open a non-database file and even run SELECT 1 on it.
+        # Reading the catalog actually exercises the file format.
+        connector.get_tables()
+        name = connector.database_name
+        kind = connector.dialect
+    if connection.get("database") and connection["database"] != name:
+        raise ValueError(f"The database file belongs to {name!r}.")
+    return {**connection, "type": kind, "database": name}
 
 
 def _stored_connection(database_name: str) -> dict[str, Any] | None:
@@ -92,7 +107,10 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     pattern to prevent.
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
-    return schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    if is_file_database(connection.get("type")):
+        scope.append(f"file_path={connection.get('file_path')}")
+    return scope
 
 
 def _refresh_connection_caches() -> None:
@@ -142,6 +160,9 @@ def test_connection(
     itself, and blank credentials are filled from the stored ones so the test
     exercises exactly what the update would save.
     """
+    file_database = is_file_database(connection.get("type"))
+    if file_database:
+        connection = validate_file_connection(connection)
     database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
@@ -166,6 +187,8 @@ def test_connection(
     # tables they meant to exclude would be ingested anyway.
     from_connection(connection)
 
+    if file_database:
+        return []
     connection_string = build_connection_string(connection)
     connector = create_connector(connection_string)
     try:
@@ -200,26 +223,31 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database"))
-    if not database_name:
-        raise ValueError("Database name is required")
+    with file_save_lock(connection):
+        if is_file_database(connection.get("type")):
+            connection = validate_file_connection(connection)
+        database_name = str(connection.get("database") or "")
+        if not database_name:
+            raise ValueError("Database name is required")
 
-    # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
-    # a pattern that can never be honoured.
-    from_connection(connection)
+        # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
+        # a pattern that can never be honoured.
+        from_connection(connection)
 
-    if _database_already_connected(database_name):
-        raise ValueError(f"A connection for database {database_name!r} already exists")
+        if _database_already_connected(database_name):
+            raise ValueError(
+                f"A connection for database {database_name!r} already exists"
+            )
 
-    # With Vault configured, store credentials in Vault and keep them off the
-    # catalog row; otherwise fall back to persisting the JSON on the row.
-    vault_configured = is_vault_configured()
-    if vault_configured:
-        write_secret(database_name, connection)
-    insert_connection(
-        connection=json.dumps(connection) if not vault_configured else "",
-        database_name=database_name,
-    )
+        # With Vault configured, store credentials in Vault and keep them off the
+        # catalog row; otherwise fall back to persisting the JSON on the row.
+        vault_configured = is_vault_configured()
+        if vault_configured:
+            write_secret(database_name, connection)
+        insert_connection(
+            connection=json.dumps(connection) if not vault_configured else "",
+            database_name=database_name,
+        )
 
     _refresh_connection_caches()
 
@@ -269,17 +297,21 @@ def update_connection(
         },
         stored,
     )
+    with file_save_lock(updated):
+        if is_file_database(updated["type"]):
+            updated = validate_file_connection(updated)
+            from_connection(updated)
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-        # Blank out any credentials the row still carries from before Vault was
-        # configured, so there is only ever one copy of them.
-        insert_connection(connection="", database_name=database_name)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+        if is_vault_configured():
+            write_secret(database_name, updated)
+            # Blank out any credentials the row still carries from before Vault was
+            # configured, so there is only ever one copy of them.
+            insert_connection(connection="", database_name=database_name)
+        else:
+            insert_connection(
+                connection=json.dumps(updated),
+                database_name=database_name,
+            )
 
     _refresh_connection_caches()
 

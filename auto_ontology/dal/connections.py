@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from sqlalchemy import select, update
@@ -34,13 +36,24 @@ def list_connections() -> list[dict[str, Any]]:
     makes this "connections" rather than "databases" — an ingested catalog with
     no UI connection has nothing to return.
     """
+    return _resolved_connections(read_secret)
+
+
+def list_connections_for_cleanup() -> list[dict[str, Any]]:
+    """Resolve every connection or raise if a Vault read cannot establish its reference."""
+    return _resolved_connections(partial(read_secret, strict=True))
+
+
+def _resolved_connections(
+    secret_reader: Callable[[str], dict[str, str] | str],
+) -> list[dict[str, Any]]:
     connections: list[dict[str, Any]] = []
     for row in store().query_read(
         select(s.catalog_database.c.name, s.catalog_database.c.connection).order_by(
             s.catalog_database.c.name
         )
     ):
-        secret = read_secret(str(row["name"]))
+        secret = secret_reader(str(row["name"]))
         if secret:
             connections.append(secret)
             continue

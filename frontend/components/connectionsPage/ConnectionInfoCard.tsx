@@ -10,7 +10,8 @@ import { Icon, IconName } from '@/common/icons';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
-import { ConnectionType } from '@/enums/connection';
+import { ConnectorLogo } from './ConnectorLogo';
+import { ConnectionType, connectionDisplayName } from '@/enums/connection';
 import type { Connection } from '@/types/connection';
 
 export type ConnectionInfoCardProps = {
@@ -63,9 +64,10 @@ export const ConnectionInfoCard = ({
 		<article className="flex h-fit flex-col rounded-lg border border-zinc-200/90 bg-white shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950">
 			<header className="flex w-full items-center justify-between gap-2 px-4 py-5">
 				<div className="flex min-w-0 items-center gap-1">
-					<Icon
-						name={IconName.Database}
-						className="h-5 w-5 shrink-0 text-body dark:text-zinc-300"
+					<ConnectorLogo
+						type={connection.connection.type}
+						size={24}
+						alt={connectionDisplayName[connection.connection.type]}
 					/>
 					<Text
 						as="h3"

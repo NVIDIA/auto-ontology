@@ -7,6 +7,7 @@
 import type { ChangeEvent } from 'react';
 import { Spinner } from '@nvidia/foundations-react-core';
 import { Button } from '@/common/Button';
+import { DatabaseFileField } from './DatabaseFileField';
 import { Size, ButtonTheme } from '@/enums/button';
 import {
 	connectionFieldsFor,
@@ -20,6 +21,7 @@ const EMPTY_KEYS: ReadonlySet<ConnectionFieldKey> = new Set();
 export type ConnectionConnectStepProps = {
 	connectionType: ConnectionType;
 	values: Partial<Record<ConnectionFieldKey, string>>;
+	onUploaded: (path: string) => void;
 	onFieldChange: (key: ConnectionFieldKey, value: string) => void;
 	/** Shown but not editable — the connection's identity on the backend. */
 	readOnlyKeys?: ReadonlySet<ConnectionFieldKey>;
@@ -35,6 +37,7 @@ export type ConnectionConnectStepProps = {
 export const ConnectionConnectStep = ({
 	connectionType,
 	values,
+	onUploaded,
 	onFieldChange,
 	readOnlyKeys = EMPTY_KEYS,
 	keepCurrentKeys = EMPTY_KEYS,
@@ -68,6 +71,20 @@ export const ConnectionConnectStep = ({
 						onFieldChange(field.key, target.value);
 					const inputClassName =
 						'rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-heading outline-none focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100';
+
+					if (field.key === 'file_path') {
+						return (
+							<DatabaseFileField
+								key={connectionType}
+								onUploaded={onUploaded}
+								type={connectionType}
+								field={field}
+								value={values.file_path ?? ''}
+								onChange={(value) => onFieldChange('file_path', value)}
+								className={inputClassName}
+							/>
+						);
+					}
 
 					// Boolean fields render as a checkbox; the modal stores every
 					// value as a string, so 'true'/'' is the on/off representation.

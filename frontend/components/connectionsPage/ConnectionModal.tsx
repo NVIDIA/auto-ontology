@@ -4,9 +4,19 @@
 
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
-import { connectionsApi } from '@/api/connections';
-import { ModalWithSteps, type StepperFooterAction } from '@/common/modal';
+import { useQuery } from '@tanstack/react-query';
+import { useSession } from '@/auth/auth-client';
+import {
+	RetainedFileDetails,
+	RetainedFiles,
+	UploadCleanupChoice,
+	formatTotalUploadSize,
+} from './UploadedDatabaseFiles';
+import { filesForDraftCleanup, uploadName } from '@/lib/database-uploads';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { connectionsApi, type RetainedUpload } from '@/api/connections';
+import { ConfirmModal, ModalWithSteps, type StepperFooterAction } from '@/common/modal';
+import { ConnectorLogo } from './ConnectorLogo';
 import { ConnectionConnectStep } from '@/components/connectionsPage/steps/ConnectionConnectStep';
 import { ConnectionSelectDataStep } from '@/components/connectionsPage/steps/ConnectionSelectDataStep';
 import { ConnectionTypeStep } from '@/components/connectionsPage/steps/ConnectionTypeStep';
@@ -28,6 +38,7 @@ const SCHEMA_STEP = 'Select Schemas';
  * and ingest everything the credentials can see.
  */
 const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
+	ConnectionType.BIGQUERY,
 	ConnectionType.DATABRICKS,
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
@@ -60,6 +71,7 @@ export type ConnectionModalProps = {
 	connection?: Connection | null;
 	onConfirm: () => void;
 	onCancel: () => void;
+	onFilesInUse: () => void;
 };
 
 export const ConnectionModal = ({
@@ -67,21 +79,80 @@ export const ConnectionModal = ({
 	connection = null,
 	onConfirm,
 	onCancel,
+	onFilesInUse,
 }: ConnectionModalProps) => {
+	const { data: session, isPending: loadingSession } = useSession();
+	const userId = session?.user.id;
 	const editing = connection != null;
 
 	const [loading, setLoading] = useState(false);
+	const [draftUploads, setDraftUploads] = useState<string[]>([]);
+	const [confirmExit, setConfirmExit] = useState(false);
+	const [removeUploads, setRemoveUploads] = useState(false);
+	const [cleaning, setCleaning] = useState(false);
+	const [cleanupError, setCleanupError] = useState('');
+	const [checkedFiles, setCheckedFiles] = useState<Set<string>>(() => new Set());
+	const [pendingCleanup, setPendingCleanup] = useState<RetainedUpload[] | null>(null);
+	const [cleanupNotice, setCleanupNotice] = useState('');
+	const [fileSelection, setFileSelection] = useState({ path: '', revision: 0 });
+	const [values, setValues] = useState<FieldValues>(() =>
+		connection == null ? {} : toFieldValues(connection.connection),
+	);
+	const filesOnExit = filesForDraftCleanup(draftUploads, fileSelection.path, values.file_path);
+	const {
+		data: retained = [],
+		isFetchedAfterMount: fetchedRetained,
+		isError: listFailed,
+		refetch,
+	} = useQuery({
+		queryKey: ['connections', 'retained-uploads', userId],
+		queryFn: connectionsApi.retainedUploads,
+		enabled: open && !editing,
+		staleTime: 0,
+		refetchOnMount: 'always',
+	});
+	const rememberUpload = (path: string) =>
+		setDraftUploads((paths) => (paths.includes(path) ? paths : [...paths, path]));
+	const requestCancel = useCallback(() => {
+		if (loading) return;
+		if (filesOnExit.length) {
+			setRemoveUploads(false);
+			setCleanupError('');
+			setConfirmExit(true);
+		} else onCancel();
+	}, [filesOnExit.length, loading, onCancel]);
+
+	const finishCancel = async () => {
+		if (removeUploads) {
+			setCleaning(true);
+			try {
+				const res = await connectionsApi.cleanupUploads(filesOnExit);
+				if (res.error) {
+					setCleanupError(
+						res.message ?? 'Could not clean up uploaded files. Please retry.',
+					);
+					return;
+				}
+				if (res.in_use.length) onFilesInUse();
+			} catch {
+				setCleanupError('Could not clean up uploaded files. Please retry.');
+				return;
+			} finally {
+				setCleaning(false);
+			}
+		}
+		onCancel();
+	};
+
 	const [testingConnection, setTestingConnection] = useState(false);
+	const testRevision = useRef(0);
 	const [isConnectionTested, setIsConnectionTested] = useState(false);
 	const [testSuccessMessage, setTestSuccessMessage] = useState<string | null>(null);
 	const [activeStep, setActiveStep] = useState(0);
 	const [connectionType, setConnectionType] = useState<ConnectionType>(
 		connection?.connection.type ?? ConnectionType.POSTGRESQL,
 	);
-	const [values, setValues] = useState<FieldValues>(() =>
-		connection == null ? {} : toFieldValues(connection.connection),
-	);
-	const [alert, setAlert] = useState<string | null>(null);
+	const [alert, setAlert] = useState<{ message: string; detail?: string } | null>(null);
 
 	// The stored allowlist is what the picker reopens on, and what a re-test
 	// falls back to rather than silently dropping the connection's scope.
@@ -116,14 +187,17 @@ export const ConnectionModal = ({
 	);
 
 	const supportsSchemaSelection = SCHEMA_SELECTION_TYPES.has(connectionType);
+	const selectDatasets = connectionType === ConnectionType.BIGQUERY;
 
 	// Naming a schema on the form replaces picking one from a list: the test has
 	// already confirmed it exists, so there is nothing left to choose.
 	const explicitSchema = (values.schema ?? '').trim();
 
 	const steps = useMemo(() => {
-		const base = editing ? [CONNECT_STEP] : [TYPE_STEP, CONNECT_STEP];
-		return supportsSchemaSelection && !explicitSchema ? [...base, SCHEMA_STEP] : base;
+		const base = editing ? ([CONNECT_STEP] as const) : ([TYPE_STEP, CONNECT_STEP] as const);
+		return supportsSchemaSelection && !explicitSchema
+			? ([...base, SCHEMA_STEP] as const)
+			: base;
 	}, [editing, supportsSchemaSelection, explicitSchema]);
 
 	// `testOnly` fields (the Databricks schema filter) shape the connection test
@@ -183,6 +257,7 @@ export const ConnectionModal = ({
 	}, [steps.length]);
 
 	const handleBack = useCallback((): void => {
+		setCheckedFiles(new Set());
 		setAlert(null);
 		setActiveStep((prev) => Math.max(prev - 1, 0));
 	}, []);
@@ -193,6 +268,10 @@ export const ConnectionModal = ({
 	}, [initialSchemas]);
 
 	const handleSelectType = (type: ConnectionType): void => {
+		setCheckedFiles(new Set());
+		setCleanupNotice('');
+		testRevision.current++;
+		setTestingConnection(false);
 		setConnectionType(type);
 		setValues({});
 		setAlert(null);
@@ -202,7 +281,21 @@ export const ConnectionModal = ({
 		setActiveStep(1);
 	};
 
+	const reuseFile = (file: RetainedUpload) => {
+		if (onTypeStep || connectionType !== file.kind) {
+			handleSelectType(file.kind);
+			setValues({ file_path: file.file_path });
+		} else {
+			handleFieldChange('file_path', file.file_path);
+			setCheckedFiles(new Set());
+			setCleanupNotice('');
+		}
+		setFileSelection((value) => ({ path: file.file_path, revision: value.revision + 1 }));
+	};
+
 	const handleFieldChange = (key: ConnectionFieldKey, value: string): void => {
+		testRevision.current++;
+		setTestingConnection(false);
 		setValues((prev) => ({ ...prev, [key]: value }));
 		setIsConnectionTested(false);
 		setTestSuccessMessage(null);
@@ -211,7 +304,47 @@ export const ConnectionModal = ({
 		resetSchemaState();
 	};
 
+	const deleteSelected = async () => {
+		if (!pendingCleanup || cleaning) return;
+		const paths = pendingCleanup.map((file) => file.file_path);
+		setCleaning(true);
+		setCleanupError('');
+		try {
+			const result = await connectionsApi.cleanupUploads(paths);
+			await refetch();
+			if (result.error) {
+				setCleanupError(
+					result.message || 'Could not clean up uploaded files. Please retry.',
+				);
+				return;
+			}
+			const cleared = new Set(paths.filter((path) => !result.in_use.includes(path)));
+			setDraftUploads((draft) => draft.filter((path) => !cleared.has(path)));
+			if (values.file_path && cleared.has(values.file_path))
+				handleFieldChange('file_path', '');
+			const messages = [];
+			if (!result.removed) messages.push('Cleanup completed.');
+			else if (result.removed.length)
+				messages.push(`Files removed: ${result.removed.length}.`);
+			if (result.already_missing?.length)
+				messages.push(`Already removed: ${result.already_missing.length}.`);
+			if (result.in_use.length)
+				messages.push(
+					`Files in use were kept: ${result.in_use.map(uploadName).join(', ')}.`,
+				);
+			setCleanupNotice(messages.join(' '));
+			setCheckedFiles(new Set());
+			setPendingCleanup(null);
+		} catch {
+			setCleanupError('Could not clean up uploaded files. Please retry.');
+			void refetch();
+		} finally {
+			setCleaning(false);
+		}
+	};
+
 	const handleTestConnection = useCallback(async (): Promise<void> => {
+		const revision = ++testRevision.current;
 		setTestingConnection(true);
 		setAlert(null);
 		setTestSuccessMessage(null);
@@ -220,17 +353,18 @@ export const ConnectionModal = ({
 			buildConnection({ forTest: true }),
 			connection?.database_name,
 		);
+		if (revision !== testRevision.current) return;
 		setTestingConnection(false);
 
 		if ('error' in res && res.error) {
 			setIsConnectionTested(false);
-			setAlert(res.message ?? 'Connection test failed.');
+			setAlert({ message: 'Connection test failed.', detail: res.message });
 			return;
 		}
 
-		if (!('success' in res)) {
+		if (!('success' in res) || !res.success) {
 			setIsConnectionTested(false);
-			setAlert('Connection test failed.');
+			setAlert({ message: 'Connection test failed.' });
 			return;
 		}
 
@@ -243,7 +377,11 @@ export const ConnectionModal = ({
 
 	const handleSubmit = useCallback(async (): Promise<void> => {
 		if (!isConnectionTested) {
-			setAlert(`Connection must be tested before ${editing ? 'saving' : 'creating'}.`);
+			setAlert({
+				message: editing
+					? 'Test the connection before saving.'
+					: 'Test the connection before creating it.',
+			});
 			return;
 		}
 
@@ -257,7 +395,10 @@ export const ConnectionModal = ({
 		setLoading(false);
 
 		if ('error' in res && res.error) {
-			setAlert(res.message ?? `Failed to ${editing ? 'update' : 'create'} the connection.`);
+			setAlert({
+				message: editing ? 'Failed to update connection.' : 'Failed to create connection.',
+				detail: res.message,
+			});
 			return;
 		}
 
@@ -271,6 +412,8 @@ export const ConnectionModal = ({
 			case CONNECT_STEP:
 				return (
 					<ConnectionConnectStep
+						key={fileSelection.revision}
+						onUploaded={rememberUpload}
 						connectionType={connectionType}
 						values={values}
 						onFieldChange={handleFieldChange}
@@ -288,9 +431,12 @@ export const ConnectionModal = ({
 				return (
 					<div className="flex flex-col gap-2">
 						<p className="px-2 text-xs text-secondary dark:text-zinc-400">
-							Leave empty to ingest all schemas.
+							{selectDatasets
+								? 'Leave empty to ingest all datasets.'
+								: 'Leave empty to ingest all schemas.'}
 						</p>
 						<ConnectionSelectDataStep
+							selectDatasets={selectDatasets}
 							availableDatabases={availableSchemas}
 							selectedDatabases={selectedSchemas}
 							onSelectionChange={setSelectedSchemas}
@@ -304,12 +450,12 @@ export const ConnectionModal = ({
 
 	const footerActions: StepperFooterAction[] = useMemo(() => {
 		if (onTypeStep) {
-			return [{ label: 'Cancel', onClick: onCancel, variant: 'outline' }];
+			return [{ label: 'Cancel', onClick: requestCancel, variant: 'outline' }];
 		}
 
 		const actions: StepperFooterAction[] = [
 			activeStep === 0
-				? { label: 'Cancel', onClick: onCancel, variant: 'outline' }
+				? { label: 'Cancel', onClick: requestCancel, variant: 'outline' }
 				: { label: 'Back', onClick: handleBack, variant: 'outline' },
 		];
 
@@ -340,24 +486,144 @@ export const ConnectionModal = ({
 		handleSubmit,
 		isConnectionTested,
 		loading,
-		onCancel,
+		requestCancel,
 		onTypeStep,
 		steps.length,
 		testingConnection,
 	]);
 
+	if (confirmExit) {
+		return (
+			<ConfirmModal
+				open={open}
+				title={editing ? 'Discard connection changes?' : 'Cancel new connection?'}
+				message={
+					<UploadCleanupChoice
+						paths={filesOnExit}
+						remove={removeUploads}
+						onChange={setRemoveUploads}
+						disabled={cleaning}
+					/>
+				}
+				cancelLabel="Continue configuring"
+				confirmLabel={removeUploads ? 'Delete files and exit' : 'Keep files and exit'}
+				onCancel={() => {
+					if (!cleaning) setConfirmExit(false);
+				}}
+				onConfirm={finishCancel}
+				confirming={cleaning}
+				tone={removeUploads ? 'danger' : 'default'}
+				error={cleanupError || null}
+			/>
+		);
+	}
+
 	return (
-		<ModalWithSteps
-			open={open}
-			onClose={onCancel}
-			title={editing ? `Edit ${connection.database_name}` : 'Create New Connection'}
-			steps={steps}
-			activeStep={activeStep}
-			onActiveStepChange={setActiveStep}
-			footerActions={footerActions}
-			alert={alert}
-		>
-			{renderStepContent(activeStep)}
-		</ModalWithSteps>
+		<>
+			<ModalWithSteps
+				inert={pendingCleanup !== null}
+				open={open}
+				onClose={requestCancel}
+				titleIcon={
+					onTypeStep ? undefined : <ConnectorLogo type={connectionType} size={20} />
+				}
+				title={editing ? `Edit ${connection.database_name}` : 'Create New Connection'}
+				steps={steps.map((step) =>
+					selectDatasets && step === SCHEMA_STEP ? 'Select Datasets' : step,
+				)}
+				activeStep={activeStep}
+				onActiveStepChange={(step) => {
+					setCheckedFiles(new Set());
+					setActiveStep(step);
+				}}
+				footerActions={footerActions}
+				alert={alert && [alert.message, alert.detail].filter(Boolean).join(' ')}
+			>
+				{cleanupNotice && (
+					<p
+						role="status"
+						className="mx-2 mb-2 break-words text-sm text-body dark:text-zinc-300"
+					>
+						{cleanupNotice}
+					</p>
+				)}
+				{!editing &&
+					!loading &&
+					(!loadingSession || userId) &&
+					(onTypeStep ||
+						connectionType === ConnectionType.DUCKDB ||
+						connectionType === ConnectionType.SQLITE) &&
+					(listFailed ? (
+						<p role="alert" className="mx-2 text-sm">
+							{'Could not load retained database files.'}{' '}
+							<button
+								type="button"
+								className="text-[#76b900] underline"
+								onClick={() => void refetch()}
+							>
+								Retry
+							</button>
+						</p>
+					) : !fetchedRetained ? (
+						<p
+							role="status"
+							className="mx-2 mb-2 text-sm text-secondary dark:text-zinc-400"
+						>
+							Loading retained database files…
+						</p>
+					) : (
+						<RetainedFiles
+							key={`${userId ?? ''}:${onTypeStep ? TYPE_STEP : connectionType}`}
+							userId={userId}
+							showTypeFilter={onTypeStep}
+							checked={checkedFiles}
+							onCheckedChange={(paths) => {
+								setCleanupNotice('');
+								setCheckedFiles(paths);
+							}}
+							onCleanup={(files) => {
+								setCleanupError('');
+								setPendingCleanup(files);
+							}}
+							files={retained.filter(
+								(file) =>
+									onTypeStep ||
+									(file.kind === connectionType &&
+										file.file_path !== values.file_path),
+							)}
+							onSelect={reuseFile}
+						/>
+					))}
+				{renderStepContent(activeStep)}
+			</ModalWithSteps>
+			{pendingCleanup && (
+				<ConfirmModal
+					open={open}
+					title="Delete the selected database files?"
+					message={
+						<>
+							<p className="mb-1 font-medium">
+								{`Files selected: ${pendingCleanup.length.toLocaleString()} · Total size: ${formatTotalUploadSize(pendingCleanup)}`}
+							</p>
+							<p>These copies will be permanently removed from the server.</p>
+							<ul className="mt-2 max-h-48 list-disc space-y-1 overflow-y-auto pl-5">
+								{pendingCleanup.map((file) => (
+									<li key={file.file_path}>
+										<RetainedFileDetails file={file} showVersion />
+									</li>
+								))}
+							</ul>
+						</>
+					}
+					confirmLabel={cleanupError ? 'Retry cleanup' : 'Confirm deletion'}
+					onCancel={() => {
+						if (!cleaning) setPendingCleanup(null);
+					}}
+					onConfirm={deleteSelected}
+					confirming={cleaning}
+					error={cleanupError || null}
+				/>
+			)}
+		</>
 	);
 };

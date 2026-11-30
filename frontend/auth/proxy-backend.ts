@@ -43,7 +43,7 @@ export const PROXY_CACHE_CONTROL = 'private, no-store';
  */
 export async function proxyToBackend(
 	req: Request,
-	{ userId }: { userId?: string } = {},
+	{ userId, streamBody = false }: { userId?: string; streamBody?: boolean } = {},
 ): Promise<Response> {
 	const incoming = new URL(req.url);
 	const target = `${PYTHON_API_URL}${incoming.pathname}${incoming.search}`;
@@ -54,9 +54,15 @@ export async function proxyToBackend(
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));
 
 	const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-	const body = hasBody ? await req.text() : undefined;
-
-	const upstream = await fetch(target, { method: req.method, headers, body });
+	const init: RequestInit & { duplex?: 'half' } = { method: req.method, headers };
+	if (hasBody && streamBody) {
+		init.body = req.body;
+		init.duplex = 'half';
+		init.signal = req.signal;
+	} else if (hasBody) {
+		init.body = await req.text();
+	}
+	const upstream = await fetch(target, init);
 
 	// Relayed as bytes: decoding as text would replace every byte of a binary
 	// answer, such as the Ossie export's zip, that is not valid UTF-8.

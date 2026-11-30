@@ -4,6 +4,8 @@
 
 'use client';
 
+import { UploadCleanupChoice } from './UploadedDatabaseFiles';
+import { isUploadedPath } from '@/lib/database-uploads';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
@@ -44,7 +46,10 @@ export const ConnectionsView = () => {
 
 	const [connectionModalOpen, setConnectionModalOpen] = useState(false);
 	const [editingConnection, setEditingConnection] = useState<Connection | null>(null);
-	const [deletingConnection, setDeletingConnection] = useState<string | null>(null);
+	const [deletingConnection, setDeletingConnection] = useState<Connection | null>(null);
+	const [removeUpload, setRemoveUpload] = useState(false);
+	const [connectionRemoved, setConnectionRemoved] = useState(false);
+	const [filesInUse, setFilesInUse] = useState(false);
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [ssoFederationPending, setSsoFederationPending] = useState<string | null>(null);
@@ -102,7 +107,11 @@ export const ConnectionsView = () => {
 
 	const handleDeleteRequest = (databaseName: string) => {
 		setDeleteError(null);
-		setDeletingConnection(databaseName);
+		setRemoveUpload(false);
+		setConnectionRemoved(false);
+		setDeletingConnection(
+			connections.find((row) => row.database_name === databaseName) ?? null,
+		);
 	};
 
 	const handleDeleteClose = () => {
@@ -111,22 +120,41 @@ export const ConnectionsView = () => {
 		setDeleteError(null);
 	};
 
+	const settings = deletingConnection?.connection;
+	const uploadPath =
+		settings && 'file_path' in settings && isUploadedPath(settings.file_path)
+			? settings.file_path
+			: null;
+
 	const handleDeleteConfirm = async () => {
-		if (deletingConnection == null) return;
+		if (!deletingConnection || deleting) return;
 		setDeleting(true);
 		setDeleteError(null);
-		const res = await connectionsApi.delete(deletingConnection);
-		setDeleting(false);
-
-		if (res.error) {
-			setDeleteError(res.message ?? 'Failed to delete connection.');
-			return;
+		try {
+			const name = deletingConnection.database_name;
+			if (!connectionRemoved) {
+				const res = await connectionsApi.delete(name);
+				if (res.error) {
+					setDeleteError(res.message ?? 'Failed to delete connection.');
+					return;
+				}
+				setConnectionRemoved(true);
+				await patchConnections((prev) => prev.filter((c) => c.database_name !== name));
+			}
+			if (removeUpload && uploadPath) {
+				const res = await connectionsApi.cleanupUploads([uploadPath]);
+				if (res.error) {
+					setDeleteError(
+						res.message ?? 'Could not clean up uploaded files. Please retry.',
+					);
+					return;
+				}
+				if (res.in_use.length) setFilesInUse(true);
+			}
+			setDeletingConnection(null);
+		} finally {
+			setDeleting(false);
 		}
-
-		await patchConnections((prev) =>
-			prev.filter((c) => c.database_name !== deletingConnection),
-		);
-		setDeletingConnection(null);
 	};
 
 	if (loading) {
@@ -198,17 +226,34 @@ export const ConnectionsView = () => {
 
 			<ConfirmModal
 				open={deletingConnection !== null}
-				title="Remove Connection"
+				title={connectionRemoved ? 'Connection removed' : 'Remove Connection'}
 				message={
 					deletingConnection ? (
 						<>
-							Are you sure you want to remove <strong>{deletingConnection}</strong>?
-							The connection goes away immediately; its ingested data is cleaned up in
-							the background. This action cannot be undone.
+							{connectionRemoved
+								? 'The connection has been removed.'
+								: `Remove ${deletingConnection.database_name}? The connection is removed immediately and its ingested data is cleaned up in the background. This action cannot be undone.`}
+							{uploadPath && (
+								<UploadCleanupChoice
+									paths={[uploadPath]}
+									remove={removeUpload}
+									onChange={setRemoveUpload}
+									disabled={deleting}
+								/>
+							)}
 						</>
 					) : null
 				}
-				confirmLabel="Remove"
+				cancelLabel={connectionRemoved ? 'Close' : 'Cancel'}
+				confirmLabel={
+					connectionRemoved
+						? removeUpload
+							? 'Retry cleanup'
+							: 'Close'
+						: removeUpload
+							? 'Remove connection and file'
+							: 'Remove'
+				}
 				onConfirm={handleDeleteConfirm}
 				onCancel={handleDeleteClose}
 				confirming={deleting}
@@ -221,6 +266,14 @@ export const ConnectionsView = () => {
 				connection={editingConnection}
 				onConfirm={handleConnectionModalConfirm}
 				onCancel={handleConnectionModalClose}
+				onFilesInUse={() => setFilesInUse(true)}
+			/>
+
+			<Toast
+				open={filesInUse}
+				message="Files used by another connection were kept."
+				variant={ToastVariant.Info}
+				onClose={() => setFilesInUse(false)}
 			/>
 
 			<Toast

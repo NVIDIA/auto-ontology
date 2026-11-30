@@ -308,7 +308,16 @@ def get_connectors() -> list[SQLDatabase]:
         loaded: list[SQLDatabase] = []
         seen_database_names: set[str] = set()
         for cs, schemas, table_filter in specs:
-            connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
+            try:
+                connector = create_connector(
+                    cs, schemas=schemas, table_filter=table_filter
+                )
+            except Exception:
+                # A removed or writer-locked source file must not take the other
+                # databases offline. create_connector already logs the failure.
+                if cs.startswith(("duckdb+file:///", "sqlite+file:///")):
+                    continue
+                raise
             database_name = connector.database_name
             if database_name in seen_database_names:
                 logger.warning(

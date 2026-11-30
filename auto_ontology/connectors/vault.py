@@ -88,7 +88,7 @@ def write_secret(database_name: str, secret: dict[str, str]) -> None:
     )
 
 
-def read_secret(database_name: str) -> dict[str, str] | str:
+def read_secret(database_name: str, *, strict: bool = False) -> dict[str, str] | str:
     if not is_vault_configured():
         return ""
     mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
@@ -99,7 +99,11 @@ def read_secret(database_name: str) -> dict[str, str] | str:
             mount_point=mount_point,
         )
         return json.loads(response["data"]["connection"])
+    except hvac.exceptions.InvalidPath:
+        return ""
     except Exception:
+        if strict:
+            raise
         logger.warning(
             "Could not read Vault secret for database %r (mount=%s); "
             "treating as no secret",

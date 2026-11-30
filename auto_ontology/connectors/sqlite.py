@@ -18,6 +18,10 @@ import pandas as pd
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.file_database import (
+    file_connections_dir,
+    managed_file_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +79,12 @@ class SQLiteDatabase(SQLDatabase):
     supports_statement_timeout = True
 
     def __init__(self, connection_string: str) -> None:
-        db_path = _sqlite_path_from_connection_string(connection_string)
+        self._managed_file = connection_string.startswith("sqlite+file:///")
+        db_path = (
+            managed_file_path(connection_string)
+            if self._managed_file
+            else _sqlite_path_from_connection_string(connection_string)
+        )
         if not db_path.exists():
             raise FileNotFoundError(f"SQLite database not found: {db_path}")
         self._db_path = db_path
@@ -99,7 +108,22 @@ class SQLiteDatabase(SQLDatabase):
         """Return this thread's SQLite connection, creating it on first use."""
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = sqlite3.connect(str(self._db_path))
+            if self._managed_file:
+                # Uploaded snapshots never change. SQLite can then open a
+                # checkpointed WAL database on the worker's read-only volume.
+                immutable = self._db_path.is_relative_to(
+                    file_connections_dir() / ".uploads"
+                )
+                conn = sqlite3.connect(
+                    self._db_path.as_uri()
+                    + ("?mode=ro&immutable=1" if immutable else "?mode=ro"),
+                    uri=True,
+                    check_same_thread=False,
+                )
+                conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+                conn.execute("PRAGMA trusted_schema = OFF")
+            else:
+                conn = sqlite3.connect(str(self._db_path))
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
             with self._conns_lock:
