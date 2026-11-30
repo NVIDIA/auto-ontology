@@ -39,7 +39,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 10 connectors")]
+  src[("Source databases: 11 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -117,10 +117,10 @@ flowchart TD
 
 Green: model call. Gray: deterministic (SQL or rules). Dashed: off by default or optional.
 
-Catalog ingest runs in the ingestion service at startup and whenever a
-connection is added. Semantic compilation is off until an admin turns it on in
-**Settings → Semantic Compilation**; then it runs at startup, every 24 hours,
-and on demand. Each compilation processes only tables that don't have a term
+Catalog ingest runs in the ingestion service at startup, every 24 hours, and
+whenever a connection is added. Semantic compilation is off until an admin
+turns it on in **Settings → Semantic Compilation**; then it runs at startup,
+every 24 hours, and on demand. Each compilation processes only tables that don't have a term
 yet, so terms you've edited are kept.
 
 ### Inputs
@@ -188,6 +188,10 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
   uses them, and the next compilation keeps them: it compiles only tables that
   don't have a term yet. One exception: every compilation re-selects which
   semantic foreign key each join uses, so turning one off doesn't stick.
+- When the model fails to name a term, compilation stores a placeholder term
+  (generation status `fallback`) instead and logs its name. The table then has a term,
+  so later compilations skip it; edit the placeholder by hand, or reset the
+  semantic layer to regenerate it.
 - Certifying a name, description, or attribute marks it as reviewed in the UI
   and in search results. It doesn't change how the agent retrieves.
 - Import and export model definitions as Ossie YAML with **Settings → Import /
@@ -241,7 +245,7 @@ Green: model call. Gray: deterministic (SQL or rules). Purple: model-chosen tool
 
 | Tool | What it does | Kind | Offered |
 | --- | --- | --- | --- |
-| `retrieve` | Searches the semantic layer by meaning (pgvector) and by name (substring search): terms stand for tables, attributes for columns, plus definitions (SQL attributes) and analyses. Tables and columns the semantic layer doesn't describe, such as foreign keys and link tables, are searched in the catalog directly. Every hit comes back as tables and columns with their descriptions, stored values, and references; definitions with their SQL; join paths from new tables to tables already shown (`find_join_path`); and near-copies of each table. Optional `kinds` narrows to terms, attributes, definitions, or analyses. With `purpose=information`, it shows each term with its description, synonyms, attributes, and definitions instead, and an empty query lists every table, or every term with `kinds=["term"]`. | `EMBED` + SQL, no LLM | Always |
+| `retrieve` | Searches the semantic layer by meaning (pgvector) and by name (substring search): terms stand for tables, attributes for columns, plus definitions (SQL attributes) and analyses. Tables and columns the semantic layer doesn't describe, such as foreign keys and link tables, are searched in the catalog directly. Every hit comes back as tables and columns with their descriptions, stored values, and references; definitions with their SQL; join paths from new tables to tables already shown (`find_join_path`); and near-copies of each table. Optional `kinds` narrows to terms, attributes, definitions, or analyses. With `purpose=information`, it shows each term with its description, synonyms, attributes, and definitions instead, and an empty query lists every table, or every term with `kinds=["term"]`. With `purpose=conversation`, off by default, it searches past conversation transcripts. | `EMBED` + SQL, no LLM | Always |
 | `run_sql` | Checks the query's table and column names against the catalog of the database it runs on, suggesting the closest real names for unknown ones, and rejects tables no `retrieve` result named. Then runs it under the SQL query timeout and returns up to 100 rows | SQL, no model | Always |
 | `submit` | Applies the same checks and runs the final query. A clean run is the answer; an error or a rewrite goes back to the model. For an information question, `sql` is left empty and `response` is the answer | SQL, no model | Always (with `TEXT_TO_SQL_REACT_SUBMIT_TOOL=false`, `run_sql(final=true)` answers instead) |
 | `grep` | Searches all rows of a `run_sql` result too long to show | Deterministic | Off; `TEXT_TO_SQL_REACT_GREP=true` |
@@ -251,6 +255,15 @@ Only the loop itself and `predict` call a language model. There's no separate
 intent classifier, SQL judge, or repair model: the reasoning model reads each
 tool result and decides what to do next, and the deterministic checks in
 `run_sql` and `submit` reject unknown names and failing queries.
+
+Two more `submit` checks are off by default.
+`TEXT_TO_SQL_REACT_FANOUT_CHECK=true` sends a query back once when a join
+repeats the rows an aggregate adds up. It flags only what profiling proves: a
+single-column join on a column whose sampled values repeat.
+`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs up to four filters of an empty
+result on their own and, once per query, sends back the stored values for
+those that match nothing. Neither runs on the last answer attempt, and the
+empty-result check doesn't probe where queries are charged.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
@@ -313,7 +326,8 @@ grades how well the ontology covers a question without writing SQL
    attributes, SQL attributes, custom analyses, and the subject term, and keep
    the ones a model judges relevant (`CandidateRetrievalAgent`).
 3. Deterministic: grade coverage as the share of entities with a candidate
-   within the distance threshold.
+   within the distance threshold, or that exactly match a stored sample value
+   of a retrieved column (PII columns excluded).
 
 Chat doesn't call it. An agent calls it first and decides whether to ask the
 user to clarify.
@@ -332,7 +346,7 @@ user to clarify.
 | **Settings → Single Sign-On** | SSO | Access |
 | Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `DEFAULT_MODELS_*` | Every model call |
 | Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_MAX_*` | Predictions |
-| Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) |
+| Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) and the optional `submit` checks |
 | Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `PREVENT_SEMANTIC_FK_DB_QUERIES`, `ENABLE_TABLE_SQL_ATTRIBUTES` | Compilation concurrency, whether foreign key inference queries the source, and whether terms get table-derived SQL attributes |
 
 [`.env.example`](../.env.example) documents every environment variable.
