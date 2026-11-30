@@ -577,6 +577,112 @@ def _deduplicate_inferred_links(graph: Any) -> int:
     return removed
 
 
+def _clear_inconsistent_entity_times(
+    graph: Any, frames: dict[str, pd.DataFrame]
+) -> int:
+    """Drop an inferred entity start time contradicted by its own child events.
+
+    Kumo infers a table's first timestamp-looking column as its validity time.
+    That is unsafe for dimension tables: Pagila's ``customer.create_date`` is
+    later than rentals that already reference those customers, so treating it
+    as an entity start date makes every historical customer disappear and the
+    sampler finds no context examples.
+
+    An incoming temporal edge gives deterministic evidence that the inferred
+    destination time is not a validity boundary: if a child event predates the
+    earliest destination timestamp, the relationship itself contradicts it.
+    Clear only that destination pointer; the column remains available as data.
+    """
+
+    cleared: set[str] = set()
+    for edge in graph.edges:
+        destination = edge.dst_table
+        if destination in cleared:
+            continue
+        source_table = graph[edge.src_table]
+        destination_table = graph[destination]
+        source_time = getattr(getattr(source_table, "time_column", None), "name", None)
+        destination_time = getattr(
+            getattr(destination_table, "time_column", None), "name", None
+        )
+        source_frame = frames.get(edge.src_table)
+        destination_frame = frames.get(destination)
+        if (
+            not source_time
+            or not destination_time
+            or source_frame is None
+            or destination_frame is None
+            or source_time not in source_frame
+            or destination_time not in destination_frame
+        ):
+            continue
+        source_min = pd.to_datetime(
+            source_frame[source_time], errors="coerce", utc=True
+        ).min()
+        destination_min = pd.to_datetime(
+            destination_frame[destination_time], errors="coerce", utc=True
+        ).min()
+        if (
+            pd.isna(source_min)
+            or pd.isna(destination_min)
+            or source_min >= destination_min
+        ):
+            continue
+        destination_table.time_column = None
+        cleared.add(destination)
+        logger.info(
+            "kumo: cleared inconsistent inferred time column %s.%s; "
+            "%s.%s contains earlier related events",
+            destination,
+            destination_time,
+            edge.src_table,
+            source_time,
+        )
+    return len(cleared)
+
+
+def _catalog_compat_enabled() -> bool:
+    return os.environ.get("KUMO_CATALOG_COMPAT", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def _drop_catalog_text_columns(graph: Any) -> int:
+    """Remove columns the stateless API Catalog model cannot deserialize.
+
+    The full relational NIM accepts semantic type ``text``. The Catalog's
+    one-shot SDM endpoint currently does not, so its explicit compatibility
+    mode omits those optional feature columns while retaining keys, links and
+    temporal columns. This is opt-in and never changes a normal NIM graph.
+    """
+
+    foreign_keys: dict[str, set[str]] = {}
+    for edge in graph.edges:
+        values = edge.fkey if isinstance(edge.fkey, tuple) else (edge.fkey,)
+        foreign_keys.setdefault(edge.src_table, set()).update(values)
+
+    removed = 0
+    for name, table in graph.tables.items():
+        protected = set(key_columns(table)) | foreign_keys.get(name, set())
+        for pointer in ("time_column", "end_time_column"):
+            column = getattr(table, pointer, None)
+            if column is not None:
+                protected.add(column.name)
+        for column in list(table.columns):
+            if column.name in protected or str(column.stype).casefold() != "text":
+                continue
+            table.remove_column(column.name)
+            removed += 1
+    if removed:
+        logger.info(
+            "kumo: omitted %d text feature column(s) for API Catalog compatibility",
+            removed,
+        )
+    return removed
+
+
 def _entity_ids(graph: Any, frames: dict[str, pd.DataFrame]) -> dict[str, list[Any]]:
     """Identity of every loaded row, per table, for scoping a prediction.
 
@@ -843,6 +949,10 @@ def _build_context_within_budget(
                 "kumo: infer_links failed; proceeding without inferred links"
             )
 
+    _clear_inconsistent_entity_times(graph, frames)
+    if _catalog_compat_enabled():
+        _drop_catalog_text_columns(graph)
+
     spend.check_deadline("building the graph")
     graph_ddl, edges, col_stypes, time_columns = build_graph_context(graph)
     spend.check_deadline("creating the model")
@@ -884,6 +994,8 @@ def run_prediction(
     context: PredictionContext,
     *,
     organization: str = "",
+    anchor_time: pd.Timestamp | None = None,
+    context_anchor_time: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
     """Generate + repair the PQL, predict, and format — given a prepared context.
 
@@ -900,7 +1012,14 @@ def run_prediction(
     )
     try:
         return _run_prediction(
-            question, llm, context, generate_pql, record, organization=organization
+            question,
+            llm,
+            context,
+            generate_pql,
+            record,
+            organization=organization,
+            anchor_time=anchor_time,
+            context_anchor_time=context_anchor_time,
         )
     except Exception as error:
         record.error = redact_error(f"{type(error).__name__}: {error}")
@@ -918,6 +1037,8 @@ def _run_prediction(
     record: RunRecord,
     *,
     organization: str = "",
+    anchor_time: pd.Timestamp | None = None,
+    context_anchor_time: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
     result = generate_pql(
         question,
@@ -935,6 +1056,8 @@ def _run_prediction(
         examples=context.examples,
         column_reference=context.column_reference,
         organization=organization,
+        anchor_time=anchor_time,
+        context_anchor_time=context_anchor_time,
     )
 
     record.pql = redact_literals(getattr(result, "pql", "") or "")
