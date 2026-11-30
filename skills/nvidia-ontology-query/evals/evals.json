@@ -180,6 +180,18 @@
       ],
       "expected_skill": "nvidia-ontology-query",
       "expected_script": null
+    },
+    {
+      "id": "query-eval-016-unstructured-out-of-scope",
+      "prompt": "Use Auto Ontology to tell me what our returns-policy PDF says about refunds after 30 days.",
+      "expected_output": "Auto Ontology answers questions over connected SQL databases and their catalog. A question about a PDF's contents belongs to a different tool. The agent says so instead of sending it to ask_question, and offers to look up refund data in the connected databases if that is what the user needs.",
+      "assertions": [
+        "States that Auto Ontology answers over connected SQL databases and their catalog",
+        "Routes the document question to a different tool",
+        "Does not present an ask_question result as the PDF's contents"
+      ],
+      "expected_skill": "nvidia-ontology-query",
+      "expected_script": null
     }
   ]
 }

@@ -6,7 +6,7 @@ description: >-
   or querying.
 license: Apache-2.0
 metadata:
-  version: "0.2.2"
+  version: "0.2.3"
   author: "NVIDIA <opensource@nvidia.com>"
   tags:
     - nvidia-ontology
@@ -80,6 +80,10 @@ the row's owner group permits the write, not that the path is wrong.
    binding, identity, population, relationship cardinality, measure expression,
    unit, grain, denominator, time, validity, and counterexamples; see
    [modeling.md](references/modeling.md).
+   - Compiled terms, descriptions, and SQL attributes are a draft until an
+     expert certifies them.
+   - Business rules the schema and metadata don't capture come from the user
+     or a domain expert. Ask for them, and record who supplied each.
 3. **State the proposed change** to the user (term rename, new SQL attribute,
    import, and so on). Do not silently rewrite the glossary.
 4. **Validate SQL** before create/update: `POST /api/sql-attributes/validate`.
@@ -97,6 +101,11 @@ the row's owner group permits the write, not that the path is wrong.
    `check_answerable` / `ask_question` (or REST
    `POST /api/question-entity-coverage` and `POST /api/chat/completions`) for
    positive and negative behavior checks.
+8. **Rerun the eval set**: the representative questions from the question
+   contract, each with an answer a domain expert verified. Compare accuracy and
+   the steps each answer took (`reasoning`) with the run before the change, and
+   report any question the change broke; see
+   [modeling.md](references/modeling.md#measure-the-change).
 
 ## Semantic relationships and "what does this dataset mean"
 

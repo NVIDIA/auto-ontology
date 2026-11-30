@@ -6,7 +6,7 @@ description: >-
   deployment.
 license: Apache-2.0
 metadata:
-  version: "0.3.2"
+  version: "0.3.3"
   author: "NVIDIA <opensource@nvidia.com>"
   tags:
     - nvidia-ontology
@@ -252,6 +252,9 @@ end-to-end rather than implying it is.
    means the glossary is empty — ingest / compile, do not keep retrying chat.
 3. MCP: OAuth discovery returns 200 (above). Then `check_readiness` once a
    client is connected.
+4. Ask a few questions the user already knows the answers to. A wrong or
+   missing answer on a ready deployment is a modeling gap: hand it to
+   `nvidia-ontology-management`, which keeps these questions as its eval set.
 
 ## Stop
 

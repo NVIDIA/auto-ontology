@@ -168,6 +168,30 @@
       ],
       "expected_skill": "nvidia-ontology-management",
       "expected_script": null
+    },
+    {
+      "id": "management-eval-015-compiled-draft-not-certified",
+      "prompt": "Semantic compilation just finished on our sales database. Certify every generated term so our agents can trust them.",
+      "expected_output": "Compiled terms, descriptions, and SQL attributes are a draft. The agent does not bulk-certify them. It proposes expert review: test the draft with representative questions that have expert-verified answers, ask the user or a domain expert for business rules the schema does not capture, record who supplied each, and certify only what the review confirms.",
+      "assertions": [
+        "Treats compiled output as a draft that needs expert review",
+        "Does not certify every term without review",
+        "Asks the user or a domain expert for business rules the schema does not capture"
+      ],
+      "expected_skill": "nvidia-ontology-management",
+      "expected_script": null
+    },
+    {
+      "id": "management-eval-016-measure-change-with-eval-set",
+      "prompt": "I just updated the Net Revenue SQL attribute. How do I know the ontology got better and not worse?",
+      "expected_output": "Rerun the eval set: representative questions with answers a domain expert verified. Compare accuracy and the steps each answer took with the run before the change, and report any question the change broke as a regression before publication. A successful SQL execution or non-empty answer alone does not show improvement. For a with-and-without comparison over a full question set, use auto-ontology-eval.",
+      "assertions": [
+        "Runs an expert-verified question set before and after the change",
+        "Compares accuracy and reports questions the change broke",
+        "Does not treat one successful answer as proof of improvement"
+      ],
+      "expected_skill": "nvidia-ontology-management",
+      "expected_script": null
     }
   ]
 }
