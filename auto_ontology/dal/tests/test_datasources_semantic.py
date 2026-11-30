@@ -437,6 +437,39 @@ def test_tables_by_ids_nests_column_summaries(world) -> None:
     assert columns["total"]["semantic_fk"] is None
 
 
+def test_tables_by_ids_describes_a_column_by_its_own_text_then_its_attribute(
+    world,
+) -> None:
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["orders.total"])
+        .values(description="Order total")
+    )
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["orders.total"],
+        attribute_id=world.attribute("total", "What the order cost, in cents."),
+    )
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["orders.order_id"],
+        attribute_id=world.attribute("order-id", "order id"),
+    )
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["orders.order_id"])
+        .values(description="Order ID")
+    )
+    row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
+    columns = {column["name"]: column for column in row["columns"]}
+
+    assert columns["total"]["description"] == (
+        "Order total. What the order cost, in cents."
+    )
+    assert columns["order_id"]["description"] == "Order ID."
+    assert columns["customer_id"]["description"] is None
+
+
 def test_tables_by_ids_is_empty_for_an_empty_list() -> None:
     assert d.fetch_tables_by_ids([]) == []
 

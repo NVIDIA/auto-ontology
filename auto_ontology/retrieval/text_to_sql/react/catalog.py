@@ -114,7 +114,6 @@ _PHYSICAL_KEEP: dict[str, int] = {Labels.TABLE: 3, Labels.COLUMN: 5}
 _NAME_SEARCH_LIMIT = 10
 _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
-_MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
 # Profiling stores a column's five most common values, or every value of a text
 # column with at most 25. All of those are shown: a value past the fifth is one
@@ -413,8 +412,12 @@ def _qualified(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
 
 
+def _one_line(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
 def _clip(text: Any, limit: int) -> str:
-    collapsed = " ".join(str(text or "").split())
+    collapsed = _one_line(text)
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
@@ -459,7 +462,7 @@ def _column_line(
         parts.append(_MATCH_MARK)
     details = []
     if column.get("description"):
-        details.append(_clip(column["description"], _MAX_DESCRIPTION_CHARS))
+        details.append(_one_line(column["description"]))
     if samples := _sample_values(column.get("sample_values")):
         details.append(f"values: {samples}")
     if column.get("format"):
@@ -502,7 +505,7 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
 def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
     header = f"TABLE {_qualified(table)}"
     if table.get("description"):
-        header += f" — {_clip(table['description'], _MAX_DESCRIPTION_CHARS)}"
+        header += f" — {_one_line(table['description'])}"
     key_marks = _key_marks(table)
     if seen_before:
         lowered = {m.lower() for m in matched}
@@ -533,7 +536,7 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     """
     header = f"TABLE {_qualified(table)}"
     if table.get("description"):
-        header += f" — {_clip(table['description'], _MAX_DESCRIPTION_CHARS)}"
+        header += f" — {_one_line(table['description'])}"
     keys = {str(k) for k in table.get("pk") or []}
     key_marks = _key_marks(table)
     lowered = {m.lower() for m in matched}
@@ -565,7 +568,7 @@ def _definition_block(hit: dict) -> str | None:
     """A line for a hit that carries meaning beyond a table: a definition."""
     label = hit.get("label")
     name = hit.get("name") or hit.get("text") or ""
-    description = _clip(hit.get("description"), _MAX_DESCRIPTION_CHARS)
+    description = _one_line(hit.get("description"))
     if label == LABEL_SQL_ATTRIBUTE:
         line = f"ATTRIBUTE {name}"
         if hit.get("term_name"):

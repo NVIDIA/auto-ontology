@@ -64,21 +64,13 @@ def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElemen
     )
 
 
-def column_description_expr(
-    column=s.catalog_column, *, prefer_attributes: bool = False
-) -> ColumnElement:
+def column_description_expr(column=s.catalog_column) -> ColumnElement:
     """A column's description, falling back through its attributes.
 
     Prefers the column's own description; then a ``HAS_ATTRIBUTE`` attribute's;
     then a ``SEMANTIC_FK`` one's. The order matters and is not alphabetical: an
     attribute the column *is* an instance of describes it better than one it
     merely *references*.
-
-    *prefer_attributes* puts the column's own description last instead, for a
-    prompt: an attribute's text is written from the column's values and its
-    table, where a source's own description can be no more than the name. A
-    foreign key with no attribute of its own takes the one it references,
-    which names what its values identify.
 
     Takes the **table or alias** the caller is selecting from, not an id. Both
     are needed — ``description`` for the first branch and ``id`` to correlate
@@ -88,14 +80,22 @@ def column_description_expr(
     catches that as a cardinality violation rather than returning a wrong
     answer, which is the good outcome; passing the alias avoids it entirely.
     """
-    own = _non_blank(column.c.description)
-    attributes = [
+    return func.coalesce(
+        _non_blank(column.c.description), column_attribute_description_expr(column)
+    )
+
+
+def column_attribute_description_expr(column=s.catalog_column) -> ColumnElement:
+    """The description of the attribute a column *is*, else of the one it references.
+
+    The attribute half of :func:`column_description_expr`, for a caller that
+    shows it beside the column's own description rather than instead of it.
+    Takes the table or alias, for the same reason.
+    """
+    return func.coalesce(
         _attribute_description(column.c.id, s.column__has_attribute),
         _attribute_description(column.c.id, s.column__semantic_fk),
-    ]
-    if prefer_attributes:
-        return func.coalesce(*attributes, own)
-    return func.coalesce(own, *attributes)
+    )
 
 
 def table_description_expr(table=s.catalog_table) -> ColumnElement:

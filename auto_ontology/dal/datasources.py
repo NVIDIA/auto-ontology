@@ -40,6 +40,7 @@ from sqlalchemy import values as sa_values
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import (
+    column_attribute_description_expr,
     column_description_expr,
     table_description_expr,
 )
@@ -1098,6 +1099,18 @@ def _semantic_fk_target_expr() -> ColumnElement:
     )
 
 
+def _joined_descriptions(*texts: str | None) -> str | None:
+    """*texts* in order as one description, blanks and repeats left out."""
+    parts: list[str] = []
+    for text in texts:
+        cleaned = (text or "").strip()
+        if cleaned and cleaned.casefold() not in {p.casefold() for p in parts}:
+            parts.append(cleaned)
+    if not parts:
+        return None
+    return " ".join(p if p.endswith((".", "!", "?")) else f"{p}." for p in parts)
+
+
 def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     """Tables with a name/type/description/sample_values summary of each column.
 
@@ -1118,8 +1131,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     missing; ``None`` means the connector could not determine it.
     ``semantic_fk`` resolves the referenced attribute back to its owning column
     and returns that target as ``schema.table.column`` for SQL prompts.
-    A column's description is the attribute it owns' where it has one, then
-    the one it references', then its own; its sample values are always its own.
+    A column's description is its own followed by its attribute's -- the one
+    it owns, else the one it references -- each when there is one, once when
+    they say the same; its sample values are always its own.
     """
     if not table_ids:
         return []
@@ -1135,9 +1149,8 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.name.label("column_name"),
                 s.catalog_column.c.data_type,
-                column_description_expr(prefer_attributes=True).label(
-                    "column_description"
-                ),
+                s.catalog_column.c.description.label("own_description"),
+                column_attribute_description_expr().label("attribute_description"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.is_nullable,
@@ -1182,7 +1195,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 {
                     "name": row["column_name"],
                     "data_type": row["data_type"],
-                    "description": row["column_description"],
+                    "description": _joined_descriptions(
+                        row["own_description"], row["attribute_description"]
+                    ),
                     "format": row["format"],
                     "sample_values": parse_sample_values(row["sample_values"]),
                     "is_nullable": row["is_nullable"],
