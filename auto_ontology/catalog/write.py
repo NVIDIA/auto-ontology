@@ -40,18 +40,6 @@ def populate_tabular_data(data, num_workers, dialect):
     columns_df = data["columns"]
 
     if tables_df is None or tables_df.empty:
-        database = data.get("database_name")
-        if database:
-            existing_schemas = get_schemas_ids_and_names(database_name=database)
-            for schema in existing_schemas:
-                delete_schema(schema["schema_id"])
-            if existing_schemas:
-                logger.info(
-                    "Deleted %d previously ingested schema(s) for empty extraction of %s.",
-                    len(existing_schemas),
-                    database,
-                )
-                return {}
         logger.warning("No tables found in source database; skipping graph population.")
         return {}
 

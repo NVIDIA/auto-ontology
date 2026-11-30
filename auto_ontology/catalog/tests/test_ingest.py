@@ -124,31 +124,3 @@ def test_skips_schemas_that_produced_no_frames() -> None:
 
     assert list(tables_df["id"]) == ["t1"]
     assert columns_df.empty
-
-
-def test_populate_tabular_data_deletes_existing_schemas_when_tables_empty() -> None:
-    from auto_ontology.catalog.write import populate_tabular_data
-
-    existing = [
-        {"schema_name": "public", "schema_id": "s1"},
-        {"schema_name": "analytics", "schema_id": "s2"},
-    ]
-    data = {
-        "database_name": "pagila",
-        "tables": pd.DataFrame(columns=["table_schema", "table_name", "table_type"]),
-        "columns": pd.DataFrame(),
-    }
-
-    with (
-        patch("auto_ontology.catalog.write.add_indices"),
-        patch(
-            "auto_ontology.catalog.write.get_schemas_ids_and_names",
-            return_value=existing,
-        ) as get_schemas,
-        patch("auto_ontology.catalog.write.delete_schema") as delete_schema,
-    ):
-        result = populate_tabular_data(data, num_workers=4, dialect="postgres")
-
-    assert result == {}
-    get_schemas.assert_called_once_with(database_name="pagila")
-    assert [c.args[0] for c in delete_schema.call_args_list] == ["s1", "s2"]
