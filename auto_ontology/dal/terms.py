@@ -43,10 +43,6 @@ from sqlalchemy.dialects.postgresql import insert
 from auto_ontology.catalog.constants import Edges, Labels
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.attributes import fetch_column_attribute_columns_map
-from auto_ontology.dal.concepts import (
-    ensure_term_concept,
-    semantic_fk_attribute_links,
-)
 from auto_ontology.dal.datasources import fetch_col_table_contexts
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.tags import TARGET_COLUMN_ATTRIBUTE, TARGET_TERM, fetch_tags_map
@@ -383,6 +379,11 @@ def update_term(
         if touch:
             values["modified"] = func.now()
             values["modified_by"] = modified_by
+            # A person who writes or certifies the description has replaced
+            # compilation's placeholder with meaning.
+            if description is not None or description_certified:
+                values["generation_status"] = "generated"
+                values["generation_note"] = None
         rows = store().query_write(
             update(s.term)
             .where(s.term.c.id == term_id)
@@ -424,17 +425,23 @@ def upsert_table_term(
     description: str,
     table_id: str,
     synonyms: list[str] | None = None,
+    fallback_reason: str | None = None,
 ) -> tuple[str, str] | None:
     """Upsert a compilation Term owned by one table.
 
     The proposed name is kept unless another table already owns it. Collisions
     are qualified with the table's full catalog identity, keeping the global
     ``(name, source)`` constraint and name-based attribute lookups unambiguous.
-    The Term's one-member Concept is created here as well
-    (:func:`~auto_ontology.dal.concepts.ensure_term_concept`), so every
-    committed Term has one.
     Returns ``(term_id, persisted_name)``, or ``None`` for a missing table.
+
+    *fallback_reason* marks the Term as a deterministic placeholder and records
+    why. Without it the Term is stored as ``generated``, so a later compile that
+    gets a real proposal clears an earlier placeholder.
     """
+    generation = {
+        "generation_status": "fallback" if fallback_reason else "generated",
+        "generation_note": fallback_reason,
+    }
     with write_transaction():
         tables = store().query_read(
             select(
@@ -506,9 +513,9 @@ def upsert_table_term(
                             else_=literal(description, String),
                         ),
                         synonyms=synonyms or [],
+                        **generation,
                     )
                 )
-                ensure_term_concept(term_id)
                 return term_id, candidate_name
             if existing:
                 continue
@@ -520,6 +527,7 @@ def upsert_table_term(
                     source=SEMANTIC_SOURCE,
                     description=description,
                     synonyms=synonyms or [],
+                    **generation,
                 )
                 .on_conflict_do_nothing(constraint="uq_term_name_source")
                 .returning(s.term.c.id)
@@ -533,10 +541,58 @@ def upsert_table_term(
             store().query_write(
                 insert(s.table__term).values(table_id=table_id, term_id=term_id)
             )
-            ensure_term_concept(term_id)
             return term_id, candidate_name
 
     raise RuntimeError(f"Could not allocate a private Term name for table {table_id}")
+
+
+def fetch_fallback_term_names(table_ids: list[str]) -> list[str]:
+    """Names of the placeholder Terms these tables represent (#533).
+
+    Read from the stored status rather than collected from compile results,
+    so a placeholder whose table failed after the Term was written is still
+    counted.
+    """
+    if not table_ids:
+        return []
+    rows = store().query_read(
+        select(s.term.c.name)
+        .select_from(s.term.join(s.table__term, s.table__term.c.term_id == s.term.c.id))
+        .where(
+            s.table__term.c.table_id.in_(table_ids),
+            s.term.c.generation_status == "fallback",
+        )
+        .distinct()
+    )
+    return sorted(row["name"] for row in rows)
+
+
+def fetch_fallback_term_names_for_database(database_name: str) -> list[str]:
+    """Names of every placeholder Term currently stored for one database."""
+    rows = store().query_read(
+        select(s.term.c.name)
+        .select_from(
+            s.term.join(s.table__term, s.table__term.c.term_id == s.term.c.id)
+            .join(
+                s.catalog_table,
+                s.catalog_table.c.id == s.table__term.c.table_id,
+            )
+            .join(
+                s.catalog_schema,
+                s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            s.term.c.generation_status == "fallback",
+        )
+        .distinct()
+    )
+    return sorted(row["name"] for row in rows)
 
 
 def fetch_term_synonyms(attr_ids: list[str]) -> dict[str, list[str]]:
@@ -1525,7 +1581,6 @@ def fetch_term_table_pairs(
     # The link's own type is carried along so ``path`` can name it below -- the
     # two legs are otherwise identical, and unioning them first would lose which
     # one matched.
-    referencing = semantic_fk_attribute_links("term_pair_fk_attribute")
     link = (
         select(
             s.column__has_attribute.c.column_id,
@@ -1534,8 +1589,8 @@ def fetch_term_table_pairs(
         )
         .union(
             select(
-                referencing.c.column_id,
-                referencing.c.attribute_id,
+                s.column__semantic_fk.c.column_id,
+                s.column__semantic_fk.c.attribute_id,
                 literal(REL_SEMANTIC_FK).label("rel_type"),
             )
         )
@@ -1717,8 +1772,8 @@ _LINK_PATH_LABELS = {
 def _term_link_edges():
     """Every edge a term↔term path may walk, **undirected**, tagged with its type.
 
-    SEMANTIC_FK is emitted in *both* directions here, each FK linking its
-    column to the attributes of its Concept key's member columns. A term↔term edge already means the two
+    Unlike :data:`~auto_ontology.dal.schema.JOIN_PATH_EDGE_VIEW_SQL`, SEMANTIC_FK is
+    emitted in *both* directions here. A term↔term edge already means the two
     terms genuinely share a table under :func:`fetch_term_table_pairs`'s rules,
     so tracing some real path between them cannot fabricate a link the way
     ``find_join_path``'s column-to-column search could -- it can only surface a
@@ -1744,7 +1799,7 @@ def _term_link_edges():
         s.table__term,
         s.catalog_column,
         s.column_attribute__term,
-        semantic_fk_attribute_links("term_link_fk_attribute"),
+        s.column__semantic_fk,
         s.column__has_attribute,
     )
     return (
