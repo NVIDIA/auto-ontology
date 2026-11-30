@@ -296,6 +296,105 @@ def test_a_one_word_query_is_also_searched_by_physical_name(calls: dict) -> None
     assert any({"Table", "Column"} <= types for types in by_name)
 
 
+def test_a_hyphenated_word_is_searched_whole_and_not_in_short_pieces(
+    calls: dict,
+) -> None:
+    tool.retrieve(_ctx(), "enrollment K-12 ages 5-17")
+
+    by_name = [tokens for tokens, include_description, _ in calls["names"]]
+    assert ["k-12"] in by_name and ["5-17"] in by_name
+    assert ["k", "12"] not in by_name and ["5", "17"] not in by_name
+
+
+def test_a_hyphenated_word_is_searched_in_pieces_when_whole_finds_nothing(
+    calls: dict,
+) -> None:
+    tool.retrieve(_ctx(), "orders by created-at")
+
+    by_name = [tokens for tokens, _, types in calls["names"] if "Column" in types]
+    assert by_name == [["created-at"], ["created", "at"]]
+
+
+def test_pieces_are_not_searched_when_the_whole_word_found_something(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = tool.fetch_global_search
+
+    def names(tokens: list[str], object_types: set[str], **kwargs: Any) -> list[dict]:
+        if tokens == ["cust-ref"] and "Column" in object_types:
+            original(tokens, object_types, **kwargs)
+            return [{"id": "c-cust-ref", "label": "Column", "name": "cust_ref"}]
+        return original(tokens, object_types, **kwargs)
+
+    monkeypatch.setattr(tool, "fetch_global_search", names)
+    tool.retrieve(_ctx(), "orders by cust-ref")
+
+    assert ["cust", "ref"] not in [tokens for tokens, _, _ in calls["names"]]
+
+
+def test_a_quoted_name_in_the_query_is_searched_whole(calls: dict) -> None:
+    tool.retrieve(_ctx(), "sum of `Enrollment (K-12)` per school")
+
+    by_name = [
+        types for tokens, _, types in calls["names"] if tokens == ["enrollment (k-12)"]
+    ]
+    assert by_name and {"Table", "Column"} <= by_name[0]
+    assert ["k-12"] not in [tokens for tokens, _, _ in calls["names"]]
+
+
+def test_names_the_evidence_quotes_are_searched_on_the_first_call_only(
+    calls: dict,
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        database_name="shop",
+        question="Which orders were placed by active customers?",
+        evidence='active refers to `status` = "ACTIVE"; the buyer is `cust_ref`',
+    )
+    tool.retrieve(ctx, "customer status")
+    tool.retrieve(ctx, "customer status")
+
+    quoted = [
+        (tokens, types)
+        for tokens, _, types in calls["names"]
+        if tokens in (["status"], ["active"], ["cust_ref"])
+    ]
+    assert [tokens for tokens, _ in quoted] == [["status"], ["active"], ["cust_ref"]]
+    assert all({"Column", "ColumnAttribute"} <= types for _, types in quoted)
+
+
+def test_a_word_inside_a_quoted_name_is_not_searched_alone_in_that_call(
+    calls: dict,
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        database_name="shop",
+        evidence="Total enrollment is `Enrollment (K-12)` + `Enrollment (Ages 5-17)`",
+    )
+    tool.retrieve(ctx, "school enrollment K-12 ages 5-17")
+    first = [tokens for tokens, _, _ in calls["names"]]
+    calls["names"].clear()
+    tool.retrieve(ctx, "free meals K-12")
+    second = [tokens for tokens, _, _ in calls["names"]]
+
+    assert ["enrollment (k-12)"] in first and ["enrollment (ages 5-17)"] in first
+    assert ["k-12"] not in first and ["5-17"] not in first
+    assert ["k-12"] in second
+
+
+def test_a_column_the_evidence_quotes_is_shown_though_the_query_never_names_it(
+    calls: dict,
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        database_name="shop",
+        evidence="the buyer is `cust_ref`",
+    )
+    text = tool.retrieve(ctx, "orders by buyer")
+
+    assert "TABLE sales.orders" in text
+
+
 def test_a_sentence_searches_only_the_semantic_layer_by_name(calls: dict) -> None:
     tool.retrieve(_ctx(), "customer status")
 

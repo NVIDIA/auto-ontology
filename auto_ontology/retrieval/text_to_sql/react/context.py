@@ -46,6 +46,11 @@ class ToolContext:
     KumoRFM: the question as the user asked it, not as the model rephrased it,
     and the organization's instructions and glossary the episode's model sees.
 
+    ``evidence`` is the question's clarifications as given. The names they and
+    the question quote are searched by name once, on the episode's first
+    ``retrieve``, which ``quoted_names_searched`` records: the model rewrites
+    them into its own search text and drops the quoting that made them exact.
+
     ``row_counts`` caches the SIMILAR-line counts for the episode;
     ``counts_left`` is how many more the current ``retrieve`` call may run.
 
@@ -107,6 +112,8 @@ class ToolContext:
     conversation_answers: bool = False
     conversation_retrieved: bool = False
     question: str = ""
+    evidence: str = ""
+    quoted_names_searched: bool = False
     prediction_llm: Any = None
     custom_prompts: str = ""
     seen_tables: dict[str, dict[str, Any]] = field(default_factory=dict)

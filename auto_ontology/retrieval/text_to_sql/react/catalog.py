@@ -29,7 +29,9 @@ One call does three things, all through existing data-access functions:
 2. **Search by name** — :func:`fetch_global_search`, the catalog's substring
    search, which finds codes an embedding misses (``CDSCode``, ``T-BIL``). A
    word that looks copied from a schema is also matched against physical table
-   and column names, which attribute display names do not carry.
+   and column names, which attribute display names do not carry. A name in
+   backticks or double quotes — in the query, or in the question and its
+   evidence — is matched whole.
 3. **Expand one step along the graph** — a term's tables
    (:func:`fetch_term_table_pairs`) and an attribute's owning column
    (:func:`fetch_attr_column_contexts`), each table with its columns, stored
@@ -120,6 +122,16 @@ _MAX_SAMPLE_VALUES = 5
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.
 _IDENTIFIER_RE = re.compile(r"^(?=.*[_\-\d]|.+[A-Z]).+$")
 
+# A name quoted the way SQL quotes an identifier, in backticks or double quotes.
+_QUOTED_RE = re.compile(r"`([^`]+)`|\"([^\"]+)\"")
+
+#: What a name quoted in the question or its evidence is searched against.
+_QUOTED_NAME_TYPES = {LABEL_TERM, LABEL_COLUMN_ATTRIBUTE, *_PHYSICAL_LABELS.values()}
+
+#: A word with a piece shorter than this is never searched in pieces: a piece
+#: that short is in most of the catalog's names.
+_MIN_PIECE_CHARS = 2
+
 
 def resolve_kinds(kinds: list[str] | None) -> list[str]:
     """Labels to search for *kinds*; every label when none or none are known."""
@@ -129,17 +141,38 @@ def resolve_kinds(kinds: list[str] | None) -> list[str]:
     return labels or [label for labels in KIND_LABELS.values() for label in labels]
 
 
+def _quoted_names(text: str) -> list[str]:
+    """The names *text* quotes in backticks or double quotes, as written."""
+    names = (m.group(1) or m.group(2) for m in _QUOTED_RE.finditer(text))
+    return list(dict.fromkeys(n.strip() for n in names if n.strip()))
+
+
 def _identifier_words(query: str) -> list[str]:
-    """Words to search as names: those that look copied from a schema.
+    """Words outside quotes to search as names: those that look copied from a schema.
 
     A query of one word is that word alone, with no sentence around it to tell
     it from English, so it is searched as a name too: ``custref`` has no
     underscore, digit or capital, and would otherwise never reach a column.
     """
-    words = [w for w in (w.strip("\"'`.,;:()[]?") for w in query.split()) if w]
-    if len(words) > 1:
+    rest = _QUOTED_RE.sub(" ", query)
+    words = [w for w in (w.strip("\"'`.,;:()[]?") for w in rest.split()) if w]
+    if len(words) > 1 or _quoted_names(query):
         words = [w for w in words if _IDENTIFIER_RE.match(w)]
     return list(dict.fromkeys(words))
+
+
+def _word_token_lists(word: str) -> list[list[str]]:
+    """Token lists to search *word* by, each tried only when the one before found nothing.
+
+    The word whole first, separators included. Then split at its separators,
+    so the same name written with another separator is still found -- unless a
+    piece is too short to mean anything alone.
+    """
+    whole = [word.lower()]
+    pieces = search_tokens(word)
+    if not pieces or pieces == whole or min(map(len, pieces)) < _MIN_PIECE_CHARS:
+        return [whole]
+    return [whole, pieces]
 
 
 def _meaning_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
@@ -204,12 +237,38 @@ def _name_scopes(
     ]
 
 
+def _names_found(
+    tokens: list[str],
+    object_types: set[str],
+    schema_ids: list[str],
+    *,
+    include_description: bool,
+) -> list[dict]:
+    if not tokens:
+        return []
+    return [
+        row
+        for types, data_ids in _name_scopes(object_types, schema_ids)
+        for row in fetch_global_search(
+            tokens,
+            types,
+            include_description=include_description,
+            data_ids=data_ids,
+            limit=_NAME_SEARCH_LIMIT,
+        )
+    ]
+
+
 def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
-    """Substring hits on names: the whole query, then each identifier in it.
+    """Substring hits on names: the whole query, then each name in it.
 
     The whole query has to match every token in one name or one description,
-    which a sentence rarely does — so a word that looks copied from a schema is
-    also searched alone, by name only, and against physical names too.
+    which a sentence rarely does — so a name the query quotes, and a word that
+    looks copied from a schema, is also searched alone, by name only, and
+    against physical names too. A quoted name is matched whole, and so are the
+    names the question and its evidence quote, on the episode's first call. A
+    word inside a name quoted in the same call is not searched alone: it would
+    add every name sharing that word to the one the quote names exactly.
 
     Physical names are searched in the target database only: the search keeps
     its first rows across the whole catalog, and with many databases sharing a
@@ -221,26 +280,38 @@ def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
     physical = semantic | {
         _PHYSICAL_LABELS[lb] for lb in labels if lb in _PHYSICAL_LABELS
     }
-    searches = [(search_tokens(query), True, semantic)]
+    query_quoted = [name.lower() for name in _quoted_names(query)]
+    episode_quoted: list[str] = []
+    if not ctx.quoted_names_searched:
+        ctx.quoted_names_searched = True
+        episode_quoted = [
+            name.lower() for name in _quoted_names(f"{ctx.question}\n{ctx.evidence}")
+        ]
+    quoted = query_quoted + episode_quoted
+    searches = [([search_tokens(query)], True, semantic)]
+    searches += [([[name]], False, physical) for name in query_quoted]
     searches += [
-        (search_tokens(word), False, physical) for word in _identifier_words(query)
+        (_word_token_lists(word), False, physical)
+        for word in _identifier_words(query)
+        if not any(word.lower() in name for name in quoted)
     ]
+    searches += [([[name]], False, _QUOTED_NAME_TYPES) for name in episode_quoted]
     schema_ids = (
         fetch_schema_ids_for_database(ctx.database_name) if ctx.database_name else []
     )
 
     raw: list[dict] = []
-    for tokens, include_description, object_types in searches:
-        if not tokens:
-            continue
-        for types, data_ids in _name_scopes(object_types, schema_ids):
-            raw += fetch_global_search(
+    for token_lists, include_description, object_types in searches:
+        for tokens in token_lists:
+            found = _names_found(
                 tokens,
-                types,
+                object_types,
+                schema_ids,
                 include_description=include_description,
-                data_ids=data_ids,
-                limit=_NAME_SEARCH_LIMIT,
             )
+            raw += found
+            if found:
+                break
     hits = [{"id": h["id"], "label": h["label"], "name": h.get("name")} for h in raw]
     extra = expand_info([{"id": h["id"], "label": h["label"]} for h in hits])
     for hit in hits:
