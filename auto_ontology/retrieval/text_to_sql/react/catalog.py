@@ -429,9 +429,29 @@ def _sample_values(values: Any) -> str:
 _MATCH_MARK = " ← matches the query"
 
 
-def _column_line(column: dict, matched: set[str] | frozenset[str] = frozenset()) -> str:
+def _key_marks(table: dict) -> dict[str, str]:
+    """The mark each column of *table*'s primary key gets, by lowercase name.
+
+    A key of several columns is named in full on each of them: any one alone
+    does not identify a row.
+    """
+    keys = [str(k) for k in table.get("pk") or []]
+    mark = " PRIMARY KEY" if len(keys) == 1 else f" PRIMARY KEY ({', '.join(keys)})"
+    return {k.lower(): mark for k in keys}
+
+
+def _column_head(column: dict, key_marks: dict[str, str]) -> str:
+    head = f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()
+    return head + key_marks.get(str(column.get("name") or "").lower(), "")
+
+
+def _column_line(
+    column: dict,
+    key_marks: dict[str, str],
+    matched: set[str] | frozenset[str] = frozenset(),
+) -> str:
     """One column; *matched* is the lowercase names the search matched."""
-    parts = [f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()]
+    parts = [_column_head(column, key_marks)]
     if str(column.get("name") or "").lower() in matched:
         parts.append(_MATCH_MARK)
     details = []
@@ -480,6 +500,7 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
     header = f"TABLE {_qualified(table)}"
     if table.get("description"):
         header += f" — {_clip(table['description'], _MAX_DESCRIPTION_CHARS)}"
+    key_marks = _key_marks(table)
     if seen_before:
         lowered = {m.lower() for m in matched}
         columns = [
@@ -488,10 +509,10 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
             if str(c.get("name")).lower() in lowered
         ]
         lines = [header + " (shown earlier; matched columns only)"]
-        return "\n".join(lines + [_column_line(c) for c in columns])
+        return "\n".join(lines + [_column_line(c, key_marks) for c in columns])
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
-    lines = [header] + [_column_line(c, lowered) for c in columns]
+    lines = [header] + [_column_line(c, key_marks, lowered) for c in columns]
     if hidden:
         lines.append(
             f"  … {hidden} more columns not shown; retrieve with a narrower query "
@@ -511,6 +532,7 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     if table.get("description"):
         header += f" — {_clip(table['description'], _MAX_DESCRIPTION_CHARS)}"
     keys = {str(k) for k in table.get("pk") or []}
+    key_marks = _key_marks(table)
     lowered = {m.lower() for m in matched}
     columns = list(table.get("columns") or [])
     kept = [
@@ -522,7 +544,7 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     ]
     lines = [header + " (shortened to fit)"]
     for column in kept:
-        line = f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()
+        line = _column_head(column, key_marks)
         if str(column.get("name") or "").lower() in lowered:
             line += _MATCH_MARK
         if column.get("semantic_fk"):

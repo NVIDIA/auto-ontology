@@ -270,6 +270,28 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
     assert calls["join"] == [("customers.customer_id", "orders.order_id")]
 
 
+def test_the_primary_key_column_is_marked(calls: dict) -> None:
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert "  order_id INT PRIMARY KEY\n" in text
+    assert "amount REAL PRIMARY KEY" not in text
+
+
+def test_each_column_of_a_composite_key_names_the_whole_key() -> None:
+    table = {**ORDERS, "pk": ["order_id", "cust_ref"]}
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert "order_id INT PRIMARY KEY (order_id, cust_ref)" in text
+    assert "cust_ref INT PRIMARY KEY (order_id, cust_ref) — Who placed" in text
+
+
+def test_a_shortened_table_still_marks_its_key() -> None:
+    text = tool._short_table_block(ORDERS, set())
+
+    assert "  order_id INT PRIMARY KEY" in text
+
+
 def test_a_table_already_shown_is_not_repeated_in_full(calls: dict) -> None:
     ctx = _ctx()
     tool.retrieve(ctx, "customer status")
@@ -766,7 +788,9 @@ def test_a_table_too_long_for_the_limit_is_shown_short(
     text = tool.retrieve(ctx, "order amount")
 
     assert "TABLE sales.orders — One row per order (shortened to fit)" in text
-    assert "  order_id INT\n  cust_ref INT — references crm.customers" in text
+    assert (
+        "  order_id INT PRIMARY KEY\n  cust_ref INT — references crm.customers" in text
+    )
     assert "  amount REAL" in text
     assert "note_0" not in text
     assert "… 11 more columns not shown; retrieve sales.orders" in text
