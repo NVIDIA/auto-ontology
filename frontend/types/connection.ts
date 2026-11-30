@@ -135,3 +135,10 @@ export type RetainedUpload = {
 	size: number;
 	modified_at: number;
 };
+
+export type UploadCleanupResult = {
+	removed: string[];
+	already_missing: string[];
+	in_use: string[];
+	failed: string[];
+};

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, it } from 'vitest';
-import { filesForDraftCleanup } from './database-uploads';
+import { describeCleanup, filesForDraftCleanup } from './database-uploads';
 
 it('only offers draft uploads and the currently reused version on cancel', () => {
 	const first = `.uploads/${'a'.repeat(64)}/orders.db`;
@@ -15,4 +15,22 @@ it('only offers draft uploads and the currently reused version on cancel', () =>
 	expect(filesForDraftCleanup([], second, '')).toEqual([]);
 	expect(filesForDraftCleanup([], '', first)).toEqual([]);
 	expect(uploads).toEqual([first]);
+});
+
+it('identifies each cleanup outcome even when versions share a filename', () => {
+	const path = (digest: string) => `.uploads/${digest.repeat(64)}/same.db`;
+	const message = describeCleanup({
+		removed: [path('a')],
+		already_missing: [path('b')],
+		in_use: [path('c')],
+		failed: [path('d')],
+	});
+	for (const [label, digest] of [
+		['Files removed', 'a'],
+		['Already removed', 'b'],
+		['Files in use were kept', 'c'],
+		['Could not remove', 'd'],
+	]) {
+		expect(message).toContain(`${label}: 1 — same.db (version ${digest.repeat(8)})`);
+	}
 });

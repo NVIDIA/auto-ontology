@@ -12,7 +12,7 @@ import {
 	UploadCleanupChoice,
 	formatTotalUploadSize,
 } from './UploadedDatabaseFiles';
-import { filesForDraftCleanup, uploadName } from '@/lib/database-uploads';
+import { describeCleanup, filesForDraftCleanup } from '@/lib/database-uploads';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { connectionsApi } from '@/api/connections';
 import { ConfirmModal, ModalWithSteps, type StepperFooterAction } from '@/common/modal';
@@ -99,7 +99,7 @@ export type ConnectionModalProps = {
 	connection?: Connection | null;
 	onConfirm: () => void;
 	onCancel: () => void;
-	onFilesInUse: () => void;
+	onCleanup: (message: string) => void;
 };
 
 export const ConnectionModal = ({
@@ -107,7 +107,7 @@ export const ConnectionModal = ({
 	connection = null,
 	onConfirm,
 	onCancel,
-	onFilesInUse,
+	onCleanup,
 }: ConnectionModalProps) => {
 	const { data: session, isPending: loadingSession } = useSession();
 	const userId = session?.user.id;
@@ -152,32 +152,6 @@ export const ConnectionModal = ({
 			setConfirmExit(true);
 		} else onCancel();
 	}, [filesOnExit.length, loading, onCancel, uploading]);
-
-	const finishCancel = async () => {
-		if (removeUploads) {
-			setCleaning(true);
-			try {
-				const res = await connectionsApi.cleanupUploads(filesOnExit);
-				if (res.error) {
-					setCleanupError(
-						res.message ?? 'Could not clean up uploaded files. Please retry.',
-					);
-					return;
-				}
-				if (res.in_use.length) onFilesInUse();
-				if (res.failed?.length) {
-					setCleanupError('Could not remove: ' + res.failed.map(uploadName).join(', '));
-					return;
-				}
-			} catch {
-				setCleanupError('Could not clean up uploaded files. Please retry.');
-				return;
-			} finally {
-				setCleaning(false);
-			}
-		}
-		onCancel();
-	};
 
 	const [testingConnection, setTestingConnection] = useState(false);
 	const testRevision = useRef(0);
@@ -356,6 +330,45 @@ export const ConnectionModal = ({
 		resetSchemaState();
 	};
 
+	const finishCancel = async () => {
+		if (removeUploads) {
+			setCleaning(true);
+			try {
+				const res = await connectionsApi.cleanupUploads(filesOnExit);
+				if (res.error) {
+					setCleanupError(
+						res.message ?? 'Could not clean up uploaded files. Please retry.',
+					);
+					return;
+				}
+				const message = describeCleanup(res);
+				if (res.failed.length) {
+					const outstanding = new Set(res.failed);
+					setDraftUploads(res.failed);
+					if (
+						values.file_path &&
+						[...res.removed, ...res.already_missing].includes(values.file_path)
+					)
+						handleFieldChange('file_path', '');
+					if (fileSelection.path && !outstanding.has(fileSelection.path))
+						setFileSelection((previous) => ({
+							path: '',
+							revision: previous.revision + 1,
+						}));
+					setCleanupError(message);
+					return;
+				}
+				onCleanup(message);
+			} catch {
+				setCleanupError('Could not clean up uploaded files. Please retry.');
+				return;
+			} finally {
+				setCleaning(false);
+			}
+		}
+		onCancel();
+	};
+
 	const deleteSelected = async () => {
 		if (!pendingCleanup || cleaning) return;
 		const paths = pendingCleanup.map((file) => file.file_path);
@@ -370,38 +383,20 @@ export const ConnectionModal = ({
 				);
 				return;
 			}
-			const cleared = new Set(
-				paths.filter(
-					(path) => !result.in_use.includes(path) && !result.failed?.includes(path),
-				),
-			);
+			const cleared = new Set([...result.removed, ...result.already_missing]);
 			setDraftUploads((draft) => draft.filter((path) => !cleared.has(path)));
 			if (values.file_path && cleared.has(values.file_path))
 				handleFieldChange('file_path', '');
-			const messages = [];
-			if (!result.removed) messages.push('Cleanup completed.');
-			else if (result.removed.length)
-				messages.push(`Files removed: ${result.removed.length}.`);
-			if (result.already_missing?.length)
-				messages.push(`Already removed: ${result.already_missing.length}.`);
-			if (result.in_use.length)
-				messages.push(
-					`Files in use were kept: ${result.in_use.map(uploadName).join(', ')}.`,
-				);
-			if (result.failed?.length) {
+			const message = describeCleanup(result);
+			if (result.failed.length) {
 				setPendingCleanup(
-					pendingCleanup.filter((file) => result.failed?.includes(file.file_path)),
+					pendingCleanup.filter((file) => result.failed.includes(file.file_path)),
 				);
 				setCheckedFiles(new Set(result.failed));
-				setCleanupError(
-					[
-						...messages,
-						'Could not remove: ' + result.failed.map(uploadName).join(', '),
-					].join(' '),
-				);
+				setCleanupError(message);
 				return;
 			}
-			setCleanupNotice(messages.join(' '));
+			setCleanupNotice(message);
 			setCheckedFiles(new Set());
 			setPendingCleanup(null);
 		} catch {

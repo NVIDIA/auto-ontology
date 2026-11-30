@@ -10,12 +10,16 @@ import logging
 import os
 from typing import Any, TypedDict
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
+from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.server.connections import service
-from auto_ontology.server.connections.uploads import router as uploads_router
+from auto_ontology.server.connections.uploads import (
+    require_upload_manager,
+    router as uploads_router,
+)
 from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionResponse,
@@ -31,6 +35,15 @@ router.include_router(uploads_router)
 
 class ConnectionBody(BaseModel):
     connection: dict[str, Any]
+
+    def authorize_file_access(self, request: Request) -> None:
+        # An update may inherit its type from the stored connection. A file path
+        # is always required to open a managed database in that case.
+        if (
+            is_file_database(self.connection.get("type"))
+            or "file_path" in self.connection
+        ):
+            require_upload_manager(request)
 
 
 class ConnectionTestBody(ConnectionBody):
@@ -79,7 +92,7 @@ def list_connections() -> dict:
 
 
 @router.post("/connections/test", response_model=ConnectionTestResponse)
-def test_connection(body: ConnectionTestBody) -> dict:
+def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
     Set ``replacing`` to the ``database_name`` of the connection an edit is
@@ -87,6 +100,7 @@ def test_connection(body: ConnectionTestBody) -> dict:
     existing, and blank credentials stay blank instead of being taken from the
     stored connection the way ``PUT /connections/{database_name}`` would.
     """
+    body.authorize_file_access(request)
     try:
         schemas = service.test_connection(body.connection, replacing=body.replacing)
     except LookupError as exc:
@@ -102,7 +116,7 @@ def test_connection(body: ConnectionTestBody) -> dict:
 
 
 @router.post("/connections", status_code=201, response_model=ConnectionResponse)
-def create_connection(body: ConnectionBody) -> dict:
+def create_connection(body: ConnectionBody, request: Request) -> dict:
     """Register a database connection and return it credential-free.
 
     The connection is validated on the way in; anything the driver rejects comes
@@ -110,6 +124,7 @@ def create_connection(body: ConnectionBody) -> dict:
     ``POST /connections/test`` first to check credentials and list the schemas
     available for the picker.
     """
+    body.authorize_file_access(request)
     try:
         row = service.create_connection(connection=body.connection)
     except ValueError as exc:
@@ -126,6 +141,7 @@ def create_connection(body: ConnectionBody) -> dict:
 @router.put("/connections/{database_name}", response_model=ConnectionResponse)
 def update_connection(
     body: ConnectionBody,
+    request: Request,
     database_name: str = Path(
         description=(
             "Catalog database name, which doubles as the connection's identity."
@@ -141,6 +157,7 @@ def update_connection(
 
     404 when no connection carries that ``database_name``.
     """
+    body.authorize_file_access(request)
     try:
         row = service.update_connection(
             database_name=database_name, connection=body.connection

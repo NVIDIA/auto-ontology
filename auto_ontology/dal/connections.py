@@ -41,11 +41,15 @@ def list_connections() -> list[dict[str, Any]]:
 
 def list_connections_for_cleanup() -> list[dict[str, Any]]:
     """Resolve every connection or raise if a Vault read cannot establish its reference."""
-    return _resolved_connections(partial(read_secret, strict=True))
+    return _resolved_connections(
+        partial(read_secret, strict=True), include_fallback=True
+    )
 
 
 def _resolved_connections(
     secret_reader: Callable[[str], dict[str, str] | str],
+    *,
+    include_fallback: bool = False,
 ) -> list[dict[str, Any]]:
     connections: list[dict[str, Any]] = []
     for row in store().query_read(
@@ -56,7 +60,8 @@ def _resolved_connections(
         secret = secret_reader(str(row["name"]))
         if secret:
             connections.append(secret)
-            continue
+            if not include_fallback:
+                continue
         stored = row["connection"]
         if stored:
             # jsonb here, a JSON *string* on the graph node. Callers get the

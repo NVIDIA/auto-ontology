@@ -68,10 +68,16 @@ changes in the write-ahead log are included. After the upload completes, click
 connection needs a unique database name, derived from the filename.
 
 The frontend and API must share a randomly generated `AUTH_SECRET` of at least
-32 bytes for snapshot management. Helm supplies one by default. For Compose or
+32 bytes to manage snapshots and to test, create or update file connections. Helm supplies one by default. For Compose or
 standalone deployments, set it in the shared environment before starting both
 services (for example, generate it with `openssl rand -hex 32`). Rotating an
 existing secret invalidates existing login sessions.
+
+The backend reserves space before receiving each upload. Retained and attached
+snapshots plus active upload reservations share a 10 GiB budget. To change it,
+set `DATABASE_UPLOADS_MAX_BYTES` on each API replica sharing the volume. The
+next upload reclaims interrupted staging directories once their writer has exited.
+The backing volume can impose a lower limit.
 
 Compose persists uploads in the `connection_uploads` volume. For Helm, set
 `connectionUploads.existingClaim` to a shared ReadWriteMany PVC writable by

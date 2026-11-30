@@ -99,7 +99,7 @@ def _worker_loop(
         # Eagerly build the heavyweights so they're hot before the first ask.
         data_retriever = get_data_objects_retriever()
         semantic_retriever = get_semantic_objects_retriever()
-        connectors = get_connectors()
+        get_connectors()
         try:
             follow_up_llm = get_non_reasoning_llm_client(max_tokens=1024)
         except Exception:
@@ -144,22 +144,6 @@ def _worker_loop(
             evidence,
         ) = payload
         try:
-            # Connections are resolved once at worker init. If that
-            # lookup came back empty — the store not yet reachable when this
-            # subprocess booted, or the first connection created afterwards —
-            # the snapshot would stay empty for the life of the process and
-            # every question would fail with "missing required 'connectors'"
-            # until the pod restarted. Re-resolve lazily so the worker heals
-            # itself; get_connectors() caches a non-empty result and only
-            # retries while there is nothing to cache, so this costs nothing
-            # on the normal path.
-            #
-            # This has to run BEFORE ``ask_connectors`` is bound: binding first
-            # would capture the stale empty list, and rebinding ``connectors``
-            # here would not update it, leaving the healing ineffective.
-            if not connectors:
-                connectors = get_connectors()
-
             # Per-user Databricks auth trades the prewarmed connectors for ones
             # bound to the caller's exchanged token. Databricks connectors open
             # connections per operation, so rebuilding them here is cheap.
@@ -170,7 +154,8 @@ def _worker_loop(
 
                 ask_connectors = get_connectors_for_subject_token(subject_token)
             else:
-                ask_connectors = connectors
+                # The registry reuses healthy instances and retries missing files when due.
+                ask_connectors = get_connectors()
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,

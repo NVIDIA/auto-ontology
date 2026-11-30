@@ -5,7 +5,7 @@
 'use client';
 
 import { UploadCleanupChoice } from './UploadedDatabaseFiles';
-import { isUploadedPath } from '@/lib/database-uploads';
+import { describeCleanup, isUploadedPath } from '@/lib/database-uploads';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
@@ -49,18 +49,20 @@ export const ConnectionsView = () => {
 	const [deletingConnection, setDeletingConnection] = useState<Connection | null>(null);
 	const [removeUpload, setRemoveUpload] = useState(false);
 	const [connectionRemoved, setConnectionRemoved] = useState(false);
-	const [filesInUse, setFilesInUse] = useState(false);
+	const [cleanupMessage, setCleanupMessage] = useState('');
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [ssoFederationPending, setSsoFederationPending] = useState<string | null>(null);
 	const [ssoError, setSsoError] = useState<string | null>(null);
 
 	const handleCreateConnection = () => {
+		setCleanupMessage('');
 		setEditingConnection(null);
 		setConnectionModalOpen(true);
 	};
 
 	const handleEditConnection = (connection: Connection) => {
+		setCleanupMessage('');
 		setEditingConnection(connection);
 		setConnectionModalOpen(true);
 	};
@@ -106,6 +108,7 @@ export const ConnectionsView = () => {
 	};
 
 	const handleDeleteRequest = (databaseName: string) => {
+		setCleanupMessage('');
 		setDeleteError(null);
 		setRemoveUpload(false);
 		setConnectionRemoved(false);
@@ -149,11 +152,12 @@ export const ConnectionsView = () => {
 					);
 					return;
 				}
-				if (res.failed?.length) {
-					setDeleteError('Could not remove the uploaded file. Please retry.');
+				const message = describeCleanup(res);
+				if (res.failed.length) {
+					setDeleteError(message);
 					return;
 				}
-				if (res.in_use.length) setFilesInUse(true);
+				setCleanupMessage(message);
 			}
 			setDeletingConnection(null);
 		} finally {
@@ -270,14 +274,14 @@ export const ConnectionsView = () => {
 				connection={editingConnection}
 				onConfirm={handleConnectionModalConfirm}
 				onCancel={handleConnectionModalClose}
-				onFilesInUse={() => setFilesInUse(true)}
+				onCleanup={setCleanupMessage}
 			/>
 
 			<Toast
-				open={filesInUse}
-				message="Files used by another connection were kept."
+				open={Boolean(cleanupMessage)}
+				message={cleanupMessage}
 				variant={ToastVariant.Info}
-				onClose={() => setFilesInUse(false)}
+				onClose={() => setCleanupMessage('')}
 			/>
 
 			<Toast

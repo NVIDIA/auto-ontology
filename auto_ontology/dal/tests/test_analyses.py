@@ -13,6 +13,8 @@ no rows are ever read.
 
 from __future__ import annotations
 
+import json
+
 import os
 import uuid
 
@@ -442,6 +444,22 @@ def test_a_vault_secret_wins_over_the_stored_connection(world, monkeypatch) -> N
     )
     assert {"host": "vault"} in conn.list_connections()
     assert {"host": "stored"} not in conn.list_connections()
+
+
+def test_cleanup_protects_both_versions_after_an_incomplete_vault_update(
+    world, monkeypatch
+) -> None:
+    stored = {"type": "sqlite", "file_path": "previous.db"}
+    newer = {"type": "sqlite", "file_path": "current.db"}
+    conn.insert_connection(connection=json.dumps(stored), database_name=world.prefix)
+
+    def read(name: str, *, strict: bool = False) -> dict | None:
+        return newer if name == world.prefix else None
+
+    monkeypatch.setattr(conn, "read_secret", read)
+    assert stored not in conn.list_connections()
+    protected = conn.list_connections_for_cleanup()
+    assert newer in protected and stored in protected
 
 
 def test_verify_connectivity_succeeds_against_a_live_store() -> None:

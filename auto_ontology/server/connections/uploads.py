@@ -10,7 +10,6 @@ import hmac
 import os
 import logging
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Literal
 
 import anyio
@@ -122,9 +121,10 @@ async def upload_database(
     if not await run_in_threadpool(upload_files.storage_enabled):
         raise HTTPException(503, "Shared database upload storage is not configured.")
     try:
-        staging = await run_in_threadpool(TemporaryDirectory, dir=uploads)
+        staging = upload_files.stage_upload(uploads, size)
+        directory = await run_in_threadpool(staging.__enter__)
         try:
-            source = Path(staging.name) / filename
+            source = directory / filename
             digest = hashlib.sha256()
             received = 0
             async with await anyio.open_file(source, "xb") as output:
@@ -146,7 +146,7 @@ async def upload_database(
             return UploadedDatabase(file_path=path)
         finally:
             with anyio.CancelScope(shield=True):
-                await run_in_threadpool(staging.cleanup)
+                await run_in_threadpool(staging.__exit__, None, None, None)
     except OSError as exc:
         if exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise HTTPException(507, "Database upload storage is full.") from exc

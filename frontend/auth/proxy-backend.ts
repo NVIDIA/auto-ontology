@@ -59,14 +59,10 @@ export async function proxyToBackend(
 	if (contentType) headers['Content-Type'] = contentType;
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));
 
-	if (uploadManager) {
-		const secret = process.env.AUTH_SECRET ?? '';
-		if (Buffer.byteLength(secret) < 32) {
-			return Response.json(
-				{ detail: 'Configure a shared authentication secret for database uploads.' },
-				{ status: 503 },
-			);
-		}
+	const secret = process.env.AUTH_SECRET ?? '';
+	// The backend requires this assertion for managed database files. Existing
+	// network-connector routes also work in deployments without upload storage.
+	if (uploadManager && Buffer.byteLength(secret) >= 32) {
 		const key = createHmac('sha256', secret)
 			.update('auto-ontology:connection-uploads:v1')
 			.digest();
@@ -74,7 +70,9 @@ export async function proxyToBackend(
 			.setProtectedHeader({ alg: 'HS256' })
 			.setSubject(uploadManager)
 			.setIssuer('auto-ontology-frontend')
-			.setAudience(req.method + ' ' + incoming.pathname.replace(/\/$/, ''))
+			.setAudience(
+				req.method + ' ' + decodeURIComponent(incoming.pathname).replace(/\/$/, ''),
+			)
 			.setIssuedAt()
 			.setExpirationTime('60s')
 			.sign(key);

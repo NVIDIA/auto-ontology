@@ -3,7 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { requests } from './requests';
-import type { Connection, ConnectionInput, RetainedUpload } from '@/types/connection';
+import type {
+	Connection,
+	ConnectionInput,
+	RetainedUpload,
+	UploadCleanupResult,
+} from '@/types/connection';
 import type { ApiError, ApiResponse, ResponseWithCount } from './types';
 
 type CreateResponse = ApiError | { data: Connection };
@@ -25,12 +30,7 @@ export const connectionsApi = {
 	},
 
 	cleanupUploads: (paths: string[]) =>
-		requests.post<{
-			removed?: string[];
-			already_missing?: string[];
-			in_use: string[];
-			failed?: string[];
-		}>('connections/uploads/cleanup', { file_paths: paths }),
+		requests.post<UploadCleanupResult>('connections/uploads/cleanup', { file_paths: paths }),
 
 	upload: (
 		kind: string,

@@ -9,9 +9,11 @@ import fcntl
 import logging
 import os
 import re
+import shutil
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -27,6 +29,7 @@ from auto_ontology.dal.connections import list_connections_for_cleanup
 logger = logging.getLogger(__name__)
 
 DIGEST = re.compile(r"[a-f0-9]{64}")
+_STAGING = re.compile(r"\.incoming-([1-9][0-9]*)-[a-z0-9_]{8}")
 
 
 class RetainedUpload(BaseModel):
@@ -62,6 +65,68 @@ def upload_lock() -> Iterator[None]:
     with (upload_directory() / ".lifecycle.lock").open("a+b") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         yield
+
+
+def _reserved_or_retained_bytes(uploads: Path) -> int:
+    """Under the lifecycle lock, reclaim abandoned stages and count active reservations."""
+    used = 0
+    for directory in uploads.iterdir():
+        if directory.is_symlink() or not directory.is_dir():
+            continue
+        if DIGEST.fullmatch(directory.name):
+            used += sum(
+                p.stat().st_size
+                for p in directory.iterdir()
+                if p.is_file() and not p.is_symlink()
+            )
+            continue
+        stage = _STAGING.fullmatch(directory.name)
+        if stage:
+            try:
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            except FileNotFoundError:
+                continue  # Its owner finished while we scanned.
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    used += int(stage[1])
+                else:
+                    try:
+                        shutil.rmtree(directory)
+                    except FileNotFoundError:
+                        pass  # Its owner removed the directory before releasing the lease.
+            finally:
+                os.close(fd)
+    return used
+
+
+@contextmanager
+def stage_upload(uploads: Path, size: int) -> Iterator[Path]:
+    """Reserve the declared byte count across processes before the first write."""
+    try:
+        budget = int(os.getenv("DATABASE_UPLOADS_MAX_BYTES", str(10 * 1024**3)))
+        if budget < 0:
+            raise ValueError("negative budget")
+    except ValueError as exc:
+        logger.error("DATABASE_UPLOADS_MAX_BYTES must be a nonnegative byte count")
+        raise OSError(errno.EINVAL, "Invalid database upload storage budget.") from exc
+    with ExitStack() as resources:
+        with upload_lock():
+            if _reserved_or_retained_bytes(uploads) + size > budget:
+                raise OSError(errno.EDQUOT, "Database upload storage budget exceeded.")
+            stage = TemporaryDirectory(dir=uploads, prefix=f".incoming-{size}-")
+            # Keep this lease until the directory is gone. Process exit releases
+            # flock, allowing the next upload to collect an interrupted transfer.
+            try:
+                fd = os.open(stage.name, os.O_RDONLY | os.O_DIRECTORY)
+            except OSError:
+                stage.cleanup()
+                raise
+            resources.callback(os.close, fd)
+            resources.callback(stage.cleanup)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield Path(stage.name)
 
 
 def file_save_lock(connection: dict[str, Any]) -> AbstractContextManager[None]:

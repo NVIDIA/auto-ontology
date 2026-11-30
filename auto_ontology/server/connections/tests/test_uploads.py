@@ -153,7 +153,7 @@ def test_rejected_uploads_leave_no_files(
     client: TestClient, tmp_path: Path, name: str, data: bytes, size: int, status: int
 ) -> None:
     assert upload(client, "sqlite", name, data, size).status_code == status
-    assert list((tmp_path / ".uploads").iterdir()) == []
+    assert {p.name for p in (tmp_path / ".uploads").iterdir()} <= {".lifecycle.lock"}
 
 
 def test_requires_configured_storage(
@@ -367,9 +367,17 @@ def test_cleanup_waits_for_concurrent_file_save(
         assert release.wait(5)
         catalog.append(json.loads(connection))
 
-    def cleanup() -> upload_files.CleanupResult:
-        cleaning.set()
-        return upload_files.cleanup_uploads([path])
+    flock = upload_files.fcntl.flock
+
+    def probe_lock(fd: int, operation: int) -> None:
+        if inserting.is_set() and operation == upload_files.fcntl.LOCK_EX:
+            # Prove the writer actually holds the volume lock before waiting on it.
+            with pytest.raises(BlockingIOError):
+                flock(fd, operation | upload_files.fcntl.LOCK_NB)
+            cleaning.set()
+        flock(fd, operation)
+
+    monkeypatch.setattr(upload_files.fcntl, "flock", probe_lock)
 
     monkeypatch.setattr(service, "list_connections", lambda: catalog)
     monkeypatch.setattr(service, "insert_connection", insert)
@@ -382,9 +390,10 @@ def test_cleanup_waits_for_concurrent_file_save(
             service.create_connection, connection={"type": "sqlite", "file_path": path}
         )
         assert inserting.wait(5)
-        remove = pool.submit(cleanup)
+        remove = pool.submit(upload_files.cleanup_uploads, [path])
         try:
             assert cleaning.wait(5)
+            assert not remove.done()
         finally:
             release.set()
         assert save.result()["database"] == "race"
@@ -395,6 +404,13 @@ def test_cleanup_waits_for_concurrent_file_save(
 def test_snapshot_routes_require_a_manager_grant(client: TestClient) -> None:
     client.event_hooks["request"].clear()
     assert client.get("/connections/uploads").status_code == 403
+    for kind in ("duckdb", "sqlite"):
+        body = {"connection": {"type": kind, "file_path": "orders.db"}}
+        assert client.post("/connections/test", json=body).status_code == 403
+        assert client.post("/connections", json=body).status_code == 403
+        assert client.put("/connections/orders", json=body).status_code == 403
+    inherited = {"connection": {"file_path": "orders.db"}}
+    assert client.put("/connections/orders", json=inherited).status_code == 403
 
 
 def test_partial_cleanup_returns_receipt(
@@ -420,3 +436,24 @@ def test_partial_cleanup_returns_receipt(
     assert result.removed == paths[:1]
     assert result.failed == paths[1:]
     assert busy.exists()
+
+
+def test_shared_budget_counts_reservations_and_reclaims_abandoned_stages(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uploads = tmp_path / ".uploads"
+    abandoned = uploads / ".incoming-500-abcd0123"
+    abandoned.mkdir()
+    (abandoned / "partial.db").write_bytes(b"partial")
+    retained = uploads / ("e" * 64)
+    retained.mkdir()
+    (retained / "saved.db").write_bytes(bytes(10))
+    monkeypatch.setenv("DATABASE_UPLOADS_MAX_BYTES", "100")
+    with upload_files.stage_upload(uploads, 80) as current:
+        assert not abandoned.exists()
+        assert upload(client, "sqlite", "next.db", bytes(11)).status_code == 507
+        assert current.is_dir()
+        with upload_files.stage_upload(uploads, 10):
+            assert current.is_dir()
+    with upload_files.stage_upload(uploads, 90):
+        assert not current.exists()
