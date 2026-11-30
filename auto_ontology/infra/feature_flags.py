@@ -9,16 +9,20 @@ it directly with psycopg so they can gate behaviour without a frontend
 round-trip. Flag values are the strings ``"true"`` / ``"false"``; numeric
 settings are stored as decimal integer strings.
 
-Each flag carries its own default for the "row absent or unreadable" case, and
-the defaults genuinely differ: semantic compilation and PII detection are
-opt-in (absent means off), while column profiling is opt-out (absent means on,
-so existing instances keep profiling after an upgrade that adds the toggle).
+A flag is resolved from three places, first decision wins: the Postgres row,
+then an environment variable, then the default recorded in the registry
+(``feature_flags.json``). Call ``is_flag_enabled`` rather than passing a
+``default=`` at the call site.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
 
 import psycopg
 
@@ -26,10 +30,106 @@ from auto_ontology.infra.postgres import FRONTEND_SCHEMA, get_postgres_connectio
 
 logger = logging.getLogger(__name__)
 
-# Written by the Semantic Compilation settings tab. Opt-out: an instance that
-# has never touched the toggle still probes, which is what every deployment
-# predating the toggle did.
-DISTINCT_VALUE_PROBING_ENABLED_KEY = "distinct_value_probing_enabled"
+# The registry of boolean flags and their defaults lives in feature_flags.json
+# next to this module. It is the single source of truth: the frontend's
+# ``lib/featureFlags.generated.ts`` is generated from it by
+# ``dev_tools/generate_frontend_feature_flags.py`` and CI fails on drift.
+REGISTRY_PATH = Path(__file__).with_name("feature_flags.json")
+_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]*_enabled$")
+_ENV_TRUE = {"1", "true", "yes", "on"}
+_ENV_FALSE = {"0", "false", "no", "off"}
+
+
+@dataclass(frozen=True)
+class FeatureFlag:
+    """One registered boolean flag."""
+
+    key: str
+    name: str
+    group: str
+    description: str
+    default: bool
+
+    @property
+    def env(self) -> str:
+        """Env var consulted when Postgres holds no decision.
+
+        Always the key in upper case: the frontend derives the same name with
+        ``key.toUpperCase()`` instead of shipping a lookup table.
+        """
+        return self.key.upper()
+
+
+def load_registry(path: Path = REGISTRY_PATH) -> dict[str, FeatureFlag]:
+    """Parse and validate the registry file, keyed by flag key."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    flags: dict[str, FeatureFlag] = {}
+    for entry in raw["flags"]:
+        flag = FeatureFlag(
+            key=entry["key"],
+            name=entry["name"],
+            group=entry["group"],
+            description=entry["description"],
+            default=entry["default"],
+        )
+        if not _KEY_PATTERN.match(flag.key):
+            raise ValueError(f"Invalid feature flag key {flag.key!r}")
+        if not isinstance(flag.default, bool):
+            raise ValueError(f"Feature flag {flag.key!r} default must be a boolean")
+        if flag.key in flags:
+            raise ValueError(f"Duplicate feature flag key {flag.key!r}")
+        flags[flag.key] = flag
+    return flags
+
+
+FEATURE_FLAGS: dict[str, FeatureFlag] = load_registry()
+
+
+def get_flag(key: str) -> FeatureFlag:
+    """Return the registered flag for *key*; unknown keys are a programming error."""
+    try:
+        return FEATURE_FLAGS[key]
+    except KeyError:
+        raise KeyError(f"Unregistered feature flag {key!r}") from None
+
+
+def is_flag_enabled(key: str) -> bool:
+    """Whether the registered flag *key* is on.
+
+    Checked in order, first decision wins:
+
+    1. Postgres: a stored ``"true"``/``"false"`` in ``configurations``.
+    2. Environment: the flag's env var set to a true/false value
+       (``1/true/yes/on`` or ``0/false/no/off``).
+    3. The default recorded in the registry.
+
+    A missing row, unreadable DB, unset env var or junk value in either place
+    is "no decision" and moves on to the next source.
+    """
+    flag = get_flag(key)
+    stored = _read_stored_flag(key)
+    if stored is not None:
+        return stored
+    from_env = _read_env_flag(flag.env)
+    if from_env is not None:
+        return from_env
+    return flag.default
+
+
+def _read_env_flag(name: str) -> bool | None:
+    """Return the boolean in env var *name*, or ``None`` if unset or unrecognised."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    value = raw.strip().lower()
+    if value in _ENV_TRUE:
+        return True
+    if value in _ENV_FALSE:
+        return False
+    if value:
+        logger.warning("Env var %s holds unrecognised value %r; ignoring it", name, raw)
+    return None
+
 
 # Written by the PII Settings tab. Opt-in: ingest does not classify columns
 # until an admin turns the toggle on.
@@ -58,51 +158,40 @@ def _read_configuration_row(key: str) -> tuple[object, ...] | None:
 
 
 def read_configuration_flag(key: str, *, default: bool) -> bool:
-    """Return the boolean value of *key*, or *default* when it cannot be read.
+    """Return the boolean value of *key*, or *default* when it cannot be read."""
+    stored = _read_stored_flag(key)
+    return default if stored is None else stored
+
+
+def _read_stored_flag(key: str) -> bool | None:
+    """Return the stored boolean for *key*, or ``None`` when there is no decision.
 
     Best-effort by design: any DB error (including the table not existing yet,
-    which is the case before the frontend's first migration) falls back to
-    *default* rather than raising, so a missing or unreachable config never
+    which is the case before the frontend's first migration) counts as no
+    decision rather than raising, so a missing or unreachable config never
     crashes a service at startup.
     """
     try:
         row = _read_configuration_row(key)
     except Exception:
-        logger.exception("Failed to read %s; falling back to %s", key, default)
-        return default
+        logger.exception("Failed to read %s; treating it as unset", key)
+        return None
 
     if not row:
-        return default
+        return None
     # Only the two values the frontend writes count as a decision. Anything
-    # else -- an empty string, "1", "yes", a hand-edited or seeded row -- falls
-    # back to *default*, because the alternative is a silent disagreement: the
-    # frontend reads an opt-out flag as `value !== 'false'`, so a junk value
-    # renders the toggle ON while this returned False and stopped the work.
+    # else -- an empty string, "1", "yes", a hand-edited or seeded row -- is no
+    # decision, because the alternative is a silent disagreement with the
+    # frontend, which reads such a row the same way.
     value = str(row[0]).strip().lower()
     if value == "true":
         return True
     if value == "false":
         return False
     logger.warning(
-        "Configuration %s holds unrecognised value %r; using default %s",
-        key,
-        row[0],
-        default,
+        "Configuration %s holds unrecognised value %r; ignoring it", key, row[0]
     )
-    return default
-
-
-def is_distinct_value_probing_enabled() -> bool:
-    """Whether compilation may run per-column ``SELECT DISTINCT`` probes.
-
-    Scoped to those probes only. The bounded ``SELECT * ... LIMIT 1000`` row
-    sample always runs -- it is one cheap query per table. The DISTINCT probes
-    are the unbounded ones: one per low-cardinality text column, and a full
-    column scan on warehouses where ``DISTINCT`` + ``LIMIT`` does not
-    early-stop, which is what makes them worth switching off on a large or
-    metered warehouse.
-    """
-    return read_configuration_flag(DISTINCT_VALUE_PROBING_ENABLED_KEY, default=True)
+    return None
 
 
 #: An environment variable rather than a ``configurations`` row: it is an
@@ -138,12 +227,11 @@ def is_table_sql_attribute_extraction_enabled() -> bool:
 def is_pii_detection_enabled() -> bool:
     """Whether ingest may classify catalog columns and attach the ``PII`` tag.
 
-    Opt-in: a missing row (or any DB error) is treated as disabled, so an
-    instance that has never touched Settings > PII Settings never classifies
-    on its own. Read per ingest, so a change applies to the next database
-    without a restart.
+    Opt-in by its registry default, so an instance that has never touched
+    Settings > PII Settings never classifies on its own. Read per ingest, so a
+    change applies to the next database without a restart.
     """
-    return read_configuration_flag(PII_DETECTION_ENABLED_KEY, default=False)
+    return is_flag_enabled(PII_DETECTION_ENABLED_KEY)
 
 
 def read_configuration_int(

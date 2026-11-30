@@ -283,9 +283,7 @@ def _patch_data_scheduler(
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
     monkeypatch.setattr(mod, "run_ingest", run)
-    monkeypatch.setattr(
-        mod, "is_semantic_compilation_enabled", lambda: semantic_enabled
-    )
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
 
 
@@ -406,7 +404,7 @@ def _patch_semantic_scheduler(
     """Neutralise the pass's dependencies, and report whether rules ran."""
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: True)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
     monkeypatch.setattr(mod, "resolve_database_names", lambda: databases)
     monkeypatch.setattr(mod, "run_semantic_compilation", run)
 
@@ -486,7 +484,7 @@ def test_semantic_scheduler_disabled_run_claims_nothing(
     """A disabled pass returns early and must not log a completion."""
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
 
     with caplog.at_level(logging.INFO):
         asyncio.run(SemanticScheduler()._run_once())
@@ -554,7 +552,7 @@ def test_a_disabled_pass_does_not_re_apply_the_rules(
     ran = _patch_semantic_scheduler(monkeypatch, ["pagila"], lambda db: 7)
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
 
     asyncio.run(SemanticScheduler()._run_once())
 

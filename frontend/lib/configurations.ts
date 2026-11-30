@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getPrisma } from '@/lib/prisma';
+import { readFlag, type FeatureFlagKey } from '@/lib/featureFlags';
 
 /** Key in the `configurations` table written by Settings > Agent Settings. */
 export const VISUALIZATION_ENABLED_KEY = 'visualization_enabled';
@@ -21,49 +22,11 @@ export const DISTINCT_VALUE_PROBING_ENABLED_KEY = 'distinct_value_probing_enable
 export const PII_DETECTION_ENABLED_KEY = 'pii_detection_enabled';
 
 /**
- * Read an opt-out flag the way `auto_ontology/infra/feature_flags.py` does.
- *
- * Both layers read the same row, so they have to canonicalize it the same way
- * or they disagree: the Python reader strips and lowercases, so a stored
- * `"FALSE"` or `" false "` turns the feature off there while a bare
- * `!== 'false'` here would render the toggle as on. Only `"false"` disables;
- * an absent row or an unrecognized value counts as enabled, matching that
- * reader's `default=True`.
+ * Whether the registered flag `key` is on. A missing row falls back to the
+ * registry default (`featureFlags.generated.ts`), so every flag reads the same
+ * here as in the Python reader's `is_flag_enabled`.
  */
-export function readOptOutFlag(value: string | null | undefined): boolean {
-	return value?.trim().toLowerCase() !== 'false';
-}
-
-/**
- * Read an opt-in flag the way `auto_ontology/infra/feature_flags.py` does with
- * `default=False`. Only `"true"` enables; an absent row or an unrecognized
- * value counts as disabled, matching that reader's fallback.
- */
-export function readOptInFlag(value: string | null | undefined): boolean {
-	return value?.trim().toLowerCase() === 'true';
-}
-
-/**
- * Global "Visualize SQL Results" flag. A missing row counts as enabled, so the
- * feature is on by default until an admin turns it off from
- * Settings > Agent Settings.
- */
-export async function isVisualizationEnabled(): Promise<boolean> {
-	const row = await getPrisma().configuration.findUnique({
-		where: { key: VISUALIZATION_ENABLED_KEY },
-	});
-	return row?.value !== 'false';
-}
-
-/**
- * Global "PII Detection" flag. A missing row counts as disabled, so ingest
- * skips classification until an admin turns it on from Settings > PII
- * Settings. Canonicalized through `readOptInFlag` so this cannot disagree
- * with the ingestion service about what the stored value means.
- */
-export async function isPiiDetectionEnabled(): Promise<boolean> {
-	const row = await getPrisma().configuration.findUnique({
-		where: { key: PII_DETECTION_ENABLED_KEY },
-	});
-	return readOptInFlag(row?.value);
+export async function isFlagEnabled(key: FeatureFlagKey): Promise<boolean> {
+	const row = await getPrisma().configuration.findUnique({ where: { key } });
+	return readFlag(key, row?.value);
 }

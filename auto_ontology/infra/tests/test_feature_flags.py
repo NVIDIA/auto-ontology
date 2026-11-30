@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
@@ -14,7 +16,7 @@ import pytest
 from auto_ontology.infra import feature_flags
 from auto_ontology.infra.feature_flags import (
     get_sql_query_timeout_seconds,
-    is_distinct_value_probing_enabled,
+    is_flag_enabled,
     is_pii_detection_enabled,
     is_table_sql_attribute_extraction_enabled,
     read_configuration_flag,
@@ -103,7 +105,9 @@ def test_unrecognised_value_falls_back_to_the_default(
 
 def test_distinct_probing_survives_a_junk_row(monkeypatch: pytest.MonkeyPatch) -> None:
     with _patched(monkeypatch, ("",)):
-        assert is_distinct_value_probing_enabled() is True
+        assert is_flag_enabled("distinct_value_probing_enabled") is (
+            feature_flags.get_flag("distinct_value_probing_enabled").default
+        )
 
 
 def test_missing_row_falls_back_to_the_default(
@@ -130,12 +134,12 @@ def test_db_error_falls_back_to_the_default(monkeypatch: pytest.MonkeyPatch) -> 
     assert read_configuration_flag("k", default=False) is False
 
 
-def test_distinct_probing_defaults_to_enabled(
+def test_distinct_probing_uses_the_registry_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Opt-out: upgrading an existing instance must not silently stop probing."""
     with _patched(monkeypatch, None) as cursor:
-        assert is_distinct_value_probing_enabled() is True
+        result = is_flag_enabled("distinct_value_probing_enabled")
+    assert result is feature_flags.get_flag("distinct_value_probing_enabled").default
     assert cursor.executed[0][1] == ("distinct_value_probing_enabled",)
 
 
@@ -143,7 +147,7 @@ def test_distinct_probing_honours_an_explicit_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _patched(monkeypatch, ("false",)):
-        assert is_distinct_value_probing_enabled() is False
+        assert is_flag_enabled("distinct_value_probing_enabled") is False
 
 
 def test_pii_detection_defaults_to_disabled(
@@ -226,3 +230,118 @@ def test_table_sql_attributes_read_the_env_var(
 ) -> None:
     monkeypatch.setenv("ENABLE_TABLE_SQL_ATTRIBUTES", value)
     assert is_table_sql_attribute_extraction_enabled() is expected
+
+
+def test_registry_loads_and_every_default_is_a_bool() -> None:
+    assert feature_flags.FEATURE_FLAGS
+    for key, flag in feature_flags.FEATURE_FLAGS.items():
+        assert flag.key == key
+        assert isinstance(flag.default, bool)
+
+
+def test_registry_covers_the_flags_that_predate_it() -> None:
+    for key in (
+        "semantic_compilation_enabled",
+        "distinct_value_probing_enabled",
+        "visualization_enabled",
+    ):
+        assert key in feature_flags.FEATURE_FLAGS
+
+
+def test_unknown_flag_is_an_error() -> None:
+    with pytest.raises(KeyError):
+        feature_flags.get_flag("no_such_flag_enabled")
+
+
+@pytest.mark.parametrize("key", ["ingest_data_layer_enabled", "pii_detection_enabled"])
+@pytest.mark.parametrize("stored", ["true", "false"])
+def test_is_flag_enabled_stored_value_beats_the_registry_default(
+    monkeypatch: pytest.MonkeyPatch, key: str, stored: str
+) -> None:
+    with _patched(monkeypatch, (stored,)) as cursor:
+        assert is_flag_enabled(key) is (stored == "true")
+    assert cursor.executed[0][1] == (key,)
+
+
+@pytest.mark.parametrize("key", ["ingest_data_layer_enabled", "pii_detection_enabled"])
+def test_is_flag_enabled_missing_row_uses_the_registry_default(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    with _patched(monkeypatch, None):
+        assert is_flag_enabled(key) is feature_flags.get_flag(key).default
+
+
+@pytest.mark.parametrize(("stored", "env"), [("true", "false"), ("false", "true")])
+def test_postgres_beats_the_env_var(
+    monkeypatch: pytest.MonkeyPatch, stored: str, env: str
+) -> None:
+    monkeypatch.setenv("PII_DETECTION_ENABLED", env)
+    with _patched(monkeypatch, (stored,)):
+        assert is_flag_enabled("pii_detection_enabled") is (stored == "true")
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [("true", True), (" ON ", True), ("1", True), ("false", False), ("0", False)],
+)
+@pytest.mark.parametrize("row", [None, ("",)])
+def test_env_var_beats_the_default_when_postgres_has_no_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    env: str,
+    expected: bool,
+    row: tuple[Any, ...] | None,
+) -> None:
+    monkeypatch.setenv("PII_DETECTION_ENABLED", env)
+    with _patched(monkeypatch, row):
+        assert is_flag_enabled("pii_detection_enabled") is expected
+
+
+@pytest.mark.parametrize("env", ["", "maybe"])
+def test_unrecognised_env_var_falls_back_to_the_default(
+    monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    monkeypatch.setenv("INGEST_DATA_LAYER_ENABLED", env)
+    with _patched(monkeypatch, None):
+        assert is_flag_enabled("ingest_data_layer_enabled") is True
+
+
+def test_env_var_is_the_upper_case_key() -> None:
+    for key, flag in feature_flags.FEATURE_FLAGS.items():
+        assert flag.env == key.upper()
+
+
+def test_is_flag_enabled_rejects_unregistered_keys() -> None:
+    with pytest.raises(KeyError):
+        is_flag_enabled("no_such_flag_enabled")
+
+
+def _write_registry(tmp_path: Path, flags: list[dict[str, Any]]) -> Path:
+    path = tmp_path / "flags.json"
+    path.write_text(json.dumps({"flags": flags}))
+    return path
+
+
+def _entry(key: str = "x_enabled", default: Any = True) -> dict[str, Any]:
+    return {
+        "key": key,
+        "name": "X",
+        "group": "G",
+        "description": "d",
+        "default": default,
+    }
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        [_entry(), _entry()],
+        [_entry(key="BadKey")],
+        [_entry(key="no_suffix")],
+        [_entry(default="yes")],
+    ],
+)
+def test_load_registry_rejects_malformed_entries(
+    tmp_path: Path, flags: list[dict[str, Any]]
+) -> None:
+    with pytest.raises(ValueError):
+        feature_flags.load_registry(_write_registry(tmp_path, flags))

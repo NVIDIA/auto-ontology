@@ -1,0 +1,291 @@
+{
+  "flags": [
+    {
+      "key": "ingest_data_layer_enabled",
+      "name": "Ingest Data Layer",
+      "group": "Catalog Ingest",
+      "default": true,
+      "description": "Connects to the source db and pulls in raw schema and data as the base layer."
+    },
+    {
+      "key": "data_profiling_enabled",
+      "name": "Data Profiling",
+      "group": "Catalog Ingest",
+      "default": false,
+      "description": "Samples rows per table: sample values, uniqueness, nullability."
+    },
+    {
+      "key": "columns_sample_values_enabled",
+      "name": "Columns Sample Values",
+      "group": "Catalog Ingest",
+      "default": false,
+      "description": "Captures sample values per column for descriptions and enum-like fields."
+    },
+    {
+      "key": "distinct_value_probing_enabled",
+      "name": "Distinct Column Sample Values",
+      "group": "Catalog Ingest",
+      "default": false,
+      "description": "Captures the distinct value set per column to detect enum-like fields."
+    },
+    {
+      "key": "description_generation_enabled",
+      "name": "Description Generation",
+      "group": "Catalog Ingest",
+      "default": false,
+      "description": "LLM writes descriptions for tables and columns."
+    },
+    {
+      "key": "taxonomies_extraction_enabled",
+      "name": "Taxonomies Extraction",
+      "group": "Semantic Per Table",
+      "default": true,
+      "description": "Extracts column attributes and terms."
+    },
+    {
+      "key": "date_time_format_detection_enabled",
+      "name": "Date Time Fields - Date Format",
+      "group": "Semantic Per Table",
+      "default": false,
+      "description": "Detects date/time columns and infers their stored format."
+    },
+    {
+      "key": "pk_fk_candidates_enabled",
+      "name": "PK / FK Fields Candidates Finder",
+      "group": "Semantic Per Table",
+      "default": true,
+      "description": "Infers primary/foreign key candidates when the db declares none."
+    },
+    {
+      "key": "pii_detection_enabled",
+      "name": "PII Detection",
+      "group": "Semantic Per Table",
+      "default": false,
+      "description": "Rules-first classification of columns as PII, with an LLM fallback."
+    },
+    {
+      "key": "rules_based_taxonomy_labels_enabled",
+      "name": "Rules Based Taxonomies Labels",
+      "group": "Semantic Per Table",
+      "default": false,
+      "description": "Tags attached to terms, attributes, tables, columns and sql attributes."
+    },
+    {
+      "key": "junction_tables_enabled",
+      "name": "Junction Tables Identification",
+      "group": "Semantic Per Table",
+      "default": false,
+      "description": "Detects many-to-many junction tables."
+    },
+    {
+      "key": "bridge_tables_enabled",
+      "name": "Bridge Tables to SQL Attribute",
+      "group": "Semantic Per Table",
+      "default": false,
+      "description": "Builds sql attributes for tables with two fk columns."
+    },
+    {
+      "key": "term_families_enabled",
+      "name": "Terms Families",
+      "group": "Semantic Cross Tables",
+      "default": false,
+      "description": "Groups terms by common structure."
+    },
+    {
+      "key": "semantic_fk_relations_enabled",
+      "name": "Semantic Foreign Keys Relations",
+      "group": "Semantic Cross Tables",
+      "default": true,
+      "description": "Connects the semantic taxonomy entities."
+    },
+    {
+      "key": "semantic_fk_validation_enabled",
+      "name": "Validate Semantic Foreign Keys Relations",
+      "group": "Semantic Cross Tables",
+      "default": false,
+      "description": "Validates relations via db probe and removes those returning no results."
+    },
+    {
+      "key": "sql_attributes_from_history_enabled",
+      "name": "SQL Attribute Based on SQL History",
+      "group": "Semantic Cross Tables",
+      "default": false,
+      "description": "Builds sql attributes from users' sql history."
+    },
+    {
+      "key": "custom_analysis_enabled",
+      "name": "Custom Analysis",
+      "group": "Semantic Cross Tables",
+      "default": false,
+      "description": "SQL snippets across tables."
+    },
+    {
+      "key": "create_connector_enabled",
+      "name": "Create Connector / Provider",
+      "group": "General Settings and Operations",
+      "default": true,
+      "description": "Creates a connector for a supported database provider."
+    },
+    {
+      "key": "create_test_db_connection_enabled",
+      "name": "Create & Test DB Connection",
+      "group": "General Settings and Operations",
+      "default": true,
+      "description": "Creates a live db connection and validates it before use."
+    },
+    {
+      "key": "export_ao_model_enabled",
+      "name": "Export AO Model",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Exports the compiled semantic model as a portable file."
+    },
+    {
+      "key": "import_ao_model_enabled",
+      "name": "Import AO Model",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Imports a previously exported AO model."
+    },
+    {
+      "key": "export_ossie_model_enabled",
+      "name": "Export Ossie Model",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Exports the semantic model as Apache Ossie YAML."
+    },
+    {
+      "key": "import_ossie_model_enabled",
+      "name": "Import Ossie Model",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Imports an Apache Ossie YAML semantic model."
+    },
+    {
+      "key": "sso_configuration_enabled",
+      "name": "SSO Configuration",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Configures SSO identity providers."
+    },
+    {
+      "key": "glossary_configuration_enabled",
+      "name": "Glossary Configuration",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Settings for the business glossary."
+    },
+    {
+      "key": "custom_domain_prompts_enabled",
+      "name": "Custom System / Domain Prompts",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Lets admins override system/domain prompts."
+    },
+    {
+      "key": "semantic_compilation_enabled",
+      "name": "Semantic Compilation",
+      "group": "General Settings and Operations",
+      "default": false,
+      "description": "Master switch for running semantic compilation at all."
+    },
+    {
+      "key": "retrieve_candidates_enabled",
+      "name": "Retrieve Candidates",
+      "group": "Retrieval",
+      "default": true,
+      "description": "Finds candidate terms, tables and sql attributes for a question."
+    },
+    {
+      "key": "sql_generation_enabled",
+      "name": "SQL Generation",
+      "group": "Retrieval",
+      "default": true,
+      "description": "Generates, reconstructs and runs the sql."
+    },
+    {
+      "key": "judge_sql_enabled",
+      "name": "Judge SQL",
+      "group": "Retrieval",
+      "default": true,
+      "description": "Parses against the schema and validates intent."
+    },
+    {
+      "key": "vacuous_group_by_check_enabled",
+      "name": "Vacuous GROUP BY Check",
+      "group": "Retrieval",
+      "default": false,
+      "description": "Rejects SQL that groups or aggregates over a column already unique per row."
+    },
+    {
+      "key": "explain_sql_enabled",
+      "name": "Explain SQL",
+      "group": "Retrieval",
+      "default": true,
+      "description": "Explains the sql and entity selection."
+    },
+    {
+      "key": "visualization_enabled",
+      "name": "Visualize Query Results",
+      "group": "Retrieval",
+      "default": false,
+      "description": "Graph, indicator and table views of the sql result."
+    },
+    {
+      "key": "information_questions_enabled",
+      "name": "Information Questions",
+      "group": "Retrieval",
+      "default": false,
+      "description": "Answers catalog and semantic-metadata questions."
+    },
+    {
+      "key": "kumo_prediction_enabled",
+      "name": "Kumo Prediction",
+      "group": "Retrieval",
+      "default": false,
+      "description": "Predictive questions via KumoRFM."
+    },
+    {
+      "key": "ask_question_enabled",
+      "name": "Ask Question",
+      "group": "Retrieval",
+      "default": false,
+      "description": "Runs all retrieval steps."
+    },
+    {
+      "key": "exploration_enabled",
+      "name": "Exploration",
+      "group": "GUI",
+      "default": true,
+      "description": "Explore data and semantic lineage."
+    },
+    {
+      "key": "analytics_enabled",
+      "name": "Analytics",
+      "group": "GUI",
+      "default": true,
+      "description": "Question history by AO users."
+    },
+    {
+      "key": "seed_benchmark_enabled",
+      "name": "Seed Benchmark",
+      "group": "Benchmarks",
+      "default": false,
+      "description": "Seeds a benchmark."
+    },
+    {
+      "key": "run_evaluation_enabled",
+      "name": "Run Evaluation",
+      "group": "Benchmarks",
+      "default": false,
+      "description": "Runs the agent against a seeded benchmark."
+    },
+    {
+      "key": "judge_score_enabled",
+      "name": "Judge (Score)",
+      "group": "Benchmarks",
+      "default": false,
+      "description": "Scores the evaluation results."
+    }
+  ]
+}

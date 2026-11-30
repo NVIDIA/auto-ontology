@@ -4,7 +4,7 @@
 
 import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
-import { VISUALIZATION_ENABLED_KEY, isVisualizationEnabled } from '@/lib/configurations';
+import { VISUALIZATION_ENABLED_KEY, isFlagEnabled } from '@/lib/configurations';
 import { withPermission } from '@/auth/with-auth';
 
 // Report whether the instance-wide "Visualize SQL Results" setting is on.
@@ -13,7 +13,7 @@ import { withPermission } from '@/auth/with-auth';
 // `configurations` key/value table. The chat proxy route resolves the value per
 // request, so a client cannot override it.
 export const GET = withPermission({ visualization: ['read'] })(async () => {
-	return NextResponse.json({ enabled: await isVisualizationEnabled() });
+	return NextResponse.json({ enabled: await isFlagEnabled('visualization_enabled') });
 });
 
 // Turn the instance-wide "Visualize SQL Results" setting on or off (admin-only).

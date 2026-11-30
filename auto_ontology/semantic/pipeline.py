@@ -16,7 +16,7 @@ from auto_ontology.dal.datasources import (
     fetch_table_context,
 )
 from auto_ontology.infra.feature_flags import (
-    is_distinct_value_probing_enabled,
+    is_flag_enabled,
     is_semantic_fk_db_query_prevented,
     is_table_sql_attribute_extraction_enabled,
 )
@@ -152,7 +152,7 @@ def compile_semantic_layer(
     # Read once per run, not once per table: the flag lives in Postgres and
     # tables are processed in parallel, so a per-table read would be hundreds
     # of connections and could also change mid-run.
-    is_probe_distinct_values = is_distinct_value_probing_enabled()
+    is_probe_distinct_values = is_flag_enabled("distinct_value_probing_enabled")
     if not is_probe_distinct_values:
         logger.info(
             "Distinct value probing is disabled in settings — sampling rows as "
