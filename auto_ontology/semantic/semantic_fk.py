@@ -58,7 +58,7 @@ import re
 import threading
 from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
+from typing import Any, NamedTuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
 import sqlglot
@@ -760,27 +760,42 @@ def _confirm_by_values(
         # Either the stored values cannot be compared (the FK's lowest values
         # lie beyond the key's stored ones), or this hit would overrule the
         # LLM: a few low values prove neither, so the full columns decide.
+        # A count capped after a timeout covers an arbitrary subset of the FK's
+        # values: it may back the LLM's pick, but cannot overrule the LLM, set
+        # a share for the chance check, or reject a key for the value search.
         trim = is_padded(fk_values) or is_padded(key_values)
-        counts = _full_counts(keys, col, attribute_id, trim=trim)
-        full = counts[0] / counts[1] if counts else None
+        counts = _full_counts(
+            keys, col, attribute_id, trim=trim, capped=attribute_id == selected
+        )
+        full = counts.matched / counts.total if counts else None
         if full is None or full < MIN_CONTAINMENT:
             if (
                 attribute_id == selected
                 and counts
+                and counts.complete
                 and _beats_chance(
-                    keys, col, attribute_id, fk_values, *counts, trim=trim
+                    keys,
+                    col,
+                    attribute_id,
+                    fk_values,
+                    counts.matched,
+                    counts.total,
+                    trim=trim,
                 )
             ):
                 return attribute_id
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s — hit %s holds %s of its "
-                "values over the full columns; not taken",
+                "values over %s; not taken",
                 col.get("table_name"),
                 col.get("name"),
                 attribute_id,
                 "an unknown share" if full is None else f"{full:.0%}",
+                "the full columns"
+                if not counts or counts.complete
+                else f"{counts.total} of them, capped after a timeout",
             )
-            if rejected is not None and full is not None:
+            if rejected is not None and counts and counts.complete:
                 rejected.add(attribute_id)
             continue
         if attribute_id != selected:
@@ -1234,6 +1249,14 @@ def _full_containment(
     return counts[0] / counts[1] if counts else None
 
 
+class _Counts(NamedTuple):
+    """FK values held by a key column, out of *total*, and whether *total* is all of them."""
+
+    matched: int
+    total: int
+    complete: bool = True
+
+
 def _full_counts(
     keys: _KeyIndex,
     col: dict[str, Any],
@@ -1242,7 +1265,7 @@ def _full_counts(
     trim: bool = False,
     offset: int = 0,
     capped: bool = True,
-) -> tuple[int, int] | None:
+) -> _Counts | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
     Computed over the whole of both columns, not their stored lowest values;
@@ -1251,9 +1274,9 @@ def _full_counts(
     as trimmed text only. A count that times out or loses its connection is
     retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
     unless *capped* is false, and never as text, which would cost as much
-    again; when that retry fails too, for any reason, there is no count.
-    ``None`` when the target is unknown, the query cannot run, or
-    *col* holds no values.
+    again; when that retry fails too, for any reason, there is no count. A
+    capped count that reached the cap is not ``complete``. ``None`` when the
+    target is unknown, the query cannot run, or *col* holds no values.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1295,7 +1318,11 @@ def _full_counts(
             total, matched = df.iloc[0, 0], df.iloc[0, 1]
             if not total:
                 return None
-            return int(matched or 0), int(total)
+            return _Counts(
+                int(matched or 0),
+                int(total),
+                complete=limit is None or int(total) < limit,
+            )
     return None
 
 

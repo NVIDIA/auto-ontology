@@ -208,7 +208,8 @@ def test_unconfirmed_pick_falls_to_next_hit_by_distance(
     )
 
     with patch(
-        "auto_ontology.semantic.semantic_fk._full_counts", return_value=(10, 10)
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        return_value=semantic_fk._Counts(10, 10),
     ) as full:
         selected = semantic_fk._resolve_via_vdb(
             _fk_column([100, 101]),
@@ -241,8 +242,8 @@ def test_a_hit_overruling_the_llm_needs_the_full_columns() -> None:
     with patch(
         "auto_ontology.semantic.semantic_fk._full_counts",
         side_effect=lambda _keys, _col, attr, **_: {
-            "events-id": (39, 100),
-            "tables-id": (100, 100),
+            "events-id": semantic_fk._Counts(39, 100),
+            "tables-id": semantic_fk._Counts(100, 100),
         }[attr],
     ):
         selected = semantic_fk._confirm_by_values(
@@ -272,7 +273,9 @@ def test_a_hit_the_full_columns_reject_is_not_offered_again_by_values() -> None:
         patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", side_effect=pick),
         patch(
             "auto_ontology.semantic.semantic_fk._full_counts",
-            side_effect=lambda _keys, _col, attr, **_: {"events-id": (39, 100)}[attr],
+            side_effect=lambda _keys, _col, attr, **_: {
+                "events-id": semantic_fk._Counts(39, 100)
+            }[attr],
         ),
     ):
         selected = semantic_fk._resolve_via_vdb(
@@ -286,6 +289,58 @@ def test_a_hit_the_full_columns_reject_is_not_offered_again_by_values() -> None:
     assert selected == "tables-id"
 
 
+def test_a_capped_count_cannot_let_a_hit_overrule_the_llm() -> None:
+    """The first 1,000 FK values may be exactly the ones the key holds."""
+    keys = _keys([_key_row("events-id", "table-2", list(range(1, 21)))])
+    keys.connector.supports_statement_timeout = False
+
+    def execute(sql: str) -> pd.DataFrame:
+        if "LIMIT" in sql:
+            return pd.DataFrame({"total": [1000], "matched": [1000]})
+        raise TimeoutError("statement timeout")
+
+    keys.connector.execute.side_effect = execute
+    values = list(range(1, 200, 10))
+
+    selected = semantic_fk._confirm_by_values(
+        _fk_column(values, name="table_id"),
+        values,
+        [_hit("events-id", "table-2")],
+        None,
+        keys,
+    )
+
+    assert selected is None
+    assert keys.connector.execute.call_count == 1
+
+
+@pytest.mark.parametrize(("matched", "taken"), [(950, True), (100, False)])
+def test_a_capped_count_backs_the_pick_but_not_its_chance_check(
+    matched: int, taken: bool
+) -> None:
+    keys = _keys([_key_row("player-id", "table-2", [f"aa{i:02d}" for i in range(20)])])
+    values = ["actama99", "adairbi99"]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(matched, 1000, complete=False),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk._beats_chance", return_value=True
+        ) as beats,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column(values),
+            values,
+            [_hit("player-id", "table-2")],
+            "player-id",
+            keys,
+        )
+
+    assert selected == ("player-id" if taken else None)
+    beats.assert_not_called()
+
+
 def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
     """``manager.player_id`` starts after ``player.player_id``'s 20 lowest ids."""
     key_values = [f"aa{i:02d}" for i in range(20)]
@@ -294,7 +349,8 @@ def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
     hits = [_hit("player-id", "table-2")]
 
     with patch(
-        "auto_ontology.semantic.semantic_fk._full_counts", return_value=(99, 100)
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        return_value=semantic_fk._Counts(99, 100),
     ):
         assert (
             semantic_fk._confirm_by_values(
@@ -444,7 +500,8 @@ def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
     keys = _keys([_key_row("case-id", "table-2", list(range(100, 120)))])
     with (
         patch(
-            "auto_ontology.semantic.semantic_fk._full_counts", return_value=(500, 1000)
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(500, 1000),
         ),
         patch("auto_ontology.semantic.semantic_fk._beats_chance") as beats,
     ):
@@ -529,7 +586,7 @@ def test_a_timed_out_count_is_retried_capped_and_never_as_text() -> None:
 
     counts = semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
 
-    assert counts == (990, 1000)
+    assert counts == semantic_fk._Counts(990, 1000, complete=False)
     capped = connector.execute.call_args_list[1].args[0]
     assert "LIMIT 1000" in capped and "CAST" not in capped
 
@@ -603,7 +660,7 @@ def test_a_type_mismatch_is_retried_as_text() -> None:
 
     assert semantic_fk._full_counts(
         keys, _fk_column([1], name="case_id"), "case-id"
-    ) == (10, 10)
+    ) == semantic_fk._Counts(10, 10)
     assert "CAST" in keys.connector.execute.call_args_list[1].args[0]
 
 
