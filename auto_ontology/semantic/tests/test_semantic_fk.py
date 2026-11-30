@@ -889,6 +889,8 @@ def _guard_keys(
         ("prod_category_id", "cust_id", "customers", False),
         ("category_id", "id", "categories", True),
         ("item_code", "item_code", "veg_cat", True),
+        ("category_keys", "customer_keys", "customers", False),
+        ("category_keys", "id", "categories", True),
     ],
 )
 def test_names_share_a_word(

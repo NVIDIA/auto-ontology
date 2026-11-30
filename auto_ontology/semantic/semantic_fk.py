@@ -955,14 +955,18 @@ def _passes_coincidence_guard(
 def _name_words(name: str) -> set[str]:
     """The words of a column or table name, with simple singular forms."""
     words = set(_NAME_SPLIT.split(_NAME_CAMEL_BOUNDARY.sub("_", name).lower()))
-    words -= _GENERIC_NAME_WORDS | {""}
-    forms = set(words)
-    for word in words:
+    forms: set[str] = set()
+    for word in words - {""}:
         if word.endswith("ies"):
-            forms.add(word[:-3] + "y")
+            singular = word[:-3] + "y"
         elif word.endswith("s"):
-            forms.add(word[:-1])
-    return forms
+            singular = word[:-1]
+        else:
+            singular = word
+        if {word, singular} & _GENERIC_NAME_WORDS:
+            continue
+        forms |= {word, singular}
+    return forms - {""}
 
 
 def _names_share_a_word(fk_name: str, key_name: str, table_name: str) -> bool:
