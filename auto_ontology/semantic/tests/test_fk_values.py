@@ -64,6 +64,7 @@ def test_a_padded_key_value_does_not_move_where_the_cut_list_ends() -> None:
     key = [" z"] + [f"a{i:02d}" for i in range(19)]
 
     assert containment(["a18", "b00", "b01"], key, limit=20) == 1.0
+    assert containment(["z"], key, limit=20) == 1.0
     assert containment(["a18"], [f"a{i:02d}" for i in range(20)], limit=20) == 1.0
 
 

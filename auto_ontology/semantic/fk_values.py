@@ -95,18 +95,19 @@ def containment(
     if not fk_values or not key_values:
         return None
     fk, key = _comparable(fk_values, key_values)
+    present = set(key)
     if len(key_values) >= limit:
         # The list was cut in the order of the stored text, padding included:
-        # " z" sorts before "a00", so the trimmed "z" is not where it ends.
+        # " z" sorts before "a00", so the trimmed "z" is not where it ends. A
+        # value the list holds is a match wherever it sorts.
         ceiling = (
             max(render_sample_value(v) for v in key_values)
             if isinstance(key[0], str)
             else max(key)
         )
-        fk = [v for v in fk if v <= ceiling]
+        fk = [v for v in fk if v in present or v <= ceiling]
     if not fk:
         return None
-    present = set(key)
     return sum(1 for v in fk if v in present) / len(fk)
 
 
