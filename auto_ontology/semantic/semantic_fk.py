@@ -76,6 +76,7 @@ from auto_ontology.dal.attributes import (
     set_semantic_fk_join_default,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
+from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
@@ -215,6 +216,9 @@ def _resolve_semantic_fks(database_name: str) -> int:
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
+    pii = pii_tagged_column_ids([col["id"] for col in candidates])
+    for col in candidates:
+        col["is_pii"] = col["id"] in pii
 
     logger.info(
         "resolve_semantic_fks: %d candidate column(s) to process", len(candidates)
@@ -937,7 +941,9 @@ def _passes_coincidence_guard(
 
     An edge whose names share a word, or whose target key leaves gaps in the
     FK's range, passes as before. Otherwise its values prove nothing, and the
-    meaning-only LLM judgement decides.
+    meaning-only LLM judgement decides. A PII-tagged FK's range is never read,
+    as compilation reads none of its values: unless the names share a word,
+    the meaning decides.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -948,19 +954,23 @@ def _passes_coincidence_guard(
         str(target["table_name"]),
     ):
         return True
-    share = _dense_key_share(keys.connector, col, target)
-    if share is None or share < _DENSE_KEY_SHARE:
-        return True
+    if col.get("is_pii"):
+        reason = "the FK is tagged PII, so its range is not read"
+    else:
+        share = _dense_key_share(keys.connector, col, target)
+        if share is None or share < _DENSE_KEY_SHARE:
+            return True
+        reason = f"key holds {share:.0%} of the FK's range"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"
     )
     accepted, rationale = _judge_by_meaning(col, attribute_id, target)
     logger.info(
-        "resolve_semantic_fks [coincidence]: %s — key holds %.0f%% of the FK's "
-        "range and the names share no word; %s by meaning (%s)",
+        "resolve_semantic_fks [coincidence]: %s — %s and the names share no "
+        "word; %s by meaning (%s)",
         label,
-        share * 100,
+        reason,
         "kept" if accepted else "not stored",
         rationale or "no rationale",
     )

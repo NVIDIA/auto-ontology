@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -16,6 +17,14 @@ import pytest
 from auto_ontology.semantic import semantic_fk
 from auto_ontology.semantic.embed import _build_rows
 from auto_ontology.semantic.models import SemanticFkJoinDefaultSelection
+
+
+@pytest.fixture(autouse=True)
+def _no_pii_tags() -> Iterator[None]:
+    with patch(
+        "auto_ontology.semantic.semantic_fk.pii_tagged_column_ids", return_value=set()
+    ):
+        yield
 
 
 def _hit(
@@ -1028,6 +1037,19 @@ def test_guard_passes_values_that_are_not_integers() -> None:
         assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
     judge.assert_not_called()
     assert keys.connector.execute.call_count == 1
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_guard_never_reads_a_pii_fks_range(accepted: bool) -> None:
+    keys = _guard_keys()
+    col = {**_fk_column(None, name="prod_category_id"), "is_pii": True}
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "rationale"),
+    ):
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is accepted
+    keys.connector.execute.assert_not_called()
 
 
 @pytest.mark.parametrize("accepted", [True, False])
