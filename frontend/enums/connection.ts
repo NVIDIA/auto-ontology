@@ -370,7 +370,7 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			label: 'Protocol',
 			placeholder: 'http',
 			optional: true,
-			hint: 'Leave empty to infer from the port: https on 443 and 8443, http otherwise.',
+			hint: 'Leave empty for https when a password or token is set, or on ports 443 and 8443; http otherwise.',
 		},
 	],
 };

@@ -50,7 +50,9 @@ Properties of the engine that shape this connector:
   null handling on. Otherwise nullability is reported as unknown.
 
 Authentication is HTTP basic from the URL's credentials, or a bearer token from
-``token=``; the same credential is sent to the broker and the controller. A
+``token=``; the same credential is sent to the broker and the controller, so
+a connection with credentials uses https unless it sets ``http_scheme=http``,
+and refuses an ``http://`` controller without that setting. A
 connection saved in the UI carries the token as a password with no user, which
 :func:`~auto_ontology.connectors.connection_string_factory.build_connection_string`
 turns into ``token=``.
@@ -60,7 +62,7 @@ Example
 ::
 
     CONNECTION_STRINGS=pinot://broker.example.com:8099/default
-    CONNECTION_STRINGS=pinot://admin:SECRET@broker:8099/default?controller=http://controller:9000
+    CONNECTION_STRINGS=pinot://admin:SECRET@broker:8099/default?controller=https://controller:9443
     CONNECTION_STRINGS=pinot://broker.example.com:443/analytics?token=SECRET
 """
 
@@ -87,8 +89,9 @@ DEFAULT_CONTROLLER_PORT = 9000
 DEFAULT_DATABASE = "default"
 DEFAULT_HTTP_TIMEOUT_S = 60.0
 
-# Ports that are TLS by convention. Everything else, including the default
-# broker and controller ports, is cleartext unless the URL says otherwise.
+# Ports that are TLS by convention. Without credentials, everything else,
+# including the default broker and controller ports, is cleartext unless the
+# URL says otherwise.
 _TLS_PORTS = frozenset({443, 8443})
 
 # Extra wall-clock allowed on top of a caller's statement timeout, so the
@@ -204,13 +207,15 @@ def _is_true(value: str | None, default: bool) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
-def _http_scheme(value: str | None, port: int) -> str:
+def _http_scheme(value: str | None, port: int, has_credentials: bool) -> str:
     scheme = (value or "").strip().lower()
     if scheme and scheme not in ("http", "https"):
         raise ValueError(
             f"Unsupported Pinot http_scheme: {scheme!r} (use http or https)"
         )
-    return scheme or ("https" if port in _TLS_PORTS else "http")
+    # As for Trino, credentials imply TLS, so a password or token is never
+    # sent in cleartext unless the URL asks for http explicitly.
+    return scheme or ("https" if has_credentials or port in _TLS_PORTS else "http")
 
 
 def _authority(host: str, port: int) -> str:
@@ -275,7 +280,6 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
 
     query = _query_params(parsed.query)
     port = parsed.port or DEFAULT_BROKER_PORT
-    http_scheme = _http_scheme(_param(query, "http_scheme"), port)
 
     username = unquote(parsed.username) if parsed.username else None
     password = unquote(parsed.password) if parsed.password else None
@@ -286,11 +290,28 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             "not both"
         )
 
+    has_credentials = bool(username or password or token)
+    explicit_scheme = _param(query, "http_scheme")
+    http_scheme = _http_scheme(explicit_scheme, port, has_credentials)
+    controller_url = _controller_url(
+        _param(query, "controller"), parsed.hostname, http_scheme
+    )
+    # The controller receives the same credential as the broker, so an http://
+    # controller is refused unless the connection opted into http as a whole.
+    if (
+        has_credentials
+        and controller_url.startswith("http://")
+        and (explicit_scheme or "").strip().lower() != "http"
+    ):
+        raise ValueError(
+            "The Pinot controller URL is http://, which would send the "
+            "connection's credentials in cleartext; use https://, or set "
+            "http_scheme=http to allow cleartext"
+        )
+
     return {
         "broker_url": f"{http_scheme}://{_authority(parsed.hostname, port)}",
-        "controller_url": _controller_url(
-            _param(query, "controller"), parsed.hostname, http_scheme
-        ),
+        "controller_url": controller_url,
         "database": unquote(parsed.path.strip("/")) or DEFAULT_DATABASE,
         "username": username,
         "password": password,

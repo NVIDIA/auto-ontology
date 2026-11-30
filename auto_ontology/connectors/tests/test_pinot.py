@@ -217,6 +217,40 @@ def test_rejects_invalid_urls(url: str) -> None:
         _parse_connection_string(url)
 
 
+def test_credentials_imply_tls() -> None:
+    for url in (
+        "pinot://admin:pw@broker:8099/default",
+        "pinot://broker:8099/default?token=TOKEN",
+    ):
+        settings = _parse_connection_string(url)
+        assert settings["broker_url"] == "https://broker:8099"
+        assert settings["controller_url"] == "https://broker:9000"
+
+
+def test_without_credentials_the_default_ports_stay_cleartext() -> None:
+    settings = _parse_connection_string("pinot://broker:8099/default")
+    assert settings["broker_url"] == "http://broker:8099"
+    assert settings["controller_url"] == "http://broker:9000"
+
+
+def test_cleartext_with_credentials_needs_an_explicit_http_scheme() -> None:
+    settings = _parse_connection_string(
+        "pinot://admin:pw@broker:8099/default?http_scheme=http"
+    )
+    assert settings["broker_url"] == "http://broker:8099"
+    assert settings["controller_url"] == "http://broker:9000"
+
+
+def test_credentials_are_not_sent_to_an_http_controller() -> None:
+    for url in (
+        "pinot://admin:pw@broker:8099/default?controller=http://ctl:9000",
+        "pinot://broker:443/default?token=T&controller=http://ctl:9000",
+        "pinot://admin:pw@broker/default?http_scheme=https&controller=http://ctl",
+    ):
+        with pytest.raises(ValueError, match="cleartext"):
+            _parse_connection_string(url)
+
+
 def test_parser_errors_never_echo_the_url() -> None:
     """The registry logs exception text verbatim, so it must hold no secret."""
     for url in ("pinot:///default?token=SECRET", "pinotx://u:SECRET@broker/default"):
@@ -438,7 +472,7 @@ def _sent(cluster: _FakeCluster, header: str) -> set[str | None]:
 
 
 def test_basic_auth_reaches_broker_and_controller() -> None:
-    db, cluster = _database(user="admin", password="pw")
+    db, cluster = _database(user="admin", password="pw", http_scheme="http")
     db.ping()
     expected = "Basic " + base64.b64encode(b"admin:pw").decode()
     assert _sent(cluster, "authorization") == {expected}
@@ -446,7 +480,7 @@ def test_basic_auth_reaches_broker_and_controller() -> None:
 
 
 def test_token_is_sent_as_bearer() -> None:
-    db, cluster = _database(password="TOKEN")
+    db, cluster = _database(password="TOKEN", http_scheme="http")
     db.ping()
     assert _sent(cluster, "authorization") == {"Bearer TOKEN"}
 

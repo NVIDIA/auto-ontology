@@ -113,12 +113,15 @@ before Pinot 1.1):
 
 ```text
 pinot://broker.example.com:8099/default
-pinot://admin:SECRET@broker:8099/default?controller=http://controller:9000
+pinot://admin:SECRET@broker:8099/default?controller=https://controller:9443
 pinot://broker.example.com:443/analytics?token=SECRET
 ```
 
 Credentials are HTTP basic auth, or a bearer token in `token=`. In the UI, a
-password entered with no user is sent as a bearer token. Queries run on the
+password entered with no user is sent as a bearer token. As with Trino, a
+connection with credentials uses https unless it sets `http_scheme=http`, and
+an `http://` controller is refused without that setting, because the
+controller receives the same credentials as the broker. Queries run on the
 multi-stage engine, which supports joins; add `multistage=false` for a cluster
 that does not run it. Upsert and dedup tables report their
 `primaryKeyColumns` as primary keys. Pinot has no foreign keys, views or
