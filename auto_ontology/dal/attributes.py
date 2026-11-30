@@ -35,6 +35,7 @@ from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
+from auto_ontology.utils.sample_values import stringify_sample_values
 
 logger = logging.getLogger(__name__)
 
@@ -280,6 +281,65 @@ def find_column_attribute_by_column_id(column_id: str) -> str | None:
     return rows[0]["id"] if rows else None
 
 
+def _is_pii_tagged_column() -> Any:
+    """A correlated predicate for statements selecting catalog columns."""
+    return (
+        select(literal(1))
+        .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
+        .where(
+            s.tag_target.c.column_id == s.catalog_column.c.id,
+            func.lower(func.trim(s.tag.c.name)) == PII_TAG_NAME.lower(),
+        )
+        .exists()
+    )
+
+
+def fetch_attr_sample_values(attr_ids: list[str]) -> dict[str, list[str]]:
+    """Profiled sample values of each attribute's owning column, keyed by attribute id.
+
+    The owning column is the one linked by ``HAS_ATTRIBUTE``. Values are the
+    column's persisted ``sample_values``: the full distinct set for a
+    low-cardinality text column, the most common few otherwise, so a value that
+    is absent here may still exist in the warehouse. PII-tagged columns and
+    empty profiles are left out, including samples stored before a column was
+    tagged.
+
+    Returns ``{}`` on failure rather than raising, like its neighbours: this
+    only widens what counts as covered.
+    """
+    if not attr_ids:
+        return {}
+    statement = (
+        select(
+            s.column__has_attribute.c.attribute_id,
+            s.catalog_column.c.sample_values,
+        )
+        .select_from(
+            s.column__has_attribute.join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+        )
+        .where(s.column__has_attribute.c.attribute_id.in_(list(attr_ids)))
+        .where(
+            s.catalog_column.c.sample_values.is_not(None),
+            ~_is_pii_tagged_column(),
+        )
+    )
+    try:
+        rows = store().query_read(statement)
+    except Exception:
+        logger.warning("fetch_attr_sample_values: query failed", exc_info=True)
+        return {}
+
+    result: dict[str, list[str]] = {}
+    for row in rows:
+        values = stringify_sample_values(row["sample_values"])
+        if values:
+            result.setdefault(row["attribute_id"], []).extend(values)
+    return result
+
+
 def fetch_attr_column_contexts(
     attr_ids: list[str],
     *,
@@ -521,15 +581,6 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     Rows carry ``attribute_id``, ``column_id``, ``column_name``, ``data_type``,
     ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
     """
-    pii_tagged = (
-        select(literal(1))
-        .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
-        .where(
-            s.tag_target.c.column_id == s.catalog_column.c.id,
-            func.lower(func.trim(s.tag.c.name)) == PII_TAG_NAME.lower(),
-        )
-        .exists()
-    )
     statement = (
         select(
             func.min(s.column__has_attribute.c.attribute_id).label("attribute_id"),
@@ -558,7 +609,7 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
         .where(
             s.catalog_database.c.name == database_name,
             s.catalog_column.c.is_unique.is_(True),
-            ~pii_tagged,
+            ~_is_pii_tagged_column(),
         )
         .group_by(
             s.catalog_column.c.id,
