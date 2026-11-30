@@ -345,7 +345,9 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     """
     connection = _stored_connection(database_name)
     if connection is None:
-        raise ValueError(f"No connection found for database {database_name!r}")
+        raise LookupError(f"No connection found for database {database_name!r}")
+    if is_file_database(connection.get("type")):
+        raise ValueError("File connections do not support SSO federation.")
 
     updated = {**connection, "sso_federation": enabled}
 

@@ -81,7 +81,11 @@ The backing volume can impose a lower limit.
 
 Compose persists uploads in the `connection_uploads` volume. For Helm, set
 `connectionUploads.existingClaim` to a shared ReadWriteMany PVC writable by
-UID/GID 1000. Configure any ingress request-size and timeout limits for the
+UID/GID 1000. Use a filesystem that supports hard links and coordinates
+`flock(2)` on both files and directories across all API pods. ReadWriteMany
+describes the access mode; check the storage driver and mount options for
+cross-node lock support before sharing uploads between replicas.
+Configure any ingress request-size and timeout limits for the
 files you intend to upload. For standalone deployments, mount the same volume
 at `$FILE_CONNECTIONS_DIR/.uploads` on the API (writable) and ingestion service
 (read-only). When cancelling a new connection or removing a saved one, choose

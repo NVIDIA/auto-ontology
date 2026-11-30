@@ -208,6 +208,11 @@ def test_keep_reuse_delete_and_cleanup(
     for _ in range(2):
         assert client.post("/connections/test", json=settings).json()["success"]
         assert client.post("/connections", json=settings).status_code == 201
+        toggle = client.patch(
+            "/connections/sample/sso-federation", json={"enabled": True}
+        )
+        assert toggle.status_code == 422
+        assert "sso_federation" not in catalog["sample"]
         assert listed() == []
         assert cleanup().json() == {
             "removed": [],
