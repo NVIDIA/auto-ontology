@@ -356,6 +356,8 @@ def value_anchors_section(value_anchors: list[dict[str, str]] | None) -> str:
     )
     lines += [
         "",
+        "These lines are for WHERE filters only; they say nothing about which "
+        "columns to return. Choose output columns from retrieve results as usual. "
         "Use these when choosing a filter: take the column and the exact stored "
         "spelling from here instead of inferring either from the question's "
         "wording or a column's name. A line reading = '...' supports an equality "
@@ -385,6 +387,15 @@ QUESTION
 {evidence_block}"""
 
 NUDGE = "Call a tool: retrieve, run_sql, or submit your final query."
+
+ANCHORS_AFTER_RETRIEVE = (
+    "Before you write the final query, check its filters against these."
+)
+
+ANCHORS_BEFORE_SUBMIT = (
+    "Not submitted yet. Check this query's filters against the values below, "
+    "then submit it again, changed or not."
+)
 
 INFORMATION_NUDGE = (
     "Call a tool: retrieve, run_sql, or submit your final query. If this is an "
