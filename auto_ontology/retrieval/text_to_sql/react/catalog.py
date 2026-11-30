@@ -116,7 +116,10 @@ _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
 _MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
-_MAX_SAMPLE_VALUES = 5
+# Profiling stores a column's five most common values, or every value of a text
+# column with at most 25. All of those are shown: a value past the fifth is one
+# only the full set holds, which is what a filter on a rare value needs.
+_MAX_SAMPLE_VALUES = 25
 
 # A word the model most likely copied from a schema rather than wrote in
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.

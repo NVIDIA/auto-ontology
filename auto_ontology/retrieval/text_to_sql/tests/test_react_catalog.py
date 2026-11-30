@@ -270,6 +270,18 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
     assert calls["join"] == [("customers.customer_id", "orders.order_id")]
 
 
+def test_every_stored_value_of_a_low_cardinality_column_is_shown() -> None:
+    statuses = ["ACTIVE", "CHURNED", "PENDING", "PAUSED", "TRIAL", "BANNED", "CLOSED"]
+    table = {
+        **CUSTOMERS,
+        "columns": [{"name": "status", "data_type": "TEXT", "sample_values": statuses}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert "values: " + ", ".join(repr(s) for s in statuses) in text
+
+
 def test_the_primary_key_column_is_marked(calls: dict) -> None:
     text = tool.retrieve(_ctx(), "how is revenue calculated")
 
