@@ -339,7 +339,9 @@ def test_calculate_columns_profiling(
         {"name": "token", "data_type": "text"},
     ]
 
-    result = calculate_columns_profiling(table, columns, connector)
+    result = calculate_columns_profiling(
+        table, columns, connector, probe_distinct_values=True
+    )
 
     # The main profiling query is the first connector.execute call — later
     # calls (e.g. a per-column DISTINCT check for long-string columns like
@@ -540,7 +542,9 @@ def test_calculate_columns_profiling_distinct_only_when_under_top_n(
         {"name": "status", "data_type": "text"},
     ]
 
-    result = calculate_columns_profiling(table, columns, connector)
+    result = calculate_columns_profiling(
+        table, columns, connector, probe_distinct_values=True
+    )
 
     assert connector.execute.call_count == 2
     distinct_sql = connector.execute.call_args_list[1][0][0]
@@ -804,7 +808,14 @@ def test_process_table_withholds_pii_columns(
         "fks": [],
     }
 
-    process_table(table, ctx, domain_summary=None, database_name="db")
+    process_table(
+        table,
+        ctx,
+        domain_summary=None,
+        database_name="db",
+        probe_distinct_values=True,
+        probe_key_values=True,
+    )
 
     assert mock_profiling.call_args.kwargs["pii_columns"] == {"email"}
     mock_clear.assert_called_once_with("t1", ["email"])
@@ -1005,9 +1016,70 @@ def test_process_table_marks_a_wide_llm_junction() -> None:
         ),
         patch("auto_ontology.semantic.visit_enter.mark_table_as_junction") as mock_mark,
     ):
-        process_table(table, ctx, domain_summary=None)
+        process_table(table, ctx, domain_summary=None, mark_junction_tables=True)
 
     mock_mark.assert_called_once_with("line")
+
+
+def test_process_table_does_not_mark_a_junction_when_the_flag_is_off() -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "line", "name": "order_product", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "order_id", "data_type": "integer"},
+            {"name": "product_id", "data_type": "integer"},
+            {"name": "quantity", "data_type": "integer"},
+        ],
+        "fks": [
+            {"source_column": "order_id", "target_table": "orders"},
+            {"source_column": "product_id", "target_table": "products"},
+        ],
+    }
+    decision = PotentialFkResult(
+        is_junction_table=True,
+        junction_table_rationale="Relationship payload between orders and products.",
+    )
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=decision,
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+        patch("auto_ontology.semantic.visit_enter.mark_table_as_junction") as mock_mark,
+    ):
+        process_table(table, ctx, domain_summary=None, mark_junction_tables=False)
+
+    mock_mark.assert_not_called()
+
+
+@pytest.mark.parametrize(("generate", "expected_calls"), [(True, 1), (False, 0)])
+def test_process_table_writes_descriptions_only_when_the_flag_is_on(
+    generate: bool, expected_calls: int
+) -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {"columns": [{"name": "amount", "data_type": "numeric"}], "fks": []}
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=PotentialFkResult(),
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.fill_missing_column_descriptions"
+        ) as mock_describe,
+    ):
+        process_table(table, ctx, domain_summary=None, generate_descriptions=generate)
+
+    assert mock_describe.call_count == expected_calls
 
 
 @pytest.mark.parametrize(

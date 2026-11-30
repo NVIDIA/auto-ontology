@@ -149,12 +149,15 @@ def test_distinct_probing_honours_an_explicit_false(
         assert is_flag_enabled("distinct_value_probing_enabled") is False
 
 
-def test_pii_detection_defaults_to_disabled(
+def test_pii_detection_uses_the_registry_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Opt-in: an instance that has never touched the toggle does not classify."""
+    """An instance that has never touched the toggle gets the registry default."""
     with _patched(monkeypatch, None) as cursor:
-        assert is_pii_detection_enabled() is False
+        assert (
+            is_pii_detection_enabled()
+            is feature_flags.get_flag("pii_detection_enabled").default
+        )
     assert cursor.executed[0][1] == ("pii_detection_enabled",)
 
 
@@ -174,7 +177,10 @@ def test_pii_detection_honours_an_explicit_false(
 
 def test_pii_detection_survives_a_junk_row(monkeypatch: pytest.MonkeyPatch) -> None:
     with _patched(monkeypatch, ("",)):
-        assert is_pii_detection_enabled() is False
+        assert (
+            is_pii_detection_enabled()
+            is feature_flags.get_flag("pii_detection_enabled").default
+        )
 
 
 @pytest.mark.parametrize(
@@ -214,12 +220,12 @@ def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_table_sql_attributes_default_to_disabled(
+def test_table_sql_attributes_use_the_registry_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_env(monkeypatch)
     with _patched(monkeypatch, None):
-        assert is_flag_enabled(_TABLE_SQL) is False
+        assert is_flag_enabled(_TABLE_SQL) is feature_flags.get_flag(_TABLE_SQL).default
 
 
 @pytest.mark.parametrize(
@@ -241,7 +247,7 @@ def test_table_sql_attributes_unrecognised_env_value_means_the_default(
     _clear_env(monkeypatch)
     monkeypatch.setenv("TABLE_SQL_ATTRIBUTES_ENABLED", "maybe")
     with _patched(monkeypatch, None):
-        assert is_flag_enabled(_TABLE_SQL) is False
+        assert is_flag_enabled(_TABLE_SQL) is feature_flags.get_flag(_TABLE_SQL).default
 
 
 def test_a_stored_value_beats_the_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -342,31 +348,39 @@ def test_unrecognised_env_var_falls_back_to_the_default(
 ) -> None:
     monkeypatch.setenv("SSO_CONFIGURATION_ENABLED", env)
     with _patched(monkeypatch, None):
-        assert is_flag_enabled("sso_configuration_enabled") is False
+        assert (
+            is_flag_enabled("sso_configuration_enabled")
+            is feature_flags.get_flag("sso_configuration_enabled").default
+        )
 
 
 @pytest.mark.parametrize(
-    ("row", "env", "expected"),
+    ("row", "env", "decision"),
     [
         (("false",), "true", False),
+        (("true",), "false", True),
         (None, "false", False),
-        (None, None, True),
-        (("",), "maybe", True),
+        (None, "true", True),
+        (None, None, None),
+        (("",), "maybe", None),
     ],
 )
 def test_a_call_site_default_only_replaces_the_registry_default(
     monkeypatch: pytest.MonkeyPatch,
     row: tuple[Any, ...] | None,
     env: str | None,
-    expected: bool,
+    decision: bool | None,
 ) -> None:
-    assert feature_flags.get_flag("pii_detection_enabled").default is False
+    """The call-site default is a fallback: a stored or env decision still wins."""
+    registry_default = feature_flags.get_flag("pii_detection_enabled").default
+    override = not registry_default
     if env is None:
         monkeypatch.delenv("PII_DETECTION_ENABLED", raising=False)
     else:
         monkeypatch.setenv("PII_DETECTION_ENABLED", env)
+    expected = override if decision is None else decision
     with _patched(monkeypatch, row):
-        assert is_flag_enabled("pii_detection_enabled", default=True) is expected
+        assert is_flag_enabled("pii_detection_enabled", default=override) is expected
 
 
 def test_env_var_is_the_upper_case_key() -> None:

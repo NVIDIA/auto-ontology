@@ -503,7 +503,7 @@ def calculate_columns_profiling(
     columns: list[dict[str, Any]],
     connector: "SQLDatabase",
     *,
-    probe_distinct_values: bool = True,
+    probe_distinct_values: bool = False,
     pii_columns: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Profile a table's columns from a live sample of up to 1000 rows.
@@ -885,17 +885,18 @@ def process_table(
     domain_summary: DomainSummary | None,
     embedder: SemanticEmbedder | None = None,
     database_name: str | None = None,
-    probe_distinct_values: bool = True,
-    probe_key_values: bool = True,
+    probe_distinct_values: bool = False,
+    probe_key_values: bool = False,
     extract_table_sql_attributes: bool = False,
+    mark_junction_tables: bool = False,
+    generate_descriptions: bool = False,
     commit_slot: AbstractContextManager[None] | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
     ``probe_distinct_values`` mirrors the "Distinct Value Scanning" setting,
     read once per run by the caller. It gates only the per-column ``SELECT
-    DISTINCT`` probes; the bounded row sample always runs. Defaults to True so
-    a direct caller keeps the historical behaviour.
+    DISTINCT`` probes; the bounded row sample always runs.
 
     ``probe_key_values`` mirrors the ``semantic_fk_validation_enabled`` flag:
     whether the suspected FK and PK columns get their ascending distinct values
@@ -904,6 +905,15 @@ def process_table(
     ``extract_table_sql_attributes`` mirrors the ``table_sql_attributes_enabled`` flag:
     whether each Term with at least two mapped columns gets LLM-proposed
     derived-metric SqlAttributes (``source="table"``). Off by default.
+
+    ``mark_junction_tables`` mirrors the ``junction_tables_enabled`` flag: whether
+    a table the FK-detection call classifies as a junction is marked as one.
+
+    ``generate_descriptions`` mirrors the ``description_generation_enabled`` flag:
+    whether undocumented columns get an LLM-written description.
+
+    Every one of these defaults to False, like the flag behind it: a step runs
+    only when the caller asks for it. ``pipeline.py`` passes the flag values.
 
     ``commit_slot`` lets the parallel pipeline impose canonical table ordering
     only on persistence. Direct callers fall back to the process-local lock.
@@ -1006,7 +1016,8 @@ def process_table(
     # by the later bridge pass. Require both the conservative LLM decision and
     # structural evidence for at least two FK roles before persisting it.
     if (
-        len(ctx.get("columns", [])) > 2
+        mark_junction_tables
+        and len(ctx.get("columns", [])) > 2
         and fk_suggestions.is_junction_table
         and len(all_fk_names) >= 2
     ):
@@ -1021,7 +1032,14 @@ def process_table(
         col for col in ctx.get("columns", []) if col.get("name") not in all_fk_names
     ]
     undocumented = sum(1 for col in non_fk_columns if lacks_description(col))
-    if undocumented:
+    if undocumented and not generate_descriptions:
+        logger.info(
+            "[%s] Skipping descriptions for %d column(s) — "
+            "description_generation_enabled is off",
+            table_name,
+            undocumented,
+        )
+    elif undocumented:
         with _step(table_name, f"Describing {undocumented} undocumented column(s)"):
             fill_missing_column_descriptions(
                 table_id, non_fk_columns, columns_profiling_samples

@@ -4,35 +4,35 @@
       "key": "data_profiling_enabled",
       "name": "Data Profiling",
       "group": "Catalog Ingest",
-      "default": false,
+      "default": true,
       "description": "Samples rows per table: sample values, uniqueness, nullability."
     },
     {
       "key": "columns_sample_values_enabled",
       "name": "Columns Sample Values",
       "group": "Catalog Ingest",
-      "default": false,
+      "default": true,
       "description": "Captures sample values per column for descriptions and enum-like fields."
     },
     {
       "key": "distinct_value_probing_enabled",
       "name": "Distinct Column Sample Values",
       "group": "Catalog Ingest",
-      "default": false,
+      "default": true,
       "description": "Captures the distinct value set per column to detect enum-like fields."
     },
     {
       "key": "description_generation_enabled",
       "name": "Description Generation",
       "group": "Catalog Ingest",
-      "default": false,
+      "default": true,
       "description": "LLM writes descriptions for tables and columns."
     },
     {
       "key": "date_time_format_detection_enabled",
       "name": "Date Time Fields - Date Format",
       "group": "Semantic Per Table",
-      "default": false,
+      "default": true,
       "description": "Detects date/time columns and infers their stored format."
     },
     {
@@ -53,98 +53,98 @@
       "key": "rules_based_taxonomy_labels_enabled",
       "name": "Rules Based Taxonomies Labels",
       "group": "Semantic Per Table",
-      "default": false,
+      "default": true,
       "description": "Tags attached to terms, attributes, tables, columns and sql attributes."
     },
     {
       "key": "junction_tables_enabled",
       "name": "Junction Tables Identification",
       "group": "Semantic Per Table",
-      "default": false,
+      "default": true,
       "description": "Detects many-to-many junction tables."
     },
     {
       "key": "bridge_tables_enabled",
       "name": "Bridge Tables to SQL Attribute",
       "group": "Semantic Per Table",
-      "default": false,
+      "default": true,
       "description": "Builds sql attributes for tables with two fk columns."
     },
     {
       "key": "term_families_enabled",
       "name": "Terms Families",
       "group": "Semantic Cross Tables",
-      "default": false,
+      "default": true,
       "description": "Groups terms by common structure."
     },
     {
       "key": "semantic_fk_validation_enabled",
       "name": "Validate Semantic Foreign Keys Relations",
       "group": "Semantic Cross Tables",
-      "default": false,
+      "default": true,
       "description": "Queries the warehouse to confirm inferred foreign keys: value probes on key columns and a join check before an inferred FK is stored."
     },
     {
       "key": "sql_attributes_from_history_enabled",
       "name": "SQL Attribute Based on SQL History",
       "group": "Semantic Cross Tables",
-      "default": false,
+      "default": true,
       "description": "Builds sql attributes from users' sql history."
     },
     {
       "key": "custom_analysis_enabled",
       "name": "Custom Analysis",
       "group": "Semantic Cross Tables",
-      "default": false,
+      "default": true,
       "description": "SQL snippets across tables."
     },
     {
       "key": "export_ao_model_enabled",
       "name": "Export AO Model",
       "group": "General Settings and Operations",
-      "default": false,
+      "default": true,
       "description": "Exports the compiled semantic model as a portable file."
     },
     {
       "key": "import_ao_model_enabled",
       "name": "Import AO Model",
       "group": "General Settings and Operations",
-      "default": false,
+      "default": true,
       "description": "Imports a previously exported AO model."
     },
     {
       "key": "export_ossie_model_enabled",
       "name": "Export Ossie Model",
       "group": "General Settings and Operations",
-      "default": false,
+      "default": true,
       "description": "Exports the semantic model as Apache Ossie YAML."
     },
     {
       "key": "import_ossie_model_enabled",
       "name": "Import Ossie Model",
       "group": "General Settings and Operations",
-      "default": false,
+      "default": true,
       "description": "Imports an Apache Ossie YAML semantic model."
     },
     {
       "key": "sso_configuration_enabled",
       "name": "SSO Configuration",
       "group": "General Settings and Operations",
-      "default": false,
+      "default": true,
       "description": "Configures SSO identity providers."
     },
     {
       "key": "glossary_configuration_enabled",
       "name": "Glossary Configuration",
       "group": "General Settings and Operations",
-      "default": false,
+      "default": true,
       "description": "Settings for the business glossary."
     },
     {
       "key": "custom_domain_prompts_enabled",
       "name": "Custom System / Domain Prompts",
       "group": "General Settings and Operations",
-      "default": false,
+      "default": true,
       "description": "Lets admins override system/domain prompts."
     },
     {
@@ -165,42 +165,42 @@
       "key": "information_questions_enabled",
       "name": "Information Questions",
       "group": "Retrieval",
-      "default": false,
+      "default": true,
       "description": "Answers catalog and semantic-metadata questions."
     },
     {
       "key": "kumo_prediction_enabled",
       "name": "Kumo Prediction",
       "group": "Retrieval",
-      "default": false,
+      "default": true,
       "description": "Predictive questions via KumoRFM."
     },
     {
       "key": "ask_question_enabled",
       "name": "Ask Question",
       "group": "Retrieval",
-      "default": false,
+      "default": true,
       "description": "Runs all retrieval steps."
     },
     {
       "key": "seed_benchmark_enabled",
       "name": "Seed Benchmark",
       "group": "Benchmarks",
-      "default": false,
+      "default": true,
       "description": "Seeds a benchmark."
     },
     {
       "key": "run_evaluation_enabled",
       "name": "Run Evaluation",
       "group": "Benchmarks",
-      "default": false,
+      "default": true,
       "description": "Runs the agent against a seeded benchmark."
     },
     {
       "key": "judge_score_enabled",
       "name": "Judge (Score)",
       "group": "Benchmarks",
-      "default": false,
+      "default": true,
       "description": "Scores the evaluation results."
     }
   ]

@@ -169,6 +169,20 @@ def compile_semantic_layer(
             "term's columns"
         )
 
+    # Read once per run for the same reason as the flags above.
+    is_mark_junction_tables = is_flag_enabled("junction_tables_enabled")
+    if is_mark_junction_tables:
+        logger.info(
+            "junction_tables is on — marking tables the FK-detection call "
+            "classifies as junctions"
+        )
+    is_generate_descriptions = is_flag_enabled("description_generation_enabled")
+    if is_generate_descriptions:
+        logger.info(
+            "description_generation is on — writing LLM descriptions for "
+            "undocumented columns"
+        )
+
     # Set the first time a table is dropped, so the "we are cancelling" line is
     # logged once rather than once per table.
     cancel_logged = threading.Event()
@@ -216,6 +230,8 @@ def compile_semantic_layer(
                 probe_distinct_values=is_probe_distinct_values,
                 probe_key_values=is_probe_key_values,
                 extract_table_sql_attributes=is_extract_table_sql_attributes,
+                mark_junction_tables=is_mark_junction_tables,
+                generate_descriptions=is_generate_descriptions,
                 commit_slot=commit_slot,
             )
         except Exception:
