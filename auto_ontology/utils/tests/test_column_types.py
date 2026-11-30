@@ -126,7 +126,20 @@ def test_character_columns_are_strings(data_type: str) -> None:
 
 @pytest.mark.parametrize(
     "data_type",
-    ["json", "jsonb", "VARIANT", "xml", "integer", "interval", "text[]", None, ""],
+    [
+        "json",
+        "jsonb",
+        "VARIANT",
+        "xml",
+        "integer",
+        "interval",
+        "text[]",
+        "ARRAY<STRING>",
+        "STRUCT<name STRING>",
+        "MAP<STRING, STRING>",
+        None,
+        "",
+    ],
 )
 def test_semi_structured_and_other_columns_are_not_strings(
     data_type: str | None,
