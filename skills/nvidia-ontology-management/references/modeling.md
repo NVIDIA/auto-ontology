@@ -15,19 +15,17 @@ Publication, promotion, and rollback belong to
 
 Before proposing an edit, record representative business questions and the
 required population, measure, grouping, time range, comparison, and exclusions.
-Ask a domain expert for the verified answer to each question. Together they
-are the eval set every later change is measured against, so draw them from
-what end users actually ask.
+Draw the questions from what end users ask, and have a domain expert verify
+each answer: they become the eval set for every later change.
 
 Use the exported physical catalog and approved source evidence for schemas,
 types, keys, nullability, time columns, and relationships. Names and small value
 samples are supporting evidence, not proof of identity or cardinality.
 
-Compilation drafts terms, descriptions, and SQL attributes from schemas,
-metadata, and query history. Treat them as a draft until an expert certifies
-them. Business logic outside the schema, such as how revenue is recognized or
-which customers count as active, comes from the user or a domain expert; ask
-for it, and record who supplied each rule.
+Compiled terms, descriptions, and SQL attributes are a draft until an expert
+certifies them. Get business rules the schema doesn't capture, such as which
+customers count as active, from the user or a domain expert, and record who
+supplied each.
 
 Define each concept by business identity and population. Similar names or equal
 current row sets do not make two concepts equivalent. Every attribute needs an
@@ -94,17 +92,15 @@ answerable without changing its material meaning.
 
 ### Measure the change
 
-An ontology earns its place through the lift it gives agent answers: higher
-accuracy, with fewer steps, than the same agent without it. Run the eval set
-before and after each change and compare:
+Run the eval set before and after each change and compare:
 
 - accuracy against the expert-verified answers;
 - the steps each answer took (`reasoning`);
 - questions the change fixed, and questions it broke.
 
-A change that fixes one question and breaks another is a regression to report
-before publication. For a with-and-without comparison over a full question set,
-use [auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval).
+Report any broken question before publication. To compare with and without the
+ontology over a full question set, use
+[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval).
 
 ### Hand off
 

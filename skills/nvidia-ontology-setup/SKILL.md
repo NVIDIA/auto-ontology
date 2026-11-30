@@ -252,9 +252,8 @@ end-to-end rather than implying it is.
    means the glossary is empty — ingest / compile, do not keep retrying chat.
 3. MCP: OAuth discovery returns 200 (above). Then `check_readiness` once a
    client is connected.
-4. Ask a few questions the user already knows the answers to. A wrong or
-   missing answer on a ready deployment is a modeling gap: hand it to
-   `nvidia-ontology-management`, which keeps these questions as its eval set.
+4. Ask a few questions with known answers. Hand a wrong answer on a ready
+   deployment to `nvidia-ontology-management` as a modeling gap.
 
 ## Stop
 

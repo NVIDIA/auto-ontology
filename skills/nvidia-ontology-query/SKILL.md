@@ -51,9 +51,8 @@ not running, use `nvidia-ontology-setup` first.
 
 ## Limitations
 
-Auto Ontology answers questions over connected SQL databases and their
-catalog. Route questions about documents or other unstructured content to a
-different tool.
+Auto Ontology answers over connected SQL databases and their catalog. Route
+questions about documents or other unstructured content elsewhere.
 
 This skill reads and validates answers. It does not expose FastAPI directly,
 write semantic definitions, publish governed results, or provide a raw-schema
@@ -115,7 +114,7 @@ Auth (any of these; resolved in one place):
   [stack.md](references/stack.md)
 
 Shapes: `docs/openapi/auto-ontology-api.json`. Look up only the operations you
-need; the document is too large to scrape. A write
+need. A write
 request hands off to `nvidia-ontology-management`; this skill does not turn a read-only
 question into a mutation.
 
