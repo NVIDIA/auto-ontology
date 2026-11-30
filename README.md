@@ -9,9 +9,13 @@ SPDX-License-Identifier: Apache-2.0
 [![#1 on the BEAVER leaderboard](https://img.shields.io/badge/BEAVER_leaderboard-%231-76b900)](https://beaverbench.github.io/#leaderboard)
 [![#1 on the BIRD-Interact leaderboard](https://img.shields.io/badge/BIRD--Interact_leaderboard-%231-76b900)](https://bird-interact.github.io/)
 
-Agents can retrieve documents and query databases, but reliability gates agentic analytics: a revenue metric answered faster is worth nothing if the number is wrong. Agents need context to answer accurately: what each business concept means, where it lives, how it connects, how to calculate it, where it comes from, and whether to trust it. An ontology holds that context: a shared, governed map from the concepts people ask about to the data behind them. NVIDIA Auto Ontology is an open library that builds that ontology automatically from enterprise metadata, reconciles definitions across systems, and exposes it to any agent harness through MCP, CLI, and API. It complements the semantic models customers already own, and [Apache Ossie](https://ossie.apache.org/) keeps it portable.
+Agents can retrieve documents and query databases, but reliability gates agentic analytics: a revenue metric answered faster is worth nothing if the number is wrong. Agents need context to answer accurately: what each business concept means, where it lives, how it connects, how to calculate it, where it comes from, and whether to trust it. An ontology holds that context: a shared, governed map from the concepts people ask about to the data behind them.
 
-Auto Ontology leads on the [BIRD-Interact](https://bird-interact.github.io/) and [BEAVER](https://beaverbench.github.io/#leaderboard) benchmarks, which test the accuracy of text-to-SQL analytics question answering in interactive flows with ambiguous user inputs and on large-scale, messy databases.
+NVIDIA Auto Ontology is an open library that drafts an ontology from existing context (schemas, metadata, query history), reconciles definitions across systems, and serves it to any agent harness through MCP, CLI, and API. It complements the semantic models you already own, and [Apache Ossie](https://ossie.apache.org/) keeps it portable. Structured data analytics (text-to-SQL) is the first use case; the library will expand to unstructured data and more kinds of grounded agentic analysis.
+
+The *Auto* in the name covers the first draft. Expert edits and certification remain essential, especially for business logic that schemas and metadata don't capture, such as how finance recognizes revenue or which customers count as active. Auto Ontology reduces the effort so experts spend their time on the judgment calls.
+
+Judge an ontology by the lift it gives agent answers over the same agent without it: higher accuracy, with fewer tool calls and tokens. Measuring that lift takes evals, and good evals take domain expertise: the questions your users actually ask, with answers someone who knows the business has verified. On public benchmarks, Auto Ontology leads [BIRD-Interact](https://bird-interact.github.io/) and [BEAVER](https://beaverbench.github.io/#leaderboard), which test text-to-SQL accuracy in interactive flows with ambiguous user inputs and on large, messy databases.
 
 It enables developers to:
 
@@ -23,12 +27,12 @@ It enables developers to:
 
 An ontology matters most when:
 
-- questions are varied, open-ended, and ambiguous;
+- questions are varied, open-ended, and ambiguous
 - data spans many disparate sources with overlapping or conflicting
-  definitions;
-- meanings must be reused and governed across runs, teams, and agents;
-- the model or its context budget can't hold the full documentation;
-- users ask in business terms and need routing to the right source and grain.
+  definitions
+- meanings must be reused and governed across runs, teams, and agents
+- the model or its context budget can't hold the full documentation
+- users ask in business terms and need routing to the right source and grain
 
 With one well-modeled source and a fixed set of questions, direct SQL may be
 enough.
@@ -169,9 +173,7 @@ on in **Settings → Semantic Compilation**.
 - **Certify:** test the draft with real questions in Chat, or with
   `check_answerable` and `ask_question` over MCP. Refine terms, descriptions,
   and SQL attributes in the UI or through the API, and certify them once
-  they're correct. Edits are re-embedded right away, and the next compilation
-  keeps them, except which semantic foreign key each join uses, which every
-  compilation re-selects.
+  they're correct. Edits are re-embedded and persisted.
 
 The [Generate tool flow](./docs/architecture.md#generate-an-ontology) shows
 which steps call a model and which are SQL or rules.
@@ -242,7 +244,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 10 connectors")]
+  src[("Source databases: 11 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -409,9 +411,8 @@ Auto Ontology connects to eleven engines:
 - SQLite
 
 Add connections under **Settings → Connections**, or list them in
-`CONNECTION_STRINGS`. DuckDB and SQLite are connection-string only. See
-[docs/connections.md](./docs/connections.md) for URL schemes, scoping, and
-credential storage.
+`CONNECTION_STRINGS`. See [docs/connections.md](./docs/connections.md) for
+URL schemes, scoping, and credential storage.
 
 ### Models
 
@@ -443,12 +444,13 @@ to it, capped by `KUMO_MAX_TABLES` (20 by default) and
 `KUMO_MAX_ROWS_PER_TABLE` (unlimited unless set). Review what that sends, and
 complete your organization's data review, before you enable it.
 
-## Benchmarks
+## Evaluate
 
-To run a text-to-SQL benchmark such as BIRD, refer to
-[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval), which
-scores the same model with and without the ontology on
-[NeMo Gym](https://github.com/NVIDIA-NeMo/Gym).
+[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval)
+measures the accuracy lift: it asks one model a fixed question set with and
+without the ontology on [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) and
+scores both. Run it on a public benchmark such as BIRD, or on
+[your own questions and gold SQL](https://github.com/NVIDIA/auto-ontology-eval#evaluate-your-own-data).
 
 ## Contributing
 
