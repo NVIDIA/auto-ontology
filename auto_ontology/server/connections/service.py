@@ -105,18 +105,23 @@ def _with_stored_secrets(
 
 
 def _require_buildable(connection: dict[str, Any]) -> None:
-    """Refuse an Athena connection whose connection string cannot be built.
+    """Refuse an Athena connection that its connector could not be built from.
 
     Saving does not go through :func:`test_connection`, so without this a
-    record missing its access key ID or secret is stored, and then fails every
-    time the saved connections are loaded. Limited to the key-pair types so
-    that saving any other type behaves as it did.
+    record the connector rejects is stored, and then fails every time the saved
+    connections are loaded. The connection string is built and handed to the
+    connector, because the connector's own parser refuses settings the builder
+    accepts: a region that is not one, a result location that is not ``s3://``.
+    Constructing the connector makes no AWS call.
+
+    Limited to the key-pair types so that saving any other type behaves as it
+    did.
 
     Raises:
-        ValueError: a required field is missing.
+        ValueError: a required field is missing or a setting is invalid.
     """
     if str(connection.get("type") or "").strip().lower() in KEY_PAIR_TYPES:
-        build_connection_string(connection)
+        create_connector(build_connection_string(connection)).close()
 
 
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:

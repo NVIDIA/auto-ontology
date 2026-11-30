@@ -326,6 +326,50 @@ def test_an_athena_connection_that_cannot_be_built_is_not_saved() -> None:
         insert_connection.assert_not_called()
 
 
+def _create_athena_connection(**extra: object):
+    """Create an Athena connection with every side effect stubbed; returns the
+    ``insert_connection`` mock."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(connection=_athena_connection(**extra))
+    return insert_connection
+
+
+def test_athena_settings_the_connector_rejects_are_not_saved() -> None:
+    """The URL builder accepts these; the connector's parser does not. Saved,
+    they would fail whenever the saved connections are loaded."""
+    for field, value, said in (
+        ("output_location", "https://bucket/results", "s3://"),
+        ("region", "not a region", "region"),
+    ):
+        try:
+            _create_athena_connection(**{field: value})
+        except ValueError as exc:
+            assert said in str(exc)
+        else:
+            raise AssertionError(f"expected a ValueError for {field}={value!r}")
+        try:
+            _updated_athena_connection(**{field: value})
+        except ValueError as exc:
+            assert said in str(exc)
+        else:
+            raise AssertionError(f"expected a ValueError on update, {field}")
+
+
+def test_an_athena_connection_without_a_result_location_is_saved() -> None:
+    """A workgroup with Athena-managed query results needs none."""
+    insert_connection = _create_athena_connection(workgroup="analytics")
+
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert "output_location" not in stored
+    assert stored["workgroup"] == "analytics"
+
+
 def test_update_connection_refuses_to_blank_the_access_key_id() -> None:
     """A blank secret means "unchanged", but the access key ID is not a secret
     and is sent back by the form: blank there would be saved as blank."""
