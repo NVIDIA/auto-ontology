@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+import pandas as pd
+
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import batch_embed_chunks
 from auto_ontology.utils.embedding_rows import (
@@ -25,7 +27,10 @@ from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
 )
+from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
+from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
+from auto_ontology.dal.session import IN_QUERY_BATCH
 from auto_ontology.infra.feature_flags import is_pii_detection_enabled
 from auto_ontology.ingestion_service.rules import replay_rules
 from auto_ontology.ingestion_service.pii import run_pii_propagation
@@ -79,6 +84,38 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
+def _catalog_embedding_input(
+    tables_df: pd.DataFrame, columns_df: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Read effective text like the edit path, retaining the refresh's exact IDs."""
+    if tables_df.empty:
+        return tables_df, columns_df
+
+    table_ids = tables_df["id"].tolist()
+    batches = [
+        fetch_tables_and_columns_by_node_ids(table_ids[start : start + IN_QUERY_BATCH])
+        for start in range(0, len(table_ids), IN_QUERY_BATCH)
+    ]
+    stored_tables = pd.concat([tables for tables, _, _ in batches], ignore_index=True)
+    stored_columns = pd.concat(
+        [columns for _, columns, _ in batches], ignore_index=True
+    )
+
+    def scoped(stored: pd.DataFrame, extracted: pd.DataFrame) -> pd.DataFrame:
+        if extracted.empty:
+            return extracted
+        # A missing persisted row aborts before any search rows are reset.
+        return stored.set_index("id", drop=False).loc[extracted["id"].tolist()].copy()
+
+    tables = scoped(stored_tables, tables_df)
+    columns = scoped(stored_columns, columns_df)
+    if not columns.empty:
+        # Previously stored samples may predate a manual or automatic PII tag.
+        private_ids = pii_tagged_column_ids(columns["id"].tolist())
+        columns.loc[columns["id"].isin(private_ids), "sample_values"] = None
+    return tables, columns
+
+
 def run_ingest(connector: SQLDatabase) -> None:
     """Extract, embed, and persist a connector's tabular catalog.
 
@@ -118,7 +155,7 @@ def run_ingest(connector: SQLDatabase) -> None:
         )
 
     embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(
-        (tables_df, columns_df)
+        _catalog_embedding_input(tables_df, columns_df)
     )
 
     data_vdb = None
