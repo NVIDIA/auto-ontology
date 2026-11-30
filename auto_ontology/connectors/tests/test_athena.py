@@ -347,6 +347,21 @@ def test_a_session_token_is_masked_however_its_name_is_spelled() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "name", ["session_to\tken", "session\n_token", "sess\rion_token"]
+)
+def test_a_session_token_is_masked_when_its_name_holds_a_stray_control_character(
+    name: str,
+) -> None:
+    """``urlparse`` drops literal tabs and line breaks, so the parser still
+    reads the name as ``session_token``."""
+    url = f"athena://AKIA:s3cret@us-east-1/lake?{name}=SECRETTOKEN&schema=s"
+
+    assert _parse_connection_string(url)["session_token"] == "SECRETTOKEN"
+    assert "SECRETTOKEN" not in _redact(url)
+    assert _redact(url).endswith("=***&schema=s")
+
+
 def test_one_unbuildable_saved_connection_does_not_drop_the_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

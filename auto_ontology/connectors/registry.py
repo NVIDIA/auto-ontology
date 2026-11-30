@@ -94,13 +94,17 @@ def _redact(connection_string: str) -> str:
     return connection_string.replace(parsed.password, "***", 1)
 
 
-# One ``name=value`` pair of a query string. The name is matched after decoding,
-# as the connector's own parser reads it, so ``session%5Ftoken=`` is masked too.
+# One ``name=value`` pair of a query string. The name is matched the way the
+# connector's own parser reads it: ``urlparse`` drops literal tabs and line
+# breaks, then ``parse_qs`` decodes. So ``session%5Ftoken=`` is masked, and so
+# is a name with a stray tab in it.
 _SESSION_TOKEN_PAIR = re.compile(r"(?<=[?&])([^=&#]+)=([^&#]*)")
+_DROPPED_BY_URLPARSE = str.maketrans("", "", "\t\r\n")
 
 
 def _mask_session_token(pair: re.Match[str]) -> str:
-    if unquote_plus(pair.group(1)) != "session_token":
+    name = unquote_plus(pair.group(1).translate(_DROPPED_BY_URLPARSE))
+    if name != "session_token":
         return pair.group(0)
     return f"{pair.group(1)}=***"
 

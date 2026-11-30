@@ -821,7 +821,7 @@ class AthenaDatabase(SQLDatabase):
     def _workgroup_history(
         self, workgroup: str, window_start: datetime
     ) -> list[tuple[datetime, str]]:
-        """Walk one workgroup's executions, newest first, back to *window_start*.
+        """Walk one workgroup's executions back to *window_start*.
 
         The limits are per workgroup: a busy one must not use up the allowance
         and leave the next contributing only its first page.
