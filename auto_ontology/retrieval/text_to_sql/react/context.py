@@ -67,6 +67,9 @@ class ToolContext:
     all. Off, no ``run_sql`` is offered and ``connectors`` may be empty -- the
     state a database holding transcripts and no tables is in.
 
+    ``submit_permission_denied`` tracks the outcome of the last executed final
+    query so the episode can explain a denial if it ends without an answer.
+
     ``cost_status`` is for callers that charge for queries: it returns what the
     model has left to spend and what each action costs, read fresh each time
     because every query changes it. ``None`` when queries are free.
@@ -111,6 +114,7 @@ class ToolContext:
     shown_analyses: dict[str, dict[str, str]] = field(default_factory=dict)
     cost_status: Callable[[], str | None] | None = None
     can_run_queries: Callable[[], bool] | None = None
+    submit_permission_denied: bool = False
     empty_result_checked: set[str] = field(default_factory=set)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
