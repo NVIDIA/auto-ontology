@@ -1117,7 +1117,11 @@ def _beats_chance(
     key columns (:func:`_decoys`). The real share has to be
     :data:`_CHANCE_FACTOR` times the best of them, the names have to share a
     word, and at least :data:`_MIN_MATCHED_VALUES` values have to match.
-    Without a comparison the pick is not taken.
+
+    Every comparison is counted over all of the FK's values, like the pick's
+    share: one that times out is left out rather than counted over a capped
+    subset, whose rate would not be comparable. Without a comparison the pick
+    is not taken.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1132,7 +1136,9 @@ def _beats_chance(
     if not trim and _all_integers(fk_values):
         kind = "shifted values"
         comparisons = [
-            lambda shift=shift: _full_counts(keys, col, attribute_id, offset=shift)
+            lambda shift=shift: _full_counts(
+                keys, col, attribute_id, offset=shift, capped=False
+            )
             for shift in _VALUE_SHIFTS
         ]
     else:
@@ -1143,6 +1149,7 @@ def _beats_chance(
                 col,
                 decoy,
                 trim=trim or is_padded(keys.values(decoy)),
+                capped=False,
             )
             for decoy in _decoys(keys, col, attribute_id, fk_values)
         ]
@@ -1234,6 +1241,7 @@ def _full_counts(
     *,
     trim: bool = False,
     offset: int = 0,
+    capped: bool = True,
 ) -> tuple[int, int] | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
@@ -1242,14 +1250,16 @@ def _full_counts(
     sides cast to text when the plain comparison fails; with *trim*, compared
     as trimmed text only. A count that times out or loses its connection is
     retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
-    and never as text, which would cost as much again. ``None`` when the
-    target is unknown, the query cannot run, or *col* holds no values.
+    unless *capped* is false, and never as text, which would cost as much
+    again. ``None`` when the target is unknown, the query cannot run, or
+    *col* holds no values.
     """
     target = keys.target(attribute_id)
     if target is None:
         return None
+    limits = (None, _CAPPED_FK_VALUES) if capped else (None,)
     for as_text in (True,) if trim else (False, True):
-        for limit in (None, _CAPPED_FK_VALUES):
+        for limit in limits:
             sql = _containment_sql(
                 keys.connector,
                 col,
@@ -1274,7 +1284,7 @@ def _full_counts(
                 )
                 if not _timed_out(exc):
                     break
-                if limit:
+                if limit or not capped:
                     return None
                 continue
             if df is None or len(df) == 0:

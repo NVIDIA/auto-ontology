@@ -546,6 +546,37 @@ def test_a_count_that_times_out_capped_gives_up() -> None:
     assert keys.connector.execute.call_count == 2
 
 
+def test_an_uncapped_count_that_times_out_gives_up() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = TimeoutError("statement timeout")
+
+    assert (
+        semantic_fk._full_counts(
+            keys, _fk_column([1], name="case_id"), "case-id", capped=False
+        )
+        is None
+    )
+    assert keys.connector.execute.call_count == 1
+
+
+def test_a_chance_comparison_that_times_out_is_not_counted_capped() -> None:
+    """A capped 5 of 1,000 would set chance at 0.5% against the pick's 40%."""
+    keys, connector = _seller_keys(_SELLERS[:40])
+    full = connector.execute.side_effect
+
+    def execute(sql: str) -> pd.DataFrame:
+        if '"products"' not in sql:
+            return full(sql)
+        if "LIMIT" in sql:
+            return pd.DataFrame({"total": [1000], "matched": [5]})
+        raise TimeoutError("statement timeout")
+
+    connector.execute.side_effect = execute
+
+    assert _seller_pick(keys) is None
+
+
 def test_a_type_mismatch_is_retried_as_text() -> None:
     keys = _keys([_key_row("case-id", "table-2", [1])])
     keys.connector.supports_statement_timeout = False
