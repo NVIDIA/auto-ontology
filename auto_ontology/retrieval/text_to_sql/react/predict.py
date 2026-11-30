@@ -106,6 +106,13 @@ _FILTER_CLAUSE = re.compile(r"\b(?:where|whose|who|which|that)\b", re.IGNORECASE
 _SECOND_DATE = re.compile(
     rf"\s*(?:,|/|to\s|or\s|and\s|through\s)\s*{_DATE_LIKE}", re.IGNORECASE
 )
+_POSTFIX_ORIGIN_MARKER = re.compile(
+    rf"(?P<date>{_ORIGIN_DATE})\s+(?:as\s+)?(?:the\s+)?(?:"
+    r"(?P<context>context\s+(?:origin|cutoff))"
+    r"|(?:forecast|prediction)\s+origin"
+    r"|starting\s+point\s+for\s+(?:the\s+)?[^,.?]{0,80}\b(?:forecast|prediction)\b)",
+    re.IGNORECASE,
+)
 
 
 def _prediction_origins(
@@ -127,6 +134,9 @@ def _prediction_origins(
         if _SECOND_DATE.match(tail[date.end() :]):
             raise ValueError(f"Specify just one {kind} origin for this prediction.")
         candidates[kind].add(date[0])
+    for marker in _POSTFIX_ORIGIN_MARKER.finditer(question):
+        kind = "context" if marker.group("context") else "forecast"
+        candidates[kind].add(marker.group("date"))
 
     origins = {}
     for kind, value, key in (
@@ -138,6 +148,11 @@ def _prediction_origins(
                 raise ValueError(f"Specify the {kind} origin as a YYYY-MM-DD date.")
             if value not in re.findall(_ORIGIN_DATE, question):
                 raise ValueError(f"The {kind} origin must be stated in the question.")
+            if value not in candidates[kind]:
+                raise ValueError(
+                    f"The {kind} origin must be explicitly identified as an origin "
+                    "in the question."
+                )
             candidates[kind].add(value)
         if len(candidates[kind]) > 1:
             raise ValueError(f"Specify just one {kind} origin for this prediction.")

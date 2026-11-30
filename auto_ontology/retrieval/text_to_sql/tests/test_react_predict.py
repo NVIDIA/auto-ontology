@@ -340,6 +340,36 @@ def test_a_filter_or_source_is_not_a_forecast_origin(kumo_calls, question) -> No
     assert kumo_calls["origins"] == {}
 
 
+@pytest.mark.parametrize(
+    ("question", "filter_date"),
+    [
+        (
+            "Which customers will churn next month for accounts created on 2024-01-01?",
+            "2024-01-01",
+        ),
+        (
+            "Forecast for customers who were active as of 2024-03-31.",
+            "2024-03-31",
+        ),
+        (
+            "Forecast customers who signed up between 2024-01-01 and 2024-06-01.",
+            "2024-01-01",
+        ),
+    ],
+)
+def test_the_planner_cannot_promote_a_filter_date_to_forecast_origin(
+    kumo_calls, question, filter_date
+) -> None:
+    ctx = _ctx(question=question, seen_tables={"t1": CUSTOMERS})
+
+    observation, prediction = predict(ctx, forecast_origin=filter_date)
+
+    assert prediction is None
+    assert "explicitly identified as an origin" in observation
+    assert kumo_calls["build"] is None
+    assert kumo_calls["run"] is None
+
+
 def test_a_dated_prediction_keeps_the_two_dates_separate(kumo_calls) -> None:
     ctx = _ctx(
         question="Forecast churn as of 2024-03-31 with a context cutoff of 2024-02-29.",
