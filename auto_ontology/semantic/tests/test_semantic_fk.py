@@ -263,7 +263,7 @@ def test_a_hit_the_full_columns_reject_is_not_offered_again_by_values() -> None:
     )
     offered: list[list[str]] = []
 
-    def pick(_col, candidates, **kwargs):
+    def pick(_col: dict, candidates: list[dict], **kwargs: str) -> str | None:
         if kwargs.get("source") != "matched by values":
             return None
         offered.append([c["metadata"]["id"] for c in candidates])
