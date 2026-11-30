@@ -396,7 +396,7 @@ in the [OpenAPI spec](./docs/openapi/auto-ontology-api.json).
 
 ### Sources
 
-Auto Ontology connects to eleven engines:
+Auto Ontology connects to 11 engines:
 
 - PostgreSQL
 - MySQL
