@@ -31,7 +31,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	semantic_compilation_enabled: false,
 	visualization_enabled: false,
 	information_questions_enabled: true,
-	kumo_prediction_enabled: true,
+	kumo_prediction_enabled: false,
 	ask_question_enabled: true,
 	seed_benchmark_enabled: true,
 	run_evaluation_enabled: true,

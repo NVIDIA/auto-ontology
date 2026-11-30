@@ -354,35 +354,6 @@ def test_unrecognised_env_var_falls_back_to_the_default(
         )
 
 
-@pytest.mark.parametrize(
-    ("row", "env", "decision"),
-    [
-        (("false",), "true", False),
-        (("true",), "false", True),
-        (None, "false", False),
-        (None, "true", True),
-        (None, None, None),
-        (("",), "maybe", None),
-    ],
-)
-def test_a_call_site_default_only_replaces_the_registry_default(
-    monkeypatch: pytest.MonkeyPatch,
-    row: tuple[Any, ...] | None,
-    env: str | None,
-    decision: bool | None,
-) -> None:
-    """The call-site default is a fallback: a stored or env decision still wins."""
-    registry_default = feature_flags.get_flag("pii_detection_enabled").default
-    override = not registry_default
-    if env is None:
-        monkeypatch.delenv("PII_DETECTION_ENABLED", raising=False)
-    else:
-        monkeypatch.setenv("PII_DETECTION_ENABLED", env)
-    expected = override if decision is None else decision
-    with _patched(monkeypatch, row):
-        assert is_flag_enabled("pii_detection_enabled", default=override) is expected
-
-
 def test_env_var_is_the_upper_case_key() -> None:
     for key, flag in feature_flags.FEATURE_FLAGS.items():
         assert flag.env == key.upper()

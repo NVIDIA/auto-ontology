@@ -72,7 +72,7 @@ flowchart LR
 | Backend, ingestion service | Source databases | Answer queries; extract schemas and sample values |
 | Backend, ingestion service | Model endpoints | Every model call below |
 | Backend, ingestion service | Vault (optional) | Connection credentials, when Vault is configured (`VAULT_ADDR` and related variables) |
-| Backend | KumoRFM (optional) | Predictions, when `KUMO_RFM_API_URL` is set and `kumo_prediction_enabled` is not set to false |
+| Backend | KumoRFM (optional) | Predictions, when the `kumo_prediction_enabled` flag is on (off by default; needs `KUMO_RFM_API_URL` to reach the service) |
 
 The MCP server isn't part of Docker Compose or the Helm chart; run it next to
 your deployment as described in [docs/mcp.md](./mcp.md). Keep ports 3001 and

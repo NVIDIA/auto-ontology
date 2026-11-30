@@ -437,10 +437,10 @@ variable.
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires
-one) and the agent routes predictive questions to KumoRFM. To turn predictions
-off without unsetting the URL, set the `kumo_prediction_enabled` feature flag
-to false with `KUMO_PREDICTION_ENABLED=false` or a `configurations` row, which
-takes precedence.
+one) to point the agent at KumoRFM, then turn predictions on with the
+`kumo_prediction_enabled` feature flag, which is off by default: set
+`KUMO_PREDICTION_ENABLED=true` or a `configurations` row, which takes
+precedence. The URL alone does not enable predictions.
 KumoRFM is a hosted service: to answer, the agent uploads the connected tables
 to it, capped by `KUMO_MAX_TABLES` (20 by default) and
 `KUMO_MAX_ROWS_PER_TABLE` (unlimited unless set). Review what that sends, and

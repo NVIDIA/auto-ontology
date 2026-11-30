@@ -70,82 +70,79 @@ def _ctx(**kwargs: Any) -> ToolContext:
     )
 
 
-def _set_kumo(
-    monkeypatch: pytest.MonkeyPatch, *, url: str, flag: bool | None
-) -> list[str]:
-    """Set the URL and the flag's explicit value (``None`` = never set);
-    return the flag keys that were read."""
-    monkeypatch.setenv("KUMO_RFM_API_URL", url)
+def _set_flag(monkeypatch: pytest.MonkeyPatch, *, flag: bool) -> list[str]:
+    """Pin ``kumo_prediction_enabled``; return the flag keys that were read."""
     read: list[str] = []
 
-    def is_flag_enabled(key: str, *, default: bool | None = None) -> bool:
+    def is_flag_enabled(key: str) -> bool:
         read.append(key)
-        return default if flag is None else flag
+        return flag
 
     monkeypatch.setattr(react_config, "is_flag_enabled", is_flag_enabled)
     return read
 
 
 @pytest.mark.parametrize(
-    ("override", "kumo_url", "flag", "mode"),
+    ("override", "flag", "mode"),
     [
-        (True, "http://nim", None, EpisodeMode.PREDICT),
-        (False, "http://nim", None, EpisodeMode.SQL),
-        (None, "http://nim", None, EpisodeMode.AUTO),
-        (None, "http://nim", True, EpisodeMode.AUTO),
-        (None, "http://nim", False, EpisodeMode.SQL),
-        (None, "", None, EpisodeMode.SQL),
-        (None, "", True, EpisodeMode.SQL),
+        (True, True, EpisodeMode.PREDICT),
+        (True, False, EpisodeMode.PREDICT),
+        (False, True, EpisodeMode.SQL),
+        (False, False, EpisodeMode.SQL),
+        (None, True, EpisodeMode.AUTO),
+        (None, False, EpisodeMode.SQL),
     ],
 )
 def test_the_request_picks_the_mode(
     monkeypatch: pytest.MonkeyPatch,
     override: bool | None,
-    kumo_url: str,
-    flag: bool | None,
+    flag: bool,
     mode: EpisodeMode,
 ) -> None:
-    _set_kumo(monkeypatch, url=kumo_url, flag=flag)
+    _set_flag(monkeypatch, flag=flag)
 
     assert episode_mode(override) is mode
 
 
-def test_the_url_alone_still_enables_prediction(
+@pytest.mark.parametrize("url", ["", "http://nim"])
+def test_the_flag_alone_decides_whatever_the_url_is(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """``KUMO_RFM_API_URL`` is not consulted: set or unset, the flag decides."""
+    monkeypatch.setenv("KUMO_RFM_API_URL", url)
+    _set_flag(monkeypatch, flag=True)
+    assert react_config.prediction_enabled() is True
+    _set_flag(monkeypatch, flag=False)
+    assert react_config.prediction_enabled() is False
+
+
+def test_prediction_is_off_until_the_flag_is_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A deployment that only sets the URL keeps predicting, as before the flag."""
     monkeypatch.setenv("KUMO_RFM_API_URL", "http://nim")
     monkeypatch.delenv("KUMO_PREDICTION_ENABLED", raising=False)
     monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: None)
 
-    assert react_config.prediction_enabled() is True
+    assert feature_flags.get_flag("kumo_prediction_enabled").default is False
+    assert react_config.prediction_enabled() is False
 
 
 @pytest.mark.parametrize("source", ["postgres", "env"])
-def test_an_explicit_false_turns_a_configured_deployment_off(
+def test_a_set_flag_turns_prediction_on(
     monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
-    monkeypatch.setenv("KUMO_RFM_API_URL", "http://nim")
-    stored = False if source == "postgres" else None
+    stored = True if source == "postgres" else None
     monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: stored)
     if source == "env":
-        monkeypatch.setenv("KUMO_PREDICTION_ENABLED", "false")
+        monkeypatch.setenv("KUMO_PREDICTION_ENABLED", "true")
 
-    assert react_config.prediction_enabled() is False
-
-
-def test_no_url_skips_the_flag_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    read = _set_kumo(monkeypatch, url="", flag=True)
-
-    assert react_config.prediction_enabled() is False
-    assert read == []
+    assert react_config.prediction_enabled() is True
 
 
-@pytest.mark.parametrize(("kumo_url", "flag"), [("", True), ("http://nim", False)])
-def test_forcing_a_prediction_without_kumo_is_refused(
-    monkeypatch: pytest.MonkeyPatch, kumo_url: str, flag: bool
+def test_forcing_a_prediction_with_the_flag_off_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _set_kumo(monkeypatch, url=kumo_url, flag=flag)
+    _set_flag(monkeypatch, flag=False)
 
     with pytest.raises(ValueError, match="not enabled on this deployment"):
         main._build_state(

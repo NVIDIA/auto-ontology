@@ -172,7 +172,7 @@
       "key": "kumo_prediction_enabled",
       "name": "Kumo Prediction",
       "group": "Retrieval",
-      "default": true,
+      "default": false,
       "description": "Predictive questions via KumoRFM."
     },
     {

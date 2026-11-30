@@ -190,16 +190,12 @@ def max_columns_per_table() -> int:
 def prediction_enabled() -> bool:
     """Whether this deployment can answer with a KumoRFM prediction.
 
-    ``KUMO_RFM_API_URL`` must name a Universal TFM NIM serving the
-    ``kumo-relational`` model; without it the ``predict`` tool is never offered.
-    With it, an explicit ``kumo_prediction_enabled`` value (Postgres row, then
-    env var) decides, and when nobody has set the flag the URL alone enables
-    prediction, as it did before the flag existed. The URL is checked first
-    because reading the flag is a DB round-trip.
+    Decided only by the ``kumo_prediction_enabled`` flag (Postgres row, then
+    env var, then the registry default). The flag does not check that Kumo is
+    configured: ``KUMO_RFM_API_URL`` must name a Universal TFM NIM serving the
+    ``kumo-relational`` model, or a prediction fails when it is attempted.
     """
-    if not os.environ.get("KUMO_RFM_API_URL", "").strip():
-        return False
-    return is_flag_enabled("kumo_prediction_enabled", default=True)
+    return is_flag_enabled("kumo_prediction_enabled")
 
 
 def max_predict_calls() -> int:
