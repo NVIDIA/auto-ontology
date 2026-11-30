@@ -21,12 +21,18 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
+import pandas as pd
 import psycopg
 import pytest
 from psycopg.rows import tuple_row
+from pytest import MonkeyPatch
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.postgres import PostgresDatabase, _fetch_frame
+from auto_ontology.connectors.postgres import (
+    PostgresDatabase,
+    _fetch_frame,
+    _parse_schemas_from_url,
+)
 from auto_ontology.connectors.registry import create_connector
 
 
@@ -390,3 +396,230 @@ def test_read_only_reads_and_does_not_leak_onto_the_pool(
     rows = pagila.execute("SELECT count(*) AS n FROM actor", read_only=True)
     assert int(rows.n.iloc[0]) > 0
     assert pagila.execute("SHOW transaction_read_only").iloc[0, 0] == "off"
+
+
+# ----------------------------------------------------------------------------
+# Schema allowlist parsing, UI enumeration, and introspection filtering
+# ----------------------------------------------------------------------------
+
+
+def test_parse_schemas_from_url_extracts_and_strips_param() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db?schemas=test"
+    )
+
+    assert schemas == ["test"]
+    assert clean_url == "postgresql://user:pass@localhost:5432/db"
+
+
+def test_parse_schemas_from_url_handles_multiple_values_and_preserves_other_params() -> (
+    None
+):
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db"
+        "?sslmode=require&schemas= public , analytics &connect_timeout=5"
+    )
+
+    assert schemas == ["public", "analytics"]
+    assert (
+        clean_url
+        == "postgresql://user:pass@localhost:5432/db?sslmode=require&connect_timeout=5"
+    )
+
+
+def test_parse_schemas_from_url_supports_repeated_schemas_params() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db?schemas=public&schemas=analytics"
+    )
+
+    assert schemas == ["public", "analytics"]
+    assert clean_url == "postgresql://user:pass@localhost:5432/db"
+
+
+def test_parse_schemas_from_url_strips_empty_schemas_param() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db?schemas= , &sslmode=require"
+    )
+
+    assert schemas is None
+    assert clean_url == "postgresql://user:pass@localhost:5432/db?sslmode=require"
+
+
+def test_parse_schemas_from_url_returns_original_when_absent() -> None:
+    url = "postgresql://user:pass@localhost:5432/db?sslmode=require"
+
+    schemas, clean_url = _parse_schemas_from_url(url)
+
+    assert schemas is None
+    assert clean_url == url
+
+
+def _stub_pool_and_execute(
+    monkeypatch: MonkeyPatch,
+    *,
+    return_frame: pd.DataFrame | None = None,
+) -> tuple[list[str], list[tuple[str, list[Any] | None]]]:
+    """Capture ConnectionPool DSNs and PostgresDatabase.execute calls."""
+    pool_dsns: list[str] = []
+    executed: list[tuple[str, list[Any] | None]] = []
+
+    class _FakePool:
+        check_connection = staticmethod(lambda conn: None)
+
+        def __init__(self, dsn: str, **kwargs: Any) -> None:
+            pool_dsns.append(dsn)
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    def fake_execute(
+        self: PostgresDatabase,
+        sql: str,
+        parameters: list[Any] | None = None,
+        *,
+        timeout_s: float | None = None,
+        read_only: bool = False,
+    ) -> pd.DataFrame:
+        executed.append((sql, parameters))
+        if sql.strip() == "SELECT current_database()":
+            return pd.DataFrame([["pagila"]])
+        return return_frame if return_frame is not None else pd.DataFrame()
+
+    monkeypatch.setattr("auto_ontology.connectors.postgres.ConnectionPool", _FakePool)
+    monkeypatch.setattr(PostgresDatabase, "execute", fake_execute)
+    return pool_dsns, executed
+
+
+def test_init_strips_schemas_from_pool_dsn_and_prefers_explicit_list(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pool_dsns, _ = _stub_pool_and_execute(monkeypatch)
+
+    from_url = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila?schemas=public,analytics"
+    )
+    assert pool_dsns[-1] == "postgresql://user:pass@localhost:5432/pagila"
+    assert from_url._connection_string == "postgresql://user:pass@localhost:5432/pagila"
+    assert from_url._schemas == ["public", "analytics"]
+
+    overridden = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila?schemas=public",
+        schemas=["analytics"],
+    )
+    assert overridden._schemas == ["analytics"]
+
+    blank_override = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila?schemas=public",
+        schemas=["  ", ""],
+    )
+    assert blank_override._schemas == ["public"]
+
+
+@pytest.mark.parametrize(
+    ("method_name", "expected_column"),
+    [
+        ("get_tables", "n.nspname"),
+        ("get_columns", "n.nspname"),
+        ("get_views", "v.table_schema"),
+        ("get_pks", "tc.table_schema"),
+        ("get_fks", "src_ns.nspname"),
+    ],
+)
+def test_introspection_queries_push_down_schema_allowlist(
+    monkeypatch: MonkeyPatch,
+    method_name: str,
+    expected_column: str,
+) -> None:
+    _, executed = _stub_pool_and_execute(monkeypatch)
+    database = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila",
+        schemas=["analytics", "reporting"],
+    )
+    executed.clear()
+
+    getattr(database, method_name)()
+
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert f"AND {expected_column} = ANY(%s)" in sql
+    assert params == [["analytics", "reporting"]]
+
+
+def test_introspection_queries_omit_schema_filter_when_unset(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    _, executed = _stub_pool_and_execute(monkeypatch)
+    database = PostgresDatabase("postgresql://user:pass@localhost:5432/pagila")
+    executed.clear()
+
+    for method_name in ("get_tables", "get_columns", "get_views", "get_pks", "get_fks"):
+        getattr(database, method_name)()
+
+    assert len(executed) == 5
+    for sql, params in executed:
+        assert "ANY(%s)" not in sql
+        assert params is None
+
+
+def test_get_schemas_lists_accessible_user_schemas_ignoring_allowlist(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    _, executed = _stub_pool_and_execute(
+        monkeypatch,
+        return_frame=pd.DataFrame({"schema_name": ["analytics", "public"]}),
+    )
+    database = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila",
+        schemas=["analytics"],
+    )
+    executed.clear()
+
+    schemas = database.get_schemas()
+
+    assert schemas == ["analytics", "public"]
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert "pg_namespace" in sql
+    assert "has_schema_privilege(oid, 'USAGE')" in sql
+    assert "ANY(%s)" not in sql
+    assert params is None
+
+
+@pytest.mark.parametrize("scheme", ["postgresql", "postgres"])
+def test_registry_forwards_schemas_to_postgres_connector(
+    monkeypatch: MonkeyPatch, scheme: str
+) -> None:
+    _stub_pool_and_execute(monkeypatch)
+
+    connector = create_connector(
+        f"{scheme}://user:pass@localhost:5432/pagila",
+        schemas=["analytics"],
+    )
+
+    assert isinstance(connector, PostgresDatabase)
+    assert connector._schemas == ["analytics"]
+
+
+def test_live_schema_allowlist_scopes_pagila_introspection(
+    pagila: PostgresDatabase,
+) -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    assert set(pagila.get_schemas()) >= {"public", "analytics"}
+
+    scoped = create_connector(_admin_dsn("pagila"), schemas=["analytics"])
+    url_scoped = create_connector(f"{_admin_dsn('pagila')}?schemas=analytics")
+    try:
+        for connector in (scoped, url_scoped):
+            tables = connector.get_tables()
+            columns = connector.get_columns()
+            pks = connector.get_pks()
+            fks = connector.get_fks()
+            assert set(tables.table_schema) == {"analytics"}
+            assert set(columns.table_schema) == {"analytics"}
+            assert set(pks.table_schema) <= {"analytics"}
+            assert set(fks.table_schema) == {"analytics"}
+    finally:
+        scoped.close()
+        url_scoped.close()
