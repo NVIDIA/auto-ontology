@@ -59,6 +59,12 @@ def test_text_is_compared_trimmed() -> None:
     assert not is_padded(None)
 
 
+def test_only_spaces_count_as_padding() -> None:
+    """One-argument SQL ``TRIM`` leaves tabs and newlines in place."""
+    assert not contains(["\tabc", "def\n"], ["abc", "def"], limit=5)
+    assert not is_padded(["\tabc", "def\n"])
+
+
 def test_text_range_uses_text_order() -> None:
     key = ["A01", "A02", "A03", "A04", "A05"]
 
