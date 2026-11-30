@@ -63,10 +63,12 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    PGADMIN_PASSWORD=<a new password>
    ```
 
-   Compose publishes Postgres, pgAdmin, and the web app on the host, so replace
-   each default password before you start it. `.env.example` also sets an API
-   key per model role: replace each `nvapi-your-api-key-here` with your key, or
-   delete those lines so they fall back to `DEFAULT_MODELS_API_KEY`.
+   Compose publishes every service on the host: the web app (3000), backend
+   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
+   trusted machine, and replace each default password before you start it.
+   `.env.example` also sets an API key per model role: replace each
+   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
+   back to `DEFAULT_MODELS_API_KEY`.
 
 2. Start Postgres and load the sample database. The seed script lives in
    auto-ontology-eval; pass it the Postgres password you set:
@@ -439,10 +441,11 @@ variable.
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires
 one) and the agent routes predictive questions to KumoRFM.
-KumoRFM is a hosted service: to answer, the agent uploads the connected tables
-to it, capped by `KUMO_MAX_TABLES` (20 by default) and
-`KUMO_MAX_ROWS_PER_TABLE` (unlimited unless set). Review what that sends, and
-complete your organization's data review, before you enable it.
+KumoRFM runs at the endpoint you set, outside Auto Ontology: to answer, the
+agent sends it the rows of the tables its search turned up, up to
+`KUMO_MAX_TABLES` (20 by default). A prediction that exceeds its table,
+memory, or time budget is refused rather than truncated. Review what that
+sends, and complete your organization's data review, before you enable it.
 
 ## Evaluate
 
