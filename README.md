@@ -204,7 +204,7 @@ tool at a time:
   chart in Chat.
 
 No tool calls a language model except `predict`, which answers predictive
-questions when `KUMO_RFM_API_URL` is set; see [Predictions](#predictions). If
+questions when predictions are enabled; see [Predictions](#predictions). If
 the model reaches its tool-call limit without an accepted query, the agent
 reports that the question can't be answered from this data. The
 [Answer tool flow](./docs/architecture.md#answer-a-question) shows the loop,
@@ -437,7 +437,10 @@ variable.
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires
-one) and the agent routes predictive questions to KumoRFM.
+one) and the agent routes predictive questions to KumoRFM. To turn predictions
+off without unsetting the URL, set the `kumo_prediction_enabled` feature flag
+to false with `KUMO_PREDICTION_ENABLED=false` or a `configurations` row, which
+takes precedence.
 KumoRFM is a hosted service: to answer, the agent uploads the connected tables
 to it, capped by `KUMO_MAX_TABLES` (20 by default) and
 `KUMO_MAX_ROWS_PER_TABLE` (unlimited unless set). Review what that sends, and

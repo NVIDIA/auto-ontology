@@ -305,6 +305,30 @@ def test_unrecognised_env_var_falls_back_to_the_default(
         assert is_flag_enabled("ingest_data_layer_enabled") is True
 
 
+@pytest.mark.parametrize(
+    ("row", "env", "expected"),
+    [
+        (("false",), "true", False),
+        (None, "false", False),
+        (None, None, True),
+        (("",), "maybe", True),
+    ],
+)
+def test_a_call_site_default_only_replaces_the_registry_default(
+    monkeypatch: pytest.MonkeyPatch,
+    row: tuple[Any, ...] | None,
+    env: str | None,
+    expected: bool,
+) -> None:
+    assert feature_flags.get_flag("pii_detection_enabled").default is False
+    if env is None:
+        monkeypatch.delenv("PII_DETECTION_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("PII_DETECTION_ENABLED", env)
+    with _patched(monkeypatch, row):
+        assert is_flag_enabled("pii_detection_enabled", default=True) is expected
+
+
 def test_env_var_is_the_upper_case_key() -> None:
     for key, flag in feature_flags.FEATURE_FLAGS.items():
         assert flag.env == key.upper()

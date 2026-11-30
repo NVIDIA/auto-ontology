@@ -11,8 +11,8 @@ settings are stored as decimal integer strings.
 
 A flag is resolved from three places, first decision wins: the Postgres row,
 then an environment variable, then the default recorded in the registry
-(``feature_flags.json``). Call ``is_flag_enabled`` rather than passing a
-``default=`` at the call site.
+(``feature_flags.json``). Call ``is_flag_enabled``; it takes a call-site
+``default=`` only for a fallback the registry can't know.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ def get_flag(key: str) -> FeatureFlag:
         raise KeyError(f"Unregistered feature flag {key!r}") from None
 
 
-def is_flag_enabled(key: str) -> bool:
+def is_flag_enabled(key: str, *, default: bool | None = None) -> bool:
     """Whether the registered flag *key* is on.
 
     Checked in order, first decision wins:
@@ -101,10 +101,12 @@ def is_flag_enabled(key: str) -> bool:
     1. Postgres: a stored ``"true"``/``"false"`` in ``configurations``.
     2. Environment: the flag's env var set to a true/false value
        (``1/true/yes/on`` or ``0/false/no/off``).
-    3. The default recorded in the registry.
+    3. *default* if given, else the default recorded in the registry.
 
     A missing row, unreadable DB, unset env var or junk value in either place
-    is "no decision" and moves on to the next source.
+    is "no decision" and moves on to the next source. Pass *default* only when
+    the fallback depends on something the registry can't know, such as
+    whether the service the flag gates is configured.
     """
     flag = get_flag(key)
     stored = _read_stored_flag(key)
@@ -113,7 +115,7 @@ def is_flag_enabled(key: str) -> bool:
     from_env = _read_env_flag(flag.env)
     if from_env is not None:
         return from_env
-    return flag.default
+    return flag.default if default is None else default
 
 
 def _read_env_flag(name: str) -> bool | None:

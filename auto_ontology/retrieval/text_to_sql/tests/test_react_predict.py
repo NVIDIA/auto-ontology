@@ -10,10 +10,12 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage
 
+from auto_ontology.infra import feature_flags
 from auto_ontology.retrieval import kumo
 from auto_ontology.retrieval.kumo import rag
 from auto_ontology.retrieval.text_to_sql import main, pipeline
 from auto_ontology.retrieval.text_to_sql.react import agent as agent_module
+from auto_ontology.retrieval.text_to_sql.react import config as react_config
 from auto_ontology.retrieval.text_to_sql.react import loop
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.loop import EpisodeResult
@@ -64,32 +66,84 @@ def _ctx(**kwargs: Any) -> ToolContext:
     )
 
 
+def _set_kumo(
+    monkeypatch: pytest.MonkeyPatch, *, url: str, flag: bool | None
+) -> list[str]:
+    """Set the URL and the flag's explicit value (``None`` = never set);
+    return the flag keys that were read."""
+    monkeypatch.setenv("KUMO_RFM_API_URL", url)
+    read: list[str] = []
+
+    def is_flag_enabled(key: str, *, default: bool | None = None) -> bool:
+        read.append(key)
+        return default if flag is None else flag
+
+    monkeypatch.setattr(react_config, "is_flag_enabled", is_flag_enabled)
+    return read
+
+
 @pytest.mark.parametrize(
-    ("override", "kumo_url", "mode"),
+    ("override", "kumo_url", "flag", "mode"),
     [
-        (True, "http://nim", EpisodeMode.PREDICT),
-        (False, "http://nim", EpisodeMode.SQL),
-        (None, "http://nim", EpisodeMode.AUTO),
-        (None, "", EpisodeMode.SQL),
+        (True, "http://nim", None, EpisodeMode.PREDICT),
+        (False, "http://nim", None, EpisodeMode.SQL),
+        (None, "http://nim", None, EpisodeMode.AUTO),
+        (None, "http://nim", True, EpisodeMode.AUTO),
+        (None, "http://nim", False, EpisodeMode.SQL),
+        (None, "", None, EpisodeMode.SQL),
+        (None, "", True, EpisodeMode.SQL),
     ],
 )
 def test_the_request_picks_the_mode(
     monkeypatch: pytest.MonkeyPatch,
     override: bool | None,
     kumo_url: str,
+    flag: bool | None,
     mode: EpisodeMode,
 ) -> None:
-    monkeypatch.setenv("KUMO_RFM_API_URL", kumo_url)
+    _set_kumo(monkeypatch, url=kumo_url, flag=flag)
 
     assert episode_mode(override) is mode
 
 
-def test_forcing_a_prediction_without_kumo_is_refused(
+def test_the_url_alone_still_enables_prediction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("KUMO_RFM_API_URL", raising=False)
+    """A deployment that only sets the URL keeps predicting, as before the flag."""
+    monkeypatch.setenv("KUMO_RFM_API_URL", "http://nim")
+    monkeypatch.delenv("KUMO_PREDICTION_ENABLED", raising=False)
+    monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: None)
 
-    with pytest.raises(ValueError, match="KUMO_RFM_API_URL"):
+    assert react_config.prediction_enabled() is True
+
+
+@pytest.mark.parametrize("source", ["postgres", "env"])
+def test_an_explicit_false_turns_a_configured_deployment_off(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    monkeypatch.setenv("KUMO_RFM_API_URL", "http://nim")
+    stored = False if source == "postgres" else None
+    monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: stored)
+    if source == "env":
+        monkeypatch.setenv("KUMO_PREDICTION_ENABLED", "false")
+
+    assert react_config.prediction_enabled() is False
+
+
+def test_no_url_skips_the_flag_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    read = _set_kumo(monkeypatch, url="", flag=True)
+
+    assert react_config.prediction_enabled() is False
+    assert read == []
+
+
+@pytest.mark.parametrize(("kumo_url", "flag"), [("", True), ("http://nim", False)])
+def test_forcing_a_prediction_without_kumo_is_refused(
+    monkeypatch: pytest.MonkeyPatch, kumo_url: str, flag: bool
+) -> None:
+    _set_kumo(monkeypatch, url=kumo_url, flag=flag)
+
+    with pytest.raises(ValueError, match="not enabled on this deployment"):
         main._build_state(
             {
                 "question": "q",

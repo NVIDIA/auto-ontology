@@ -94,7 +94,8 @@ def _build_state(payload: AgentRequest) -> AgentState:
     if prediction_override is True and not prediction_enabled():
         raise ValueError(
             "prediction=true was requested but the prediction flow is not "
-            "configured on this deployment (KUMO_RFM_API_URL is unset)."
+            "enabled on this deployment (KUMO_RFM_API_URL is unset, or the "
+            "kumo_prediction_enabled flag is set to false)."
         )
 
     initial_path_state = dict(payload.get("path_state") or {})
