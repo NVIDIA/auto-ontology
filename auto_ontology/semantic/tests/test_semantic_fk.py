@@ -546,6 +546,21 @@ def test_a_count_that_times_out_capped_gives_up() -> None:
     assert keys.connector.execute.call_count == 2
 
 
+def test_a_capped_retry_that_fails_otherwise_is_not_followed_by_a_text_count() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = [
+        TimeoutError("statement timeout"),
+        ValueError("syntax error at or near LIMIT"),
+    ]
+
+    assert (
+        semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
+        is None
+    )
+    assert keys.connector.execute.call_count == 2
+
+
 def test_an_uncapped_count_that_times_out_gives_up() -> None:
     keys = _keys([_key_row("case-id", "table-2", [1])])
     keys.connector.supports_statement_timeout = False

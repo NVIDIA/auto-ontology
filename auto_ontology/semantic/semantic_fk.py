@@ -1251,7 +1251,8 @@ def _full_counts(
     as trimmed text only. A count that times out or loses its connection is
     retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
     unless *capped* is false, and never as text, which would cost as much
-    again. ``None`` when the target is unknown, the query cannot run, or
+    again; when that retry fails too, for any reason, there is no count.
+    ``None`` when the target is unknown, the query cannot run, or
     *col* holds no values.
     """
     target = keys.target(attribute_id)
@@ -1282,9 +1283,11 @@ def _full_counts(
                     f" over {limit} values" if limit else "",
                     type(exc).__name__,
                 )
+                if limit:
+                    return None
                 if not _timed_out(exc):
                     break
-                if limit or not capped:
+                if not capped:
                     return None
                 continue
             if df is None or len(df) == 0:
