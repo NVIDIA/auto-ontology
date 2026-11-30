@@ -37,7 +37,6 @@ export const FEATURE_FLAG_DEFAULTS = {
 	retrieve_candidates_enabled: true,
 	sql_generation_enabled: true,
 	judge_sql_enabled: true,
-	vacuous_group_by_check_enabled: false,
 	explain_sql_enabled: true,
 	visualization_enabled: false,
 	information_questions_enabled: false,

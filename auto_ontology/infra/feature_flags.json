@@ -211,13 +211,6 @@
       "description": "Parses against the schema and validates intent."
     },
     {
-      "key": "vacuous_group_by_check_enabled",
-      "name": "Vacuous GROUP BY Check",
-      "group": "Retrieval",
-      "default": false,
-      "description": "Rejects SQL that groups or aggregates over a column already unique per row."
-    },
-    {
       "key": "explain_sql_enabled",
       "name": "Explain SQL",
       "group": "Retrieval",
