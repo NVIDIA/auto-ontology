@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterator
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -1076,6 +1077,26 @@ def test_guard_leaves_a_dense_key_with_unrelated_names_to_the_judge(
         'SELECT COUNT(DISTINCT "cust_id") AS held FROM "public"."customers" '
         'WHERE "cust_id" BETWEEN 203 AND 205'
     )
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "judged"),
+    [(Decimal("203"), Decimal("205"), True), (Decimal("1.5"), Decimal("205"), False)],
+)
+def test_guard_reads_the_range_of_a_numeric_fk(
+    low: Decimal, high: Decimal, judged: bool
+) -> None:
+    keys = _guard_keys(
+        pd.DataFrame({"low": [low], "high": [high]}), pd.DataFrame({"held": [3]})
+    )
+    col = _fk_column([203, 205], name="prod_category_id")
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(False, "reason"),
+    ) as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is not judged
+    assert judge.called is judged
 
 
 def test_guard_passes_when_the_range_query_fails() -> None:

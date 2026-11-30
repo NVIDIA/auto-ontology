@@ -58,6 +58,7 @@ import re
 import threading
 from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from decimal import Decimal
 from typing import Any, NamedTuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -1023,7 +1024,7 @@ def _dense_key_share(
         return None
     low, high = bounds.iloc[0, 0], bounds.iloc[0, 1]
     if not all(
-        isinstance(v, numbers.Real)
+        isinstance(v, (numbers.Real, Decimal))
         and not isinstance(v, bool)
         and float(v).is_integer()
         for v in (low, high)
