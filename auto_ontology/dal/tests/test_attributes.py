@@ -859,6 +859,32 @@ def test_sample_values_come_from_the_owning_column(world) -> None:
     assert values == {named: ["astrolabe", "chorecraft"]}
 
 
+def test_sample_values_exclude_columns_tagged_pii_after_profiling(world) -> None:
+    world.table("accounts")
+    world.column("accounts", "login", 1, sample_values='["synthetic-name"]')
+    world.column("accounts", "status", 2, sample_values='["active"]')
+    login = world.attribute("login", owner="accounts.login")
+    status = world.attribute("status", owner="accounts.status")
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    _link(s.tag_target, tag_id=pii["id"], column_id=world.columns["accounts.login"])
+
+    assert a.fetch_attr_sample_values([login, status]) == {status: ["active"]}
+
+
+def test_sample_values_render_numbers_and_merge_two_column_profiles(world) -> None:
+    world.table("accounts")
+    world.column("accounts", "low", 1, sample_values="[10, null]")
+    world.column("accounts", "high", 2, sample_values="[10, 20]")
+    bound = world.attribute("bound", owner="accounts.low")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["accounts.high"],
+        attribute_id=bound,
+    )
+
+    assert sorted(a.fetch_attr_sample_values([bound])[bound]) == ["10", "10", "20"]
+
+
 def test_sample_values_are_empty_for_an_empty_list() -> None:
     assert a.fetch_attr_sample_values([]) == {}
 
