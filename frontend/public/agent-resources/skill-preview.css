@@ -1,0 +1,160 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+	color-scheme: light dark;
+	font:
+		14px/1.55 system-ui,
+		sans-serif;
+	--line: color-mix(in srgb, CanvasText 15%, Canvas);
+	--soft: color-mix(in srgb, CanvasText 4%, Canvas);
+}
+* {
+	box-sizing: border-box;
+}
+body {
+	margin: 0;
+	height: 100vh;
+	display: grid;
+	grid-template-columns: clamp(7.5rem, 28%, 17rem) minmax(0, 1fr);
+	background: Canvas;
+	color: CanvasText;
+}
+nav {
+	overflow: auto;
+	background: var(--soft);
+	border-right: 1px solid var(--line);
+}
+header {
+	padding: 0.7rem 0.9rem;
+	font:
+		600 0.85rem/1.4 ui-monospace,
+		monospace;
+	border-bottom: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+nav ul {
+	list-style: none;
+	margin: 0.4rem 0;
+	padding: 0 0.4rem;
+}
+nav ul ul {
+	margin: 0 0 0.25rem 0.5rem;
+	border-left: 1px solid var(--line);
+}
+nav button,
+summary {
+	cursor: pointer;
+	font: inherit;
+}
+nav button,
+nav summary {
+	padding: 0.3rem 0.4rem;
+	border: 0;
+	border-radius: 0.35rem;
+	text-align: left;
+	background: transparent;
+	color: inherit;
+	font-size: 0.87rem;
+	overflow-wrap: anywhere;
+}
+nav button {
+	width: 100%;
+}
+nav button:hover,
+nav summary:hover {
+	background: var(--line);
+}
+nav [aria-current] {
+	background: color-mix(in srgb, #8581ff 22%, Canvas);
+	font-weight: 650;
+}
+main {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+main section {
+	overflow: auto;
+	padding: 0.8rem clamp(0.8rem, 2.5vw, 2rem) 2rem;
+}
+article {
+	max-width: 82ch;
+	overflow-wrap: anywhere;
+}
+article h1,
+article h2,
+article h3 {
+	line-height: 1.25;
+	letter-spacing: -0.02em;
+}
+article h1 {
+	font-size: 1.6rem;
+}
+article h2 {
+	font-size: 1.25rem;
+}
+article pre,
+article :not(pre) > code {
+	background: var(--soft);
+	border-radius: 0.35rem;
+}
+article pre {
+	padding: 0.8rem;
+	overflow: auto;
+}
+article :not(pre) > code {
+	padding: 0.1em 0.3em;
+}
+article table {
+	border-collapse: collapse;
+	display: block;
+	overflow: auto;
+}
+article td,
+article th {
+	padding: 0.4rem 0.65rem;
+	border: 1px solid var(--line);
+	text-align: left;
+}
+article blockquote {
+	margin-left: 0;
+	padding-left: 1em;
+	border-left: 3px solid var(--line);
+}
+
+article:not([data-file$='.md' i]):has(.structured) {
+	max-width: none;
+}
+article .structured {
+	margin: 0;
+	padding: 1rem;
+	border: 1px solid var(--line);
+	border-radius: 0.5rem;
+	font:
+		0.875rem/1.65 ui-monospace,
+		monospace;
+	white-space: pre-wrap;
+	tab-size: 2;
+}
+.structured :is(.nt, .na) {
+	color: light-dark(#234a97, #9abaff);
+	font-weight: 600;
+}
+.structured :is(.s, .s1, .s2, .l) {
+	color: light-dark(#246445, #96d6ad);
+}
+.structured :is(.mi, .mf, .m, .kc, .kt, .nv) {
+	color: light-dark(#803b91, #dfa9eb);
+}
+.structured :is(.c, .c1, .cm) {
+	color: light-dark(#596779, #a7b5c4);
+	font-style: italic;
+}
+.structured :is(.k, .kd, .kn, .kp, .kr, .ow, .nb) {
+	color: light-dark(#803b91, #dfa9eb);
+}
+.structured :is(.nf, .nc, .nd, .fm, .nn) {
+	color: light-dark(#234a97, #9abaff);
+}
+.structured :is(.sb, .sc, .sd, .sh, .si, .sr, .ss) {
+	color: light-dark(#246445, #96d6ad);
+}

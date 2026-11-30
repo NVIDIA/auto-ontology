@@ -71,6 +71,8 @@ export const SettingsNav = ({ connectionsEnvManaged }: SettingsNavProps) => {
 		SSO_NAV_ITEM,
 		SEMANTIC_COMPILATION_NAV_ITEM,
 		AGENT_SETTINGS_NAV_ITEM,
+		{ label: 'MCP', href: '/settings/mcp' },
+		{ label: 'Skills', href: '/settings/skills' },
 		IMPORT_EXPORT_NAV_ITEM,
 	);
 

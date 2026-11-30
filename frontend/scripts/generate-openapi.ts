@@ -648,6 +648,7 @@ execFileSync('npx', ['prettier', '--write', '--log-level', 'silent', outputPath]
 // copy ships inside the package. Copied after Prettier so the two are
 // byte-identical; CI diffs both paths, and auto-ontology-mcp's tests compare them.
 copyFileSync(outputPath, mcpSpecPath);
+copyFileSync(outputPath, resolve(frontendDir, 'public/agent-resources/auto-ontology-api.json'));
 
 const paths = Object.keys(spec.paths as Json).length;
 console.log(`${relative(repoRoot, outputPath)}: ${paths} paths, ${operations.length} operations`);

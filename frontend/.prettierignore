@@ -22,3 +22,7 @@ yarn.lock
 # Copies of the repo-root notice files, kept byte-identical (dev_tools/tests/test_licensing.py)
 THIRD_PARTY_NOTICES.md
 CONTAINER_THIRD_PARTY_NOTICES.md
+
+# Byte-identical published OpenAPI and generated Skill previews
+public/agent-resources/*.html
+public/agent-resources/auto-ontology-api.json

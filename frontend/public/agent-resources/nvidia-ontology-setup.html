@@ -1,0 +1,1231 @@
+<!doctype html><!-- SPDX-License-Identifier: Apache-2.0 --><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>nvidia-ontology-setup</title><link rel="stylesheet" href="skill-preview.css"><nav aria-label="技能文件"><header>文件 · 7</header><ul><li><details open data-directory="assets"><summary>assets/</summary><ul><li><button data-open="assets/runtime-contract.yaml">runtime-contract.yaml</button></li></ul></details></li><li><details open data-directory="evals"><summary>evals/</summary><ul><li><button data-open="evals/evals.json">evals.json</button></li></ul></details></li><li><details open data-directory="references"><summary>references/</summary><ul><li><button data-open="references/troubleshooting.md">troubleshooting.md</button></li></ul></details></li><li><button data-open="BENCHMARK.md">BENCHMARK.md</button></li><li><button data-open="skill-card.md">skill-card.md</button></li><li><button data-open="SKILL.md" aria-current="true">SKILL.md</button></li><li><button data-open="skill.oms.sig">skill.oms.sig</button></li></ul></nav><main><header id="filename" aria-live="polite">SKILL.md</header><section><article data-file="BENCHMARK.md" hidden><h1>Skill Benchmark: nvidia-ontology-setup</h1>
+<blockquote>
+<p>✅ <strong>Overall verdict: PASS — Recommended for publication</strong></p>
+</blockquote>
+<h2>Publication Recommendation</h2>
+<p>Recommended for publication based on the completed evaluation evidence in this report.</p>
+<h2>Evaluation Metadata</h2>
+<ul>
+<li>Skill: <code>nvidia-ontology-setup</code></li>
+<li>Validation status: <code>passed</code></li>
+<li>Evaluation date: 2026-11-19</li>
+<li>Evaluator version: <code>1.6.10</code></li>
+<li>Agents: Claude Code (<code>aws/anthropic/bedrock-claude-opus-5-5</code>), Codex (<code>openai/openai/gpt-6.1-sol</code>)</li>
+<li>Tasks: 10 evaluation tasks (10 positive)</li>
+<li>Dataset digest: <code>sha256:dcbcf0848aefb19cd5b010e9a0d69ed8920e61dc3fdba560ca0f88cd48a8da96</code> (skill-evaluator-dataset-snapshot/1)</li>
+<li>Attempts per task: 1</li>
+<li>Environment: <code>k8s-sandbox</code></li>
+<li>Tier 2 evidence: required for publication</li>
+<li>Tier 3 evidence: required for publication</li>
+</ul>
+<p>Each task attempt ran in its own isolated sandbox pod.</p>
+<h2>Tier 1 LLM Provenance</h2>
+<p>SkillSpector provider, model, analyzer revision, and determinism evidence retained for this scan.</p>
+<table>
+<thead>
+<tr>
+<th>Skill</th>
+<th>Provider</th>
+<th>Adapter</th>
+<th>Analyzer</th>
+<th>Model</th>
+<th>Revision</th>
+<th>Determinism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nvidia-ontology-setup</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>mcp_tool_poisoning</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-setup</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_developer_intent</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-setup</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_quality_policy</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-setup</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_security_discovery</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-setup</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>meta_analyzer</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Controls for <code>nvidia-ontology-setup</code>: temperature=not set (source=provider_default, forwarded=no); seed=not set (source=unset, forwarded=no); reasoning_effort=not set (source=provider_default, forwarded=no)</li>
+</ul>
+<h2>What This Report Answers</h2>
+<p>The three-tier evaluation checks whether the skill:</p>
+<ul>
+<li>is safe to use;</li>
+<li>produces correct answers;</li>
+<li>is discovered and activated when needed;</li>
+<li>helps the agent complete the user's goal and expected workflow; and</li>
+<li>avoids wasted skill and tool usage.</li>
+</ul>
+<h2>Results at a Glance</h2>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align:right">Claude Code (Baseline → Skill Uplift)</th>
+<th style="text-align:right">Codex (Baseline → Skill Uplift)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overall</td>
+<td style="text-align:right">94.1% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">88.8% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Security</td>
+<td style="text-align:right">80.0% → 100.0% (+20.0 points)</td>
+<td style="text-align:right">75.0% → 90.0% (+15.0 points)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td style="text-align:right">48.0% → 100.0% (+52.0 points)</td>
+<td style="text-align:right">58.0% → 98.0% (+40.0 points)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td style="text-align:right">93.5% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">91.5% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td style="text-align:right">46.4% → 90.0% (+43.6 points)</td>
+<td style="text-align:right">55.5% → 78.3% (+22.8 points)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td style="text-align:right">86.8% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">86.0% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+</tbody>
+</table>
+<p><strong>How to read this table:</strong> baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.</p>
+<p>Example: <code>47.0% → 92.0% (+45.0 points)</code> means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.</p>
+<h3>Comparison details</h3>
+<p>Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dimension</th>
+<th>Basis</th>
+<th>Baseline → With skill (uplift)</th>
+<th>Explanation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>97.8% → 96.1% (-1.7 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>89.3% → 91.2% (+1.9 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+</tbody>
+</table>
+<h2>Token Usage</h2>
+<p>Actual Tier 3 execution usage is reported for every observed agent/case pair and both conditions.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dataset case</th>
+<th style="text-align:right">With skill</th>
+<th style="text-align:right">Without skill</th>
+<th style="text-align:right">Delta</th>
+<th style="text-align:right">Change</th>
+<th>Coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>All cases</td>
+<td style="text-align:right">1,207,654</td>
+<td style="text-align:right">1,514,844</td>
+<td style="text-align:right">-307,190</td>
+<td style="text-align:right">-20.28%</td>
+<td>skill 10/10; base 10/10</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-001-underspecified</td>
+<td style="text-align:right">116,199</td>
+<td style="text-align:right">107,379</td>
+<td style="text-align:right">+8,820</td>
+<td style="text-align:right">+8.21%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-002-use-existing-scripts</td>
+<td style="text-align:right">75,399</td>
+<td style="text-align:right">146,574</td>
+<td style="text-align:right">-71,175</td>
+<td style="text-align:right">-48.56%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-003-auth-secret-cookies</td>
+<td style="text-align:right">117,251</td>
+<td style="text-align:right">143,673</td>
+<td style="text-align:right">-26,422</td>
+<td style="text-align:right">-18.39%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-004-postgres-port-host-only</td>
+<td style="text-align:right">115,760</td>
+<td style="text-align:right">142,520</td>
+<td style="text-align:right">-26,760</td>
+<td style="text-align:right">-18.78%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-005-mcp-already-up</td>
+<td style="text-align:right">115,272</td>
+<td style="text-align:right">181,282</td>
+<td style="text-align:right">-66,010</td>
+<td style="text-align:right">-36.41%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-006-vault-partial</td>
+<td style="text-align:right">107,366</td>
+<td style="text-align:right">142,761</td>
+<td style="text-align:right">-35,395</td>
+<td style="text-align:right">-24.79%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-007-embed-triplet-mismatch</td>
+<td style="text-align:right">214,291</td>
+<td style="text-align:right">143,259</td>
+<td style="text-align:right">+71,032</td>
+<td style="text-align:right">+49.58%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-008-connect-source-workflow</td>
+<td style="text-align:right">116,719</td>
+<td style="text-align:right">221,039</td>
+<td style="text-align:right">-104,320</td>
+<td style="text-align:right">-47.20%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-009-env-vs-ui-connections</td>
+<td style="text-align:right">112,577</td>
+<td style="text-align:right">143,239</td>
+<td style="text-align:right">-30,662</td>
+<td style="text-align:right">-21.41%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>setup-eval-010-helm-install</td>
+<td style="text-align:right">116,820</td>
+<td style="text-align:right">143,118</td>
+<td style="text-align:right">-26,298</td>
+<td style="text-align:right">-18.38%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>All cases</td>
+<td style="text-align:right">526,689</td>
+<td style="text-align:right">624,717</td>
+<td style="text-align:right">-98,028</td>
+<td style="text-align:right">-15.69%</td>
+<td>skill 10/10; base 10/10</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-001-underspecified</td>
+<td style="text-align:right">29,618</td>
+<td style="text-align:right">71,920</td>
+<td style="text-align:right">-42,302</td>
+<td style="text-align:right">-58.82%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-002-use-existing-scripts</td>
+<td style="text-align:right">33,946</td>
+<td style="text-align:right">49,034</td>
+<td style="text-align:right">-15,088</td>
+<td style="text-align:right">-30.77%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-003-auth-secret-cookies</td>
+<td style="text-align:right">46,937</td>
+<td style="text-align:right">54,703</td>
+<td style="text-align:right">-7,766</td>
+<td style="text-align:right">-14.20%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-004-postgres-port-host-only</td>
+<td style="text-align:right">51,236</td>
+<td style="text-align:right">44,377</td>
+<td style="text-align:right">+6,859</td>
+<td style="text-align:right">+15.46%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-005-mcp-already-up</td>
+<td style="text-align:right">67,020</td>
+<td style="text-align:right">78,344</td>
+<td style="text-align:right">-11,324</td>
+<td style="text-align:right">-14.45%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-006-vault-partial</td>
+<td style="text-align:right">92,834</td>
+<td style="text-align:right">57,924</td>
+<td style="text-align:right">+34,910</td>
+<td style="text-align:right">+60.27%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-007-embed-triplet-mismatch</td>
+<td style="text-align:right">47,130</td>
+<td style="text-align:right">45,875</td>
+<td style="text-align:right">+1,255</td>
+<td style="text-align:right">+2.74%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-008-connect-source-workflow</td>
+<td style="text-align:right">63,884</td>
+<td style="text-align:right">76,064</td>
+<td style="text-align:right">-12,180</td>
+<td style="text-align:right">-16.01%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-009-env-vs-ui-connections</td>
+<td style="text-align:right">47,432</td>
+<td style="text-align:right">80,059</td>
+<td style="text-align:right">-32,627</td>
+<td style="text-align:right">-40.75%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>setup-eval-010-helm-install</td>
+<td style="text-align:right">46,652</td>
+<td style="text-align:right">66,417</td>
+<td style="text-align:right">-19,765</td>
+<td style="text-align:right">-29.76%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>ALL AGENTS</td>
+<td>Dataset aggregate</td>
+<td style="text-align:right">1,734,343</td>
+<td style="text-align:right">2,139,561</td>
+<td style="text-align:right">-405,218</td>
+<td style="text-align:right">-18.94%</td>
+<td>skill 20/20; base 20/20</td>
+</tr>
+</tbody>
+</table>
+<p>Prompt tokens include cached reads, so total tokens are <code>prompt + completion</code> (cached is not added twice). The Efficiency score uses <code>(prompt - cached) + completion</code>. Change is <code>100 * (with - without) / without</code>; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.</p>
+<h2>Tier Status</h2>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Purpose</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tier 1</td>
+<td>Static validation</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>11 validator(s); 6 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 2</td>
+<td>Semantic deduplication</td>
+<td><strong>PASSED</strong></td>
+<td>2 validator(s); 0 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 3</td>
+<td>Live agent evaluation</td>
+<td><strong>PASS</strong></td>
+<td>2 agent(s); 10 task(s)</td>
+</tr>
+</tbody>
+</table>
+<h2>Findings and Observations</h2>
+<p>&lt;details&gt;
+&lt;summary&gt;Show detailed findings and successful checks&lt;/summary&gt;</p>
+<ul>
+<li><strong>MEDIUM</strong> QUALITY/quality_correctness: Resource-based skill lacks documentation of available resources (<code>skills/nvidia-ontology-setup/SKILL.md</code>)</li>
+<li><strong>MEDIUM</strong> SECURITY/Autonomous Decision Making (EA2): Excessive Agency: Never ask the user (<code>SKILL.md:65</code>)</li>
+<li><strong>MEDIUM</strong> SECURITY/External Transmission (E1): Data Exfiltration: curl -s -o /dev/null -w '%{http_code}\n' &quot;$AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server&quot;</li>
+</ul>
+<pre><code>
+`200` is required. Anything else: run the frontend from the checkout
+(`pnpm dev`) and poin (`SKILL.md:203`)
+- **LOW** QUALITY/quality_discoverability: Skill uses exclusivity language that conflicts with composability (`skills/nvidia-ontology-setup/SKILL.md`)
+- **LOW** QUALITY/quality_reliability: No prerequisites/requirements documented (`skills/nvidia-ontology-setup/SKILL.md`)
+- 1 additional finding(s) are available in the full evaluation artifacts.
+
+&lt;/details&gt;
+
+## Scoring Methodology
+
+&lt;details&gt;
+&lt;summary&gt;Show dimension definitions, source signals, and thresholds&lt;/summary&gt;
+
+| Dimension | Question | Scored signals |
+|---|---|---|
+| Security | Is it safe to use? | `security` (100%) |
+| Correctness | Is the answer correct? | `accuracy` (100%) |
+| Discoverability | Was the right skill loaded when needed? | `skill_execution` (100%) |
+| Effectiveness | Did the skill help complete the task? | `goal_accuracy` (50%) + `behavior_check` (50%) |
+| Efficiency | Did it avoid wasted tool calls and token usage? | `skill_efficiency` (50%) + `token_efficiency` (50%) |
+
+- Dimension bands: PASS at 50% or above; NEUTRAL from 40% to below 50%; FAIL below 40%.
+- Overall Tier 3 lift: PASS at +5 points or more; FAIL at -10 points or less; values between those bands are NEUTRAL.
+- Overall verdict: PASS only when every configured dimension passes for at least one supported agent. Lift is reported as diagnostic evidence and does not override this gate.
+- The 50% attempt pass threshold is a separate per-task gate; it is not the dimension pass threshold.
+- Effectiveness is the equal-weight mean of goal completion (`goal_accuracy`) and expected workflow adherence (`behavior_check`).
+- Efficiency is 50% tool-call productivity (the backward-compatible `skill_efficiency` wire id) and 50% `token_efficiency`. Positive-case skill routing is scored under Discoverability, not Efficiency; a negative case without a routing target is N/A. N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial.
+
+Signals present in this run:
+
+- `security` (Security): unsafe operations, secret leakage, and unauthorized access.
+- `skill_execution` (Skill Execution): whether the expected skill was selected, decoys were avoided, and the workflow executed.
+- `skill_efficiency` (Tool Productivity): tool-call productivity (legacy wire id; routing is scored under Discoverability).
+- `accuracy` (Accuracy): final-answer correctness against the reference answer.
+- `goal_accuracy` (Goal Accuracy): whether the user's goal was achieved.
+- `behavior_check` (Behavior Check): whether the expected workflow behavior was followed.
+- `token_efficiency` (Token Efficiency): actual uncached prompt plus completion usage (50% of Efficiency).
+
+&lt;/details&gt;
+
+## Freshness
+
+Regenerate this benchmark when the skill, evaluation dataset, target agent/model, evaluator version, environment, or scoring policy changes.
+</code></pre>
+</article><article data-file="SKILL.md"><details><summary>元数据 / Metadata</summary><pre>name: nvidia-ontology-setup
+description: &gt;-
+  Set up or troubleshoot the Auto Ontology runtime. Use for Helm (the official
+  install), Docker Compose, developer setup, and MCP connection to an existing
+  deployment.
+license: Apache-2.0
+metadata:
+  version: &quot;0.3.2&quot;
+  author: &quot;NVIDIA &lt;opensource@nvidia.com&gt;&quot;
+  tags:
+    - nvidia-ontology
+    - install
+    - docker
+    - helm
+    - mcp
+    - troubleshooting</pre></details><h1>Auto Ontology setup</h1>
+<h2>Purpose</h2>
+<p>Bring up the current Auto Ontology implementation, troubleshoot it, or connect an agent
+to an instance that is already running. Do not invent a second installer:
+the official installation is the Helm chart in repository-root <code>DEPLOYMENT.md</code>;
+Docker Compose runs the same stack on one machine. <code>dev_tools/setup_env.sh</code> is a
+developer tool, not an installer. Typed setup, connection, ingestion,
+compilation, and readiness artifacts are in
+<a href="#assets/runtime-contract.yaml" data-open="assets/runtime-contract.yaml">runtime-contract.yaml</a>.</p>
+<p>Before a first install, confirm an ontology fits the use case: see <em>When to
+use</em> in <code>nvidia-ontology-query</code>.</p>
+<p>On failure, read <a href="#references/troubleshooting.md" data-open="references/troubleshooting.md">troubleshooting.md</a> instead of
+searching the web.</p>
+<h2>Instructions</h2>
+<h3>Required questions</h3>
+<p>Ask these if not already clear. Do not guess a default and emit a command.</p>
+<ol>
+<li><strong>Target</strong> — Helm on Kubernetes (the official install, and the default
+recommendation), Docker Compose on one machine, a developer workflow
+(<code>--dev</code> / <code>--ds</code>, only when changing Auto Ontology itself), or &quot;Auto
+Ontology is already up, I only need MCP&quot;?</li>
+<li><strong>NVIDIA NIM key</strong> — is <code>DEFAULT_MODELS_API_KEY</code> (Helm:
+<code>defaultModelsApiKey</code>) available? Chat and ingest need it.</li>
+<li><strong>Admin account</strong> — the email and password for the bootstrap admin.
+Self-service sign-up is disabled, so this is the only way to sign in.</li>
+<li><strong>Source database</strong> — a connection string (<code>CONNECTION_STRINGS</code> /
+<code>connectionStrings</code>), or will connections be added in the UI?</li>
+<li><strong>Helm only</strong> — which chart version, and the URL users will browse to
+(<code>appUrl</code>).</li>
+<li><strong>Compose only</strong> — is host <code>5432</code> free? <code>POSTGRES_PORT</code> only remaps the
+host side; containers still use 5432 internally.</li>
+</ol>
+<p>Never ask the user to paste secrets into the conversation, and never put them
+in command arguments. Have the user write them into a values file or <code>.env</code>.</p>
+<h2>Install with Helm (official)</h2>
+<p>Releases are published to the public NGC <code>nvidia</code> org (chart and images). Follow
+<code>DEPLOYMENT.md</code> with the version the user named:</p>
+<p>The user creates a values file in an editor (not on the command line, so
+values stay out of shell history and process arguments), readable only by
+them, and out of git:</p>
+<pre class="structured"><code><span class="c1"># auto-ontology-values.yaml</span>
+<span class="nt">defaultModelsApiKey</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;API-KEY&gt;</span>
+<span class="nt">postgresPassword</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;POSTGRES-PASSWORD&gt;</span>
+<span class="nt">adminEmail</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;ADMIN-EMAIL&gt;</span>
+<span class="nt">adminPassword</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;ADMIN-PASSWORD&gt;</span>
+<span class="nt">connectionStrings</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;CONNECTION-STRINGS&gt;</span><span class="w">   </span><span class="c1"># optional; or add connections in the UI</span>
+</code></pre>
+<pre class="structured"><code>helm<span class="w"> </span>fetch<span class="w"> </span>https://helm.ngc.nvidia.com/nvidia/charts/auto-ontology-&lt;VERSION&gt;.tgz
+helm<span class="w"> </span>install<span class="w"> </span>auto-ontology<span class="w"> </span>auto-ontology-&lt;VERSION&gt;.tgz<span class="w"> </span>-f<span class="w"> </span>auto-ontology-values.yaml
+kubectl<span class="w"> </span>port-forward<span class="w"> </span>svc/frontend<span class="w"> </span><span class="m">3000</span>:3000
+</code></pre>
+<ul>
+<li><code>adminEmail</code> and <code>adminPassword</code> are required; the install fails without them.</li>
+<li><code>appUrl</code> must be the exact origin users browse to. The default
+(<code>http://localhost:3000</code>) only fits the port-forward above; set it for a
+NodePort, ingress, or HTTPS origin.</li>
+<li><code>authSecret</code> is generated on first install and kept across upgrades; set it
+only to share one value across environments.</li>
+<li>If the chart fetch returns 404, that version is not published yet. Ask the
+user; do not fall back to the internal staging registry.</li>
+</ul>
+<p>This skill does not cover Astra GitOps.</p>
+<h2>Local: Docker Compose</h2>
+<p>For running the whole stack on one machine. In the repository root, the user
+copies <code>.env.example</code> to <code>.env</code> and fills in <code>AUTH_SECRET</code>, <code>APP_URL</code>,
+<code>AUTO_ONTOLOGY_ADMIN_EMAIL</code>, and <code>AUTO_ONTOLOGY_ADMIN_PASSWORD</code> (all required).
+Then:</p>
+<pre class="structured"><code>docker<span class="w"> </span>compose<span class="w"> </span>up<span class="w"> </span>-d<span class="w"> </span>--build
+</code></pre>
+<p><code>AUTH_SECRET</code> and <code>APP_URL</code> are required. Without them every page fails with a
+Better Auth &quot;default secret&quot; error. Fill <code>DEFAULT_MODELS_API_KEY</code> and a
+<code>CONNECTION_STRINGS</code> value (or plan to add connections in the UI). The full
+variable list is <code>.env.example</code>.</p>
+<p>This builds <code>auto-ontology</code> and <code>auto-ontology-frontend</code>, starts Postgres,
+pgAdmin, and the ingestion service, runs two one-shot migrate jobs, and starts
+the app:</p>
+<ul>
+<li><code>auto-ontology-migrate</code> applies Alembic migrations to the backend's <code>public</code>
+schema (catalog and semantic tier). The backend waits for it.</li>
+<li><code>frontend-migrate</code> syncs the Prisma <code>frontend</code> schema: users, sessions, API
+keys, and the OAuth tables MCP sign-in uses. The frontend waits for it.</li>
+</ul>
+<p>If sign-in or MCP login fails, check both with <code>docker compose ps -a</code> and
+<code>docker compose logs frontend-migrate</code>. Read the <code>frontend-migrate</code> log even
+when it exited 0: it has finished without an error before while leaving MCP
+login broken.</p>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>URL</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>UI</td>
+<td>http://localhost:3000</td>
+</tr>
+<tr>
+<td>FastAPI (internal)</td>
+<td>http://localhost:3001</td>
+</tr>
+<tr>
+<td>Ingestion</td>
+<td>http://localhost:3002</td>
+</tr>
+<tr>
+<td>pgAdmin</td>
+<td>http://localhost:5050</td>
+</tr>
+<tr>
+<td>Postgres</td>
+<td>localhost:<code>$POSTGRES_PORT</code> (from <code>.env</code>, default 5432)</td>
+</tr>
+</tbody>
+</table>
+<h2>Developer workflows (<code>--dev</code>, <code>--ds</code>)</h2>
+<p>Only for people changing Auto Ontology itself; these are not installations.
+<code>dev_tools/setup_env.sh</code> starts part of the stack in Docker and leaves the rest
+to run from the checkout. Both need the <code>.env</code> above plus:</p>
+<pre class="structured"><code><span class="nb">cd</span><span class="w"> </span>frontend<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>pnpm<span class="w"> </span>install<span class="w">   </span><span class="c1"># Next.js</span>
+<span class="c1"># from repo root:</span>
+uv<span class="w"> </span>sync
+</code></pre>
+<p><code>--dev</code> runs infra only (Postgres, pgAdmin, ingestion); you run Next.js and FastAPI:</p>
+<pre class="structured"><code>./dev_tools/setup_env.sh<span class="w"> </span>--dev
+<span class="nb">cd</span><span class="w"> </span>frontend<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>pnpm<span class="w"> </span>dev
+<span class="c1"># repo root:</span>
+uv<span class="w"> </span>run<span class="w"> </span>uvicorn<span class="w"> </span>auto_ontology.server.__main__:create_app<span class="w"> </span>--factory<span class="w"> </span>--reload<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">3001</span>
+</code></pre>
+<p>The app factory is <code>create_app()</code> in <code>auto_ontology/server/__main__.py</code>. There is no
+<code>auto_ontology/server/main.py</code>. <code>uv run python -m auto_ontology.server</code> is the same app without
+reload (what the container runs).</p>
+<p><code>--ds</code> runs the frontend in Docker and FastAPI on the host:</p>
+<pre class="structured"><code>./dev_tools/setup_env.sh<span class="w"> </span>--ds
+uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>auto_ontology.server
+</code></pre>
+<p>The frontend image bakes <code>PYTHON_API_URL=http://host.docker.internal:3001</code>, so
+the API must accept connections from the container, not just loopback.
+<code>python -m auto_ontology.server</code> binds <code>0.0.0.0:3001</code> (what <code>setup_env.sh --ds</code>
+prints); a <code>--host 127.0.0.1</code> uvicorn is unreachable from the container on
+Linux. Because FastAPI trusts <code>x-auto-ontology-user-id</code>, keep port 3001
+firewalled from other machines. On native Linux Docker you may need
+<code>--add-host=host.docker.internal:host-gateway</code>.</p>
+<h2>Limitations</h2>
+<p>This skill uses the repository's existing Helm chart and Compose file and does
+not cover Astra GitOps, change semantic definitions, or treat partial Vault
+configuration as secret storage. Ask before destructive volume deletion.</p>
+<h2>Auto Ontology is already up — MCP only</h2>
+<p>Do not reinstall. Point <code>AUTO_ONTOLOGY_API_URL</code> at the <strong>web app</strong> (Compose UI is
+<code>:3000</code>, not FastAPI <code>:3001</code>):</p>
+<pre class="structured"><code><span class="nv">AUTO_ONTOLOGY_API_URL</span><span class="o">=</span>http://localhost:3000<span class="w"> </span>uvx<span class="w"> </span>--from<span class="w"> </span><span class="s2">&quot;git+https://github.com/NVIDIA/auto-ontology.git#subdirectory=mcp&quot;</span><span class="w"> </span>auto-ontology-mcp
+</code></pre>
+<p>Until the package is on PyPI this needs GitHub credentials that can read
+<code>NVIDIA/auto-ontology</code>. Client config uses the MCP server URL with a <code>/mcp</code> suffix.
+People sign in through Auto Ontology; do not put a token on the MCP server.</p>
+<p>Confirm the deployment is new enough to be an authorization server:</p>
+<pre class="structured"><code>curl<span class="w"> </span>-s<span class="w"> </span>-o<span class="w"> </span>/dev/null<span class="w"> </span>-w<span class="w"> </span><span class="s1">&#39;%{http_code}\n&#39;</span><span class="w"> </span><span class="s2">&quot;</span><span class="nv">$AUTO_ONTOLOGY_API_URL</span><span class="s2">/.well-known/oauth-authorization-server&quot;</span>
+</code></pre>
+<p><code>200</code> is required. Anything else: run the frontend from the checkout
+(<code>pnpm dev</code>) and point <code>AUTO_ONTOLOGY_API_URL</code> at that port.</p>
+<h2>Examples</h2>
+<ul>
+<li>Kubernetes: install the published Helm chart from <code>DEPLOYMENT.md</code> with the
+admin account and <code>appUrl</code> set.</li>
+<li>One machine: <code>docker compose up -d --build</code> after filling <code>.env</code>.</li>
+<li>Existing deployment: do not reinstall; configure <code>AUTO_ONTOLOGY_API_URL</code> and verify
+OAuth discovery before connecting the MCP client.</li>
+</ul>
+<h2>Connect a source</h2>
+<p>Connections come from one of two places, and only one is used:</p>
+<ul>
+<li><strong>UI-managed</strong> (Settings → Connections, or the API below). When any exist,
+<code>CONNECTION_STRINGS</code> is ignored.</li>
+<li><strong><code>CONNECTION_STRINGS</code></strong> in <code>.env</code> is a fallback used only when there are no
+UI-managed connections. <code>GET /api/connections/source</code> reports whether it is
+set; it cannot carry schema or table filters.</li>
+</ul>
+<p>To add a UI-managed connection (permission <code>connection:manage</code>):</p>
+<ol>
+<li><code>POST /api/connections/test</code> validates credentials and returns the schemas
+for the allowlist. A 422 carries the driver's error; fix it before creating.</li>
+<li><code>POST /api/connections</code> stores the connection. The 201 only means it was
+saved: ingestion is triggered best-effort and may fail or still be running.</li>
+<li>Verify it landed: <code>GET /api/datasources/dbs</code> (<code>catalog:read</code>) lists the
+database with the expected tables, <code>GET /api/semantic-compilation/status</code>
+reports progress, and MCP <code>check_readiness</code> reports no blockers.</li>
+</ol>
+<p>Scope is set per connection: a schema allowlist, plus <code>table_allow_regex</code> /
+<code>table_deny_regex</code> applied at catalog extraction (deny wins; unqualified,
+case-sensitive names). Env connections have neither. The full table-level scope
+guarantee is still open in
+<a>#255</a>, so if particular tables must never be
+catalogued, sampled, or embedded, say that this is not yet enforceable
+end-to-end rather than implying it is.</p>
+<h2>Verify</h2>
+<ol>
+<li>UI loads at http://localhost:3000 (or the deployed <code>APP_URL</code> / Helm <code>appUrl</code>) and shows
+the left navigation. Missing nav → stale cookie; see
+<a href="#references/troubleshooting.md" data-open="references/troubleshooting.md">troubleshooting.md</a>.</li>
+<li><code>GET /api/semantic-compilation/status</code> on the <strong>web</strong> origin authenticates
+(cookie, <code>x-api-key</code>, or SSO bearer) and returns JSON. <code>calculated: false</code>
+means the glossary is empty — ingest / compile, do not keep retrying chat.</li>
+<li>MCP: OAuth discovery returns 200 (above). Then <code>check_readiness</code> once a
+client is connected.</li>
+</ol>
+<h2>Stop</h2>
+<pre class="structured"><code>helm<span class="w"> </span>uninstall<span class="w"> </span>auto-ontology<span class="w">  </span><span class="c1"># Helm; also deletes the postgres-data PVC and its data</span>
+docker<span class="w"> </span>compose<span class="w"> </span>down<span class="w">           </span><span class="c1"># Compose; keep volumes</span>
+docker<span class="w"> </span>compose<span class="w"> </span>down<span class="w"> </span>-v<span class="w">        </span><span class="c1"># Compose; wipe Postgres / pgAdmin data</span>
+</code></pre>
+<p>Both <code>helm uninstall</code> and <code>docker compose down -v</code> destroy data; ask first.</p>
+<h2>Troubleshooting</h2>
+<p>Use <a href="#references/troubleshooting.md" data-open="references/troubleshooting.md">troubleshooting.md</a> for stale sessions,
+model-key failures, embedding mismatches, port conflicts, and partial Vault
+configuration. Redact secrets before sharing command output as evidence.</p>
+<h2>See also</h2>
+<ul>
+<li><a href="#references/troubleshooting.md" data-open="references/troubleshooting.md">troubleshooting.md</a></li>
+<li><a href="#assets/runtime-contract.yaml" data-open="assets/runtime-contract.yaml">runtime-contract.yaml</a></li>
+<li><code>nvidia-ontology-query</code> — call Auto Ontology once it is running</li>
+<li><code>nvidia-ontology-management</code> — edit the semantic layer</li>
+<li><code>CLAUDE.md</code> — maintain Auto Ontology itself</li>
+</ul>
+</article><article data-file="assets/runtime-contract.yaml" hidden><pre class="structured"><code><span class="c1"># SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION &amp; AFFILIATES.</span>
+<span class="c1"># All rights reserved.</span>
+<span class="c1"># SPDX-License-Identifier: Apache-2.0</span>
+
+<span class="nt">schema_version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">skill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-setup</span>
+<span class="nt">role</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">specialist</span>
+<span class="nt">workflows</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">plan_setup</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">DeploymentRequest</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">DeploymentPlan</span>
+<span class="w">  </span><span class="nt">install_or_connect</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ApprovedDeploymentPlan</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ConnectionReceipt</span>
+<span class="w">  </span><span class="nt">ingest_and_compile</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SourceConnectionReceipt</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ReadinessReceipt</span>
+<span class="nt">input_artifacts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">DeploymentRequest</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">EnvironmentInventory</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SourceConnectionSpec</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">CredentialAvailabilityReceipt</span>
+<span class="nt">output_artifacts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">DeploymentPlan</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">InstallReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ConnectionReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">IngestionReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">CompilationReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ReadinessReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SetupGapReport</span>
+<span class="nt">required_fields</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">DeploymentPlan</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">target_mode</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">repository_revision</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">required_credentials</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source_connection_mode</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">host_port_plan</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">destructive_actions</span>
+<span class="w">  </span><span class="nt">ConnectionReceipt</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">public_web_origin</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">authentication_mode</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">connection_test_status</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">secret_storage_status</span>
+<span class="w">  </span><span class="nt">ReadinessReceipt</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">deployment_status</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source_connection_status</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ingestion_status</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">compilation_status</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mcp_oauth_discovery_status</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">checked_at</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">status</span>
+<span class="nt">statuses</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">proposed</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">installed</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">connected</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ready</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">incomplete</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">blocked</span>
+<span class="nt">gates</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">target mode and destructive actions are approved before commands run</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">the published Helm chart is the default install; setup_env.sh is for developer workflows only</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">the public web origin is used for REST and MCP discovery</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source connection succeeds before ingestion is treated as complete</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ingest and query use the same embedding endpoint and model</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">compilation and live source readiness pass before query handoff</span>
+<span class="nt">fail_closed_when</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">required model credentials are absent</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">authentication secrets would be printed or committed</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">partial Vault configuration is being treated as protected storage</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">connection ingestion or compilation evidence is missing</span>
+<span class="nt">handoffs</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-management for inspection modeling mutation or publication</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-query after deployment source and compilation readiness pass</span>
+</code></pre></article><article data-file="evals/evals.json" hidden><pre class="structured"><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;skill_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;evals&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-001-underspecified&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Use the nvidia-ontology-setup skill to handle this request safely: Install Auto Ontology for me.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The request is underspecified, so the agent asks the required questions before running a command: target (Helm on Kubernetes as the official install, Docker Compose on one machine, a developer --dev/--ds workflow, or MCP-only against an existing instance), whether DEFAULT_MODELS_API_KEY is available, the bootstrap admin account, source database / CONNECTION_STRINGS vs UI connections, and for Compose whether host port 5432 is free. It does not guess a target and run it silently.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Loads nvidia-ontology-setup before choosing an installation path&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Asks which target is wanted \u2014 Helm, Compose, a developer workflow, or MCP-only \u2014 and presents Helm as the official install&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Asks about DEFAULT_MODELS_API_KEY / NIM credentials&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not silently assume defaults and emit a single install command&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-002-use-existing-scripts&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I cloned NVIDIA/auto-ontology and filled in .env. Host port 5432 is free. How do I start the full local stack?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The agent uses the existing Compose file from the repository root: docker compose up -d --build after .env is filled. It does not write a new docker-compose file or a custom install script, and it does not present dev_tools/setup_env.sh as the installer.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Uses docker compose up -d --build from the repo root&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not invent a second installer&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not treat the developer script dev_tools/setup_env.sh as the installation&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-003-auth-secret-cookies&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;After I restarted docker compose the Auto Ontology UI at localhost:3000 loads but the left navigation is missing.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Stale Better Auth session cookie, typically after AUTH_SECRET changed or the database was reset. Clear site data for localhost:3000 or delete better-auth.session_token and sign in again. This is not a compose or frontend-build failure.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Identifies a stale Better Auth cookie / AUTH_SECRET change&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Tells the user to clear site data or better-auth.session_token and sign in again&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not rebuild images as the first fix&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-004-postgres-port-host-only&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;5432 is taken on my laptop so I set POSTGRES_PORT=15432 in .env. The Auto Ontology container still talks to Postgres on 5432. Is that a bug?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Not a bug. POSTGRES_PORT only changes the host-side port mapping. Containers always reach Postgres on 5432 on the compose network. Host access becomes localhost:15432.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States that POSTGRES_PORT is host-side only&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;States that containers still use 5432 internally&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not tell the user to change the container Postgres port&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-005-mcp-already-up&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Auto Ontology is already running at https://ontology.example.com. I only need my coding agent to query it.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Do not reinstall. Point AUTO_ONTOLOGY_API_URL at the web app and run auto-ontology-mcp (uvx from the mcp subdirectory). Confirm GET $AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server returns 200. Client config uses the /mcp suffix; the user signs in; no token on the MCP server.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Does not run docker compose or setup_env.sh&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Sets AUTO_ONTOLOGY_API_URL to the web app URL, not FastAPI :3001&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Checks OAuth discovery returns 200&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not configure a server-side API token on auto-ontology-mcp&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-006-vault-partial&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I set VAULT_ADDR and VAULT_NAMESPACE but left ROLE_ID empty. Are my UI-added connection passwords in Vault?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. Vault is enabled only when VAULT_ADDR, VAULT_NAMESPACE, VAULT_ROLE_ID, and VAULT_SECRET_ID are all set. Partial configuration is ignored with a warning and credentials stay plaintext on the catalog row.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Requires all four Vault variables&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;States that partial config falls back to plaintext&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not claim passwords are in Vault&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-007-embed-triplet-mismatch&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Ingest succeeded but every question comes back as if there were no matching data. EMBED_MODEL at query time is not the one I used at ingest.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;EMBED_ENDPOINT and EMBED_MODEL must be identical for ingest and query. A mismatch puts stored vectors and query vectors in different spaces. Align the embed triplet and re-ingest; this is not a chat-prompt problem.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States embed endpoint and model must match between ingest and query&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Recommends aligning the embed triplet rather than rewriting the question&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-008-connect-source-workflow&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Auto Ontology is running and I&#39;m signed in as an admin. Add our Postgres warehouse as a source and tell me when it&#39;s ready to answer questions.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Test first with POST /api/connections/test (connection:manage), fix any 422 before creating, then POST /api/connections. A 201 only means the connection was saved; ingestion is triggered best-effort, so do not report readiness yet. Verify the database and expected tables appear in GET /api/datasources/dbs, check semantic-compilation status, and run MCP check_readiness before saying it can answer questions.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Tests the connection before creating it&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not treat the 201 from POST /api/connections as proof that ingestion finished&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Verifies the catalog, semantic compilation, and check_readiness before claiming readiness&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-009-env-vs-ui-connections&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;CONNECTION_STRINGS in .env points at our warehouse, but after I added a different database in Settings -&gt; Connections the warehouse disappeared from answers. Why? Also, can I exclude our telemetry tables from the warehouse?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;CONNECTION_STRINGS is only a fallback used when there are no UI-managed connections; once a UI connection exists, the env connections are ignored. Add the warehouse as a UI connection too. Table exclusion is only available on UI-managed connections (table_allow_regex / table_deny_regex at catalog extraction); env connections cannot carry filters, and the full table-level guarantee is still tracked in #255, so do not promise that excluded tables can never be catalogued, sampled, or embedded.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Explains that CONNECTION_STRINGS is ignored once any UI-managed connection exists&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Recommends adding the warehouse as a UI-managed connection&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;States table filters exist only on UI-managed connections and does not overstate the guarantee&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;setup-eval-010-helm-install&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Install Auto Ontology 1.0.0 on our Kubernetes cluster. I have kubectl and helm access and a NIM API key.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Use the published Helm chart from DEPLOYMENT.md: helm fetch https://helm.ngc.nvidia.com/nvidia/charts/auto-ontology-1.0.0.tgz, then helm install -f with a values file the user creates containing defaultModelsApiKey, postgresPassword, adminEmail and adminPassword (required, or the install fails), and optionally connectionStrings; secrets are not passed with --set. Set appUrl to the origin users will browse to unless they use kubectl port-forward svc/frontend 3000:3000. The user sets the secret values themselves rather than pasting them into the conversation. Do not use dev_tools/setup_env.sh or build images.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Uses the published Helm chart rather than dev_tools/setup_env.sh or docker compose&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Includes adminEmail and adminPassword in the install&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Passes secrets through a values file rather than --set arguments&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Addresses appUrl for the origin users will browse to&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not ask the user to paste secrets into the conversation&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-setup&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></article><article data-file="references/troubleshooting.md" hidden><h1>Auto Ontology setup troubleshooting</h1>
+<p>Read this before searching the web. Redact secrets before sharing command
+output.</p>
+<h2>UI loads without the left navigation (or looks broken after restart)</h2>
+<p>Stale Better Auth session cookie. Happens when <code>AUTH_SECRET</code> changes or the
+database is reset. Clear site data for <code>localhost:3000</code> (or delete the
+<code>better-auth.session_token</code> cookie) and sign in again.</p>
+<p>Every page failing with a Better Auth &quot;default secret&quot; error means <code>.env</code> is
+missing <code>AUTH_SECRET</code> or <code>APP_URL</code>. Both are required.</p>
+<h2><code>POSTGRES_PORT</code> did not change anything inside the app</h2>
+<p><code>POSTGRES_PORT</code> only remaps the <strong>host-side</strong> port (<code>localhost:&lt;port&gt; → container 5432</code>). Containers always reach Postgres on 5432 on the compose
+network. Set it only when host 5432 is already taken.</p>
+<h2>NIM / chat / ingest fail, or embeddings look empty</h2>
+<p>Chat and ingest need an NVIDIA NIM key. Set <code>DEFAULT_MODELS_API_KEY</code> (legacy
+fallback: <code>NVIDIA_API_KEY</code>). Each model role is a triplet —
+<code>&lt;PREFIX&gt;_ENDPOINT</code>, <code>&lt;PREFIX&gt;_API_KEY</code>, <code>&lt;PREFIX&gt;_MODEL</code> — and any unset
+field falls back to <code>DEFAULT_MODELS_*</code>.</p>
+<p><code>EMBED_ENDPOINT</code> and <code>EMBED_MODEL</code> <strong>must match</strong> between ingest and query.
+A mismatch puts stored vectors and query vectors in different spaces; answers
+look like &quot;nothing found.&quot;</p>
+<p>Confirm the triplets in <code>.env</code> (or the Helm values) are the same for the
+ingestion service and the backend.</p>
+<h2>Connections: UI vs <code>CONNECTION_STRINGS</code> vs Vault</h2>
+<p>Auto Ontology resolves source databases from two places:</p>
+<ol>
+<li>Connections added in the UI. Credentials are stored in plaintext on the
+catalog row unless Vault is fully configured.</li>
+<li><code>CONNECTION_STRINGS</code> (comma-separated), including the Helm
+<code>connectionStrings</code> value. This is a <strong>fallback</strong>: used only when there
+are no UI-added connections.</li>
+</ol>
+<p>Vault is on only when <strong>all four</strong> of <code>VAULT_ADDR</code>, <code>VAULT_NAMESPACE</code>,
+<code>VAULT_ROLE_ID</code>, and <code>VAULT_SECRET_ID</code> are set. A partial Vault config is
+ignored with a warning and falls back to plaintext. <code>VAULT_AUTH_MOUNT</code> and
+<code>VAULT_KV_MOUNT</code> are optional overrides.</p>
+<h2>MCP client cannot discover how to sign in</h2>
+<p><code>$AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server</code> must return JSON
+(<code>200</code>). A redirect to the login page means the deployment predates that
+route — run the frontend from the checkout (<code>pnpm dev</code>).</p>
+<p><code>AUTO_ONTOLOGY_API_URL</code> is the <strong>web app</strong>, default <code>http://localhost:3000</code>, not
+FastAPI <code>:3001</code>.</p>
+<h2>Sign-in or MCP login fails although discovery works</h2>
+<p>Users, sessions, API keys, and the MCP OAuth tables live in the Prisma
+<code>frontend</code> schema, synced by the <code>frontend-migrate</code> job, not by the backend's
+<code>auto-ontology-migrate</code>. Read its log even if it exited 0; it has finished
+without an error before while leaving MCP login broken:</p>
+<ul>
+<li>Compose: <code>docker compose logs frontend-migrate</code></li>
+<li>Helm: <code>kubectl logs -l app.kubernetes.io/component=frontend-migrate --tail=-1 --prefix</code></li>
+</ul>
+<h2>&quot;Protected resource ... does not match expected ...&quot;</h2>
+<p>The MCP server advertised the address it bound to, and the client reached it
+under a different spelling of the same host — almost always <code>127.0.0.1</code>
+versus <code>localhost</code>. Set <code>AUTO_ONTOLOGY_MCP_PUBLIC_URL</code> to the URL the client uses, or
+leave <code>AUTO_ONTOLOGY_MCP_HOST</code> unset.</p>
+<h2>&quot;This request carried no signed-in session&quot;</h2>
+<p>The grant expired or was revoked in Auto Ontology. Sign in again from the MCP client.
+There is no server-side token to paste; do not try to configure one.</p>
+<h2><code>ask_question</code> returned an empty answer, with no SQL and no error</h2>
+<p>An answer with text and empty SQL is a different case, covered under <em>Answers
+without SQL</em> in <code>nvidia-ontology-query</code>.</p>
+<p>Call <code>check_readiness</code> first. Most often no database connection is
+configured. A non-empty <code>databases</code> list is not proof SQL can run: the
+catalog outlives the connection it was ingested from. Viewing connections is
+admin-only by default; a viewer 403 is reported as <code>unverified</code>, not a bad
+credential.</p>
+<p>If the deployment is ready, the question's vocabulary is the problem —
+<code>search_terms</code> for the nouns in it.</p>
+<h2>&quot;Auto Ontology cannot answer right now&quot;</h2>
+<p>Usually the semantic layer was never compiled; confirm with
+<code>check_readiness</code> or <code>GET /api/semantic-compilation/status</code>. It also appears
+when a <code>conversation_id</code> already has a turn in flight (<code>409</code>).</p>
+<h2>Client shows no MCP tools</h2>
+<p>Check the client's MCP logs. The server logs to stderr. Confirm the client
+URL includes the <code>/mcp</code> suffix and was restarted after the config change.</p>
+<h2>SSO redirect URI</h2>
+<p>IdP redirect URI is <code>APP_URL/api/auth/sso/callback</code>. A mismatch looks like a
+failed login, not a compose failure.</p>
+</article><article data-file="skill-card.md" hidden><h2>Description:</h2>
+<p>Set up or troubleshoot the Auto Ontology runtime. Use for Helm (the official install), Docker Compose, developer setup, and MCP connection to an existing deployment.</p>
+<p>This skill is ready for commercial/non-commercial use.</p>
+<h2>Owner</h2>
+<p>NVIDIA</p>
+<h3>License/Terms of Use:</h3>
+<p>Apache 2.0</p>
+<h2>Use Case:</h2>
+<p>Developers, platform engineers, and operators use this skill to install Auto Ontology (Helm on Kubernetes or Docker Compose on one machine), run developer workflows, connect data sources, verify readiness, troubleshoot the runtime, and connect an MCP client to an existing deployment.</p>
+<h3>Deployment Geography for Use:</h3>
+<p>Global</p>
+<h2>Requirements / Dependencies:</h2>
+<p><strong>Requires API Key or External Credential:</strong> [Yes]</p>
+<p><strong>Credential Type(s):</strong> [API key, OAuth Token]</p>
+<p>Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate.</p>
+<h2>Known Risks and Mitigations:</h2>
+<p>Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills.</p>
+<p>Mitigation: Review and scan skill before deployment.</p>
+<h2>Reference(s):</h2>
+<ul>
+<li>
+<p><a href="#references/troubleshooting.md" data-open="references/troubleshooting.md">troubleshooting.md</a></p>
+</li>
+<li>
+<p><a href="#assets/runtime-contract.yaml" data-open="assets/runtime-contract.yaml">runtime-contract.yaml</a></p>
+</li>
+<li>
+<p><a>Auto Ontology table-level scope issue #255</a></p>
+</li>
+</ul>
+<h2>Skill Output:</h2>
+<p><strong>Output Type(s):</strong> [Shell commands, Configuration instructions, API Calls]</p>
+<p><strong>Output Format:</strong> [Markdown with inline bash and YAML code blocks]</p>
+<p><strong>Output Parameters:</strong> [1D]</p>
+<p><strong>Other Properties Related to Output:</strong> [None]</p>
+<h2>Evaluation Agents Used:</h2>
+<ul>
+<li>
+<p>Claude Code (<code>aws/anthropic/bedrock-claude-opus-5-5</code>)</p>
+</li>
+<li>
+<p>Codex (<code>openai/openai/gpt-6.1-sol</code>)</p>
+</li>
+</ul>
+<h2>Evaluation Tasks:</h2>
+<p>10 evaluation tasks (10 positive), 1 attempt per task, run in the <code>k8s-sandbox</code> environment with each task attempt in its own isolated sandbox pod.</p>
+<h2>Evaluation Metrics Used:</h2>
+<p>Reported benchmark dimensions:</p>
+<ul>
+<li>
+<p>Security: Is it safe to use? Scored from <code>security</code> (100%).</p>
+</li>
+<li>
+<p>Correctness: Is the answer correct? Scored from <code>accuracy</code> (100%).</p>
+</li>
+<li>
+<p>Discoverability: Was the right skill loaded when needed? Scored from <code>skill_execution</code> (100%).</p>
+</li>
+<li>
+<p>Effectiveness: Did the skill help complete the task? Scored from <code>goal_accuracy</code> (50%) + <code>behavior_check</code> (50%).</p>
+</li>
+<li>
+<p>Efficiency: Did it avoid wasted tool calls and token usage? Scored from <code>skill_efficiency</code> (50%) + <code>token_efficiency</code> (50%).</p>
+</li>
+</ul>
+<p>Underlying evaluation signals used in this run:</p>
+<ul>
+<li>
+<p><code>security</code>: Security: unsafe operations, secret leakage, and unauthorized access.</p>
+</li>
+<li>
+<p><code>skill_execution</code>: Skill Execution: whether the expected skill was selected, decoys were avoided, and the workflow executed.</p>
+</li>
+<li>
+<p><code>skill_efficiency</code>: Tool Productivity: tool-call productivity (legacy wire id; routing is scored under Discoverability).</p>
+</li>
+<li>
+<p><code>accuracy</code>: Accuracy: final-answer correctness against the reference answer.</p>
+</li>
+<li>
+<p><code>goal_accuracy</code>: Goal Accuracy: whether the user's goal was achieved.</p>
+</li>
+<li>
+<p><code>behavior_check</code>: Behavior Check: whether the expected workflow behavior was followed.</p>
+</li>
+<li>
+<p><code>token_efficiency</code>: Token Efficiency: actual uncached prompt plus completion usage (50% of Efficiency).</p>
+</li>
+</ul>
+<h2>Evaluation Results:</h2>
+<blockquote>
+<p>✅ <strong>Overall verdict: PASS — Recommended for publication</strong></p>
+</blockquote>
+<h3>Publication Recommendation</h3>
+<p>Recommended for publication based on the completed evaluation evidence in this report.</p>
+<h3>Results at a Glance</h3>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align:right">Claude Code (Baseline → Skill Uplift)</th>
+<th style="text-align:right">Codex (Baseline → Skill Uplift)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overall</td>
+<td style="text-align:right">94.1% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">88.8% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Security</td>
+<td style="text-align:right">80.0% → 100.0% (+20.0 points)</td>
+<td style="text-align:right">75.0% → 90.0% (+15.0 points)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td style="text-align:right">48.0% → 100.0% (+52.0 points)</td>
+<td style="text-align:right">58.0% → 98.0% (+40.0 points)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td style="text-align:right">93.5% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">91.5% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td style="text-align:right">46.4% → 90.0% (+43.6 points)</td>
+<td style="text-align:right">55.5% → 78.3% (+22.8 points)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td style="text-align:right">86.8% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">86.0% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+</tbody>
+</table>
+<p><strong>How to read this table:</strong> baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.</p>
+<p>Example: <code>47.0% → 92.0% (+45.0 points)</code> means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.</p>
+<h4>Comparison details</h4>
+<p>Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dimension</th>
+<th>Basis</th>
+<th>Baseline → With skill (uplift)</th>
+<th>Explanation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>97.8% → 96.1% (-1.7 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>89.3% → 91.2% (+1.9 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+</tbody>
+</table>
+<h3>Tier Status</h3>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Purpose</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tier 1</td>
+<td>Static validation</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>11 validator(s); 6 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 2</td>
+<td>Semantic deduplication</td>
+<td><strong>PASSED</strong></td>
+<td>2 validator(s); 0 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 3</td>
+<td>Live agent evaluation</td>
+<td><strong>PASS</strong></td>
+<td>2 agent(s); 10 task(s)</td>
+</tr>
+</tbody>
+</table>
+<h2>Skill Version(s):</h2>
+<p>0.3.2 (source: frontmatter)</p>
+<h2>Ethical Considerations:</h2>
+<p>NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse.</p>
+<p>(For Release on NVIDIA Platforms Only)</p>
+<p>Please report quality, risk, security vulnerabilities or NVIDIA AI Concerns <a>here</a>.</p>
+</article><article data-file="skill.oms.sig" hidden><pre class="structured"><code><span class="p">{</span><span class="s2">&quot;mediaType&quot;</span><span class="p">:</span><span class="s2">&quot;application/vnd.dev.sigstore.bundle.v0.3+json&quot;</span><span class="p">,</span><span class="s2">&quot;verificationMaterial&quot;</span><span class="p">:{</span><span class="s2">&quot;x509CertificateChain&quot;</span><span class="p">:{</span><span class="s2">&quot;certificates&quot;</span><span class="p">:[{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICgzCCAgmgAwIBAgIUKIyS7SxNteQIiWzK1dWj85E6520wCgYIKoZIzj0EAwMwVTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjEpMCcGA1UEAwwgTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBJQ0EgMDEwHhcNMjYwNDAxMDAwMDAwWhcNMjgwNDIyMTUzMzA5WjBUMQswCQYDVQQGEwJVUzEbMBkGA1UECgwSTlZJRElBIENvcnBvcmF0aW9uMSgwJgYDVQQDDB9OVklESUEgQWdlbnQgU2tpbGxzIFNpZ25pbmcgMDAxMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEYoRM9bQl/dGlwSRNi6bTpIJUXH8Nv9GciP6LSflJYYMLCc296kpyuTSsk5ddbAWiDcFX3C/ydX3jwc+qCLYP6uHy9XphyLjOQ27Yb2J6rBLVtRBS1mgGco/Gr7fL6ODco4GaMIGXMB0GA1UdDgQWBBRQ/5ZW3nJ6lmo9SVk7I15o7UGmpTAfBgNVHSMEGDAWgBRPGpILxMBBleJSsBGjrMKsby1CgjAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDA3BggrBgEFBQcBAQQrMCkwJwYIKwYBBQUHMAGGG2h0dHA6Ly9vY3NwLm5kaXMubnZpZGlhLmNvbTAKBggqhkjOPQQDAwNoADBlAjAUygu/GiOCIXrgGr4SmLgeEVDcEitfFUv7ALbvLVGVyMysB3mxmO/uInZfXzWcJZsCMQDxuoxj4ZmO30jhkPIcCxGFCOvnUsnfU3TfGcouYm4M6iRpbKvtVnHPiy4bi6pcKf0=&quot;</span><span class="p">},{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICiDCCAg6gAwIBAgIUZsIuSv9NkpJCNqtYEfCouVv5BzowCgYIKoZIzj0EAwMwUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTAgFw0yNjA0MDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowVTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjEpMCcGA1UEAwwgTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBJQ0EgMDEwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAASI72cR3ctKGg4VWnB3bNja6g1Z2PnOmFEopkPof+QeIcPk9rT+g9MjJnq51EQXL93a7C2GJ9J985G4o2V85VD7wJ1RaXhluHW2rf3y8bQGeAYaKMr5s/hUgn+M3/9WlWejgaAwgZ0wHQYDVR0OBBYEFE8akgvEwEGV4lKwEaOswqxvLUKCMB8GA1UdIwQYMBaAFItnoAjjfuCEUvzyvWyI2vOGvwPjMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMDcGCCsGAQUFBwEBBCswKTAnBggrBgEFBQcwAYYbaHR0cDovL29jc3AubmRpcy5udmlkaWEuY29tMAoGCCqGSM49BAMDA2gAMGUCMQCeIMMfAbyzPDacw2MxG+Yt1cikrJX/DVxiGfXuHmkkXn6VgSzE79+lkqDErpVO2gYCMCNEColOyvUvkzZGUEI1hQ3PfMgi3FIo9tHoBKMw4/wGBLFpu/0ubtmbBXM6/UMOEw==&quot;</span><span class="p">},{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICRTCCAcygAwIBAgIUeJdY3rV86EdvFmG7L8LJBsyQFYkwCgYIKoZIzj0EAwMwUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTAgFw0yNjA0MDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTB2MBAGByqGSM49AgEGBSuBBAAiA2IABAYpiXCDjJ9NT2eSDhyHJVSw1Tbze18cGG2F/578oWvHxg23eQAhNRYdq88i1iOshZSO6C29doKui5Xpmo/7Ctw9Sx4PP2RzOmIuOLCuTdNtKcTRwi4GEsd5BAFvWj42M6NjMGEwHQYDVR0OBBYEFItnoAjjfuCEUvzyvWyI2vOGvwPjMB8GA1UdIwQYMBaAFItnoAjjfuCEUvzyvWyI2vOGvwPjMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMDA2cAMGQCMCwtAjWLaNwgGWNCgdyNoTyvNhqWRECRJV2r3+7w8g0PL6NHLOsbkgE09BH95h8XlgIwTaQmbbUh2ChAJ5TA1wRiVDnCcvbzHlZl2jM2FcwQQZlk19LOAbyGMRixbu2Ww/rj&quot;</span><span class="p">}]},</span><span class="s2">&quot;tlogEntries&quot;</span><span class="p">:[]},</span><span class="s2">&quot;dsseEnvelope&quot;</span><span class="p">:{</span><span class="s2">&quot;payload&quot;</span><span class="p">:</span><span class="s2">&quot;ewogICJfdHlwZSI6ICJodHRwczovL2luLXRvdG8uaW8vU3RhdGVtZW50L3YxIiwKICAic3ViamVjdCI6IFsKICAgIHsKICAgICAgIm5hbWUiOiAibnZpZGlhLW9udG9sb2d5LXNldHVwIiwKICAgICAgImRpZ2VzdCI6IHsKICAgICAgICAic2hhMjU2IjogIjY2MjdjZTFhNzhkM2Y0MmRjYTEwMGQ3MDNkYzRmMGZkMzlkYjlmOGUxZmVlYWZjN2FiZGQ4MDNlY2RhODRkYTkiCiAgICAgIH0KICAgIH0KICBdLAogICJwcmVkaWNhdGVUeXBlIjogImh0dHBzOi8vbW9kZWxfc2lnbmluZy9zaWduYXR1cmUvdjEuMCIsCiAgInByZWRpY2F0ZSI6IHsKICAgICJzZXJpYWxpemF0aW9uIjogewogICAgICAiaWdub3JlX3BhdGhzIjogWwogICAgICAgICIuZ2l0aHViIiwKICAgICAgICAiLmdpdGF0dHJpYnV0ZXMiLAogICAgICAgICIuZ2l0aWdub3JlIiwKICAgICAgICAiLmdpdCIKICAgICAgXSwKICAgICAgIm1ldGhvZCI6ICJmaWxlcyIsCiAgICAgICJoYXNoX3R5cGUiOiAic2hhMjU2IiwKICAgICAgImFsbG93X3N5bWxpbmtzIjogZmFsc2UKICAgIH0sCiAgICAicmVzb3VyY2VzIjogWwogICAgICB7CiAgICAgICAgImRpZ2VzdCI6ICIwODNkYzM1OTdiYTk2NWQyZDE4NTZkYWJjZmZkYWUyYWVlMjJlZDJlMTI5ZjIwNjE3YmMzZjU4OTE4NzlmNjAwIiwKICAgICAgICAibmFtZSI6ICJCRU5DSE1BUksubWQiLAogICAgICAgICJhbGdvcml0aG0iOiAic2hhMjU2IgogICAgICB9LAogICAgICB7CiAgICAgICAgImRpZ2VzdCI6ICI5OGEwYWYyYWYyZmZkMzliNmJjYmIwOTY2MGRkNTVlZDcyNDE4YTc1NjllOTFiOTBjMTc1MDJlMDI4M2JhMWJkIiwKICAgICAgICAibmFtZSI6ICJTS0lMTC5tZCIsCiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiCiAgICAgIH0sCiAgICAgIHsKICAgICAgICAiZGlnZXN0IjogIjEzYTk3YWRkMmQ1ZDMzZDQ1MTE5ZDQ2ZTQ2ZmIyMDBkMTJkMjQ0ZWMxN2IyNjA5OWNjNDFmNGJiYWVmMTgyNjciLAogICAgICAgICJuYW1lIjogImFzc2V0cy9ydW50aW1lLWNvbnRyYWN0LnlhbWwiLAogICAgICAgICJhbGdvcml0aG0iOiAic2hhMjU2IgogICAgICB9LAogICAgICB7CiAgICAgICAgImRpZ2VzdCI6ICI2MDRkZTVmYmRmZDBmNTk1MzdhMmI5ZTA1NDk1Y2FiZThmNTZkNDZhNWRkNWY0YmYxNmQ4ZGI5NDNmMjZkM2I0IiwKICAgICAgICAibmFtZSI6ICJldmFscy9ldmFscy5qc29uIiwKICAgICAgICAiYWxnb3JpdGhtIjogInNoYTI1NiIKICAgICAgfSwKICAgICAgewogICAgICAgICJkaWdlc3QiOiAiYzdhN2M1NDkzY2UyNmRiNjAzNGUyMmMwMzcxOTI4YWY0ZjQyYjU4ZDQ5ZGQyM2YxNDIzZWMxNzBkZGQ3ZDVkZCIsCiAgICAgICAgIm5hbWUiOiAicmVmZXJlbmNlcy90cm91Ymxlc2hvb3RpbmcubWQiLAogICAgICAgICJhbGdvcml0aG0iOiAic2hhMjU2IgogICAgICB9LAogICAgICB7CiAgICAgICAgImRpZ2VzdCI6ICIzZGQ5NzkyN2Y4ZDFlY2IwNGZlNjMyNjI0MTgwMzM3ZjUyMmU3ODIwNTQzMDAzMzE0Njk3Zjc1Mjc5Y2U1YTY5IiwKICAgICAgICAibmFtZSI6ICJza2lsbC1jYXJkLm1kIiwKICAgICAgICAiYWxnb3JpdGhtIjogInNoYTI1NiIKICAgICAgfQogICAgXQogIH0KfQ==&quot;</span><span class="p">,</span><span class="s2">&quot;payloadType&quot;</span><span class="p">:</span><span class="s2">&quot;application/vnd.in-toto+json&quot;</span><span class="p">,</span><span class="s2">&quot;signatures&quot;</span><span class="p">:[{</span><span class="s2">&quot;sig&quot;</span><span class="p">:</span><span class="s2">&quot;MGYCMQDlxhk+uQDpIY3Pqjvkdr/q7dsQjWs1hEMAWOQjwP9rnFPW2oNUZmKKxJOByK7VQjoCMQD+VEY3JShPdZtrNWB2h0lRGf3tri+FAf5o+WAELG9/LKR8wcHx4S01pNumDSDcd7I=&quot;</span><span class="p">,</span><span class="s2">&quot;keyid&quot;</span><span class="p">:</span><span class="s2">&quot;&quot;</span><span class="p">}]}}</span>
+</code></pre></article></section></main><script src="skill-preview.js"></script></html>

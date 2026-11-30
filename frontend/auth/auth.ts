@@ -2,6 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { mcpResource } from '@/lib/server/mcp-resource';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { admin } from 'better-auth/plugins/admin';
@@ -51,13 +52,6 @@ const otherExactAdminCount = (userId: string): Promise<number> =>
 // so a real secret/origin isn't needed. Fall back to a build-only placeholder
 // for the secret so construction doesn't fail; runtime values come from env.
 const isBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';
-
-const mcpResource = (): string => {
-	const publicUrl = process.env.AUTO_ONTOLOGY_MCP_PUBLIC_URL?.replace(/\/+$/, '');
-	if (publicUrl) return `${publicUrl}/mcp`;
-	if (isBuildPhase) return 'https://mcp.invalid/mcp';
-	return 'http://localhost:3003/mcp';
-};
 
 /** True once at least one SSO provider has been registered. */
 export const isSsoConfigured = async (): Promise<boolean> => (await prisma.ssoProvider.count()) > 0;

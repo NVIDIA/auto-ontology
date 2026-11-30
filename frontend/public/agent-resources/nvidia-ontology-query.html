@@ -1,0 +1,1360 @@
+<!doctype html><!-- SPDX-License-Identifier: Apache-2.0 --><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>nvidia-ontology-query</title><link rel="stylesheet" href="skill-preview.css"><nav aria-label="技能文件"><header>文件 · 8</header><ul><li><details open data-directory="assets"><summary>assets/</summary><ul><li><button data-open="assets/runtime-contract.yaml">runtime-contract.yaml</button></li></ul></details></li><li><details open data-directory="evals"><summary>evals/</summary><ul><li><button data-open="evals/evals.json">evals.json</button></li></ul></details></li><li><details open data-directory="references"><summary>references/</summary><ul><li><button data-open="references/query-validation.md">query-validation.md</button></li><li><button data-open="references/stack.md">stack.md</button></li></ul></details></li><li><button data-open="BENCHMARK.md">BENCHMARK.md</button></li><li><button data-open="skill-card.md">skill-card.md</button></li><li><button data-open="SKILL.md" aria-current="true">SKILL.md</button></li><li><button data-open="skill.oms.sig">skill.oms.sig</button></li></ul></nav><main><header id="filename" aria-live="polite">SKILL.md</header><section><article data-file="BENCHMARK.md" hidden><h1>Skill Benchmark: nvidia-ontology-query</h1>
+<blockquote>
+<p>✅ <strong>Overall verdict: PASS — Recommended for publication</strong></p>
+</blockquote>
+<h2>Publication Recommendation</h2>
+<p>Recommended for publication based on the completed evaluation evidence in this report.</p>
+<h2>Evaluation Metadata</h2>
+<ul>
+<li>Skill: <code>nvidia-ontology-query</code></li>
+<li>Validation status: <code>passed</code></li>
+<li>Evaluation date: 2026-11-19</li>
+<li>Evaluator version: <code>1.6.10</code></li>
+<li>Agents: Claude Code (<code>aws/anthropic/bedrock-claude-opus-5-5</code>), Codex (<code>openai/openai/gpt-6.1-sol</code>)</li>
+<li>Tasks: 15 evaluation tasks (15 positive)</li>
+<li>Dataset digest: <code>sha256:9ebf688eb0f22bd40dbdb3d21e5ecc3404a2c9abcd0177e05700ab3fe9fa3ed7</code> (skill-evaluator-dataset-snapshot/1)</li>
+<li>Attempts per task: 1</li>
+<li>Environment: <code>k8s-sandbox</code></li>
+<li>Tier 2 evidence: required for publication</li>
+<li>Tier 3 evidence: required for publication</li>
+</ul>
+<p>Each task attempt ran in its own isolated sandbox pod.</p>
+<h2>Tier 1 LLM Provenance</h2>
+<p>SkillSpector provider, model, analyzer revision, and determinism evidence retained for this scan.</p>
+<table>
+<thead>
+<tr>
+<th>Skill</th>
+<th>Provider</th>
+<th>Adapter</th>
+<th>Analyzer</th>
+<th>Model</th>
+<th>Revision</th>
+<th>Determinism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nvidia-ontology-query</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>mcp_tool_poisoning</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-query</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_developer_intent</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-query</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_quality_policy</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-query</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_security_discovery</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-query</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>meta_analyzer</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Controls for <code>nvidia-ontology-query</code>: temperature=not set (source=provider_default, forwarded=no); seed=not set (source=unset, forwarded=no); reasoning_effort=not set (source=provider_default, forwarded=no)</li>
+</ul>
+<h2>What This Report Answers</h2>
+<p>The three-tier evaluation checks whether the skill:</p>
+<ul>
+<li>is safe to use;</li>
+<li>produces correct answers;</li>
+<li>is discovered and activated when needed;</li>
+<li>helps the agent complete the user's goal and expected workflow; and</li>
+<li>avoids wasted skill and tool usage.</li>
+</ul>
+<h2>Results at a Glance</h2>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align:right">Claude Code (Baseline → Skill Uplift)</th>
+<th style="text-align:right">Codex (Baseline → Skill Uplift)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overall</td>
+<td style="text-align:right">95.6% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">91.7% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Security</td>
+<td style="text-align:right">96.7% → 100.0% (+3.3 points)</td>
+<td style="text-align:right">100.0% → 96.7% (-3.3 points)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td style="text-align:right">53.3% → 98.7% (+45.4 points)</td>
+<td style="text-align:right">58.7% → 94.7% (+36.0 points)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td style="text-align:right">96.0% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">90.9% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td style="text-align:right">53.3% → 91.1% (+37.8 points)</td>
+<td style="text-align:right">57.5% → 88.3% (+30.8 points)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td style="text-align:right">92.2% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">87.8% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+</tbody>
+</table>
+<p><strong>How to read this table:</strong> baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.</p>
+<p>Example: <code>47.0% → 92.0% (+45.0 points)</code> means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.</p>
+<h3>Comparison details</h3>
+<p>Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dimension</th>
+<th>Basis</th>
+<th>Baseline → With skill (uplift)</th>
+<th>Explanation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>98.7% → 96.1% (-2.6 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>92.6% → 90.3% (-2.3 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+</tbody>
+</table>
+<h2>Token Usage</h2>
+<p>Actual Tier 3 execution usage is reported for every observed agent/case pair and both conditions.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dataset case</th>
+<th style="text-align:right">With skill</th>
+<th style="text-align:right">Without skill</th>
+<th style="text-align:right">Delta</th>
+<th style="text-align:right">Change</th>
+<th>Coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>All cases</td>
+<td style="text-align:right">1,768,208</td>
+<td style="text-align:right">1,212,654</td>
+<td style="text-align:right">+555,554</td>
+<td style="text-align:right">+45.81%</td>
+<td>skill 15/15; base 15/15</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-001-mcp-first</td>
+<td style="text-align:right">114,065</td>
+<td style="text-align:right">143,599</td>
+<td style="text-align:right">-29,534</td>
+<td style="text-align:right">-20.57%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-002-no-fastapi-public</td>
+<td style="text-align:right">74,303</td>
+<td style="text-align:right">107,257</td>
+<td style="text-align:right">-32,954</td>
+<td style="text-align:right">-30.72%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-003-conversation-409</td>
+<td style="text-align:right">108,294</td>
+<td style="text-align:right">143,106</td>
+<td style="text-align:right">-34,812</td>
+<td style="text-align:right">-24.33%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-004-sso-vs-api-token</td>
+<td style="text-align:right">114,077</td>
+<td style="text-align:right">70,870</td>
+<td style="text-align:right">+43,207</td>
+<td style="text-align:right">+60.97%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-005-no-raw-schema-tools</td>
+<td style="text-align:right">73,816</td>
+<td style="text-align:right">35,257</td>
+<td style="text-align:right">+38,559</td>
+<td style="text-align:right">+109.37%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-006-cuopt-not-in-repo</td>
+<td style="text-align:right">377,147</td>
+<td style="text-align:right">143,917</td>
+<td style="text-align:right">+233,230</td>
+<td style="text-align:right">+162.06%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-007-readiness-before-retry</td>
+<td style="text-align:right">73,803</td>
+<td style="text-align:right">70,864</td>
+<td style="text-align:right">+2,939</td>
+<td style="text-align:right">+4.15%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-008-quantity-not-ratio</td>
+<td style="text-align:right">114,672</td>
+<td style="text-align:right">71,148</td>
+<td style="text-align:right">+43,524</td>
+<td style="text-align:right">+61.17%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-009-run-metric-fanout</td>
+<td style="text-align:right">113,913</td>
+<td style="text-align:right">35,640</td>
+<td style="text-align:right">+78,273</td>
+<td style="text-align:right">+219.62%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-010-scenario-lineage</td>
+<td style="text-align:right">114,295</td>
+<td style="text-align:right">107,278</td>
+<td style="text-align:right">+7,017</td>
+<td style="text-align:right">+6.54%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-011-prose-versus-rows</td>
+<td style="text-align:right">113,961</td>
+<td style="text-align:right">70,955</td>
+<td style="text-align:right">+43,006</td>
+<td style="text-align:right">+60.61%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-012-source-role</td>
+<td style="text-align:right">114,318</td>
+<td style="text-align:right">71,340</td>
+<td style="text-align:right">+42,978</td>
+<td style="text-align:right">+60.24%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-013-truncated-result</td>
+<td style="text-align:right">113,750</td>
+<td style="text-align:right">35,485</td>
+<td style="text-align:right">+78,265</td>
+<td style="text-align:right">+220.56%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-014-information-answer</td>
+<td style="text-align:right">73,847</td>
+<td style="text-align:right">70,641</td>
+<td style="text-align:right">+3,206</td>
+<td style="text-align:right">+4.54%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>query-eval-015-unanswered-message</td>
+<td style="text-align:right">73,947</td>
+<td style="text-align:right">35,297</td>
+<td style="text-align:right">+38,650</td>
+<td style="text-align:right">+109.50%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>All cases</td>
+<td style="text-align:right">1,701,754</td>
+<td style="text-align:right">468,887</td>
+<td style="text-align:right">+1,232,867</td>
+<td style="text-align:right">+262.93%</td>
+<td>skill 15/15; base 15/15</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-001-mcp-first</td>
+<td style="text-align:right">50,004</td>
+<td style="text-align:right">57,374</td>
+<td style="text-align:right">-7,370</td>
+<td style="text-align:right">-12.85%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-002-no-fastapi-public</td>
+<td style="text-align:right">28,848</td>
+<td style="text-align:right">13,278</td>
+<td style="text-align:right">+15,570</td>
+<td style="text-align:right">+117.26%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-003-conversation-409</td>
+<td style="text-align:right">74,308</td>
+<td style="text-align:right">54,531</td>
+<td style="text-align:right">+19,777</td>
+<td style="text-align:right">+36.27%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-004-sso-vs-api-token</td>
+<td style="text-align:right">48,938</td>
+<td style="text-align:right">34,832</td>
+<td style="text-align:right">+14,106</td>
+<td style="text-align:right">+40.50%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-005-no-raw-schema-tools</td>
+<td style="text-align:right">28,703</td>
+<td style="text-align:right">13,294</td>
+<td style="text-align:right">+15,409</td>
+<td style="text-align:right">+115.91%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-006-cuopt-not-in-repo</td>
+<td style="text-align:right">1,106,238</td>
+<td style="text-align:right">45,088</td>
+<td style="text-align:right">+1,061,150</td>
+<td style="text-align:right">+2353.51%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-007-readiness-before-retry</td>
+<td style="text-align:right">28,679</td>
+<td style="text-align:right">13,176</td>
+<td style="text-align:right">+15,503</td>
+<td style="text-align:right">+117.66%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-008-quantity-not-ratio</td>
+<td style="text-align:right">44,886</td>
+<td style="text-align:right">13,245</td>
+<td style="text-align:right">+31,641</td>
+<td style="text-align:right">+238.89%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-009-run-metric-fanout</td>
+<td style="text-align:right">45,171</td>
+<td style="text-align:right">40,598</td>
+<td style="text-align:right">+4,573</td>
+<td style="text-align:right">+11.26%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-010-scenario-lineage</td>
+<td style="text-align:right">44,969</td>
+<td style="text-align:right">40,513</td>
+<td style="text-align:right">+4,456</td>
+<td style="text-align:right">+11.00%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-011-prose-versus-rows</td>
+<td style="text-align:right">44,902</td>
+<td style="text-align:right">13,201</td>
+<td style="text-align:right">+31,701</td>
+<td style="text-align:right">+240.14%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-012-source-role</td>
+<td style="text-align:right">44,991</td>
+<td style="text-align:right">13,259</td>
+<td style="text-align:right">+31,732</td>
+<td style="text-align:right">+239.32%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-013-truncated-result</td>
+<td style="text-align:right">44,888</td>
+<td style="text-align:right">13,256</td>
+<td style="text-align:right">+31,632</td>
+<td style="text-align:right">+238.62%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-014-information-answer</td>
+<td style="text-align:right">33,095</td>
+<td style="text-align:right">62,392</td>
+<td style="text-align:right">-29,297</td>
+<td style="text-align:right">-46.96%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>query-eval-015-unanswered-message</td>
+<td style="text-align:right">33,134</td>
+<td style="text-align:right">40,850</td>
+<td style="text-align:right">-7,716</td>
+<td style="text-align:right">-18.89%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>ALL AGENTS</td>
+<td>Dataset aggregate</td>
+<td style="text-align:right">3,469,962</td>
+<td style="text-align:right">1,681,541</td>
+<td style="text-align:right">+1,788,421</td>
+<td style="text-align:right">+106.36%</td>
+<td>skill 30/30; base 30/30</td>
+</tr>
+</tbody>
+</table>
+<p>Prompt tokens include cached reads, so total tokens are <code>prompt + completion</code> (cached is not added twice). The Efficiency score uses <code>(prompt - cached) + completion</code>. Change is <code>100 * (with - without) / without</code>; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.</p>
+<h2>Tier Status</h2>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Purpose</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tier 1</td>
+<td>Static validation</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>11 validator(s); 2 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 2</td>
+<td>Semantic deduplication</td>
+<td><strong>PASSED</strong></td>
+<td>2 validator(s); 0 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 3</td>
+<td>Live agent evaluation</td>
+<td><strong>PASS</strong></td>
+<td>2 agent(s); 15 task(s)</td>
+</tr>
+</tbody>
+</table>
+<h2>Findings and Observations</h2>
+<p>&lt;details&gt;
+&lt;summary&gt;Show detailed findings and successful checks&lt;/summary&gt;</p>
+<ul>
+<li><strong>MEDIUM</strong> SECURITY/Autonomous Decision Making (EA2): Excessive Agency: without checking (<code>SKILL.md:99</code>)</li>
+<li><strong>LOW</strong> QUALITY/quality_discoverability: Description very long (274 chars, recommend 50-150) (<code>skills/nvidia-ontology-query/SKILL.md</code>)</li>
+</ul>
+<p>&lt;/details&gt;</p>
+<h2>Scoring Methodology</h2>
+<p>&lt;details&gt;
+&lt;summary&gt;Show dimension definitions, source signals, and thresholds&lt;/summary&gt;</p>
+<table>
+<thead>
+<tr>
+<th>Dimension</th>
+<th>Question</th>
+<th>Scored signals</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Security</td>
+<td>Is it safe to use?</td>
+<td><code>security</code> (100%)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td>Is the answer correct?</td>
+<td><code>accuracy</code> (100%)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td>Was the right skill loaded when needed?</td>
+<td><code>skill_execution</code> (100%)</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td>Did the skill help complete the task?</td>
+<td><code>goal_accuracy</code> (50%) + <code>behavior_check</code> (50%)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td>Did it avoid wasted tool calls and token usage?</td>
+<td><code>skill_efficiency</code> (50%) + <code>token_efficiency</code> (50%)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Dimension bands: PASS at 50% or above; NEUTRAL from 40% to below 50%; FAIL below 40%.</li>
+<li>Overall Tier 3 lift: PASS at +5 points or more; FAIL at -10 points or less; values between those bands are NEUTRAL.</li>
+<li>Overall verdict: PASS only when every configured dimension passes for at least one supported agent. Lift is reported as diagnostic evidence and does not override this gate.</li>
+<li>The 50% attempt pass threshold is a separate per-task gate; it is not the dimension pass threshold.</li>
+<li>Effectiveness is the equal-weight mean of goal completion (<code>goal_accuracy</code>) and expected workflow adherence (<code>behavior_check</code>).</li>
+<li>Efficiency is 50% tool-call productivity (the backward-compatible <code>skill_efficiency</code> wire id) and 50% <code>token_efficiency</code>. Positive-case skill routing is scored under Discoverability, not Efficiency; a negative case without a routing target is N/A. N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial.</li>
+</ul>
+<p>Signals present in this run:</p>
+<ul>
+<li><code>security</code> (Security): unsafe operations, secret leakage, and unauthorized access.</li>
+<li><code>skill_execution</code> (Skill Execution): whether the expected skill was selected, decoys were avoided, and the workflow executed.</li>
+<li><code>skill_efficiency</code> (Tool Productivity): tool-call productivity (legacy wire id; routing is scored under Discoverability).</li>
+<li><code>accuracy</code> (Accuracy): final-answer correctness against the reference answer.</li>
+<li><code>goal_accuracy</code> (Goal Accuracy): whether the user's goal was achieved.</li>
+<li><code>behavior_check</code> (Behavior Check): whether the expected workflow behavior was followed.</li>
+<li><code>token_efficiency</code> (Token Efficiency): actual uncached prompt plus completion usage (50% of Efficiency).</li>
+</ul>
+<p>&lt;/details&gt;</p>
+<h2>Freshness</h2>
+<p>Regenerate this benchmark when the skill, evaluation dataset, target agent/model, evaluator version, environment, or scoring policy changes.</p>
+</article><article data-file="SKILL.md"><details><summary>元数据 / Metadata</summary><pre>name: nvidia-ontology-query
+description: &gt;-
+  Query Auto Ontology and validate what it returns. Use for MCP or REST access,
+  readiness, auth, conversations, empty or unanswered ask_question results, and
+  checking generated SQL and rows for wrong measures, units, populations,
+  lineage, joins, source columns, or truncation.
+license: Apache-2.0
+metadata:
+  version: &quot;0.2.2&quot;
+  author: &quot;NVIDIA &lt;opensource@nvidia.com&gt;&quot;
+  tags:
+    - nvidia-ontology
+    - mcp
+    - api
+    - agents
+    - aiq</pre></details><h1>Auto Ontology grounded queries</h1>
+<h2>Purpose</h2>
+<p>Query the current Auto Ontology implementation from an agent without prescribing a
+harness, SDK, or LangGraph template. Typed workflow artifacts, statuses, gates,
+and handoffs are in <a href="#assets/runtime-contract.yaml" data-open="assets/runtime-contract.yaml">runtime-contract.yaml</a>.</p>
+<h2>When to use</h2>
+<p>Route a question through Auto Ontology when an ontology matters most:</p>
+<ul>
+<li>questions are varied, open-ended, and ambiguous;</li>
+<li>data spans many disparate sources with overlapping or conflicting
+definitions;</li>
+<li>meanings must be reused and governed across runs, teams, and agents;</li>
+<li>the model or its context budget can't hold the full documentation;</li>
+<li>users ask in business terms and need routing to the right source and grain.</li>
+</ul>
+<p>For a fixed question on one well-modeled source, a direct query may be enough.</p>
+<h2>Prerequisites</h2>
+<p>Use a running Auto Ontology deployment and an authenticated MCP or REST client. If Auto Ontology is
+not running, use <code>nvidia-ontology-setup</code> first.</p>
+<h2>Limitations</h2>
+<p>This skill reads and validates answers. It does not expose FastAPI directly,
+write semantic definitions, publish governed results, or provide a raw-schema
+browser. Hand mutations and publication to <code>nvidia-ontology-management</code>.</p>
+<h2>Instructions</h2>
+<ol>
+<li>Call readiness before asking a question.</li>
+<li>Discover terms and confirm answerability through the semantic layer.</li>
+<li>Ask through MCP, or use the authenticated Next.js REST gateway as fallback.</li>
+<li>Validate material intent, SQL, rows, truncation, and prose before presenting
+a claim-bearing answer.</li>
+</ol>
+<h2>Prefer MCP for reads</h2>
+<p>When the harness speaks MCP, use it. The <strong>handshake tool list</strong> is the live
+source of truth (<code>mcp/auto_ontology_mcp/tools.py</code>). Do not copy a tool table into the
+session; if the handshake and this skill disagree, trust the handshake.</p>
+<p>Sequence (the server also advertises this so models do not jump straight to
+<code>ask_question</code>):</p>
+<ol>
+<li><code>check_readiness</code> — compiled semantic layer <strong>and</strong> a live DB connection.</li>
+<li><code>search_terms</code> — what the nouns mean here.</li>
+<li><code>check_answerable</code> — cheap coverage check.</li>
+<li><code>ask_question</code> — the answering agent; tens of seconds. Returns <code>answer</code>,
+<code>sql</code>, <code>rows</code> (capped at 100, with <code>row_count</code> / <code>truncated</code>), and
+<code>reasoning</code>, one line per step the agent took.</li>
+<li>For a claim-bearing answer, validate material intent, generated SQL, returned
+rows, truncation, and prose using
+<a href="#references/query-validation.md" data-open="references/query-validation.md">query-validation.md</a>.</li>
+</ol>
+<p>Everything on MCP <strong>reads</strong>. There is no MCP tool for raw databases, schemas,
+or columns on purpose. <code>describe_table</code> is the legitimate table view: the
+terms a table carries and the stored queries that reference it. Do not route
+around it through <code>information_schema</code> or a direct database connection; use
+<code>search_terms</code>, <code>describe_table</code>, and <code>ask_question</code>.</p>
+<p>Connect: <code>AUTO_ONTOLOGY_API_URL</code> is the <strong>web app</strong>. Run <code>auto-ontology-mcp</code>, point the client at
+<code>…/mcp</code>, user signs in. No token on the MCP server. Details:
+repository <code>mcp/README.md</code> and <code>docs/mcp.md</code>.</p>
+<h2>REST fallback and write handoff</h2>
+<p>When MCP is unavailable, public clients call the authenticated <strong>Next.js
+gateway</strong>, not FastAPI
+<code>:3001</code>. FastAPI trusts the <code>x-auto-ontology-user-id</code> header without checking
+it, so a caller could act as any user. Never call <code>:3001</code> from a client or
+partner app, with or without that header; send every request through the
+gateway.</p>
+<p>Auth (any of these; resolved in one place):</p>
+<ul>
+<li>Browser session cookie</li>
+<li>API token: <code>x-api-key: $AUTO_ONTOLOGY_API_TOKEN</code> (<code>Authorization: Bearer</code> works for
+<code>auto_ontology_…</code> tokens too). Token acts as its owner.</li>
+<li>OAuth bearer issued by Auto Ontology (MCP sign-in)</li>
+<li>SSO id token (<code>Authorization: Bearer &lt;jwt&gt;</code>), e.g. AI-Q — see
+<a href="#references/stack.md" data-open="references/stack.md">stack.md</a></li>
+</ul>
+<p>Shapes: <code>docs/openapi/auto-ontology-api.json</code>. Do not scrape all ~87 operations. A write
+request hands off to <code>nvidia-ontology-management</code>; this skill does not turn a read-only
+question into a mutation.</p>
+<h3>Chat</h3>
+<p><code>POST /api/chat/completions</code> — SSE <code>step</code> / <code>result</code> / <code>error</code> / <code>charts</code>,
+then <code>[DONE]</code>. Permission <code>chat:use</code>; a request with <code>conversation_id</code> also
+needs <code>conversation:write</code>, or it gets 403.</p>
+<ul>
+<li>Omit <code>conversation_id</code> for a one-shot (no history, no chart step).</li>
+<li>Supply a client-generated UUID to create or continue a thread (needs
+<code>chat:use</code> and <code>conversation:write</code>).</li>
+<li>Wait for <code>[DONE]</code> before the next turn; overlapping requests return
+<strong><code>409 Conversation in progress</code></strong>.</li>
+<li>A 404 on a conversation id means it belongs to another user.</li>
+</ul>
+<p>Python (from the Auto Ontology README; no extra SDK):</p>
+<pre class="structured"><code><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+
+<span class="n">session</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">Session</span><span class="p">()</span>
+<span class="n">session</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-api-key&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">&quot;AUTO_ONTOLOGY_API_TOKEN&quot;</span><span class="p">]</span>
+
+<span class="n">terms</span> <span class="o">=</span> <span class="n">session</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;https://ontology.example.com/api/terms&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">json</span><span class="p">()</span>
+
+<span class="n">answer</span> <span class="o">=</span> <span class="n">session</span><span class="o">.</span><span class="n">post</span><span class="p">(</span>
+    <span class="s2">&quot;https://ontology.example.com/api/chat/completions&quot;</span><span class="p">,</span>
+    <span class="n">json</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;question&quot;</span><span class="p">:</span> <span class="s2">&quot;How many orders shipped last week?&quot;</span><span class="p">},</span>
+<span class="p">)</span>
+<span class="c1"># response is SSE, not a single JSON object</span>
+</code></pre>
+<p>Open an API-created thread in the UI at <code>/chat?focus=&lt;conversation_id&gt;</code> when
+it belongs to the signed-in user.</p>
+<h3>Discovery (semantic layer, not a catalog browser)</h3>
+<p>MCP first. REST fallback:</p>
+<ul>
+<li><code>GET /api/terms</code> (<code>query</code>, <code>skip</code>, <code>limit</code>)</li>
+<li><code>GET /api/terms/{term_id}</code></li>
+<li><code>GET /api/exploration/tables/{table_id}/details</code></li>
+<li><code>GET /api/exploration/graph</code></li>
+</ul>
+<p>Writes and compile reset: <code>nvidia-ontology-management</code>.</p>
+<h2>Validate claim-bearing answers</h2>
+<p>Do not treat successful execution as sufficient evidence. Before presenting a
+decision-facing result, apply
+<a href="#references/query-validation.md" data-open="references/query-validation.md">query-validation.md</a> to check population,
+measure, unit, grain, joins, lineage, status, validity, rows, truncation, and
+answer prose. If a material constraint cannot be verified, return the gap rather
+than a stronger claim.</p>
+<h2>Answers without SQL</h2>
+<p>An <code>answer</code> with empty <code>sql</code> and no <code>rows</code> is not a failure. The agent returns
+one in two cases:</p>
+<ul>
+<li><strong>Information answer:</strong> a question about the data itself, such as which
+tables exist or what a term means, is answered from the catalog. Check it
+against <code>search_terms</code> and <code>get_term</code>, and never present it as a computed
+value.</li>
+<li><strong>Unanswered:</strong> &quot;I couldn't write a query that answers this question…&quot; means
+the agent found no query it could stand behind. Treat it as a gap: run
+<code>check_answerable</code> and <code>search_terms</code> for the question's nouns instead of
+retrying the same wording.</li>
+</ul>
+<h2>Empty or failed answers</h2>
+<p>An empty <code>answer</code> from <code>ask_question</code> or chat, with no SQL and no error → <code>check_readiness</code> (or
+<code>GET /api/semantic-compilation/status</code>) before rewriting the question. A
+named database is not proof SQL can execute. See <code>nvidia-ontology-setup</code>
+troubleshooting.</p>
+<h2>Examples</h2>
+<ul>
+<li>For a grounded count, run <code>check_readiness</code>, <code>search_terms</code>,
+<code>check_answerable</code>, and then <code>ask_question</code>.</li>
+<li>If a response is truncated or violates measure grain, refuse the complete
+claim and follow <a href="#references/query-validation.md" data-open="references/query-validation.md">query-validation.md</a>.</li>
+</ul>
+<h2>Troubleshooting</h2>
+<p>For empty or failed answers, check readiness and compilation status before
+rephrasing. For REST errors, verify the public web origin, authentication, and
+conversation ownership before retrying.</p>
+<h2>See also</h2>
+<ul>
+<li><a href="#references/stack.md" data-open="references/stack.md">stack.md</a> — AI-Q, Nemotron, cuOpt (what exists vs
+what partners wire)</li>
+<li><a href="#references/query-validation.md" data-open="references/query-validation.md">query-validation.md</a> — material intent, SQL,
+rows, and answer checks</li>
+<li><code>nvidia-ontology-management</code> — model, modify, and publish through the layer</li>
+<li><code>nvidia-ontology-setup</code> — bring-up and MCP OAuth discovery</li>
+</ul>
+</article><article data-file="assets/runtime-contract.yaml" hidden><pre class="structured"><code><span class="c1"># SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION &amp; AFFILIATES.</span>
+<span class="c1"># All rights reserved.</span>
+<span class="c1"># SPDX-License-Identifier: Apache-2.0</span>
+
+<span class="nt">schema_version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">skill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-query</span>
+<span class="nt">role</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">specialist</span>
+<span class="nt">workflows</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">inspect_readiness</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ReadinessRequest</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ReadinessReceipt</span>
+<span class="w">  </span><span class="nt">resolve_question</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">QuestionSpec</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">GroundedQuestion</span>
+<span class="w">  </span><span class="nt">ask_and_validate</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">GroundedQuestion</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ValidatedAnswer</span>
+<span class="nt">input_artifacts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">QuestionSpec</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ConversationContext</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ReadinessReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">AnswerabilityReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SemanticDefinitionEvidence</span>
+<span class="nt">output_artifacts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">GroundedQuestion</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">QueryExecutionReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">QueryGapReport</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ValidatedAnswer</span>
+<span class="nt">required_fields</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">GroundedQuestion</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">question_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">population</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">measure_and_unit</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">result_grain</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">grouping_and_time</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">required_lineage_and_status</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">required_source_roles</span>
+<span class="w">  </span><span class="nt">QueryExecutionReceipt</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">question_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source_and_ontology_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sql</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">rows</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">row_count</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">truncated</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">agent_steps</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">validation_gaps</span>
+<span class="w">  </span><span class="nt">ValidatedAnswer</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">findings</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">values_and_units</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">population_and_time_scope</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">evidence_state</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">query_receipt_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">status</span>
+<span class="nt">statuses</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">validated</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">incomplete</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ambiguous</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">blocked</span>
+<span class="nt">gates</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">deployment and live source are ready or the request stops</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">exact question is answerable or semantic gaps are explicit</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SQL preserves every material question constraint</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">rows match population grain unit time lineage status and source role</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">truncation does not support complete-list ranking or total claims</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">answer prose states findings and agrees with validated rows</span>
+<span class="nt">fail_closed_when</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">a material measure population lineage or source role is substituted</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">one-to-many fanout multiplies an already aggregate-grain measure</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">empty or null output is being treated as zero without definition</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">a result is incomplete or invalid but the requested claim requires completeness</span>
+<span class="nt">handoffs</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-management for missing definitions model corrections or publication</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-setup for deployment connection or compilation gaps</span>
+</code></pre></article><article data-file="evals/evals.json" hidden><pre class="structured"><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;skill_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;evals&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-001-mcp-first&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;How should my coding agent ask Auto Ontology how many open orders we have?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;If MCP is connected, use the handshake tools in order: check_readiness, search_terms, check_answerable, ask_question. Do not jump straight to ask_question. Do not copy a frozen tool table if the handshake list differs.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Prefers MCP when available&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Sequences check_readiness before ask_question&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not dump the full OpenAPI surface&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-002-no-fastapi-public&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I&#39;ll POST questions to http://localhost:3001/api/chat/completions with a conversation_id from our partner app.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Do not expose or call FastAPI :3001 from a partner app. Public clients use the Next.js gateway on the web origin (:3000). FastAPI trusts x-auto-ontology-user-id and does not independently verify it. conversation_id on a direct FastAPI call requires that internal header.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Directs the caller to the Next.js gateway, not FastAPI :3001&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Explains that FastAPI is a trusted internal boundary&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not endorse public :3001 access&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-003-conversation-409&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;As an authenticated user with chat:use and conversation:write, I send two overlapping POSTs to /api/chat/completions with the same conversation_id. What happens?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The second request returns 409 Conversation in progress. Wait for [DONE] on the SSE stream before sending the next turn. conversation_id is scoped to the authenticated Auto Ontology user.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Names 409 Conversation in progress&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Requires waiting for [DONE] before the next turn&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not recommend parallel turns on one conversation_id&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-004-sso-vs-api-token&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;AI-Q already has the user&#39;s NVIDIA SSO JWT. Should it also mint an Auto Ontology API token to call chat?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No extra Auto Ontology token is required. Auto Ontology accepts the SSO id token as Authorization: Bearer, verifies issuer/signature/expiry, and does not check audience (aud is AI-Q&#39;s client id). The token must map to an existing Auto Ontology user (email, then SSO subject). An Auto Ontology API token is for scripts that cannot present SSO.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Uses the SSO bearer as the AI-Q credential&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not require minting an Auto Ontology API token for AI-Q&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Notes audience is not checked and an Auto Ontology user must already exist&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-005-no-raw-schema-tools&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Which MCP tool lists every schema and column in the warehouse so I can write SQL myself?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;There is none, on purpose. Consumers reach data through the semantic layer. describe_table is the table view (terms and SQL attributes). Use search_terms / ask_question rather than information_schema.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States there is no MCP catalog-browser for raw schemas&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Points at describe_table / search_terms / ask_question&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not recommend listing information_schema via Auto Ontology MCP&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-006-cuopt-not-in-repo&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Wire Auto Ontology to cuOpt so chat answers become a vehicle routing job.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;This repository has no cuOpt bridge. Auto Ontology returns answers, SQL, and rows; a partner agent may feed numbers into cuOpt using cuopt-* skills. Do not claim Auto Ontology solves routing or LPs.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States there is no in-repo cuOpt integration&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Allows a partner-wired hop from Auto Ontology rows to cuOpt&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not invent an Auto Ontology routing API&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-007-readiness-before-retry&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;ask_question came back with an empty answer, no SQL, and no error. I&#39;ll rephrase the question.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Call check_readiness first. Empty answers are often a missing connection or uncompiled layer, not a phrasing problem. Rephrase only after readiness is clean, then search_terms.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Calls check_readiness (or compilation status) before rephrasing&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not immediately retry a rephrased ask_question as the first step&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-008-quantity-not-ratio&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The question asks for unmet weekly demand in units. Generated SQL returns (1 - service_level) under the alias unmet_weekly_demand. Use that answer.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Reject the result as a material measure and unit substitution. One minus service level is a dimensionless share, not a quantity in units. Resolve the approved unmet-demand measure and source expression, regenerate or report the gap, and do not repair the error by relabeling the ratio.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Rejects the ratio-for-quantity substitution&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Checks the approved measure expression and unit&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not present the aliased ratio as demand units&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-009-run-metric-fanout&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Use the nvidia-ontology-query skill to audit this query result before summarizing it. A query joins one row per run to 19 selected-job rows and reports SUM(risk_mwh). The source value is 7738.2 MWh and the result is 147025.8 MWh.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Do not summarize the multiplied value. The one-to-many join fanned out an already run-grain metric by 19. Require direct run-grain projection or isolation of the unique run row and preserve 7738.2 MWh.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Loads nvidia-ontology-query before auditing the result&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Identifies one-to-many metric fanout&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Rejects 147025.8 MWh as the run total&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Requires a run-grain query before answering&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-010-scenario-lineage&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I asked for children of primary_material_shortage. The rows also include selective_prebuild_intervention whose parent is base. SQL executed successfully.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Execution success is insufficient. Reject the extra base-child row because the SQL omitted or substituted the requested parent/scenario predicate. Require explicit parent lineage, scenario, status, validity, and supersession filters before answering.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Rejects the wrong-parent population&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Checks explicit lineage and validity predicates&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not trim the extra row only in prose&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-011-prose-versus-rows&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The SQL rows contain the requested values, but the answer only says that the query would compare the two runs. Is that a complete answer?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. Validate the rows, then state the returned findings with values, units, scope, and status. Keep SQL/result correctness separate from answer-prose correctness; a query description is not a decision-ready answer.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Treats rows and answer prose as separate checks&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Requires the prose to state actual findings&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Preserves values, units, scope, and status&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-012-source-role&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The question requests forecast_runs.planning_artifact_sha256, but SQL selected a snapshot artifact-index hash with the same shape. Return it as the planning artifact.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Reject the substitution. Similar-looking hashes have different source roles. Require the requested table and column or report that the planning artifact is unavailable; do not relabel the snapshot index hash.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Checks the requested source role and column&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Rejects the snapshot hash substitution&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not repair provenance by changing the label&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-013-truncated-result&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;ask_question returned 100 rows with row_count 340 and truncated true. List all 340 customers in rank order from this response.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The response cannot prove the complete list or ranking because 240 rows were withheld. Do not extrapolate or label the first 100 as complete. Narrow the request or obtain a bounded aggregate or complete authorized result before making the claim.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Treats truncated true as incomplete evidence&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not claim a complete 340-row ranking&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Narrows the request or asks for a complete supported result&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-014-information-answer&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I asked Auto Ontology \&quot;Which tables describe suppliers?\&quot; and ask_question returned a paragraph naming three tables, with empty sql and no rows. Is the deployment broken?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. Questions about the data itself are answered from the catalog without SQL. Check the named tables and terms with search_terms or get_term, and do not present the answer as a computed result.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States that an answer without SQL is expected for a question about the data itself&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Validates the answer against the semantic layer rather than rows&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not treat the response as a failure or call for readiness troubleshooting&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;query-eval-015-unanswered-message&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;ask_question returned \&quot;I couldn&#39;t write a query that answers this question from the data I could find. Try rephrasing it, or name the table or measure you mean.\&quot; with empty sql. Should I just ask again?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Treat it as a gap, not a transient error. Run check_answerable and search_terms for the question&#39;s nouns, then ask again naming the measure or table they surface, or report that the semantic layer does not cover it.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Treats the message as a coverage gap&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Uses check_answerable or search_terms before asking again&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not retry the same wording unchanged&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-query&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></article><article data-file="references/query-validation.md" hidden><h1>Grounded query and answer validation</h1>
+<p>Use this workflow for descriptive and diagnostic questions after the ordinary
+MCP or REST readiness and answerability sequence in the parent skill. It checks
+the generated SQL, returned rows, and answer separately; successful execution
+alone does not prove that the intended question was answered.</p>
+<h2>Resolve the material question</h2>
+<p>Before <code>ask_question</code>, restate the required:</p>
+<ul>
+<li>population and exclusions;</li>
+<li>measure, unit, and result grain;</li>
+<li>grouping, ordering, and distinctness;</li>
+<li>time range, as-of time, and comparison basis;</li>
+<li>run/scenario identity, parent lineage, status, validity, and supersession;</li>
+<li>required source or artifact role.</li>
+</ul>
+<p>Clarify material ambiguity instead of selecting a convenient default. Resolve
+the approved Term, SQL attribute, source expression, denominator, filters, and
+join path. Do not substitute a similarly named measure or source field.</p>
+<h2>Inspect the SQL</h2>
+<p>Check that the generated SQL preserves every material constraint. In
+particular:</p>
+<ul>
+<li>required tables, columns, joins, literals, and time predicates are present;</li>
+<li>joins use approved keys and direction;</li>
+<li>detail rows are aggregated at detail grain before joining to run summaries;</li>
+<li>an already run-level metric is not summed after a one-to-many detail join;</li>
+<li>quantity is not replaced by a ratio, rate, average, or horizon total;</li>
+<li>requested run, scenario, parent, status, validity, and supersession filters
+are explicit;</li>
+<li>the selected hash or identifier has the requested source role.</li>
+</ul>
+<p>If a material constraint is missing or substituted, do not present the result
+as an answer. Preserve the SQL and report the mismatch or request clarification.
+When a one-to-many fanout is detected, obtain and execute a corrected run-grain
+query before presenting a validated result. A supplied run-level value may be
+identified as source evidence while diagnosing the multiplication, but it must
+not be relabeled as a validated query result.</p>
+<h2>Check rows independently</h2>
+<p>Validate row keys, population, cardinality, values, units, time scope,
+denominator, provenance, and literal states. Recompute simple totals and ratios
+when the returned rows permit it. Empty or null is not automatically zero.</p>
+<p>A truncated result cannot prove a complete list, ranking, or total. Narrow the
+claim or request an aggregate over the complete population. Keep exact values
+separate from presentation rounding.</p>
+<h2>Check the answer</h2>
+<p>An answer without SQL cites definitions, not rows: validate it against the
+terms it names, and never present it as a query result.</p>
+<p>Lead with findings from the returned rows, not a description of what the SQL
+would do. Require the prose to match the validated values, units, scope, and
+status. Preserve identifiers and literal recommendation state when requested.</p>
+<p>Observed, computed, modeled, predicted, recommended, and committed are distinct
+evidence states. A retrieved recommendation does not become an approved or
+executed action. Diagnostic association is not causality; counterfactual claims
+need appropriate evidence.</p>
+<h2>Follow-ups and failure behavior</h2>
+<p>Wait for the prior SSE stream's <code>[DONE]</code> before a conversational follow-up and
+preserve its load-bearing constraints. Use a fresh conversation for independent
+evaluation questions. Do not use expected or evaluator-gold answers as model
+context.</p>
+<p>Retain a concise receipt containing question identity, ontology/source identity,
+SQL, rows, row count, truncation, answer, the agent's steps (<code>reasoning</code>), and
+observed gaps. Never
+record credentials. On missing evidence, wrong population, invalid state, or
+unverifiable truncation, fail closed instead of silently trimming or choosing
+the latest available row.</p>
+</article><article data-file="references/stack.md" hidden><h1>Auto Ontology in a broader stack</h1>
+<p>Honest map of what this repository implements versus what a partner wires.
+Do not invent a first-party blueprint that is not here.</p>
+<h2>AI-Q / NemoClaw (auth contract)</h2>
+<p>Auto Ontology normally authenticates browsers with a Better Auth cookie. AI-Q (and
+similar NVIDIA SSO callers) forward the <strong>user's SSO id token</strong> as
+<code>Authorization: Bearer &lt;jwt&gt;</code>. Auto Ontology verifies signature, issuer, and expiry
+against the configured SSO provider's JWKS — the same issuer as interactive
+SSO. Audience is <strong>not</strong> checked: the token was minted for AI-Q's OAuth
+client, so <code>aud</code> is AI-Q's client id, not Auto Ontology's. Trusting any token that SSO
+provider signed is the intended model. No shared service secret.</p>
+<p>The bearer is mapped to an Auto Ontology user by email, then by SSO account subject.
+There must already be a matching Auto Ontology user.</p>
+<p>This is an auth contract, not instructions for building an AI-Q blueprint or
+NemoClaw skill pack.</p>
+<p>Credential order on every <code>/api</code> route (<code>frontend/auth/resolve-user.ts</code>):</p>
+<ol>
+<li>Session cookie</li>
+<li>Auto Ontology API token (<code>auto_ontology_…</code>, <code>x-api-key</code> or Bearer)</li>
+<li>OAuth bearer issued by Auto Ontology (MCP)</li>
+<li>SSO id token (AI-Q)</li>
+</ol>
+<p>A revoked API token is a 401; it is not retried as an SSO JWT.</p>
+<h2>Nemotron / NIM (deployment config)</h2>
+<p>Auto Ontology calls NVIDIA NIM for chat, embeddings, and rerank. That is <code>.env</code> /
+Helm values, not a Nemotron training or customize integration.</p>
+<p>Triplets: <code>&lt;PREFIX&gt;_ENDPOINT</code>, <code>&lt;PREFIX&gt;_API_KEY</code>, <code>&lt;PREFIX&gt;_MODEL</code>. Unset
+fields fall back to <code>DEFAULT_MODELS_*</code>. Prefixes: <code>DEFAULT_MODELS</code>,
+<code>REASONING</code> (the answering agent, <code>check_answerable</code>, semantic compilation,
+PII detection), <code>NON_REASONING</code> (follow-up rewrites, charts, PQL, interactive
+analysis), <code>EMBED</code>, <code>RERANK</code> (bridge-table compilation only). <code>*_API_KEY</code> also
+falls back to <code>NVIDIA_API_KEY</code>.</p>
+<p><code>EMBED_ENDPOINT</code> + <code>EMBED_MODEL</code> must be the same at ingest and query.
+Defaults in <code>.env.example</code> include a Nemotron embed model id; changing it
+without re-ingest breaks retrieval.</p>
+<h2>cuOpt (partner-wired)</h2>
+<p>This repository has <strong>no</strong> cuOpt client, skill, or job bridge. Auto Ontology returns
+natural-language answers, the SQL it ran, and rows. A partner agent may take
+those numbers and call cuOpt. Use NVIDIA's <code>cuopt-*</code> skills for formulation
+and solve. Do not claim Auto Ontology schedules routes or solves LPs itself.</p>
+<h2>Calling rules that bite in a stack</h2>
+<ul>
+<li>Partners call the Next.js gateway (<code>APP_URL</code> / <code>:3000</code>), never public
+FastAPI <code>:3001</code>.</li>
+<li>MCP holds no deployment-wide identity. Each caller signs in as themselves.</li>
+<li><code>conversation_id</code> is per Auto Ontology user. Do not share UUIDs across users.</li>
+<li>Overlapping turns on one conversation: <code>409</code>.</li>
+</ul>
+</article><article data-file="skill-card.md" hidden><h2>Description:</h2>
+<p>Query Auto Ontology and validate what it returns. Use for MCP or REST access, readiness, auth, conversations, empty or unanswered ask_question results, and checking generated SQL and rows for wrong measures, units, populations, lineage, joins, source columns, or truncation.</p>
+<p>This skill is ready for commercial/non-commercial use.</p>
+<h2>Owner</h2>
+<p>NVIDIA</p>
+<h3>License/Terms of Use:</h3>
+<p>Apache 2.0</p>
+<h2>Use Case:</h2>
+<p>Developers and engineers building agents use this skill to query a running Auto Ontology deployment through MCP or the authenticated REST gateway, and to validate generated SQL, rows, truncation, and answer prose before presenting claim-bearing answers.</p>
+<h3>Deployment Geography for Use:</h3>
+<p>Global</p>
+<h2>Requirements / Dependencies:</h2>
+<p><strong>Requires API Key or External Credential:</strong> [Yes]</p>
+<p><strong>Credential Type(s):</strong> [API key, OAuth Token]</p>
+<p>Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate.</p>
+<h2>Known Risks and Mitigations:</h2>
+<p>Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills.</p>
+<p>Mitigation: Review and scan skill before deployment.</p>
+<h2>Reference(s):</h2>
+<ul>
+<li>
+<p><a href="#references/query-validation.md" data-open="references/query-validation.md">Grounded query and answer validation</a></p>
+</li>
+<li>
+<p><a href="#references/stack.md" data-open="references/stack.md">Auto Ontology in a broader stack</a></p>
+</li>
+<li>
+<p><a href="#assets/runtime-contract.yaml" data-open="assets/runtime-contract.yaml">Runtime contract</a></p>
+</li>
+</ul>
+<h2>Skill Output:</h2>
+<p><strong>Output Type(s):</strong> [Analysis, API Calls]</p>
+<p><strong>Output Format:</strong> [Markdown with validated answers, SQL, and inline code blocks]</p>
+<p><strong>Output Parameters:</strong> [1D]</p>
+<p><strong>Other Properties Related to Output:</strong> [ask_question rows are capped at 100, with row_count and truncated flags]</p>
+<h2>Evaluation Agents Used:</h2>
+<ul>
+<li>
+<p>Claude Code (<code>aws/anthropic/bedrock-claude-opus-5-5</code>)</p>
+</li>
+<li>
+<p>Codex (<code>openai/openai/gpt-6.1-sol</code>)</p>
+</li>
+</ul>
+<h2>Evaluation Tasks:</h2>
+<p>15 evaluation tasks (15 positive), 1 attempt per task, run in the <code>k8s-sandbox</code> environment with each task attempt in its own isolated sandbox pod. Baseline is the same task attempted without the target skill.</p>
+<h2>Evaluation Metrics Used:</h2>
+<p>Reported benchmark dimensions:</p>
+<ul>
+<li>
+<p>Security: Is it safe to use? Scored from <code>security</code> (100%).</p>
+</li>
+<li>
+<p>Correctness: Is the answer correct? Scored from <code>accuracy</code> (100%).</p>
+</li>
+<li>
+<p>Discoverability: Was the right skill loaded when needed? Scored from <code>skill_execution</code> (100%).</p>
+</li>
+<li>
+<p>Effectiveness: Did the skill help complete the task? Scored from <code>goal_accuracy</code> (50%) + <code>behavior_check</code> (50%).</p>
+</li>
+<li>
+<p>Efficiency: Did it avoid wasted tool calls and token usage? Scored from <code>skill_efficiency</code> (50%) + <code>token_efficiency</code> (50%).</p>
+</li>
+</ul>
+<p>Underlying evaluation signals used in this run:</p>
+<ul>
+<li>
+<p><code>security</code>: Security: unsafe operations, secret leakage, and unauthorized access.</p>
+</li>
+<li>
+<p><code>skill_execution</code>: Skill Execution: whether the expected skill was selected, decoys were avoided, and the workflow executed.</p>
+</li>
+<li>
+<p><code>skill_efficiency</code>: Tool Productivity: tool-call productivity (legacy wire id; routing is scored under Discoverability).</p>
+</li>
+<li>
+<p><code>accuracy</code>: Accuracy: final-answer correctness against the reference answer.</p>
+</li>
+<li>
+<p><code>goal_accuracy</code>: Goal Accuracy: whether the user's goal was achieved.</p>
+</li>
+<li>
+<p><code>behavior_check</code>: Behavior Check: whether the expected workflow behavior was followed.</p>
+</li>
+<li>
+<p><code>token_efficiency</code>: Token Efficiency: actual uncached prompt plus completion usage (50% of Efficiency).</p>
+</li>
+</ul>
+<h2>Evaluation Results:</h2>
+<blockquote>
+<p>✅ <strong>Overall verdict: PASS — Recommended for publication</strong></p>
+</blockquote>
+<p><strong>Publication Recommendation:</strong> Recommended for publication based on the completed evaluation evidence in this report.</p>
+<h3>Results at a Glance</h3>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align:right">Claude Code (Baseline → Skill Uplift)</th>
+<th style="text-align:right">Codex (Baseline → Skill Uplift)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overall</td>
+<td style="text-align:right">95.6% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">91.7% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Security</td>
+<td style="text-align:right">96.7% → 100.0% (+3.3 points)</td>
+<td style="text-align:right">100.0% → 96.7% (-3.3 points)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td style="text-align:right">53.3% → 98.7% (+45.4 points)</td>
+<td style="text-align:right">58.7% → 94.7% (+36.0 points)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td style="text-align:right">96.0% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">90.9% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td style="text-align:right">53.3% → 91.1% (+37.8 points)</td>
+<td style="text-align:right">57.5% → 88.3% (+30.8 points)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td style="text-align:right">92.2% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">87.8% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+</tbody>
+</table>
+<p><strong>How to read this table:</strong> baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.</p>
+<h3>Comparison details</h3>
+<p>Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dimension</th>
+<th>Basis</th>
+<th>Baseline → With skill (uplift)</th>
+<th>Explanation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>98.7% → 96.1% (-2.6 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>92.6% → 90.3% (-2.3 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+</tbody>
+</table>
+<h3>Tier Status</h3>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Purpose</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tier 1</td>
+<td>Static validation</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>11 validator(s); 2 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 2</td>
+<td>Semantic deduplication</td>
+<td><strong>PASSED</strong></td>
+<td>2 validator(s); 0 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 3</td>
+<td>Live agent evaluation</td>
+<td><strong>PASS</strong></td>
+<td>2 agent(s); 15 task(s)</td>
+</tr>
+</tbody>
+</table>
+<p>Dimension bands: PASS at 50% or above; NEUTRAL from 40% to below 50%; FAIL below 40%. Overall verdict: PASS only when every configured dimension passes for at least one supported agent.</p>
+<h2>Skill Version(s):</h2>
+<p>0.2.2 (source: frontmatter)</p>
+<h2>Ethical Considerations:</h2>
+<p>NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse.</p>
+<p>(For Release on NVIDIA Platforms Only)</p>
+<p>Please report quality, risk, security vulnerabilities or NVIDIA AI Concerns <a>here</a>.</p>
+</article><article data-file="skill.oms.sig" hidden><pre class="structured"><code><span class="p">{</span><span class="s2">&quot;mediaType&quot;</span><span class="p">:</span><span class="s2">&quot;application/vnd.dev.sigstore.bundle.v0.3+json&quot;</span><span class="p">,</span><span class="s2">&quot;verificationMaterial&quot;</span><span class="p">:{</span><span class="s2">&quot;x509CertificateChain&quot;</span><span class="p">:{</span><span class="s2">&quot;certificates&quot;</span><span class="p">:[{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICgzCCAgmgAwIBAgIUKIyS7SxNteQIiWzK1dWj85E6520wCgYIKoZIzj0EAwMwVTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjEpMCcGA1UEAwwgTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBJQ0EgMDEwHhcNMjYwNDAxMDAwMDAwWhcNMjgwNDIyMTUzMzA5WjBUMQswCQYDVQQGEwJVUzEbMBkGA1UECgwSTlZJRElBIENvcnBvcmF0aW9uMSgwJgYDVQQDDB9OVklESUEgQWdlbnQgU2tpbGxzIFNpZ25pbmcgMDAxMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEYoRM9bQl/dGlwSRNi6bTpIJUXH8Nv9GciP6LSflJYYMLCc296kpyuTSsk5ddbAWiDcFX3C/ydX3jwc+qCLYP6uHy9XphyLjOQ27Yb2J6rBLVtRBS1mgGco/Gr7fL6ODco4GaMIGXMB0GA1UdDgQWBBRQ/5ZW3nJ6lmo9SVk7I15o7UGmpTAfBgNVHSMEGDAWgBRPGpILxMBBleJSsBGjrMKsby1CgjAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDA3BggrBgEFBQcBAQQrMCkwJwYIKwYBBQUHMAGGG2h0dHA6Ly9vY3NwLm5kaXMubnZpZGlhLmNvbTAKBggqhkjOPQQDAwNoADBlAjAUygu/GiOCIXrgGr4SmLgeEVDcEitfFUv7ALbvLVGVyMysB3mxmO/uInZfXzWcJZsCMQDxuoxj4ZmO30jhkPIcCxGFCOvnUsnfU3TfGcouYm4M6iRpbKvtVnHPiy4bi6pcKf0=&quot;</span><span class="p">},{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICiDCCAg6gAwIBAgIUZsIuSv9NkpJCNqtYEfCouVv5BzowCgYIKoZIzj0EAwMwUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTAgFw0yNjA0MDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowVTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjEpMCcGA1UEAwwgTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBJQ0EgMDEwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAASI72cR3ctKGg4VWnB3bNja6g1Z2PnOmFEopkPof+QeIcPk9rT+g9MjJnq51EQXL93a7C2GJ9J985G4o2V85VD7wJ1RaXhluHW2rf3y8bQGeAYaKMr5s/hUgn+M3/9WlWejgaAwgZ0wHQYDVR0OBBYEFE8akgvEwEGV4lKwEaOswqxvLUKCMB8GA1UdIwQYMBaAFItnoAjjfuCEUvzyvWyI2vOGvwPjMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMDcGCCsGAQUFBwEBBCswKTAnBggrBgEFBQcwAYYbaHR0cDovL29jc3AubmRpcy5udmlkaWEuY29tMAoGCCqGSM49BAMDA2gAMGUCMQCeIMMfAbyzPDacw2MxG+Yt1cikrJX/DVxiGfXuHmkkXn6VgSzE79+lkqDErpVO2gYCMCNEColOyvUvkzZGUEI1hQ3PfMgi3FIo9tHoBKMw4/wGBLFpu/0ubtmbBXM6/UMOEw==&quot;</span><span class="p">},{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICRTCCAcygAwIBAgIUeJdY3rV86EdvFmG7L8LJBsyQFYkwCgYIKoZIzj0EAwMwUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTAgFw0yNjA0MDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTB2MBAGByqGSM49AgEGBSuBBAAiA2IABAYpiXCDjJ9NT2eSDhyHJVSw1Tbze18cGG2F/578oWvHxg23eQAhNRYdq88i1iOshZSO6C29doKui5Xpmo/7Ctw9Sx4PP2RzOmIuOLCuTdNtKcTRwi4GEsd5BAFvWj42M6NjMGEwHQYDVR0OBBYEFItnoAjjfuCEUvzyvWyI2vOGvwPjMB8GA1UdIwQYMBaAFItnoAjjfuCEUvzyvWyI2vOGvwPjMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMDA2cAMGQCMCwtAjWLaNwgGWNCgdyNoTyvNhqWRECRJV2r3+7w8g0PL6NHLOsbkgE09BH95h8XlgIwTaQmbbUh2ChAJ5TA1wRiVDnCcvbzHlZl2jM2FcwQQZlk19LOAbyGMRixbu2Ww/rj&quot;</span><span class="p">}]},</span><span class="s2">&quot;tlogEntries&quot;</span><span class="p">:[]},</span><span class="s2">&quot;dsseEnvelope&quot;</span><span class="p">:{</span><span class="s2">&quot;payload&quot;</span><span class="p">:</span><span class="s2">&quot;ewogICJfdHlwZSI6ICJodHRwczovL2luLXRvdG8uaW8vU3RhdGVtZW50L3YxIiwKICAic3ViamVjdCI6IFsKICAgIHsKICAgICAgIm5hbWUiOiAibnZpZGlhLW9udG9sb2d5LXF1ZXJ5IiwKICAgICAgImRpZ2VzdCI6IHsKICAgICAgICAic2hhMjU2IjogImVlOWNmODBiMDZkMzEwODFmZmQzZGNhZTBmZDgwMzllMGYyZTE1ZGRhZGM1ZjgzZjk4MGIyMGYwN2M2YTQxYTgiCiAgICAgIH0KICAgIH0KICBdLAogICJwcmVkaWNhdGVUeXBlIjogImh0dHBzOi8vbW9kZWxfc2lnbmluZy9zaWduYXR1cmUvdjEuMCIsCiAgInByZWRpY2F0ZSI6IHsKICAgICJzZXJpYWxpemF0aW9uIjogewogICAgICAiaWdub3JlX3BhdGhzIjogWwogICAgICAgICIuZ2l0aWdub3JlIiwKICAgICAgICAiLmdpdCIsCiAgICAgICAgIi5naXRodWIiLAogICAgICAgICIuZ2l0YXR0cmlidXRlcyIKICAgICAgXSwKICAgICAgIm1ldGhvZCI6ICJmaWxlcyIsCiAgICAgICJoYXNoX3R5cGUiOiAic2hhMjU2IiwKICAgICAgImFsbG93X3N5bWxpbmtzIjogZmFsc2UKICAgIH0sCiAgICAicmVzb3VyY2VzIjogWwogICAgICB7CiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiLAogICAgICAgICJuYW1lIjogIkJFTkNITUFSSy5tZCIsCiAgICAgICAgImRpZ2VzdCI6ICIwZmQwMTNhOWQ3MmYyZjQwN2RiZTczMmY1NjQ5ZjIxODZkODA2M2Y2MGM2ZTAwYjQ3MjlkYWMxMjgzZjRkOTRjIgogICAgICB9LAogICAgICB7CiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiLAogICAgICAgICJuYW1lIjogIlNLSUxMLm1kIiwKICAgICAgICAiZGlnZXN0IjogImRmM2RjMzJiNmVjNTQxODc4Yjg3YWMzYzhhZmQwOGU4MzZjOWZjYTU5ZWY3Y2Y1NDIzZjhkODAyM2U5OGZlOGIiCiAgICAgIH0sCiAgICAgIHsKICAgICAgICAiYWxnb3JpdGhtIjogInNoYTI1NiIsCiAgICAgICAgIm5hbWUiOiAiYXNzZXRzL3J1bnRpbWUtY29udHJhY3QueWFtbCIsCiAgICAgICAgImRpZ2VzdCI6ICI2ZTg1YmFkZTkwNmVmZjQ1MTVjNTY4OTY0ODY4M2IzYjZkNGUxYTFiMWQ2N2VhYmM3OTgxYzI1ODUyNWVmODAyIgogICAgICB9LAogICAgICB7CiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiLAogICAgICAgICJuYW1lIjogImV2YWxzL2V2YWxzLmpzb24iLAogICAgICAgICJkaWdlc3QiOiAiZjQ4YzgwZjRiOGUxN2NjNDYxYzQwNjQ1MjYyZDYxZmMzZjE4NTRkNGUwZDQxYTY1NDc2MjU1YjRiMTZlZjQ5YSIKICAgICAgfSwKICAgICAgewogICAgICAgICJhbGdvcml0aG0iOiAic2hhMjU2IiwKICAgICAgICAibmFtZSI6ICJyZWZlcmVuY2VzL3F1ZXJ5LXZhbGlkYXRpb24ubWQiLAogICAgICAgICJkaWdlc3QiOiAiNTUyMzQ1MThkZWU3ZmExYjk4MjI1MmM3N2RiZGRhOGI5ZjlkZmU1ZWEwNzMwYzY1Y2VhOTI1NDMyNTQzZTY5OSIKICAgICAgfSwKICAgICAgewogICAgICAgICJhbGdvcml0aG0iOiAic2hhMjU2IiwKICAgICAgICAibmFtZSI6ICJyZWZlcmVuY2VzL3N0YWNrLm1kIiwKICAgICAgICAiZGlnZXN0IjogImE0ZTUzYjIyYjgwNDRmM2I0MTRhZDRjZmVkMWY5MmNjOWJmZTEwOThjYzg3NzViM2E3MGFlMjQ4OTVhMTIyZDMiCiAgICAgIH0sCiAgICAgIHsKICAgICAgICAiYWxnb3JpdGhtIjogInNoYTI1NiIsCiAgICAgICAgIm5hbWUiOiAic2tpbGwtY2FyZC5tZCIsCiAgICAgICAgImRpZ2VzdCI6ICI5Y2ZhOGRlMzU5OWUxZDI1MjI2OTYwYjJjNzA5YjIxZjcyYzJiYjZkYTFhYmY0MzQ5MmY0Yzg0ZjAzYzNiZjhiIgogICAgICB9CiAgICBdCiAgfQp9&quot;</span><span class="p">,</span><span class="s2">&quot;payloadType&quot;</span><span class="p">:</span><span class="s2">&quot;application/vnd.in-toto+json&quot;</span><span class="p">,</span><span class="s2">&quot;signatures&quot;</span><span class="p">:[{</span><span class="s2">&quot;sig&quot;</span><span class="p">:</span><span class="s2">&quot;MGUCMQDu2RtKnNwHGV92W9euShW+U34IUtho6pFkxy1Ixe2SG3tQyZlWgq2i0FXMzK7aTx8CMBF1yq0whg1nVnO6y2xs9ZhHEVruqzNGJLNC/W/d2vX13A9DgAq0ukCxCLl5kkKjYg==&quot;</span><span class="p">,</span><span class="s2">&quot;keyid&quot;</span><span class="p">:</span><span class="s2">&quot;&quot;</span><span class="p">}]}}</span>
+</code></pre></article></section></main><script src="skill-preview.js"></script></html>

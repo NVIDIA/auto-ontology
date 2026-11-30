@@ -20,6 +20,7 @@ export const SettingsPanelLayout = ({
 }: SettingsPanelLayoutProps) => (
 	<BackPanelLayout
 		panelAriaLabel="Settings sections"
+		expandedWidthClass="w-24 sm:w-[296px]"
 		expandAriaLabel="Expand settings menu"
 		collapseAriaLabel="Collapse settings menu"
 		panel={<SettingsNav connectionsEnvManaged={connectionsEnvManaged} />}

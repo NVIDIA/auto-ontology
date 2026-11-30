@@ -456,3 +456,36 @@ body {
 	font-size: 0.75rem;
 	color: var(--result-chart-muted);
 }
+
+.agent-code-preview {
+	color-scheme: light dark;
+	margin: 0;
+	padding: 1rem;
+	font:
+		0.8125rem/1.6 ui-monospace,
+		monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.agent-code-preview .hljs-attr,
+.agent-code-preview .hljs-title {
+	color: light-dark(#234a97, #9abaff);
+	font-weight: 600;
+}
+.agent-code-preview .hljs-string,
+.agent-code-preview .hljs-regexp {
+	color: light-dark(#246445, #96d6ad);
+}
+.agent-code-preview .hljs-number,
+.agent-code-preview .hljs-keyword,
+.agent-code-preview .hljs-literal,
+.agent-code-preview .hljs-built_in,
+.agent-code-preview .hljs-type,
+.agent-code-preview .hljs-variable {
+	color: light-dark(#803b91, #dfa9eb);
+}
+.agent-code-preview .hljs-comment,
+.agent-code-preview .hljs-meta {
+	color: light-dark(#596779, #a7b5c4);
+	font-style: italic;
+}
