@@ -1,13 +1,6 @@
 {
   "flags": [
     {
-      "key": "ingest_data_layer_enabled",
-      "name": "Ingest Data Layer",
-      "group": "Catalog Ingest",
-      "default": true,
-      "description": "Connects to the source db and pulls in raw schema and data as the base layer."
-    },
-    {
       "key": "data_profiling_enabled",
       "name": "Data Profiling",
       "group": "Catalog Ingest",
@@ -36,25 +29,11 @@
       "description": "LLM writes descriptions for tables and columns."
     },
     {
-      "key": "taxonomies_extraction_enabled",
-      "name": "Taxonomies Extraction",
-      "group": "Semantic Per Table",
-      "default": true,
-      "description": "Extracts column attributes and terms."
-    },
-    {
       "key": "date_time_format_detection_enabled",
       "name": "Date Time Fields - Date Format",
       "group": "Semantic Per Table",
       "default": false,
       "description": "Detects date/time columns and infers their stored format."
-    },
-    {
-      "key": "pk_fk_candidates_enabled",
-      "name": "PK / FK Fields Candidates Finder",
-      "group": "Semantic Per Table",
-      "default": true,
-      "description": "Infers primary/foreign key candidates when the db declares none."
     },
     {
       "key": "pii_detection_enabled",
@@ -99,13 +78,6 @@
       "description": "Groups terms by common structure."
     },
     {
-      "key": "semantic_fk_relations_enabled",
-      "name": "Semantic Foreign Keys Relations",
-      "group": "Semantic Cross Tables",
-      "default": true,
-      "description": "Connects the semantic taxonomy entities."
-    },
-    {
       "key": "semantic_fk_validation_enabled",
       "name": "Validate Semantic Foreign Keys Relations",
       "group": "Semantic Cross Tables",
@@ -125,20 +97,6 @@
       "group": "Semantic Cross Tables",
       "default": false,
       "description": "SQL snippets across tables."
-    },
-    {
-      "key": "create_connector_enabled",
-      "name": "Create Connector / Provider",
-      "group": "General Settings and Operations",
-      "default": true,
-      "description": "Creates a connector for a supported database provider."
-    },
-    {
-      "key": "create_test_db_connection_enabled",
-      "name": "Create & Test DB Connection",
-      "group": "General Settings and Operations",
-      "default": true,
-      "description": "Creates a live db connection and validates it before use."
     },
     {
       "key": "export_ao_model_enabled",
@@ -197,34 +155,6 @@
       "description": "Master switch for running semantic compilation at all."
     },
     {
-      "key": "retrieve_candidates_enabled",
-      "name": "Retrieve Candidates",
-      "group": "Retrieval",
-      "default": true,
-      "description": "Finds candidate terms, tables and sql attributes for a question."
-    },
-    {
-      "key": "sql_generation_enabled",
-      "name": "SQL Generation",
-      "group": "Retrieval",
-      "default": true,
-      "description": "Generates, reconstructs and runs the sql."
-    },
-    {
-      "key": "judge_sql_enabled",
-      "name": "Judge SQL",
-      "group": "Retrieval",
-      "default": true,
-      "description": "Parses against the schema and validates intent."
-    },
-    {
-      "key": "explain_sql_enabled",
-      "name": "Explain SQL",
-      "group": "Retrieval",
-      "default": true,
-      "description": "Explains the sql and entity selection."
-    },
-    {
       "key": "visualization_enabled",
       "name": "Visualize Query Results",
       "group": "Retrieval",
@@ -251,20 +181,6 @@
       "group": "Retrieval",
       "default": false,
       "description": "Runs all retrieval steps."
-    },
-    {
-      "key": "exploration_enabled",
-      "name": "Exploration",
-      "group": "GUI",
-      "default": true,
-      "description": "Explore data and semantic lineage."
-    },
-    {
-      "key": "analytics_enabled",
-      "name": "Analytics",
-      "group": "GUI",
-      "default": true,
-      "description": "Question history by AO users."
     },
     {
       "key": "seed_benchmark_enabled",
