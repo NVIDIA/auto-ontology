@@ -350,15 +350,10 @@ _EXAMPLES = [
 ]
 
 
-def test_sql_examples_follow_the_evidence_and_anchors_wait_for_the_submit(
+def test_value_anchors_and_sql_examples_follow_the_evidence(
     ctx: ToolContext,
 ) -> None:
-    model = ScriptedModel(
-        [
-            _reply(call("submit", "1", sql=FINAL_SQL, response="x")),
-            _reply(call("submit", "2", sql=FINAL_SQL, response="x")),
-        ]
-    )
+    model = ScriptedModel([_reply(call("submit", "1", sql=FINAL_SQL, response="x"))])
 
     result = loop.run_episode(
         model,
@@ -369,56 +364,22 @@ def test_sql_examples_follow_the_evidence_and_anchors_wait_for_the_submit(
         sql_examples=_EXAMPLES,
     )
 
+    assert result.reason == "submitted"
     user = model.seen[0][1].content
     evidence_at = user.index("EVIDENCE\nrevenue is amount - discount")
+    anchors_at = user.index("VERIFIED DATABASE VALUES")
     examples_at = user.index("REFERENCE QUERY PATTERNS")
-    assert evidence_at < examples_at
-    assert "VERIFIED DATABASE VALUES" not in user
-    assert result.reason == "submitted"
-    assert result.tool_calls == 1
-    held = model.seen[1][-1].content
-    assert held.startswith(prompts.ANCHORS_BEFORE_SUBMIT)
-    assert '- "active": customers."status" = \'ACTIVE\' — 2 rows' in held
-    assert 'stored NOWHERE in this database: "gold tier".' in held
-    assert "Never filter on a phrase listed as stored nowhere" in held
+    assert evidence_at < anchors_at < examples_at
+    assert '- "active": customers."status" = \'ACTIVE\' — 2 rows' in user
+    assert 'stored NOWHERE in this database: "gold tier".' in user
+    assert "Never filter on a phrase listed as stored nowhere" in user
     assert "1. [source database: telecom]" in user
     assert "   Evidence: churned means state = 'C'" in user
     assert "   SQL: SELECT COUNT(*) FROM users WHERE state = 'C'" in user
     assert "No SQL here" not in user
 
 
-def test_anchors_arrive_once_the_model_stops_retrieving(ctx: ToolContext) -> None:
-    model = ScriptedModel(
-        [
-            _reply(call("retrieve", "1", query="revenue")),
-            _reply(call("retrieve", "2", query="customers")),
-            _reply(call("run_sql", "3", sql="SELECT DISTINCT status FROM customers")),
-            _reply(call("submit", "4", sql=FINAL_SQL, response="x")),
-        ]
-    )
-
-    result = loop.run_episode(model, ctx, "q", value_anchors=_ANCHORS)
-
-    assert result.reason == "submitted"
-    assert result.tool_calls == 4
-    shown = [
-        i
-        for i, m in enumerate(model.seen[-1])
-        if "VERIFIED DATABASE VALUES" in str(m.content)
-    ]
-    assert len(shown) == 1
-    delivered = model.seen[-1][shown[0]]
-    assert delivered.type == "human"
-    assert delivered.content.startswith(prompts.ANCHORS_AFTER_RETRIEVE)
-    assert "QUESTION\nq" in delivered.content
-    assert delivered.content.index("QUESTION") < delivered.content.index(
-        "VERIFIED DATABASE VALUES"
-    )
-    assert "SELECT DISTINCT status" in str(model.seen[-1][shown[0] - 2].tool_calls)
-    assert "VERIFIED DATABASE VALUES" not in str(model.seen[2])
-
-
-def test_without_anchors_the_question_is_recalled_once_retrieval_ends(
+def test_the_question_is_recalled_once_retrieval_ends(
     ctx: ToolContext,
 ) -> None:
     model = ScriptedModel(

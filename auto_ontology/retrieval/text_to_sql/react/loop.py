@@ -353,12 +353,10 @@ def run_episode(
     user_message = prompts.user_message(
         question,
         evidence,
+        value_anchors=value_anchors if writes_sql else None,
         sql_examples=sql_examples if writes_sql else None,
     )
-    # Shown up front, the anchors' table."column" lines steer the first search
-    # toward column names; they arrive once the model stops retrieving.
-    anchors = prompts.value_anchors_section(value_anchors) if writes_sql else ""
-    # After many retrieves the question sits far back; it is repeated with them.
+    # After many retrieves the question sits far back; it is repeated once they end.
     recap = prompts.question_recap(question, evidence) if writes_sql else ""
     messages: list[BaseMessage] = [
         SystemMessage(content=system_prompt),
@@ -406,8 +404,8 @@ def run_episode(
                 conversation_answers=ctx.conversation_answers,
             )
             if recap:
-                last_call = _joined(recap, anchors, last_call)
-                recap = anchors = ""
+                last_call = _joined(recap, last_call)
+                recap = ""
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
             tools = prompts.tools_for(
@@ -475,13 +473,6 @@ def run_episode(
                 # Past the budget a reply gets one answer attempt; each attempt
                 # can run SQL, so further ones in the same reply are refused.
                 observation, answer = (prompts.out_of_calls_for(mode), None)
-            elif answers and anchors:
-                # Neither counted nor remembered: the resubmission is the answer.
-                observation, answer = (
-                    _joined(prompts.ANCHORS_BEFORE_SUBMIT, recap, anchors),
-                    None,
-                )
-                recap = anchors = ""
             elif key in made and not answers:
                 # Counted though not run: otherwise a model that repeats one
                 # call never reaches the budget and the episode never ends.
@@ -513,13 +504,8 @@ def run_episode(
         if recap and not any(
             (c.get("name") or "") == ToolName.RETRIEVE for c in tool_calls
         ):
-            lead = (
-                prompts.ANCHORS_AFTER_RETRIEVE
-                if anchors
-                else prompts.RECAP_AFTER_RETRIEVE
-            )
-            delivered = _joined(lead, recap, anchors)
-            recap = anchors = ""
+            delivered = _joined(prompts.RECAP_AFTER_RETRIEVE, recap)
+            recap = ""
             messages.append(HumanMessage(content=delivered))
             trajectory.append({"role": "human", "content": delivered})
 
