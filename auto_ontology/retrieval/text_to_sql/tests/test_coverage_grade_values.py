@@ -59,6 +59,13 @@ def test_value_match_ignores_case_and_spacing() -> None:
     assert response["coverage"] == 1.0
 
 
+def test_value_match_covers_all_entities_with_same_normalized_value() -> None:
+    response = _grade(["Astrolabe", " astrolabe "], _hits(), _REPO_VALUES)
+
+    assert response["coverage"] == 1.0
+    assert response["uncovered_entities"] == []
+
+
 def test_value_absent_from_the_data_stays_uncovered() -> None:
     response = _grade(["nonesuch", "harness version"], _hits(), _REPO_VALUES)
 

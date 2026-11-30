@@ -82,16 +82,17 @@ def _value_covered_entities(
     ``col_attr_hits`` is every retrieved hit, before the distance filter,
     since a value's column rarely lands within the cutoff.
     """
-    pending = {_normalize_value(e): e for e in entities if e not in covered}
+    pending: dict[str, list[str]] = {}
+    for entity in entities:
+        if entity not in covered:
+            pending.setdefault(_normalize_value(entity), []).append(entity)
     if not pending:
         return set()
     attr_ids = list({str(h["id"]) for h in col_attr_hits if h.get("id")})
     found: set[str] = set()
     for values in fetch_attr_sample_values(attr_ids).values():
         for value in values:
-            entity = pending.get(_normalize_value(value))
-            if entity is not None:
-                found.add(entity)
+            found.update(pending.get(_normalize_value(value), ()))
     return found
 
 
