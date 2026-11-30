@@ -74,11 +74,11 @@ def column_description_expr(
     attribute the column *is* an instance of describes it better than one it
     merely *references*.
 
-    *prefer_attributes* puts the ``HAS_ATTRIBUTE`` attribute's first instead,
-    then the column's own, and never the ``SEMANTIC_FK`` one's, for a prompt:
-    an attribute's text is written from the column's values and its table,
-    where a source's own description can be no more than the name, and a
-    referenced attribute describes the target, not the column pointing at it.
+    *prefer_attributes* puts the column's own description last instead, for a
+    prompt: an attribute's text is written from the column's values and its
+    table, where a source's own description can be no more than the name. A
+    foreign key with no attribute of its own takes the one it references,
+    which names what its values identify.
 
     Takes the **table or alias** the caller is selecting from, not an id. Both
     are needed — ``description`` for the first branch and ``id`` to correlate
@@ -89,12 +89,13 @@ def column_description_expr(
     answer, which is the good outcome; passing the alias avoids it entirely.
     """
     own = _non_blank(column.c.description)
-    owned = _attribute_description(column.c.id, s.column__has_attribute)
+    attributes = [
+        _attribute_description(column.c.id, s.column__has_attribute),
+        _attribute_description(column.c.id, s.column__semantic_fk),
+    ]
     if prefer_attributes:
-        return func.coalesce(owned, own)
-    return func.coalesce(
-        own, owned, _attribute_description(column.c.id, s.column__semantic_fk)
-    )
+        return func.coalesce(*attributes, own)
+    return func.coalesce(own, *attributes)
 
 
 def table_description_expr(table=s.catalog_table) -> ColumnElement:

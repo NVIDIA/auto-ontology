@@ -143,22 +143,29 @@ def test_preferring_attributes_puts_an_owned_one_before_the_columns_own(
     assert _describe_column(fixture["column"]) == "from the column"
 
 
-def test_preferring_attributes_never_takes_a_referenced_ones(fixture) -> None:
+def test_preferring_attributes_puts_a_referenced_one_before_the_columns_own(
+    fixture,
+) -> None:
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == fixture["column"])
+        .values(description="from the column")
+    )
     referenced = _attribute(fixture["prefix"], "referenced")
     store().query_write(
         s.column__semantic_fk.insert().values(
             column_id=fixture["column"], attribute_id=referenced
         )
     )
-    assert _describe_column(fixture["column"], prefer_attributes=True) is None
+    assert _describe_column(fixture["column"], prefer_attributes=True) == "referenced"
+    owned = _attribute(fixture["prefix"], "owned")
     store().query_write(
-        s.catalog_column.update()
-        .where(s.catalog_column.c.id == fixture["column"])
-        .values(description="from the column")
+        s.column__has_attribute.insert().values(
+            column_id=fixture["column"], attribute_id=owned
+        )
     )
-    assert (
-        _describe_column(fixture["column"], prefer_attributes=True) == "from the column"
-    )
+    assert _describe_column(fixture["column"], prefer_attributes=True) == "owned"
+    assert _describe_column(fixture["column"]) == "from the column"
 
 
 def test_falls_back_to_has_attribute(fixture) -> None:

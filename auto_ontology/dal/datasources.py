@@ -1118,8 +1118,8 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     missing; ``None`` means the connector could not determine it.
     ``semantic_fk`` resolves the referenced attribute back to its owning column
     and returns that target as ``schema.table.column`` for SQL prompts.
-    A column's description is the attribute it owns' where it has one, then its
-    own -- never a referenced attribute's, which describes the FK's target.
+    A column's description is the attribute it owns' where it has one, then
+    the one it references', then its own; its sample values are always its own.
     """
     if not table_ids:
         return []

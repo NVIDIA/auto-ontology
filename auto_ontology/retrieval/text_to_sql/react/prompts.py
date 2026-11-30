@@ -188,8 +188,8 @@ The answer is compared column for column, so its shape is part of being right.
 even when the rows are right. For superlative or ranking questions (most, least, \
 top, highest, lowest, peak, best, worst), select ONLY the item named, the ranking \
 key OR the aggregated value, never both, and never add the ORDER BY metric unless \
-its value is asked. To identify an entity (who, which, what), return one \
-identifying column (name if it exists, else id), not both.
+its value is asked. To name an entity a question asks about with who, which \
+or what, return one column: its name if it has one, else its key, not both.
 - If the user asks for a name, project the requested name fields and never add \
 IDs unless the user explicitly asks for them.
 - Keep the question's field order: project the requested outputs from left to \
@@ -204,9 +204,11 @@ project separate conditional aggregates for X and Y. If separate results, a \
 comparison, a per-category breakdown or distinct metrics are asked for, keep \
 those separate outputs.
 - When the question asks for an entity's general 'basic information', 'details' \
-or 'some info' without naming attributes, project only the entity's primary \
-identifier and name or title column(s) beside the requested metrics, never every \
-descriptive column of the table.
+or 'some info' without naming attributes, project ONE column that identifies \
+the entity, beside the requested metrics: its PRIMARY KEY, or, in a table that \
+does not store the entity itself, the one column that references the entity's \
+table. Not its name as well, no other key, and never every descriptive column \
+of the table.
 - When a breakdown asks for both counts and percentages across several \
 categories, place all category counts together followed by all category \
 percentages, unless the user interleaves them.
