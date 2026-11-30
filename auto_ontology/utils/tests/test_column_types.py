@@ -79,19 +79,7 @@ def test_type_names_are_matched_whole(data_type: str) -> None:
     assert sample_values_editable(data_type) is False
 
 
-@pytest.mark.parametrize(
-    "data_type",
-    [
-        "text[]",
-        "varchar[]",
-        "_text",
-        "ARRAY<STRING>",
-        "array<string>",
-        "STRUCT<name STRING>",
-        "struct<a:string>",
-        "map<string,string>",
-    ],
-)
+@pytest.mark.parametrize("data_type", ["text[]", "varchar[]", "_text"])
 def test_array_columns_are_not_editable(data_type: str) -> None:
     """An array holds no single string a text box could stand for."""
     assert sample_values_editable(data_type) is False

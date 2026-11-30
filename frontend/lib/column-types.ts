@@ -58,9 +58,7 @@ export const sampleValuesEditable = (dataType: string | null | undefined): boole
 	// An array or composite column holds no single string a text box could
 	// stand for, whatever its element type is.
 	if (lowered.endsWith('[]') || lowered.startsWith('_')) return false;
-	// Parameters start at `(` or, for `ARRAY<STRING>`/`map<string,int>`, at `<`:
-	// a container must not lend itself its text element's name.
-	const base = lowered.split(/[(<]/)[0];
+	const base = lowered.split('(')[0];
 	return (base.match(TYPE_TOKEN) ?? []).some((token) => TEXT_TYPES.has(token));
 };
 

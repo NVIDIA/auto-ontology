@@ -53,11 +53,6 @@ _TEXT_TYPES = frozenset(
 # `varying` would also admit Postgres's `bit varying`).
 _TYPE_TOKEN = re.compile(r"[a-z][a-z0-9_]*")
 
-# Where a type's parameters begin: `varchar(255)`, or the element types of
-# `ARRAY<STRING>`, `struct<a:string>` and `map<string,int>` on BigQuery, Spark
-# and Hive, which must not lend the container their text element's name.
-_TYPE_PARAMS = re.compile(r"[(<]")
-
 
 def sample_values_editable(data_type: str | None) -> bool:
     """Whether a column of *data_type* accepts hand-written sample values.
@@ -77,7 +72,7 @@ def sample_values_editable(data_type: str | None) -> bool:
     # stand for, whatever its element type is.
     if lowered.endswith("[]") or lowered.startswith("_"):
         return False
-    base = _TYPE_PARAMS.split(lowered, maxsplit=1)[0]
+    base, _, _params = lowered.partition("(")
     return bool(set(_TYPE_TOKEN.findall(base)) & _TEXT_TYPES)
 
 
