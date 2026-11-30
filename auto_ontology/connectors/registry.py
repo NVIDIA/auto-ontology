@@ -60,12 +60,19 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 _connectors: list[SQLDatabase] | None = None
 
 
+_CONNECTION_SPLIT_RE = re.compile(r"[\r\n]+|,\s*(?=[a-zA-Z][a-zA-Z0-9+.-]*://)|,\s*$")
+
+
 def parse_connection_strings(raw: str) -> list[str]:
-    """Return connection URLs separated by commas, newlines, or both."""
+    """Return connection URLs separated by commas, newlines, or both.
+
+    Splits on commas only when followed by another URL scheme (or at the end of
+    an entry), so query parameters like ``?schemas=public,analytics`` stay intact.
+    """
     return [
-        connection_string.strip()
-        for connection_string in re.split(r"[,\r\n]+", raw)
-        if connection_string.strip()
+        connection_string.strip().rstrip(",")
+        for connection_string in _CONNECTION_SPLIT_RE.split(raw)
+        if connection_string.strip().rstrip(",")
     ]
 
 

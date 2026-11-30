@@ -140,6 +140,14 @@ def run_ingest(connector: SQLDatabase) -> None:
 
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
+    elif _row_count(tables_df) == 0:
+        # Extraction genuinely returned zero tables (for example, after narrowing
+        # a connection to an empty schema), so clear any prior vectors for this DB.
+        get_data_vdb(database_name=database_name, reset=True)
+        logger.info(
+            "Cleared pgvector rows for database %s after empty catalog extraction",
+            database_name,
+        )
     else:
         # Previously silent, which read exactly like a successful embed. An empty
         # result is normal for a catalog that has not changed, but it is also what

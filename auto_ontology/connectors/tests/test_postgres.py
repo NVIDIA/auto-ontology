@@ -454,6 +454,19 @@ def test_parse_schemas_from_url_returns_original_when_absent() -> None:
     assert clean_url == url
 
 
+def test_parse_schemas_from_url_preserves_percent_encoded_spaces() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db"
+        "?schemas=public&options=-c%20statement_timeout%3D5000"
+    )
+
+    assert schemas == ["public"]
+    assert (
+        clean_url
+        == "postgresql://user:pass@localhost:5432/db?options=-c%20statement_timeout%3D5000"
+    )
+
+
 def _stub_pool_and_execute(
     monkeypatch: MonkeyPatch,
     *,
@@ -560,6 +573,36 @@ def test_introspection_queries_omit_schema_filter_when_unset(
     for sql, params in executed:
         assert "ANY(%s)" not in sql
         assert params is None
+
+
+@pytest.mark.parametrize("schemas", [["analytics"], None])
+def test_introspection_queries_pass_psycopg_placeholder_parsing(
+    monkeypatch: MonkeyPatch,
+    schemas: list[str] | None,
+) -> None:
+    """Parameterized queries must not contain unescaped ``%`` literals (e.g. LIKE ``%``)."""
+    from psycopg._queries import PostgresQuery
+
+    _, executed = _stub_pool_and_execute(monkeypatch)
+    database = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila",
+        schemas=schemas,
+    )
+    executed.clear()
+
+    for method_name in (
+        "get_schemas",
+        "get_tables",
+        "get_columns",
+        "get_views",
+        "get_pks",
+        "get_fks",
+    ):
+        getattr(database, method_name)()
+
+    transformer = psycopg.adapt.Transformer()
+    for sql, params in executed:
+        PostgresQuery(transformer).convert(sql, params)
 
 
 def test_get_schemas_lists_accessible_user_schemas_ignoring_allowlist(

@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 import weakref
 from typing import Optional
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
 
 import pandas as pd
 import psycopg
@@ -27,22 +27,29 @@ def _parse_schemas_from_url(
 
     Returns ``(schemas, clean_url)`` where *clean_url* has ``schemas`` removed
     so ``psycopg``/``libpq`` does not reject it as an unknown option. Returns
-    ``None`` when no non-empty schema names were specified.
+    ``None`` when no non-empty schema names were specified. Unrelated query
+    parameters keep their original raw URI encoding.
     """
     parsed = urlparse(connection_string)
+    if not parsed.query:
+        return None, connection_string
     raw_values: list[str] = []
-    remaining: list[tuple[str, str]] = []
+    kept_parts: list[str] = []
     saw_param = False
-    for key, value in parse_qsl(parsed.query, keep_blank_values=True):
-        if key == "schemas":
+    for part in parsed.query.split("&"):
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if unquote(key) == "schemas":
             saw_param = True
-            raw_values.append(value)
+            if sep:
+                raw_values.append(unquote(value))
         else:
-            remaining.append((key, value))
+            kept_parts.append(part)
     if not saw_param:
         return None, connection_string
     schemas = [s.strip() for raw in raw_values for s in raw.split(",") if s.strip()]
-    clean_url = urlunparse(parsed._replace(query=urlencode(remaining)))
+    clean_url = urlunparse(parsed._replace(query="&".join(kept_parts)))
     return (schemas or None), clean_url
 
 
@@ -200,7 +207,7 @@ class PostgresDatabase(SQLDatabase):
             SELECT nspname AS schema_name
             FROM pg_namespace
             WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-              AND nspname NOT LIKE 'pg\\_%'
+              AND left(nspname, 3) <> 'pg_'
               AND has_schema_privilege(oid, 'USAGE')
             ORDER BY nspname
         """)
@@ -244,7 +251,7 @@ class PostgresDatabase(SQLDatabase):
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg\\_%'
+              AND left(n.nspname, 3) <> 'pg_'
               AND c.relispartition = false
               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
               -- Restores what information_schema filtered for free: a relation
@@ -299,7 +306,7 @@ class PostgresDatabase(SQLDatabase):
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg\\_%'
+              AND left(n.nspname, 3) <> 'pg_'
               AND c.relispartition = false
               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
               AND has_table_privilege(c.oid, 'SELECT')
