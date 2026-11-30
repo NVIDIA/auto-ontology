@@ -27,9 +27,7 @@ INTERPRETATIONS = Skill(
     when=(
         "the question can be read more than one way and the readings would "
         "return different answers, such as which date places a row in a "
-        "period, which rows count, or what one unit of a count is; or the "
-        "evidence defines how to compute something a stored table or column "
-        "seems to hold already"
+        "period, which rows count, or what one unit of a count is"
     ),
     body="""\
 INTERPRETATIONS BEFORE SQL
@@ -43,11 +41,6 @@ columns were built to record.
 - Where it helps, check the data with run_sql: see whether the readings give \
 different results, and whether one of them leaves gaps or makes no sense for \
 this data.
-- When the evidence defines how to compute something (a label, a category, a \
-flag, a total) and a stored table or column seems to hold it already, the two \
-are two readings: do not assume the stored one applies the definition. Compute \
-it both ways with run_sql, from the stored column and from the tables the \
-definition names, and compare. If they disagree, follow the definition.
 - Choose the reading your reasoning best supports. If two remain equally \
 likely, choose the one closest to the question's literal wording.
 Then write the query for that reading. In the submit assumptions, give the \
