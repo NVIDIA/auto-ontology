@@ -155,6 +155,7 @@ def test_catalog_refresh_keeps_curated_search_text(
     from auto_ontology.connectors.registry import create_connector
     from auto_ontology.dal import schema as s
     from auto_ontology.dal.datasources import (
+        fetch_node_properties_by_id,
         fetch_parent_table_id_for_column,
         patch_catalog_node,
     )
@@ -163,6 +164,7 @@ def test_catalog_refresh_keeps_curated_search_text(
     from auto_ontology.ingestion_service import ingest
     from auto_ontology.server.datasources.service import update_node_properties
     from auto_ontology.utils import embedding
+    from auto_ontology.utils.sample_values import parse_sample_values
 
     table_description = "reviewed customer registry"
     column_description = "certified display name"
@@ -209,7 +211,16 @@ def test_catalog_refresh_keeps_curated_search_text(
 
         ingest.run_ingest(connector)
         after = indexed_text()
+        table = fetch_node_properties_by_id(table_id, "Table")
+        name = fetch_node_properties_by_id(name_id, "Column")
+        email = fetch_node_properties_by_id(email_id, "Column")
 
+    assert table is not None and table["description"] == table_description
+    assert name is not None and name["description"] == column_description
+    assert parse_sample_values(name["sample_values"]) == [sample]
+    assert email is not None and parse_sample_values(email["sample_values"]) == [
+        sensitive
+    ]
     assert set(after) == set(before) and len(after) == 8
     assert table_description in after[table_id]
     assert (
