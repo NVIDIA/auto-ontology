@@ -96,7 +96,13 @@ def containment(
         return None
     fk, key = _comparable(fk_values, key_values)
     if len(key_values) >= limit:
-        ceiling = max(key)
+        # The list was cut in the order of the stored text, padding included:
+        # " z" sorts before "a00", so the trimmed "z" is not where it ends.
+        ceiling = (
+            max(render_sample_value(v) for v in key_values)
+            if isinstance(key[0], str)
+            else max(key)
+        )
         fk = [v for v in fk if v <= ceiling]
     if not fk:
         return None

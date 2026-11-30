@@ -59,6 +59,14 @@ def test_text_is_compared_trimmed() -> None:
     assert not is_padded(None)
 
 
+def test_a_padded_key_value_does_not_move_where_the_cut_list_ends() -> None:
+    """``" z"`` sorts first, so the list ends at ``"a18"``, not at ``"z"``."""
+    key = [" z"] + [f"a{i:02d}" for i in range(19)]
+
+    assert containment(["a18", "b00", "b01"], key, limit=20) == 1.0
+    assert containment(["a18"], [f"a{i:02d}" for i in range(20)], limit=20) == 1.0
+
+
 def test_only_spaces_count_as_padding() -> None:
     """One-argument SQL ``TRIM`` leaves tabs and newlines in place."""
     assert not contains(["\tabc", "def\n"], ["abc", "def"], limit=5)
