@@ -1002,6 +1002,17 @@ def _names_share_a_word(fk_name: str, key_name: str, table_name: str) -> bool:
     )
 
 
+def _is_integral(value: Any) -> bool:
+    if isinstance(value, Decimal):
+        # float() would round 1.0000000000000000001 to an integer.
+        return value.is_finite() and value == value.to_integral_value()
+    return (
+        isinstance(value, numbers.Real)
+        and not isinstance(value, bool)
+        and float(value).is_integer()
+    )
+
+
 def _dense_key_share(
     connector: SQLDatabase, col: dict[str, Any], target: dict[str, Any]
 ) -> float | None:
@@ -1023,12 +1034,7 @@ def _dense_key_share(
     if bounds is None or len(bounds) == 0:
         return None
     low, high = bounds.iloc[0, 0], bounds.iloc[0, 1]
-    if not all(
-        isinstance(v, (numbers.Real, Decimal))
-        and not isinstance(v, bool)
-        and float(v).is_integer()
-        for v in (low, high)
-    ):
+    if not all(_is_integral(v) for v in (low, high)):
         return None
     low, high = int(low), int(high)
     try:

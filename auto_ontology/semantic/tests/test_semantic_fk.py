@@ -1081,7 +1081,13 @@ def test_guard_leaves_a_dense_key_with_unrelated_names_to_the_judge(
 
 @pytest.mark.parametrize(
     ("low", "high", "judged"),
-    [(Decimal("203"), Decimal("205"), True), (Decimal("1.5"), Decimal("205"), False)],
+    [
+        (Decimal("203"), Decimal("205"), True),
+        (Decimal("203.0"), Decimal("205"), True),
+        (Decimal("1.5"), Decimal("205"), False),
+        (Decimal("203.0000000000000000001"), Decimal("205"), False),
+        (Decimal("NaN"), Decimal("205"), False),
+    ],
 )
 def test_guard_reads_the_range_of_a_numeric_fk(
     low: Decimal, high: Decimal, judged: bool
