@@ -458,6 +458,104 @@ class PostgresVDB:
         store.delete(filter=filter)
         return ids
 
+    def publish_from(self, staging: "PostgresVDB") -> int:
+        """Replace this database's rows with the ones staged in *staging*.
+
+        One transaction: delete this database's live rows, copy the staged
+        rows in, then clear them from staging — so a reader sees the old
+        index or the new one, never a mix, and a failure part-way leaves the
+        old index in place. Returns the number of rows published.
+
+        Both stores must be bound to the same database and the same
+        Postgres: the copy is a single statement against both tables, and
+        the staged rows it moves are this database's only.
+        """
+        database_name = self.database_name
+        if not database_name:
+            raise ValueError("publish_from requires a database-bound store")
+        if staging.database_name != database_name:
+            raise ValueError(
+                "publish_from requires the staging store for the same database"
+            )
+
+        # Creates the live table on a first publish, when nothing has ever
+        # been written to it.
+        self._get_store()
+        if not staging._table_exists():
+            return 0
+
+        live_table = sql.Identifier(self.schema_name, self.collection_name)
+        staging_table = sql.Identifier(staging.schema_name, staging.collection_name)
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                columns = self._shared_columns(cur, staging)
+                if not columns:
+                    return 0
+                column_list = sql.SQL(", ").join(
+                    sql.Identifier(name) for name in columns
+                )
+                database_column = sql.Identifier(_DATABASE_METADATA_COLUMN)
+                cur.execute(
+                    sql.SQL("DELETE FROM {table} WHERE {database} = %s").format(
+                        table=live_table, database=database_column
+                    ),
+                    (database_name,),
+                )
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {live} ({columns}) "
+                        "SELECT {columns} FROM {staging} "
+                        "WHERE {database} = %s"
+                    ).format(
+                        live=live_table,
+                        staging=staging_table,
+                        columns=column_list,
+                        database=database_column,
+                    ),
+                    (database_name,),
+                )
+                published = cur.rowcount
+                cur.execute(
+                    sql.SQL("DELETE FROM {table} WHERE {database} = %s").format(
+                        table=staging_table, database=database_column
+                    ),
+                    (database_name,),
+                )
+            conn.commit()
+
+        logger.info(
+            "PostgresVDB.publish_from: published %d rows for database %s "
+            "from %s into %s",
+            published,
+            database_name,
+            staging.collection_name,
+            self.collection_name,
+        )
+        return published
+
+    def _shared_columns(self, cur: Any, staging: "PostgresVDB") -> list[str]:
+        """Columns both this store's table and *staging*'s carry, in this
+        table's order — the set an ``INSERT ... SELECT`` can copy."""
+
+        def _columns(schema_name: str, table_name: str) -> list[str]:
+            cur.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = %s AND table_name = %s
+                ORDER BY ordinal_position
+                """,
+                (schema_name, table_name),
+            )
+            return [row[0] for row in cur.fetchall()]
+
+        staged = set(_columns(staging.schema_name, staging.collection_name))
+        return [
+            name
+            for name in _columns(self.schema_name, self.collection_name)
+            if name in staged
+        ]
+
     def delete_all(self) -> int:
         """Delete every row in the collection.
 

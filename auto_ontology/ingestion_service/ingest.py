@@ -19,7 +19,7 @@ from auto_ontology.utils.embedding_rows import (
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
-from auto_ontology.vdb import get_data_vdb
+from auto_ontology.vdb import DATA_VDB_STAGING_COLLECTION, get_data_vdb, get_vdb
 from auto_ontology.vdb.records import to_vdb_records
 from auto_ontology.connectors.registry import (
     get_connectors,
@@ -97,8 +97,16 @@ def run_ingest(connector: SQLDatabase) -> None:
     Embedding is the long pole — minutes of remote round trips against tens of
     seconds for everything else — so its chunks are written to pgvector as they
     arrive rather than buffered into one DataFrame. That keeps peak memory to a
-    chunk, overlaps the write with the next chunk's embed, and means a failure
-    three minutes in has already persisted most of the catalog.
+    chunk and overlaps the write with the next chunk's embed.
+
+    The chunks land in a staging collection, not the live one: nothing searches
+    staging, so the live index keeps serving the previous run's rows while the
+    replacement is built. Only once every expected row has embedded does
+    :meth:`PostgresVDB.publish_from` swap the replacement in, in one
+    transaction. A refresh that comes up short — a later batch timing out
+    after the first one landed — discards its staging rows and raises, so the
+    run is reported as the failure it is and the live index is left exactly
+    as it was.
     """
     if connector is None:
         raise ValueError("Connector is not set")
@@ -124,7 +132,8 @@ def run_ingest(connector: SQLDatabase) -> None:
         (tables_df, columns_df)
     )
 
-    data_vdb = None
+    expected_rows = _row_count(embed_rows)
+    staging_vdb = None
     rows_written = 0
     for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
         records = to_vdb_records(chunk)
@@ -132,14 +141,40 @@ def run_ingest(connector: SQLDatabase) -> None:
             # Every row in the chunk came back without an embedding. Already
             # logged as a warning by the embed step; nothing to write.
             continue
-        if data_vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write. Resetting up front would delete the live catalog and then
-            # spend minutes embedding, so a failed embed — a bad key, a dead
-            # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
-        rows_written += data_vdb.run(records)
+        if staging_vdb is None:
+            # Stage lazily, on the first chunk that actually has something to
+            # write. A run whose every embed failed has nothing to stage, and
+            # creating the staging store up front would still reset it —
+            # wiping rows a crashed earlier run left behind for no benefit.
+            # The live collection is not touched here at all: publishing, not
+            # writing, is what replaces it.
+            staging_vdb = get_vdb(
+                collection_name=DATA_VDB_STAGING_COLLECTION,
+                database_name=database_name,
+                reset=True,
+            )
+        rows_written += staging_vdb.run(records)
+
+    if expected_rows and rows_written != expected_rows:
+        # Some expected rows never embedded — a chunk the embed step skipped
+        # outright, or rows that came back without an embedding. Publishing
+        # now would replace a complete index with a partial one, so discard
+        # the staging rows and fail the run instead: the schedulers report a
+        # raised ingest as an error, which is what this refresh is.
+        if staging_vdb is not None:
+            staging_vdb.delete_by_database(database_name)
+        raise RuntimeError(
+            f"Data ingestion for database {database_name} is incomplete: "
+            f"embedded {rows_written} of {expected_rows} row(s); "
+            "the previous index was kept"
+        )
+
+    if staging_vdb is not None:
+        # Every expected row is staged; swap it into the live collection in
+        # one transaction. Until this runs, retrieval still sees the previous
+        # run's rows.
+        data_vdb = get_data_vdb(database_name=database_name)
+        data_vdb.publish_from(staging_vdb)
 
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
