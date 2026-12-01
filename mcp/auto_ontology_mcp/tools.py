@@ -34,10 +34,16 @@ spec drifts from the routes.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp.server.providers.openapi import MCPType, RouteMap
+from fastmcp.server.transforms import GetToolNext, Transform
+from fastmcp.tools.base import Tool, ToolResult
+from fastmcp.tools.tool_transform import forward
+from fastmcp.utilities.versions import VersionSpec
+from pydantic import Field
 
 
 @dataclass(frozen=True)
@@ -87,7 +93,8 @@ CURATED: tuple[ToolSpec, ...] = (
         name="get_term_columns",
         description=(
             "List the physical table columns a glossary term maps to. This is "
-            "how you get from a business concept to the data behind it."
+            "how you get from a business concept to the data behind it. Set "
+            "compact=true to omit audit timestamps and actor fields."
         ),
     ),
     ToolSpec(
@@ -131,6 +138,65 @@ CURATED: tuple[ToolSpec, ...] = (
         ),
     ),
 )
+
+
+# These fields are optional in the ColumnAttribute schema. Keep semantic
+# fields, column bindings and pagination intact in both response modes.
+_COLUMN_AUDIT_FIELDS = {"created", "modified", "created_by", "modified_by"}
+
+
+async def _term_columns(
+    compact: Annotated[
+        bool, Field(description="Omit column attribute audit fields.")
+    ] = False,
+    **arguments: Any,
+) -> ToolResult:
+    result = await forward(**arguments)
+    # FastMCP 3.2 raises HTTP failures; later versions can return error results.
+    if (
+        not compact
+        or getattr(result, "is_error", False)
+        or result.structured_content is None
+    ):
+        return result
+
+    page = result.structured_content
+    rows = page.get("data")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return result
+    return ToolResult(
+        structured_content={
+            **page,
+            "data": [
+                {
+                    key: value
+                    for key, value in row.items()
+                    if key not in _COLUMN_AUDIT_FIELDS
+                }
+                for row in rows
+            ],
+        },
+        meta=result.meta,
+    )
+
+
+class TermColumnsCompact(Transform):
+    """Add MCP-only compact output to the generated column-attribute tool."""
+
+    @staticmethod
+    def _wrap(tool: Tool) -> Tool:
+        if tool.name == "get_term_columns":
+            return Tool.from_tool(tool, transform_fn=_term_columns)
+        return tool
+
+    async def list_tools(self, tools: Sequence[Tool]) -> Sequence[Tool]:
+        return [self._wrap(tool) for tool in tools]
+
+    async def get_tool(
+        self, name: str, call_next: GetToolNext, *, version: VersionSpec | None = None
+    ) -> Tool | None:
+        tool = await call_next(name, version=version)
+        return self._wrap(tool) if tool is not None else None
 
 
 def _anchored(path: str) -> str:
@@ -221,6 +287,7 @@ def apply_description(route: Any, component: Any) -> None:
 __all__ = [
     "CURATED",
     "ToolSpec",
+    "TermColumnsCompact",
     "apply_description",
     "missing_from_spec",
     "names_by_operation_id",

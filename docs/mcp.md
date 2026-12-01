@@ -131,7 +131,7 @@ underlying databases.
 | `check_readiness` | Whether this deployment can answer anything at all. |
 | `search_terms` | Search the business glossary. |
 | `get_term` | One term: description, synonyms, related terms. |
-| `get_term_columns` | The physical columns a term maps to. |
+| `get_term_columns` | The physical columns a term maps to. Pass `compact: true` to omit audit timestamps and actor fields. |
 | `get_term_sql_attributes` | The SQL attributes defined under a term. |
 | `get_sql_attribute` | One SQL attribute: its expression and purpose. |
 | `describe_table` | The glossary terms a table carries, and stored queries that reference it. |
