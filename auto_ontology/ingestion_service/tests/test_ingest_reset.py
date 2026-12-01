@@ -19,10 +19,13 @@ publish either.
 
 The staging collection is also shared: two runs on the same database stage
 into it at once, so at publish time it can hold more than this run wrote
-(the other run's rows landed meanwhile) or less (the other run published
-and cleared it mid-run). This run's own count cannot see either, so the
-publish itself must check the staged count against the count this run
-wrote and refuse a set that is not exactly its own complete index.
+(the other run's rows landed meanwhile) or less (rows this run staged are
+gone). A count cannot tell the runs' rows apart -- two runs staging the
+same number of rows are indistinguishable to one -- so each run stamps
+its rows with its own attempt id, and the publish moves exactly the rows
+carrying that id, checking their count against the count this run wrote.
+The other run's rows are left staged for its own publish, and a discard
+drops only the discarding run's rows.
 """
 
 from __future__ import annotations
@@ -38,6 +41,10 @@ class _Connector:
     database_name = "pagila"
 
 
+def _attempt_of(record: Any) -> Any:
+    return (record.get("metadata") or {}).get("ingest_attempt")
+
+
 class _StagingVdb:
     """The staging collection: rows land here first, where nothing searches."""
 
@@ -48,8 +55,17 @@ class _StagingVdb:
         self.written.extend(records)
         return sum(len(batch) for batch in records)
 
-    def delete_by_database(self, database_name: str) -> list[str]:
-        self.written.clear()
+    def delete_by_database(
+        self, database_name: str, *, attempt: str | None = None
+    ) -> list[str]:
+        if attempt is None:
+            self.written.clear()
+        else:
+            self.written = [
+                [r for r in batch if _attempt_of(r) != attempt]
+                for batch in self.written
+            ]
+            self.written = [batch for batch in self.written if batch]
         return []
 
 
@@ -60,15 +76,59 @@ class _LiveVdb:
         self.published: list[Any] = []
         self.publish_calls = 0
 
-    def publish_from(self, staging: _StagingVdb, expected: int | None = None) -> int:
+    def publish_from(
+        self,
+        staging: _StagingVdb,
+        expected: int | None = None,
+        *,
+        attempt: str | None = None,
+    ) -> int:
         self.publish_calls += 1
-        staged = sum(len(batch) for batch in staging.written)
-        if expected is not None and staged != expected:
+        own = [
+            record
+            for batch in staging.written
+            for record in batch
+            if attempt is None or _attempt_of(record) == attempt
+        ]
+        if expected is not None and len(own) != expected:
             # The real publish raises inside its transaction, so the swap
             # rolls back and the live rows stay exactly as they were.
-            raise RuntimeError(f"staged row count is {staged}, expected {expected}")
-        self.published = list(staging.written)
-        return staged
+            raise RuntimeError(f"staged row count is {len(own)}, expected {expected}")
+        self.published = [own]
+        # The real publish clears the published attempt's rows from
+        # staging; every other run's rows stay where they were.
+        staging.delete_by_database("pagila", attempt=attempt)
+        return len(own)
+
+
+class _FailingLiveVdb(_LiveVdb):
+    """A live store whose publish always raises -- the staged-count check
+    inside the real publish refusing the swap, for one."""
+
+    def publish_from(
+        self,
+        staging: _StagingVdb,
+        expected: int | None = None,
+        *,
+        attempt: str | None = None,
+    ) -> int:
+        self.publish_calls += 1
+        raise RuntimeError("publish failed")
+
+
+class _FailingStagingVdb(_StagingVdb):
+    """A staging store whose second chunk write raises, partway through
+    the run."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._writes = 0
+
+    def run(self, records: list) -> int:
+        self._writes += 1
+        if self._writes > 1:
+            raise RuntimeError("staging write failed")
+        return super().run(records)
 
 
 class _SharedStagingVdb(_StagingVdb):
@@ -155,7 +215,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     def _get_vdb(**kwargs: Any) -> _StagingVdb:
         assert kwargs.get("collection_name") == DATA_VDB_STAGING_COLLECTION
-        assert kwargs.get("reset") is True
+        # No reset: it would delete a concurrent run's staged rows along
+        # with everything else staged for the database.
+        assert kwargs.get("reset") is not True
         staging = _StagingVdb()
         stagings.append(staging)
         return staging
@@ -244,35 +306,94 @@ def test_a_complete_refresh_publishes_the_replacement(
     assert _published_ids(stores) == ["a", "b", "c"]
 
 
-def test_a_concurrent_runs_rows_in_staging_are_not_published(
+def test_a_concurrent_runs_rows_in_staging_are_left_for_their_owner(
     stores: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Another run's rows sit in the shared staging collection at publish
-    time. This run wrote exactly its expected count, so its own check
-    passes -- but the staged set is not its complete index, and publishing
-    it would swap in the other run's partial rows."""
+    time, and they number exactly what this run wrote -- a count cannot
+    tell the two sets apart. This run must publish its own rows, by the
+    attempt id stamped on them, and leave the other run's rows staged
+    for its own publish."""
     from auto_ontology.ingestion_service.ingest import run_ingest
 
-    _share_staging(monkeypatch, _SharedStagingVdb([[_row("x", [0.9, 0.9])]]))
+    foreign = _row("x", [0.9, 0.9])
+    foreign["metadata"]["ingest_attempt"] = "another-runs-attempt"
+    staging = _SharedStagingVdb([[foreign]])
+    _share_staging(monkeypatch, staging)
     _embed_yielding(
         monkeypatch,
         [_row("a", [0.1, 0.2]), _row("b", [0.3, 0.4])],
     )
 
-    with pytest.raises(RuntimeError):
+    run_ingest(_Connector())
+
+    assert stores.live.publish_calls == 1
+    assert _published_ids(stores) == ["a", "b"]
+    # The other run's row is still staged, untouched by this publish.
+    assert [r["metadata"]["id"] for b in staging.written for r in b] == ["x"]
+
+
+def test_a_failed_publish_discards_only_this_runs_staged_rows(
+    stores: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The publish raises -- its count check refused the swap. The run
+    fails, and its staged rows are discarded: there is no later reset of
+    the shared collection to clean them up, and leaving them would park
+    a dead attempt's rows in staging for good. A concurrent run's rows
+    staged alongside are not this run's to discard."""
+    import auto_ontology.ingestion_service.ingest as mod
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    foreign = _row("x", [0.9, 0.9])
+    foreign["metadata"]["ingest_attempt"] = "another-runs-attempt"
+    staging = _SharedStagingVdb([[foreign]])
+    _share_staging(monkeypatch, staging)
+    failing = _FailingLiveVdb()
+    monkeypatch.setattr(mod, "get_data_vdb", lambda **kwargs: failing)
+    _embed_yielding(
+        monkeypatch,
+        [_row("a", [0.1, 0.2]), _row("b", [0.3, 0.4])],
+    )
+
+    with pytest.raises(RuntimeError, match="publish failed"):
         run_ingest(_Connector())
 
-    assert stores.live.published == []
+    assert failing.publish_calls == 1
+    assert failing.published == []
+    # This run's rows are gone; the other run's row is still staged.
+    assert [r["metadata"]["id"] for b in staging.written for r in b] == ["x"]
+
+
+def test_a_failed_staging_write_discards_the_rows_already_staged(
+    stores: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chunk write raises partway through the run. The chunks already
+    staged belong to this run and no publish is coming for them, so the
+    run discards them on its way out rather than leaving them behind."""
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    staging = _FailingStagingVdb()
+    _share_staging(monkeypatch, staging)
+    _embed_yielding(
+        monkeypatch,
+        [_row("a", [0.1, 0.2])],
+        [_row("b", [0.3, 0.4])],
+    )
+
+    with pytest.raises(RuntimeError, match="staging write failed"):
+        run_ingest(_Connector())
+
+    assert stores.live.publish_calls == 0
+    assert staging.written == []
 
 
 def test_a_concurrent_publish_clearing_staging_is_not_published(
     stores: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The other run published first and cleared staging for the database,
-    taking this run's first chunk with it. This run still wrote its
-    expected count, but only the later chunk is staged at publish time --
-    publishing it would replace the index with a partial one and log
-    success."""
+    """This run's first chunk is gone from staging at publish time. This
+    run still wrote its expected count, but only the later chunk is
+    staged -- publishing it would replace the index with a partial one
+    and log success."""
     from auto_ontology.ingestion_service.ingest import run_ingest
 
     _share_staging(monkeypatch, _ClearedStagingVdb())

@@ -108,6 +108,10 @@ def stub_vdbs(monkeypatch):
     for factory in CONVERSATION_VDBS:
         stub = stubs[factory] = _StubVdb()
         monkeypatch.setattr(r, factory, lambda stub=stub: stub)
+    # The staging collection is reached through the generic factory, with
+    # its collection name as the only argument.
+    staging = stubs["staging"] = _StubVdb()
+    monkeypatch.setattr(r, "get_vdb", lambda **kwargs: staging)
     return stubs
 
 
@@ -400,12 +404,13 @@ def test_the_result_reports_pgvector_rows_from_both_layers(world, stub_vdbs) -> 
 
     result = r.delete_all_data(shop.name)
 
-    # Three from each data-tier collection: the catalog's and the three
-    # conversation ones.
-    assert result.data_rows == 3 * 4
+    # Three from each data-tier collection: the catalog's, the three
+    # conversation ones, and the ingest staging collection.
+    assert result.data_rows == 3 * 5
     assert result.semantic_rows == 3
     assert stub_vdbs["data"].deleted_databases == [shop.name]
     assert stub_vdbs["semantic"].deleted_databases == [shop.name]
+    assert stub_vdbs["staging"].deleted_databases == [shop.name]
     for factory in CONVERSATION_VDBS:
         assert stub_vdbs[factory].deleted_databases == [shop.name], factory
 
@@ -421,11 +426,12 @@ def test_an_unscoped_reset_clears_both_collections(world, stub_vdbs) -> None:
 
     with _rolled_back():
         result = r.delete_all_data(None)
-        assert result.data_rows == 7 * 4
+        assert result.data_rows == 7 * 5
 
     assert stub_vdbs["data"].deleted_all == 1
     assert stub_vdbs["semantic"].deleted_all == 1
     assert stub_vdbs["data"].deleted_databases == []
+    assert stub_vdbs["staging"].deleted_all == 1
     for factory in CONVERSATION_VDBS:
         assert stub_vdbs[factory].deleted_all == 1, factory
 
