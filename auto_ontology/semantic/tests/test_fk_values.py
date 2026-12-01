@@ -11,6 +11,7 @@ import pytest
 from auto_ontology.semantic.fk_values import (
     containment,
     contains,
+    is_padded,
     is_value_search_ambiguous,
 )
 
@@ -48,6 +49,29 @@ def test_numeric_key_matches_numbers_stored_as_text() -> None:
 def test_text_key_compares_rendered_values() -> None:
     assert contains([100, 101], ["100", "101", "102"], limit=_LIMIT)
     assert not contains(["A01", "B07"], ["A01", "A02"], limit=_LIMIT)
+
+
+def test_text_is_compared_trimmed() -> None:
+    """``M_Cast.PID`` stores ``" nm0000288"`` for ``Person.PID``'s ``"nm0000288"``."""
+    assert contains([" nm0000288", "nm0000305 "], ["nm0000288", "nm0000305"], limit=5)
+    assert is_padded([" nm0000288", "nm0000305"])
+    assert not is_padded(["nm0000288", 7, None])
+    assert not is_padded(None)
+
+
+def test_a_padded_key_value_does_not_move_where_the_cut_list_ends() -> None:
+    """``" z"`` sorts first, so the list ends at ``"a18"``, not at ``"z"``."""
+    key = [" z"] + [f"a{i:02d}" for i in range(19)]
+
+    assert containment(["a18", "b00", "b01"], key, limit=20) == 1.0
+    assert containment(["z"], key, limit=20) == 1.0
+    assert containment(["a18"], [f"a{i:02d}" for i in range(20)], limit=20) == 1.0
+
+
+def test_only_spaces_count_as_padding() -> None:
+    """One-argument SQL ``TRIM`` leaves tabs and newlines in place."""
+    assert not contains(["\tabc", "def\n"], ["abc", "def"], limit=5)
+    assert not is_padded(["\tabc", "def\n"])
 
 
 def test_text_range_uses_text_order() -> None:

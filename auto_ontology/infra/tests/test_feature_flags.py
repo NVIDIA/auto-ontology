@@ -14,8 +14,10 @@ import pytest
 from auto_ontology.infra import feature_flags
 from auto_ontology.infra.feature_flags import (
     get_sql_query_timeout_seconds,
+    is_conversation_verify_enabled,
     is_distinct_value_probing_enabled,
     is_pii_detection_enabled,
+    is_table_sql_attribute_extraction_enabled,
     read_configuration_flag,
     read_configuration_int,
 )
@@ -173,6 +175,22 @@ def test_pii_detection_survives_a_junk_row(monkeypatch: pytest.MonkeyPatch) -> N
         assert is_pii_detection_enabled() is False
 
 
+def test_conversation_verify_defaults_to_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opt-in: it drops edges, so an instance that has not chosen keeps them."""
+    with _patched(monkeypatch, None) as cursor:
+        assert is_conversation_verify_enabled() is False
+    assert cursor.executed[0][1] == ("conversation_verify_enabled",)
+
+
+def test_conversation_verify_honours_an_explicit_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _patched(monkeypatch, ("true",)):
+        assert is_conversation_verify_enabled() is True
+
+
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [("45", 45), (" 45 ", 45), ("1", 1), ("3600", 3600)],
@@ -199,3 +217,29 @@ def test_sql_query_timeout_defaults_to_30_seconds(
     """An instance running without the frontend never writes the row."""
     with _patched(monkeypatch, None):
         assert get_sql_query_timeout_seconds() == 30
+
+
+def test_table_sql_attributes_default_to_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ENABLE_TABLE_SQL_ATTRIBUTES", raising=False)
+    assert is_table_sql_attribute_extraction_enabled() is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        (" TRUE ", True),
+        ("1", True),
+        ("yes", True),
+        ("false", False),
+        ("0", False),
+        ("", False),
+    ],
+)
+def test_table_sql_attributes_read_the_env_var(
+    monkeypatch: pytest.MonkeyPatch, value: str, expected: bool
+) -> None:
+    monkeypatch.setenv("ENABLE_TABLE_SQL_ATTRIBUTES", value)
+    assert is_table_sql_attribute_extraction_enabled() is expected

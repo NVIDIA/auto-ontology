@@ -12,6 +12,7 @@ import { ConnectionSelectDataStep } from '@/components/connectionsPage/steps/Con
 import { ConnectionTypeStep } from '@/components/connectionsPage/steps/ConnectionTypeStep';
 import {
 	CONNECTION_EITHER_FIELDS,
+	connectionFieldIsVisible,
 	connectionFieldsFor,
 	ConnectionType,
 	type ConnectionFieldKey,
@@ -36,18 +37,41 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 
 type FieldValues = Partial<Record<ConnectionFieldKey, string>>;
 
+const defaultFieldValues = (type: ConnectionType): FieldValues =>
+	Object.fromEntries(
+		connectionFieldsFor(type)
+			.filter((field) => field.defaultValue != null)
+			.map((field) => [field.key, field.defaultValue]),
+	);
+
 /** The form stores every value as a string; a checkbox is 'true'/''. */
 const toFieldValue = (raw: unknown): string => {
 	if (typeof raw === 'boolean') return raw ? 'true' : '';
+	if (Array.isArray(raw)) {
+		return raw.filter((value): value is string => typeof value === 'string').join('\n');
+	}
 	return typeof raw === 'string' ? raw : '';
 };
 
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;
+	const normalized =
+		params.type === ConnectionType.BIGQUERY
+			? {
+					...stored,
+					project: stored.project ?? stored.database,
+					datasets: stored.datasets ?? stored.schemas,
+				}
+			: stored;
 	return Object.fromEntries(
 		connectionFieldsFor(params.type)
-			.filter((field) => stored[field.key] != null)
-			.map((field) => [field.key, toFieldValue(stored[field.key])]),
+			.filter((field) => normalized[field.key] != null || field.defaultValue != null)
+			.map((field) => [
+				field.key,
+				normalized[field.key] == null
+					? (field.defaultValue ?? '')
+					: toFieldValue(normalized[field.key]),
+			]),
 	);
 };
 
@@ -79,7 +103,9 @@ export const ConnectionModal = ({
 		connection?.connection.type ?? ConnectionType.POSTGRESQL,
 	);
 	const [values, setValues] = useState<FieldValues>(() =>
-		connection == null ? {} : toFieldValues(connection.connection),
+		connection == null
+			? defaultFieldValues(ConnectionType.POSTGRESQL)
+			: toFieldValues(connection.connection),
 	);
 	const [alert, setAlert] = useState<string | null>(null);
 
@@ -103,9 +129,17 @@ export const ConnectionModal = ({
 	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
 		if (connection == null) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
+		const bigQueryUsesAdc =
+			connection.connection.type === ConnectionType.BIGQUERY &&
+			(stored.auth_mode ?? 'service_account') === 'adc';
 		return new Set(
 			connectionFieldsFor(connection.connection.type)
-				.filter((field) => field.secret === true && stored[field.key] == null)
+				.filter(
+					(field) =>
+						field.secret === true &&
+						stored[field.key] == null &&
+						!(bigQueryUsesAdc && field.key === 'credentials_json'),
+				)
 				.map((field) => field.key),
 		);
 	}, [connection]);
@@ -138,7 +172,9 @@ export const ConnectionModal = ({
 				field.key,
 				// Checkbox fields go over the wire as real booleans; the form
 				// stores them as 'true'/'' like every other value.
-				field.boolean ? values[field.key] === 'true' : (values[field.key] ?? '').trim(),
+				field.boolean
+					? values[field.key] === 'true'
+					: (values[field.key] ?? field.defaultValue ?? '').trim(),
 			]);
 			const base = { type: connectionType, ...Object.fromEntries(entries) };
 			if (supportsSchemaSelection) {
@@ -150,6 +186,13 @@ export const ConnectionModal = ({
 					return { ...base, schemas: selectedSchemas } as ConnectionInput;
 				}
 			}
+			if (connectionType === ConnectionType.BIGQUERY) {
+				const datasets = (values.datasets ?? '')
+					.split(/[\n,]/)
+					.map((dataset) => dataset.trim())
+					.filter(Boolean);
+				return { ...base, datasets } as ConnectionInput;
+			}
 			return base as ConnectionInput;
 		},
 		[connectionType, values, supportsSchemaSelection, selectedSchemas, explicitSchema],
@@ -158,9 +201,10 @@ export const ConnectionModal = ({
 	const fieldsComplete = useMemo(() => {
 		const allRequiredPresent = connectionFieldsFor(connectionType).every(
 			(field) =>
+				!connectionFieldIsVisible(connectionType, field, values) ||
 				field.optional ||
 				keepCurrentKeys.has(field.key) ||
-				(values[field.key] ?? '').trim().length > 0,
+				(values[field.key] ?? field.defaultValue ?? '').trim().length > 0,
 		);
 		// Alternative credentials are each optional on their own, so the "every
 		// required field" check above cannot see that one of them is still needed.
@@ -194,7 +238,7 @@ export const ConnectionModal = ({
 
 	const handleSelectType = (type: ConnectionType): void => {
 		setConnectionType(type);
-		setValues({});
+		setValues(defaultFieldValues(type));
 		setAlert(null);
 		setIsConnectionTested(false);
 		setTestSuccessMessage(null);
