@@ -520,9 +520,11 @@ class _FakeResponse:
 
 
 def _hosted_chat_nvidia(
-    monkeypatch: pytest.MonkeyPatch, contents: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    contents: list[str],
+    base_url: str = "https://integrate.api.nvidia.com/v1",
 ) -> tuple[Any, list[dict]]:
-    """A real hosted ``ChatNVIDIA`` whose HTTP call returns *contents* in turn."""
+    """A real ``ChatNVIDIA`` whose HTTP call returns *contents* in turn."""
     from langchain_nvidia_ai_endpoints import ChatNVIDIA
     from langchain_nvidia_ai_endpoints._common import _NVIDIABaseClient
 
@@ -534,7 +536,7 @@ def _hosted_chat_nvidia(
         client = ChatNVIDIA(
             model="nvidia/nemotron-3.5-lightning-30b-a3b",
             api_key="nvapi-test",
-            base_url="https://integrate.api.nvidia.com/v1",
+            base_url=base_url,
         )
     payloads: list[dict] = []
     replies = iter(contents)
@@ -568,6 +570,22 @@ def test_chat_nvidia_sends_guided_json_at_the_payload_top_level(
     assert payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
     assert "nvext" not in payloads[0]
     assert "response_format" not in payloads[0]
+
+
+def test_self_hosted_chat_nvidia_can_fall_back_to_response_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, ["", "", '{"name": "x"}'], base_url="http://localhost:8000/v1"
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert payloads[-1]["response_format"]["type"] == "json_schema"
+    assert "chat_template_kwargs" not in payloads[0]
 
 
 def test_bound_chat_nvidia_keeps_its_bound_arguments(

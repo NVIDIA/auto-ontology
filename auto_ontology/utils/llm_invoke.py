@@ -477,8 +477,14 @@ def _structured_output_kwargs(llm: BaseChatModel) -> dict:
     return {}
 
 
-def _is_chat_nvidia(llm: object) -> bool:
-    """Whether *llm* is a ``ChatNVIDIA`` client, including a ``.bind()`` wrapper."""
+def _is_hosted_chat_nvidia(llm: object) -> bool:
+    """Whether *llm* is a ``ChatNVIDIA`` client for the hosted NVIDIA API,
+    including a ``.bind()`` wrapper.
+
+    Self-hosted NIMs are left to ``with_structured_output``, whose format
+    negotiation can fall back to ``response_format`` where ``guided_json`` is
+    not supported.
+    """
     try:
         from langchain_nvidia_ai_endpoints import ChatNVIDIA
     except ImportError:
@@ -486,7 +492,7 @@ def _is_chat_nvidia(llm: object) -> bool:
     current = llm
     for _ in range(_MAX_BINDING_DEPTH):
         if isinstance(current, ChatNVIDIA):
-            return True
+            return bool(getattr(current._client, "is_hosted", False))
         bound = getattr(current, "bound", None)
         if bound is None or isinstance(bound, (str, bytes, int, float, bool)):
             return False
@@ -661,7 +667,7 @@ def safe_invoke_with_structured_output(
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
-    guided_json = _is_chat_nvidia(llm)
+    guided_json = _is_hosted_chat_nvidia(llm)
 
     for attempt in range(RETRY_MAX_ATTEMPTS):
         try:
