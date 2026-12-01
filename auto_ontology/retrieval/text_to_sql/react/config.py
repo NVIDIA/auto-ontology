@@ -170,11 +170,12 @@ def grep_enabled() -> bool:
 def skills() -> tuple[str, ...]:
     """The skills the model may load with ``load_skill``, in the order listed.
 
-    Off by default. ``TEXT_TO_SQL_REACT_SKILLS=interpretations`` (a
-    comma-separated list of names from ``react.skills.SKILLS``) offers the tool
-    and lists those skills in the system prompt. Unknown names are ignored.
+    ``TEXT_TO_SQL_REACT_SKILLS`` (a comma-separated list of names from
+    ``react.skills.SKILLS``) offers the tool and lists those skills in the
+    system prompt; unset, it is ``interpretations``, and empty turns skills
+    off. Unknown names are ignored.
     """
-    names = os.environ.get("TEXT_TO_SQL_REACT_SKILLS", "").split(",")
+    names = os.environ.get("TEXT_TO_SQL_REACT_SKILLS", "interpretations").split(",")
     known = []
     for name in (n.strip().lower() for n in names):
         if not name or name in known:

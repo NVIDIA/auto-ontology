@@ -29,7 +29,6 @@ FINAL = "SELECT SUM(amount) FROM orders"
 
 @pytest.fixture
 def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
-    monkeypatch.delenv("TEXT_TO_SQL_REACT_SKILLS", raising=False)
     catalog = FakeCatalog(SHOP_CATALOG)
     monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
     return show_shop_tables(ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)]))
@@ -117,7 +116,15 @@ def test_a_malformed_skill_file_is_refused(text: str) -> None:
         parse("demo", text)
 
 
-def test_skills_are_off_by_default(ctx: ToolContext) -> None:
+def test_interpretations_is_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_SKILLS")
+
+    assert config.skills() == ("interpretations",)
+    names = [t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL)]
+    assert names == ["retrieve", "run_sql", "submit", "load_skill"]
+
+
+def test_an_empty_setting_turns_skills_off(ctx: ToolContext) -> None:
     assert config.skills() == ()
     assert "load_skill" not in prompts.system_prompt_for(EpisodeMode.SQL, None)
     names = [t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL)]
