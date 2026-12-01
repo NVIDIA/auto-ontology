@@ -15,8 +15,10 @@ from auto_ontology.dal.model_interchange import (
     ModelImportValidationError,
     UnknownDatabaseIdsError,
 )
+from auto_ontology.dal.owners import CATALOG_EDIT, EditSubject
 from auto_ontology.server.model_interchange import service
 from auto_ontology.server.model_interchange.schemas import ExportRequest
+from auto_ontology.server.owners import enforce_edit
 from auto_ontology.server.responses import ModelImportResponse
 
 router = APIRouter()
@@ -81,6 +83,15 @@ async def import_model(
     embed: bool = Query(default=True),
 ) -> dict:
     """Import a native Auto Ontology or Apache Ossie model YAML file or raw YAML body."""
+    if replace:
+        # Replacement can update or delete semantics across several owners, so
+        # it requires the caller's own catalog-wide permission rather than an
+        # owner group's permission for any one row.
+        enforce_edit(
+            request,
+            EditSubject(permission=CATALOG_EDIT, owner_id=None),
+        )
+
     if file is not None:
         raw = await file.read()
     else:
