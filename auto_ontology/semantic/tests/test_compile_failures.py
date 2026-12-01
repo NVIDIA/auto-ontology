@@ -75,16 +75,22 @@ def test_later_stages_still_run_then_the_failure_is_raised(
 def test_later_stage_failure_preserves_the_table_failure(
     monkeypatch: pytest.MonkeyPatch,
     stages: dict[str, MagicMock],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(compile_mod, "compile_semantic_layer", _raise_failed)
     later_error = RuntimeError("term family failure")
     stages["resolve_term_families"].side_effect = later_error
 
-    with pytest.raises(TableCompilationError) as excinfo:
-        compile_mod.run_semantic_compilation("wwi")
+    with caplog.at_level(logging.ERROR, logger="auto_ontology.semantic.compile"):
+        with pytest.raises(TableCompilationError) as excinfo:
+            compile_mod.run_semantic_compilation("wwi")
 
     assert excinfo.value.compiled == 4
     assert excinfo.value.__cause__ is later_error
+    assert (
+        "Semantic post-processing failed during term family resolution after "
+        "1 table compilation failure(s); remaining stages were skipped"
+    ) in caplog.text
 
 
 def test_a_clean_pass_still_reports_success(

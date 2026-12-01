@@ -29,10 +29,19 @@ from auto_ontology.semantic.visit_enter import process_table, reset_sampling_bre
 logger = logging.getLogger(__name__)
 
 _WORKERS = 3
+_FAILED_TABLE_LOG_LIMIT = 20
 
 # Returned by a table worker whose processing raised, so the run can tell a
 # failed table from one it skipped on purpose (no columns, or cancelled).
 _FAILED = object()
+
+
+def _summarize_table_names(table_names: list[str]) -> str:
+    """Keep failure logs bounded while the exception retains every table name."""
+    names = sorted(table_names)
+    shown = ", ".join(names[:_FAILED_TABLE_LOG_LIMIT])
+    omitted = len(names) - _FAILED_TABLE_LOG_LIMIT
+    return f"{shown}, and {omitted} more" if omitted > 0 else shown
 
 
 class TableCompilationError(RuntimeError):
@@ -54,7 +63,7 @@ class TableCompilationError(RuntimeError):
         self.total = total
         super().__init__(
             f"{len(failed_tables)} of {total} table(s) failed to compile: "
-            f"{', '.join(failed_tables)}"
+            f"{_summarize_table_names(failed_tables)}"
         )
 
 
@@ -301,20 +310,23 @@ def compile_semantic_layer(
             ),
         )
 
-    if is_cancelled():
+    cancelled = is_cancelled()
+    if failed_tables:
+        logger.error(
+            "Compilation %s with failures — %d table(s) processed, %d failed: %s",
+            "cancelled" if cancelled else "complete",
+            count,
+            len(failed_tables),
+            _summarize_table_names(failed_tables),
+        )
+
+    if cancelled:
         logger.info(
             "Compilation cancelled — %d of %d table(s) compiled before stopping",
             count,
             len(tables),
         )
-    elif failed_tables:
-        logger.error(
-            "Compilation complete with failures — %d table(s) processed, %d failed: %s",
-            count,
-            len(failed_tables),
-            ", ".join(sorted(failed_tables)),
-        )
-    else:
+    elif not failed_tables:
         logger.info("Compilation complete — %d table(s) processed", count)
 
     if failed_tables:

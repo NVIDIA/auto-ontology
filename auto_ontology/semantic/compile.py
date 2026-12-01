@@ -130,6 +130,7 @@ def _run_semantic_compilation(
             raise table_failure
         return count
 
+    later_stage = "term family resolution"
     try:
         logger.info("=" * 60)
         logger.info("Resolving term families…")
@@ -137,12 +138,14 @@ def _run_semantic_compilation(
         family_count = resolve_term_families(database_name, embedder)
         logger.info("Term families found: %d", family_count)
 
+        later_stage = "semantic FK resolution"
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
         fk_count = resolve_semantic_fks(database_name)
         logger.info("Semantic FK edges created: %d", fk_count)
 
+        later_stage = "unmatched FK attachment"
         logger.info("=" * 60)
         logger.info("Attaching unmatched FK columns…")
         logger.info("=" * 60)
@@ -151,6 +154,7 @@ def _run_semantic_compilation(
         )
         logger.info("Unmatched FK columns attached: %d", unmatched_count)
 
+        later_stage = "SqlAttribute suggestion"
         from auto_ontology.semantic.sql_attribute_suggester import (
             suggest_sql_attributes,
         )
@@ -161,12 +165,14 @@ def _run_semantic_compilation(
         attr_count = suggest_sql_attributes(database_name)
         logger.info("New SqlAttribute nodes written: %d", attr_count)
 
+        later_stage = "bridge-table SqlAttribute construction"
         logger.info("=" * 60)
         logger.info("Building bridge tables sql attributes")
         logger.info("=" * 60)
         bridge_table_count = build_bridge_tables_sql_attributes(database_name)
         logger.info("Bridge tables built: %d", bridge_table_count)
 
+        later_stage = "ColumnAttribute description"
         logger.info("=" * 60)
         logger.info("Describing ColumnAttributes…")
         logger.info("=" * 60)
@@ -174,8 +180,14 @@ def _run_semantic_compilation(
         logger.info("ColumnAttributes described: %d", described_count)
     except Exception as later_error:
         if table_failure is not None:
-            # Keep the partial table count visible to the scheduler while
-            # retaining the later-stage failure as the chained cause.
+            logger.exception(
+                "Semantic post-processing failed during %s after %d table "
+                "compilation failure(s); remaining stages were skipped",
+                later_stage,
+                len(table_failure.failed_tables),
+            )
+            # Preserve the partial table count for the scheduler and retain
+            # the post-processing failure as the chained cause.
             raise table_failure from later_error
         raise
     finally:

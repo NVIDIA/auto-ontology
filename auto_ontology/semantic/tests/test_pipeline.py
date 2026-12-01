@@ -20,6 +20,17 @@ from auto_ontology.semantic.pipeline import (
 )
 
 
+def test_table_failure_message_caps_names_but_retains_the_full_list() -> None:
+    failed_tables = [f"sales.table_{index:02d}" for index in range(25)]
+
+    error = TableCompilationError(failed_tables, compiled=1, total=26)
+
+    assert error.failed_tables == failed_tables
+    assert "sales.table_19" in str(error)
+    assert "sales.table_20" not in str(error)
+    assert "and 5 more" in str(error)
+
+
 @patch("auto_ontology.semantic.pipeline.process_table")
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")
 @patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
@@ -176,6 +187,37 @@ def test_failed_tables_fail_the_run_and_are_named(
     text = caplog.text
     assert "Compilation complete — " not in text
     assert "1 table(s) processed, 2 failed: archive.orders, sales.orders" in text
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_failed_tables_are_logged_when_the_pass_is_cancelled(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders", "schema_name": "sales"}
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
+    mock_process.side_effect = RuntimeError("boom")
+
+    with (
+        patch(
+            "auto_ontology.semantic.pipeline.is_cancelled",
+            side_effect=[False, True],
+        ),
+        caplog.at_level(logging.INFO, logger="auto_ontology.semantic.pipeline"),
+        pytest.raises(TableCompilationError),
+    ):
+        compile_semantic_layer("dbx")
+
+    assert "Compilation cancelled with failures" in caplog.text
+    assert "1 failed: sales.orders" in caplog.text
 
 
 @patch("auto_ontology.semantic.pipeline.process_table")
