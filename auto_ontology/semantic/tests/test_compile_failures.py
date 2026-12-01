@@ -1,4 +1,5 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026, Sai Guna Vardhan Vudatala
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 """run_semantic_compilation when some tables fail.
@@ -42,6 +43,9 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     )
     monkeypatch.setattr(compile_mod, "load_domain_summary", lambda db: None)
     monkeypatch.setattr(compile_mod, "build_semantic_embedder", MagicMock())
+    monkeypatch.setattr(
+        compile_mod, "fetch_fallback_term_names_for_database", lambda *_a, **_k: []
+    )
     monkeypatch.setattr(compile_mod, "is_cancelled", lambda: False)
     return mocks
 
