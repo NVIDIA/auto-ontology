@@ -60,6 +60,7 @@ def get_schema_columns(database_name, schema_name):
             s.catalog_column.c.id.label("id"),
             s.catalog_column.c.data_type,
             s.catalog_column.c.is_nullable,
+            s.catalog_column.c.ordinal_position,
         )
         .select_from(_catalog_join())
         .where(

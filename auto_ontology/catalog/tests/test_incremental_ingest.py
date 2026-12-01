@@ -245,6 +245,58 @@ def test_changed_column_type_is_updated_in_place(source_db: str) -> None:
     )
 
 
+def test_reordered_columns_are_updated_in_place(source_db: str) -> None:
+    def column_positions() -> dict[str, tuple[str, int]]:
+        return {
+            column: (
+                catalog.column_property(source_db, "orders", column, "id"),
+                catalog.column_property(
+                    source_db, "orders", column, "ordinal_position"
+                ),
+            )
+            for column in ("order_id", "customer_id", "total")
+        }
+
+    _ingest(source_db)
+    before = column_positions()
+    assert [position for _, position in before.values()] == [1, 2, 3]
+
+    _mutate(
+        source_db,
+        "DROP TABLE shop.orders",
+        "CREATE TABLE shop.orders (order_id integer PRIMARY KEY, "
+        "total numeric(10,2), customer_id integer REFERENCES shop.customer(customer_id))",
+    )
+    _ingest(source_db)
+    after = column_positions()
+    assert [column_id for column_id, _ in after.values()] == [
+        column_id for column_id, _ in before.values()
+    ]
+    assert [position for _, position in after.values()] == [1, 3, 2]
+
+
+def test_unknown_column_position_preserves_stored_position(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.connectors.postgres import PostgresDatabase
+
+    _ingest(source_db)
+    get_columns = PostgresDatabase.get_columns
+    monkeypatch.setattr(
+        PostgresDatabase,
+        "get_columns",
+        lambda self: get_columns(self).drop(columns="ordinal_position"),
+    )
+    _mutate(source_db, "ALTER TABLE shop.customer ALTER COLUMN email TYPE text")
+    _ingest(source_db)
+    assert (
+        catalog.column_property(source_db, "customer", "email", "data_type") == "text"
+    )
+    assert (
+        catalog.column_property(source_db, "customer", "email", "ordinal_position") == 3
+    )
+
+
 def test_added_then_dropped_table_leaves_no_trace(source_db: str) -> None:
     _ingest(source_db)
     baseline = catalog.entity_counts(source_db)
