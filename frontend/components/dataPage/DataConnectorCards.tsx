@@ -5,7 +5,7 @@
 'use client';
 
 import { NoResults } from '@/common/EmptyState';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
@@ -16,20 +16,21 @@ import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { connectorsToCsv, downloadTextFile, searchConnectors } from '@/lib/data/connector-list';
 import { findOwner } from '@/lib/owners';
+import type {
+	ConnectorCardProps,
+	ConnectorListProps,
+	ToolbarIconButtonProps,
+	CardRowProps,
+	DataConnectorCardsProps,
+} from '@/types/dataConnectors';
 import type { Database } from '@/types/datasources';
-import type { Owner } from '@/types/owners';
-
-export type DataConnectorCardsProps = {
-	databases: Database[];
-	owners: Owner[];
-};
 
 const CARD_DATE_FORMAT = 'DD MMM, YYYY';
 
 const dateOrDash = (value: string | null | undefined): string =>
 	value ? formatDate(value, CARD_DATE_FORMAT) : '—';
 
-const CardRow = ({ label, children }: { label: string; children: ReactNode }) => (
+const CardRow = ({ label, children }: CardRowProps) => (
 	<div className="flex h-8 items-center justify-between py-0.5 text-sm">
 		<span className="min-w-[70px] shrink-0 whitespace-nowrap text-[#5a5e64] dark:text-[#b8b8c1]">
 			{label}
@@ -42,8 +43,12 @@ const CardRow = ({ label, children }: { label: string; children: ReactNode }) =>
 const connectorIcon = (database: Database): IconName =>
 	database.dialect === ConnectionType.SNOWFLAKE ? IconName.Snowflake : IconName.Database;
 
+/** The connector's type as text, for assistive technology. */
+const connectorTypeLabel = (database: Database): string =>
+	database.dialect === ConnectionType.SNOWFLAKE ? 'Snowflake' : 'Database';
+
 /** One connector: its icon and name, then owner, created and last-pulled. */
-const ConnectorCard = ({ database, owners }: { database: Database; owners: Owner[] }) => {
+const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 	return (
 		<Link
 			href={catalogPathFromFocusId(database.id)}
@@ -77,15 +82,7 @@ const ConnectorCard = ({ database, owners }: { database: Database; owners: Owner
 };
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
-const ToolbarIconButton = ({
-	icon,
-	label,
-	onClick,
-}: {
-	icon: IconName;
-	label: string;
-	onClick?: (event: React.MouseEvent) => void;
-}) => (
+const ToolbarIconButton = ({ icon, label, onClick }: ToolbarIconButtonProps) => (
 	<button
 		type="button"
 		aria-label={label}
@@ -98,7 +95,7 @@ const ToolbarIconButton = ({
 );
 
 /** The list layout: one row per connector, same fields as the card. */
-const ConnectorList = ({ databases, owners }: { databases: Database[]; owners: Owner[] }) => {
+const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 	// "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right.
 	const headerCell =
 		'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-[590] whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white';
@@ -128,6 +125,7 @@ const ConnectorList = ({ databases, owners }: { databases: Database[]; owners: O
 									className="mx-auto h-6 w-6"
 									aria-hidden
 								/>
+								<span className="sr-only">{connectorTypeLabel(database)}</span>
 							</td>
 							<td className={cell}>
 								<Link

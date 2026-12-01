@@ -22,8 +22,9 @@ export const searchConnectors = (databases: Database[], query: string): Database
 		: databases.filter((database) => database.name.toLowerCase().includes(needle));
 };
 
-// A cell that opens with one of these is run as a formula by spreadsheets.
-const FORMULA_START = /^[=+\-@\t\r]/;
+// A cell that opens with one of these (or whitespace/line breaks an importer may
+// strip first) is run as a formula by spreadsheets.
+const FORMULA_START = /^[\s=+\-@]/;
 
 const csvCell = (value: string): string => {
 	const safe = FORMULA_START.test(value) ? `'${value}` : value;
