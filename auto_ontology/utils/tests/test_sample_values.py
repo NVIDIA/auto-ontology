@@ -106,3 +106,25 @@ def test_decimal_sample_round_trip_keeps_scale_without_extra_quotes() -> None:
     sample = Decimal("12.50")
     assert parse_sample_values(dump_sample_values([sample])) == ["12.50"]
     assert stringify_sample_values([sample]) == ["12.50"]
+
+
+# A DuckDB GEOMETRY point profiled as text: its WKB bytes, NUL bytes included.
+_WKB_TEXT = (
+    "\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x80V\xc0\x00\x00\x00\x00\x00\x00@@"
+)
+
+
+def test_dump_sample_values_drops_binary_values() -> None:
+    """Postgres rejects NUL in text, so one such sample would fail the
+    table's data-VDB refresh (#804); binary values are not readable samples
+    anyway."""
+    stored = dump_sample_values([_WKB_TEXT, b"\x01\x00", "Jackson", 10])
+    assert parse_sample_values(stored) == ["Jackson", 10]
+    assert dump_sample_values([_WKB_TEXT, bytearray(b"\x00\x01")]) is None
+
+
+def test_parse_sample_values_drops_binary_values_already_stored() -> None:
+    """Rows profiled before the fix read back clean, without a re-profile."""
+    stored = '["\\u0001\\u0000\\u0000", "POINT (1 2)"]'
+    assert parse_sample_values(stored) == ["POINT (1 2)"]
+    assert stringify_sample_values(stored) == ["POINT (1 2)"]
