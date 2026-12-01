@@ -512,6 +512,7 @@ def test_failed_tables_record_the_pass_as_failed(
     assert finished == [(7, RUN_FAILED)]
     assert "semantic: finished successfully" not in text
     assert "1 failed" in text
+    assert "50 table(s) processed" in text
     # The failed tables are named in the logged exception, not left to a count.
     assert "1 of 51 table(s) failed to compile: sales.orders" in caplog.text
 
