@@ -1181,6 +1181,7 @@ def test_extension_candidates_are_single_key_tables_with_a_term(world) -> None:
     assert row["pk_column_id"] == world.columns["customers.id"]
     assert row["attribute_ids"] == [world.attributes["customers-id"]]
     assert row["protected"] is False
+    assert row["key_attribute_id"] == world.attributes["customers-id"]
 
 
 def test_extension_candidates_skip_a_key_that_is_a_declared_fk(world) -> None:
@@ -1218,6 +1219,10 @@ def test_extension_candidates_protect_certified_and_edited_attributes(world) -> 
     } == {
         ("customers", (), True),
         ("orders", (), True),
+    }
+    assert {r["key_attribute_id"] for r in rows} == {
+        world.attributes["customers-id"],
+        world.attributes["orders-id"],
     }
 
 
@@ -1286,6 +1291,62 @@ def test_a_key_that_gained_a_protected_attribute_is_left_whole(world) -> None:
     assert a.delete_column_attributes(row["pk_column_id"], row["attribute_ids"]) == []
     assert _attribute_exists(attribute_id)
     assert _attribute_exists(edited)
+
+
+def _semantic_fk_targets(column_id: str) -> set[str]:
+    rows = store().query_read(
+        select(s.column__semantic_fk.c.attribute_id).where(
+            s.column__semantic_fk.c.column_id == column_id
+        )
+    )
+    return {row["attribute_id"] for row in rows}
+
+
+def test_demoting_an_extension_key_points_it_at_the_parent(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    parent = world.attributes["customers-id"]
+
+    assert a.demote_extension_key(
+        world.columns["dim_customer.id"], [child], parent
+    ) == [child]
+
+    assert not _attribute_exists(child)
+    assert _semantic_fk_targets(world.columns["dim_customer.id"]) == {parent}
+
+
+def test_demoting_writes_no_edge_when_nothing_is_deleted(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == child)
+        .values(certified=True)
+    )
+
+    assert (
+        a.demote_extension_key(
+            world.columns["dim_customer.id"], [child], world.attributes["customers-id"]
+        )
+        == []
+    )
+    assert _semantic_fk_targets(world.columns["dim_customer.id"]) == set()
+
+
+def test_a_refused_edge_rolls_the_demotion_back(world, monkeypatch) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    monkeypatch.setattr(a, "merge_semantic_fk", lambda column_id, attr_id: False)
+
+    with pytest.raises(ValueError):
+        a.demote_extension_key(
+            world.columns["dim_customer.id"], [child], world.attributes["customers-id"]
+        )
+
+    assert _attribute_exists(child)
 
 
 # --------------------------------------------------------------------------

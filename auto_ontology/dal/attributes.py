@@ -656,9 +656,11 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
 
     ``attribute_ids`` lists the column's semantic attributes nobody certified
     or edited. ``protected`` is true when the column owns any other attribute,
-    which a compile must not delete. Rows also carry ``table_id``,
-    ``table_name``, ``schema_id``, ``schema_name``, ``description``,
-    ``pk_column_id``, ``pk_column``, ``data_type`` and ``distinct_values``.
+    which a compile must not delete. ``key_attribute_id`` is the lowest id of
+    all the column's attributes, the one a table extending this one references.
+    Rows also carry ``table_id``, ``table_name``, ``schema_id``,
+    ``schema_name``, ``description``, ``pk_column_id``, ``pk_column``,
+    ``data_type`` and ``distinct_values``.
     """
     attribute = s.column_attribute
     deletable = _compile_may_delete(attribute)
@@ -690,6 +692,7 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
                 literal([]),
             ).label("attribute_ids"),
             func.bool_or(~deletable).label("protected"),
+            func.min(attribute.c.id).label("key_attribute_id"),
         )
         .select_from(
             s.catalog_table.join(
@@ -767,6 +770,27 @@ def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[s
         .returning(attribute.c.id)
     )
     return [row["id"] for row in rows]
+
+
+def demote_extension_key(
+    column_id: str, attribute_ids: list[str], parent_attribute_id: str
+) -> list[str]:
+    """Make the key *column_id* a foreign key to *parent_attribute_id*.
+
+    Deletes the key's *attribute_ids* as :func:`delete_column_attributes`
+    does, and in the same transaction points the column at the parent's key
+    attribute with a ``SEMANTIC_FK``. Returns the ids deleted; when none are,
+    no edge is written either. Raises ``ValueError``, deleting nothing, when
+    the edge is refused.
+    """
+    with write_transaction():
+        deleted = delete_column_attributes(column_id, attribute_ids)
+        if deleted and not merge_semantic_fk(column_id, parent_attribute_id):
+            raise ValueError(
+                f"{column_id} cannot reference {parent_attribute_id}: "
+                "different databases"
+            )
+    return deleted
 
 
 def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:

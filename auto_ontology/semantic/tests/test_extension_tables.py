@@ -40,6 +40,7 @@ def _row(
         if attribute_ids is not None
         else [f"a:{name}.id"],
         "protected": protected,
+        "key_attribute_id": f"a:{name}.id",
     }
 
 
@@ -118,15 +119,15 @@ def _resolve(
         patch(f"{_MODULE}.get_llm_client"),
         patch(f"{_MODULE}.invoke_with_structured_output", return_value=selection),
         patch(
-            f"{_MODULE}.delete_column_attributes",
-            side_effect=lambda column_id, ids: list(ids),
+            f"{_MODULE}.demote_extension_key",
+            side_effect=lambda column_id, ids, parent_id: list(ids),
         ) as delete,
     ):
         count = resolve_extension_tables("warehouse", embedder)
     return count, delete, embedder
 
 
-def test_resolve_deletes_the_key_attributes_of_a_confirmed_extension() -> None:
+def test_resolve_points_a_confirmed_extension_at_its_parent() -> None:
     rows = [_row("customers", protected=True), _row("dim_customer")]
     selection = ExtensionParentSelection(
         parent_table_id="t:customers", rationale="dimension over customers"
@@ -135,8 +136,30 @@ def test_resolve_deletes_the_key_attributes_of_a_confirmed_extension() -> None:
     count, delete, embedder = _resolve(rows, selection)
 
     assert count == 1
-    delete.assert_called_once_with("c:dim_customer.id", ["a:dim_customer.id"])
+    delete.assert_called_once_with(
+        "c:dim_customer.id", ["a:dim_customer.id"], "a:customers.id"
+    )
     embedder.vdb.delete_by_id.assert_called_once_with("a:dim_customer.id")
+
+
+def test_resolve_skips_an_extension_whose_edge_is_refused() -> None:
+    rows = [_row("customers", protected=True), _row("dim_customer")]
+    embedder = MagicMock()
+    with (
+        patch(f"{_MODULE}.fetch_extension_candidates", return_value=rows),
+        patch(f"{_MODULE}.fetch_table_families", return_value=[]),
+        patch(f"{_MODULE}.fetch_family_candidates", return_value=[]),
+        patch(f"{_MODULE}.get_llm_client"),
+        patch(
+            f"{_MODULE}.invoke_with_structured_output",
+            return_value=ExtensionParentSelection(parent_table_id="t:customers"),
+        ),
+        patch(f"{_MODULE}.demote_extension_key", side_effect=ValueError("refused")),
+    ):
+        count = resolve_extension_tables("warehouse", embedder)
+
+    assert count == 0
+    embedder.vdb.delete_by_id.assert_not_called()
 
 
 def test_resolve_deletes_nothing_when_the_llm_declines() -> None:

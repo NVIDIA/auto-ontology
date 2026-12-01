@@ -12,10 +12,8 @@ of its own, so each copy looks like a separate entity and nothing joins them.
 This pass runs before semantic FK resolution. For every table keyed by one
 column it shortlists the tables it may extend — by name, and by whether their
 key's stored values hold its key's — and asks the LLM which, if any, it does.
-A confirmed extension loses its key's ColumnAttributes, which leaves the key
-column unlinked: ``resolve_semantic_fks`` then links it to the parent's key
-like any other foreign key, and ``attach_unmatched_fk_columns`` gives it an
-attribute back if nothing is found.
+A confirmed extension loses its key's ColumnAttributes, and its key column
+gets a ``SEMANTIC_FK`` to the parent's key attribute in their place.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from auto_ontology.dal.attributes import (
-    delete_column_attributes,
+    demote_extension_key,
     fetch_extension_candidates,
 )
 from auto_ontology.dal.term_families import (
@@ -254,7 +252,7 @@ def resolve_extension_tables(
 ) -> int:
     """Demote the keys of the tables of *database_name* that extend another.
 
-    Returns the number of tables whose key ColumnAttributes were deleted.
+    Returns the number of tables whose key now references their parent's.
     """
     candidates = fetch_extension_candidates(database_name)
     children = [
@@ -324,9 +322,20 @@ def resolve_extension_tables(
             logger.info("resolve_extension_tables: cancelled")
             break
         table = by_id[child]
-        deleted = delete_column_attributes(
-            table["pk_column_id"], table["attribute_ids"]
-        )
+        try:
+            deleted = demote_extension_key(
+                table["pk_column_id"],
+                table["attribute_ids"],
+                by_id[parent]["key_attribute_id"],
+            )
+        except ValueError:
+            logger.warning(
+                "resolve_extension_tables: %s -> %s not applied",
+                table["table_name"],
+                by_id[parent]["table_name"],
+                exc_info=True,
+            )
+            continue
         if not deleted:
             continue
         demoted += 1
