@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from typing import Any
 
 import psycopg
 import pytest
@@ -38,7 +39,15 @@ _DEFAULT_ROWS = 1000
 _DEFAULT_DIMENSIONS = 1024
 
 
-def _make_rows(n: int, dimensions: int):
+def _make_rows(
+    n: int, dimensions: int
+) -> tuple[
+    list[str],
+    list[dict[str, Any]],
+    list[str | None],
+    list[list[float]],
+    list[list[dict[str, Any]]],
+]:
     """Build identical data for both write paths."""
     metas: list[dict] = []
     ids: list[str] = []
@@ -189,4 +198,3 @@ def test_copy_upsert_markdown_benchmark() -> None:
         old_vdb.close()
         new_vdb.close()
         _drop_tables(connection_string, [old_name, new_name])
-
