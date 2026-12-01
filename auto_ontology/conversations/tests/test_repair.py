@@ -170,7 +170,9 @@ def test_an_apply_run_clears_the_index_even_with_nothing_to_delete(
     monkeypatch.setattr(
         repair,
         "_reembed_paths",
-        lambda *, database_name, conversation_id: rebuilt.append(conversation_id),
+        lambda *, database_name, conversation_id: (
+            rebuilt.append(conversation_id) or 1
+        ),
     )
 
     result = repair.repair_stored_graph(
@@ -210,9 +212,72 @@ def test_old_path_vectors_go_even_if_none_replace_them(
         "auto_ontology.conversations.semantic.pipeline._embed_paths", embed
     )
 
-    repair._reembed_paths(database_name="beam", conversation_id="2")
+    assert repair._reembed_paths(database_name="beam", conversation_id="2") == 0
 
     assert deleted == [("beam", "2")]
     # ``reset`` off, so the clearing is not attempted twice -- and, more to the
     # point, is not the write's to skip.
     assert resets == [False]
+
+
+def _report(**kwargs: object) -> repair.RepairReport:
+    settled = {
+        "checked": 4,
+        "unsupported": 2,
+        "deleted": 2,
+        "applied": True,
+        "paths": 7,
+        "edges_left": 3,
+    }
+    return repair.RepairReport(**{**settled, **kwargs})  # type: ignore[arg-type]
+
+
+class TestWhatCountsAsAFinishedRepair:
+    """A partial repair looks exactly like a whole one, so it has to say so.
+
+    The edges that survive a short delete are the unsupported ones, and the
+    next pass finds them again and reports the same count. Nothing raises --
+    the deletes that landed are committed and worth keeping -- so the exit
+    code is the only thing that can stop a scripted run.
+    """
+
+    def test_a_report_only_pass_never_complains(self) -> None:
+        # It changed nothing, so there is nothing for it to have half-done.
+        assert _report(applied=False, deleted=0, paths=0).incomplete == ""
+
+    def test_a_whole_repair_is_silent(self) -> None:
+        assert _report().incomplete == ""
+
+    def test_a_short_delete_says_how_short(self) -> None:
+        problem = _report(unsupported=5, deleted=2).incomplete
+        assert "2 edge row(s) of 5" in problem
+
+    def test_an_emptied_index_is_caught_while_edges_remain(self) -> None:
+        assert "path route" in _report(paths=0).incomplete
+
+    def test_an_empty_index_is_fine_once_the_edges_are_gone(self) -> None:
+        # The case repair exists for: the last unsupported edge was the only
+        # edge. Nothing to index is not a failure to index.
+        assert _report(paths=0, edges_left=0).incomplete == ""
+
+
+def test_the_command_exits_non_zero_on_a_partial_repair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "sys.argv", ["repair", "--database-name", "beam", "--apply", "2"]
+    )
+    monkeypatch.setattr(repair, "repair_stored_graph", lambda **_: _report(deleted=1))
+
+    assert repair.main() == 1
+
+
+def test_the_command_exits_zero_when_the_repair_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "sys.argv", ["repair", "--database-name", "beam", "--apply", "2"]
+    )
+    monkeypatch.setattr(repair, "repair_stored_graph", lambda **_: _report())
+
+    assert repair.main() == 0

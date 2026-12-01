@@ -20,6 +20,12 @@ them and re-embeds the path index, because the paths are one row per edge and
 would otherwise go on offering the deleted ones to retrieval.
 
     python -m auto_ontology.conversations.semantic.repair --database-name beam_100K_2 2
+
+Exits non-zero when an ``--apply`` run finished only part of the way: fewer
+rows deleted than were ruled unsupported, or a path index left empty while
+edges remain. Neither raises, because what did land is committed and worth
+keeping, and a partial repair reads exactly like a whole one -- the surviving
+edges are the unsupported ones, and the next pass reports the same count.
 """
 
 from __future__ import annotations
@@ -56,6 +62,41 @@ class RepairReport:
     deleted: int
     #: Whether the graph was changed.
     applied: bool
+    #: Path vectors written by the re-embed. Zero unless ``apply``.
+    paths: int = 0
+    #: Knowledge edges still stored after the delete, so an empty path index
+    #: can be told apart from a graph with nothing left to index.
+    edges_left: int = 0
+
+    @property
+    def incomplete(self) -> str:
+        """Why this pass must not be read as a success, or ``""``.
+
+        A partial repair is the dangerous outcome, because it looks like a
+        whole one: the edges that survived are the unsupported ones, and the
+        next pass over the same graph finds them again and reports the same
+        count. Nothing here raises -- the work that did land is committed and
+        worth keeping -- so this is how a scripted run learns to stop.
+
+        Only knowledge edges are counted, so a graph left holding semantic
+        edges alone reads as nothing to index. That under-reports rather than
+        over-reports, which is the right way round for a check that gates an
+        exit code.
+        """
+        if not self.applied:
+            return ""
+        if self.deleted != self.unsupported:
+            return (
+                f"Deleted {self.deleted} edge row(s) of {self.unsupported} "
+                "ruled unsupported; the rest are still in the graph."
+            )
+        if self.edges_left and not self.paths:
+            return (
+                f"{self.edges_left} edge(s) remain but no path vector was "
+                "written: the path index is empty, so this transcript has "
+                "lost its path route."
+            )
+        return ""
 
 
 def repair_stored_graph(
@@ -148,8 +189,17 @@ def repair_stored_graph(
     # edges in the index -- and the next run finds nothing unsupported
     # *because* that earlier delete succeeded, so it is the only thing that
     # can still clear them and must not return first.
-    _reembed_paths(database_name=database_name, conversation_id=conversation_id)
-    return RepairReport(verification.checked, len(wrong), deleted, applied=True)
+    paths = _reembed_paths(
+        database_name=database_name, conversation_id=conversation_id
+    )
+    return RepairReport(
+        verification.checked,
+        len(wrong),
+        deleted,
+        applied=True,
+        paths=paths,
+        edges_left=len(stored) - deleted,
+    )
 
 
 def _check_citations(nodes: list[Row], texts: dict[int, str]) -> None:
@@ -227,8 +277,8 @@ def _delete(rows: dict[int, Row], wrong: list[EdgeDraft]) -> int:
     return len(deleted)
 
 
-def _reembed_paths(*, database_name: str, conversation_id: str) -> None:
-    """Drop the conversation's path vectors, then rebuild them.
+def _reembed_paths(*, database_name: str, conversation_id: str) -> int:
+    """Drop the conversation's path vectors, then rebuild them. Returns how many.
 
     The paths are one row per edge, so an incremental write would leave every
     deleted edge in the index and retrieval would go on offering relations the
@@ -268,6 +318,7 @@ def _reembed_paths(*, database_name: str, conversation_id: str) -> None:
             "restore the path route.",
             conversation_id,
         )
+    return count
 
 
 def main() -> int:
@@ -294,11 +345,14 @@ def main() -> int:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    repair_stored_graph(
+    report = repair_stored_graph(
         database_name=args.database_name,
         conversation_id=args.conversation,
         apply=args.apply,
     )
+    if problem := report.incomplete:
+        logger.error("%s", problem)
+        return 1
     return 0
 
 
