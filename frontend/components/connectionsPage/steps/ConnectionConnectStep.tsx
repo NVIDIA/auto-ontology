@@ -9,6 +9,7 @@ import { Spinner } from '@nvidia/foundations-react-core';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import {
+	connectionFieldIsVisible,
 	connectionFieldsFor,
 	connectionDisplayName,
 	type ConnectionFieldKey,
@@ -53,7 +54,9 @@ export const ConnectionConnectStep = ({
 	}
 
 	const testButtonDisabled = testDisabled || testingConnection;
-	const fields = connectionFieldsFor(connectionType);
+	const fields = connectionFieldsFor(connectionType).filter((field) =>
+		connectionFieldIsVisible(connectionType, field, values),
+	);
 
 	return (
 		<div className="flex flex-1 flex-col gap-4 p-2">
@@ -68,6 +71,35 @@ export const ConnectionConnectStep = ({
 						onFieldChange(field.key, target.value);
 					const inputClassName =
 						'rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-heading outline-none focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100';
+
+					if (field.options != null) {
+						return (
+							<label key={field.key} className="flex flex-col gap-1.5">
+								<span className="text-sm font-medium text-heading dark:text-zinc-200">
+									{field.label}
+								</span>
+								<select
+									value={values[field.key] ?? field.defaultValue ?? ''}
+									onChange={({ target }) =>
+										onFieldChange(field.key, target.value)
+									}
+									data-testid={`connection-field-${field.key}`}
+									className={inputClassName}
+								>
+									{field.options.map((option) => (
+										<option key={option.value} value={option.value}>
+											{option.label}
+										</option>
+									))}
+								</select>
+								{field.hint != null && (
+									<span className="text-xs text-secondary dark:text-zinc-400">
+										{field.hint}
+									</span>
+								)}
+							</label>
+						);
+					}
 
 					// Boolean fields render as a checkbox; the modal stores every
 					// value as a string, so 'true'/'' is the on/off representation.
