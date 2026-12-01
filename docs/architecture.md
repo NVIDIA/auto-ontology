@@ -269,7 +269,13 @@ If synthesis fails, or the rewrite is still contradicted, a
 deterministic answer made only from the rows replaces it: one `column = value`
 line per row, capped at ten rows. Answers in words without SQL, a query accepted
 without running (no budget left), and `predict` responses skip synthesis, since
-there are no executed rows to ground them in. There's no separate intent classifier, SQL judge, or repair
+there are no executed rows to ground them in. A result too large to show the
+model whole (about 24,000 characters of rows) also skips it and keeps the
+`submit.response`, because a rewrite from part of the rows could not be checked.
+Each answer logs one `answer_synthesis outcome=...` line at INFO (`synthesized`,
+`synthesized_after_retry`, `retry_failed_fallback`, `model_failed_fallback`,
+`incomplete_result_draft_kept`, `not_run`, `disabled`, `no_structured_output`),
+so the share of each path can be counted. There's no separate intent classifier, SQL judge, or repair
 model: the reasoning model reads each tool result and decides what to do next,
 and the deterministic checks in `run_sql` and `submit` reject unknown names and
 failing queries.

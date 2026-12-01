@@ -243,6 +243,11 @@ def _correction(previous: str, contradicted: list[str]) -> list[BaseMessage]:
     ]
 
 
+def _outcome(name: str, rows: int) -> None:
+    """One INFO line per answer, so the share of each path can be counted."""
+    logger.info("answer_synthesis outcome=%s rows=%d", name, rows)
+
+
 def synthesize_answer(
     llm: BaseChatModel | Any,
     *,
@@ -260,21 +265,30 @@ def synthesize_answer(
     from them, is the prose of a different query (:mod:`.answer_numbers`). It goes
     back to the model once; if the rewrite is still contradicted, the rows-only
     answer replaces it.
+
+    A result too large to show the model whole is not rewritten: the model would
+    see only part of it, and the number check would judge a total against that
+    part. The draft stands, as it did before synthesis existed, and the rows-only
+    answer is used only when there is no draft.
     """
     if not result:
         # ``[]`` is a query that was accepted without running (its budget was
         # spent); a query that ran and matched nothing returns ``["[]"]``. There
         # are no rows to ground in, so claiming "no matching rows" would be false.
+        _outcome("not_run", 0)
         return draft.strip() or _NOT_RUN
     rows = rows_from_result(result)
     result_payload, complete = _result_payload(rows, sliced=sliced)
     fallback = deterministic_answer(rows, complete=complete)
     if not config.answer_synthesis_enabled():
+        _outcome("disabled", len(rows))
         return draft.strip() or fallback
     if not callable(getattr(llm, "with_structured_output", None)):
+        _outcome("no_structured_output", len(rows))
         return fallback
     if not complete:
-        return fallback
+        _outcome("incomplete_result_draft_kept", len(rows))
+        return draft.strip() or fallback
 
     payload = {
         "question": question,
@@ -293,9 +307,11 @@ def synthesize_answer(
         logger.warning(
             "Post-execution answer synthesis failed; using grounded fallback"
         )
+        _outcome("model_failed_fallback", len(rows))
         return fallback
     contradicted = contradicted_numbers(response, rows, question, sql, assumptions)
     if not contradicted:
+        _outcome("synthesized", len(rows))
         return response
 
     logger.warning("Synthesized answer contradicts its rows: %s", contradicted)
@@ -303,6 +319,8 @@ def synthesize_answer(
     if retry is not None and not contradicted_numbers(
         retry, rows, question, sql, assumptions
     ):
+        _outcome("synthesized_after_retry", len(rows))
         return retry
     logger.warning("Rewritten answer still not grounded; using grounded fallback")
+    _outcome("retry_failed_fallback", len(rows))
     return fallback

@@ -305,7 +305,7 @@ def test_alternative_comparison_checks_differences_and_percentages(
     assert payload["reviewed_semantic_metadata"] == {"reviewer_status": "required"}
 
 
-def test_an_incomplete_result_skips_the_model_and_lists_the_rows(
+def test_an_incomplete_result_skips_the_model_and_keeps_the_draft(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _scripted(monkeypatch, "should not be used")
@@ -321,8 +321,27 @@ def test_an_incomplete_result_skips_the_model_and_lists_the_rows(
     )
 
     assert calls == []
+    assert response == "stale 999"
+
+
+def test_an_incomplete_result_without_a_draft_lists_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _scripted(monkeypatch, "should not be used")
+
+    response = answer_synthesis.synthesize_answer(
+        StructuredLLM(),
+        question="q",
+        sql="SELECT 1",
+        draft="  ",
+        assumptions="",
+        result=['[{"id":1},{"id":2}]'],
+        sliced=True,
+    )
+
+    assert calls == []
     assert response.startswith("Only part of the result is available.")
-    assert "- id = 1" in response and "999" not in response
+    assert "- id = 1" in response
 
 
 def test_an_oversized_result_is_not_sent_as_if_complete(
@@ -341,7 +360,7 @@ def test_an_oversized_result_is_not_sent_as_if_complete(
     )
 
     assert calls == []
-    assert response.startswith("Only part of the result is available.")
+    assert response == "stale"
 
 
 def test_a_long_result_fallback_shows_a_bounded_preview() -> None:
@@ -408,8 +427,7 @@ def test_one_row_too_big_to_send_whole_is_not_a_complete_result(
     )
 
     assert calls == []
-    assert response.startswith("Only part of the result is available.")
-    assert "id = 7" in response
+    assert response == "stale"
 
 
 def test_a_result_that_exactly_fits_is_sent_whole(
@@ -524,3 +542,31 @@ def test_a_figure_quoted_from_the_assumptions_goes_back_once(
     assert len(calls) == 2
     assert "625" in calls[1][-1].content and "640" in calls[1][-1].content
     assert "never quote a figure" in calls[0][0].content.lower()
+
+
+def test_each_path_logs_its_outcome(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _scripted(monkeypatch, "There are 2 rows.")
+
+    with caplog.at_level("INFO", logger=answer_synthesis.logger.name):
+        answer_synthesis.synthesize_answer(
+            StructuredLLM(),
+            question="q",
+            sql="SELECT 1",
+            draft="d",
+            assumptions="",
+            result=['[{"id":1},{"id":2}]'],
+        )
+        answer_synthesis.synthesize_answer(
+            StructuredLLM(),
+            question="q",
+            sql="SELECT 1",
+            draft="d",
+            assumptions="",
+            result=['[{"id":1}]'],
+            sliced=True,
+        )
+
+    assert "answer_synthesis outcome=synthesized rows=2" in caplog.text
+    assert "answer_synthesis outcome=incomplete_result_draft_kept rows=1" in caplog.text
