@@ -363,6 +363,55 @@ const AcronymsSection = () => {
 	);
 };
 
+const PromptCard = ({
+	prompt,
+	onEdit,
+	onDelete,
+}: {
+	prompt: Prompt;
+	onEdit: (p: Prompt) => void;
+	onDelete: (p: Prompt) => void;
+}) => (
+	<div className="rounded-lg border border-zinc-200/90 bg-white p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
+		<div className="flex items-start justify-between gap-2">
+			<div className="min-w-0 flex-1">
+				<span className="mb-2 block text-xs font-semibold uppercase tracking-wide text-secondary">
+					Prompt
+				</span>
+				<p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-body dark:text-zinc-300">
+					{prompt.content}
+				</p>
+			</div>
+			<PopoverMenu
+				items={[
+					{
+						label: 'Edit',
+						icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+						onClick: () => onEdit(prompt),
+					},
+					{
+						label: 'Delete',
+						icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+						onClick: () => onDelete(prompt),
+						danger: true,
+					},
+				]}
+				trigger={({ toggle }) => (
+					<Button
+						theme={ButtonTheme.IconNeutral}
+						size={Size.SMALL}
+						iconOnly
+						type="button"
+						onClick={toggle}
+					>
+						<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+					</Button>
+				)}
+			/>
+		</div>
+	</div>
+);
+
 const SettingsSection = ({
 	title,
 	subtitle,
@@ -373,28 +422,36 @@ const SettingsSection = ({
 	onDelete,
 }: SettingsSectionProps) => {
 	const hasPrompts = prompts.length > 0;
-	const [editing, setEditing] = useState(false);
+	const [editingId, setEditingId] = useState<string | null>(null);
+	const [confirmDelete, setConfirmDelete] = useState<Prompt | null>(null);
 
-	const handleButtonClick = () => {
-		setEditing(true);
-	};
+	const isCreating = editingId === '__new__';
+
+	const handleAdd = () => setEditingId('__new__');
+
+	const handleEdit = (prompt: Prompt) => setEditingId(prompt.id);
 
 	const handleSave = async (content: string) => {
 		const trimmed = content.trim();
-		if (hasPrompts) {
+		if (isCreating) {
+			if (trimmed) await onCreate(trimmed);
+		} else if (editingId) {
 			if (trimmed) {
-				await onUpdate(prompts[0].id, trimmed);
+				await onUpdate(editingId, trimmed);
 			} else {
-				await onDelete(prompts[0].id);
+				await onDelete(editingId);
 			}
-		} else if (trimmed) {
-			await onCreate(trimmed);
 		}
-		setEditing(false);
+		setEditingId(null);
 	};
 
-	const handleCancel = () => {
-		setEditing(false);
+	const handleCancel = () => setEditingId(null);
+
+	const handleDeleteConfirm = async () => {
+		if (confirmDelete) {
+			await onDelete(confirmDelete.id);
+			setConfirmDelete(null);
+		}
 	};
 
 	return (
@@ -410,32 +467,15 @@ const SettingsSection = ({
 					theme={ButtonTheme.Outline}
 					size={Size.SMALL}
 					type="button"
-					onClick={handleButtonClick}
+					onClick={handleAdd}
 					iconPosition="left"
 				>
-					<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
-					{hasPrompts ? 'Edit' : 'Add'}
+					<Icon name={IconName.Plus} className="h-3.5 w-3.5" />
+					Add
 				</Button>
 			</div>
 
-			{editing ? (
-				<PromptEditor
-					initialValue={hasPrompts ? prompts[0].content : ''}
-					onSave={handleSave}
-					onCancel={handleCancel}
-				/>
-			) : hasPrompts ? (
-				<div className="space-y-3 p-4">
-					<div className="rounded-lg border border-zinc-200/90 bg-white p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
-						<span className="mb-2 block text-xs font-semibold uppercase tracking-wide text-secondary">
-							Prompt
-						</span>
-						<p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-body dark:text-zinc-300">
-							{prompts[0].content}
-						</p>
-					</div>
-				</div>
-			) : loading ? (
+			{loading ? (
 				<div
 					className="space-y-3 rounded-b-lg bg-zinc-50/80 p-4 dark:bg-zinc-900/30"
 					role="status"
@@ -445,13 +485,46 @@ const SettingsSection = ({
 					<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-24 w-full" />
 				</div>
 			) : (
-				<EmptyState
-					variant={EmptyStateVariant.Inline}
-					icon={IconName.ChatBubble}
-					title="No Prompt"
-					className="rounded-b-lg bg-zinc-50/80 dark:bg-zinc-900/30"
-				/>
+				<div className="space-y-3 p-4">
+					{isCreating && (
+						<PromptEditor initialValue="" onSave={handleSave} onCancel={handleCancel} />
+					)}
+					{hasPrompts ? (
+						prompts.map((prompt) =>
+							editingId === prompt.id ? (
+								<PromptEditor
+									key={prompt.id}
+									initialValue={prompt.content}
+									onSave={handleSave}
+									onCancel={handleCancel}
+								/>
+							) : (
+								<PromptCard
+									key={prompt.id}
+									prompt={prompt}
+									onEdit={handleEdit}
+									onDelete={setConfirmDelete}
+								/>
+							),
+						)
+					) : !isCreating ? (
+						<EmptyState
+							variant={EmptyStateVariant.Inline}
+							icon={IconName.ChatBubble}
+							title="No Prompt"
+							className="rounded-b-lg bg-zinc-50/80 dark:bg-zinc-900/30"
+						/>
+					) : null}
+				</div>
 			)}
+
+			<ConfirmModal
+				open={confirmDelete !== null}
+				title="Delete Prompt"
+				message="Are you sure you want to delete this custom prompt? This action cannot be undone."
+				onConfirm={handleDeleteConfirm}
+				onCancel={() => setConfirmDelete(null)}
+			/>
 		</div>
 	);
 };
