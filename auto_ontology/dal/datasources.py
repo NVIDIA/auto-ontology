@@ -1147,7 +1147,11 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 )
             )
             .where(s.catalog_table.c.id.in_(list(table_ids)))
-            .order_by(s.catalog_table.c.id, s.catalog_column.c.ordinal_position)
+            .order_by(
+                s.catalog_table.c.id,
+                s.catalog_column.c.ordinal_position,
+                s.catalog_column.c.id,
+            )
         )
     except Exception:
         logger.warning("fetch_tables_by_ids: query failed", exc_info=True)
