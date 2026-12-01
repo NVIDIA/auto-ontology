@@ -8,8 +8,9 @@ The system prompt lists each enabled skill by name and the situation it is
 for; the model reads one only when its question is in that situation, so a
 question that does not need it pays nothing for it.
 
-Each skill is a ``<name>.md`` file in this package: a ``when: ...`` line, a
-blank line, then the instructions the model reads.
+Each skill is a ``<name>.md`` file in this package: the license header as an
+HTML comment, a ``when: ...`` line, a blank line, then the instructions the
+model reads. The model never sees the header.
 """
 
 from __future__ import annotations
@@ -30,6 +31,12 @@ class Skill:
 
 def parse(name: str, text: str) -> Skill:
     """The skill in *text*; ``ValueError`` when it is not laid out as above."""
+    text = text.lstrip()
+    if text.startswith("<!--"):
+        _, closed, text = text.partition("-->")
+        if not closed:
+            raise ValueError(f"skill {name!r}: the header comment is not closed")
+        text = text.lstrip()
     header, blank, body = text.partition("\n\n")
     if not header.startswith(_WHEN) or "\n" in header or not blank:
         raise ValueError(

@@ -78,16 +78,39 @@ def test_a_skill_file_is_a_when_line_a_blank_line_and_the_body() -> None:
     )
 
 
+def test_the_license_header_is_not_part_of_the_skill() -> None:
+    text = (
+        "<!--\nSPDX-License-Identifier: Apache-2.0\n-->\n\n"
+        "when: the question is ambiguous\n\nFIRST LINE\n"
+    )
+
+    skill = parse("demo", text)
+
+    assert skill == Skill(
+        name="demo", when="the question is ambiguous", body="FIRST LINE"
+    )
+    for loaded in SKILLS.values():
+        assert "SPDX" not in loaded.when + loaded.body
+
+
 @pytest.mark.parametrize(
     "text",
     [
+        "<!--\nSPDX-License-Identifier: Apache-2.0\nwhen: ambiguous\n\nbody\n",
         "FIRST LINE\n\nbody\n",
         "when: ambiguous\nbody\n",
         "when: ambiguous\nmore\n\nbody\n",
         "when: \n\nbody\n",
         "when: ambiguous\n\n\n",
     ],
-    ids=["no-when", "no-blank-line", "two-line-when", "empty-when", "empty-body"],
+    ids=[
+        "unclosed-header",
+        "no-when",
+        "no-blank-line",
+        "two-line-when",
+        "empty-when",
+        "empty-body",
+    ],
 )
 def test_a_malformed_skill_file_is_refused(text: str) -> None:
     with pytest.raises(ValueError, match="'demo'"):

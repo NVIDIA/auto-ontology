@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+
 when: the question can be read more than one way and the readings would return different answers, such as which date places a row in a period, which rows count, or what one unit of a count is
 
 INTERPRETATIONS BEFORE SQL
