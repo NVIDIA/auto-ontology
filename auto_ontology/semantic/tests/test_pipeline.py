@@ -192,3 +192,39 @@ def test_junction_and_description_flags_are_read_once_and_passed_to_every_table(
     for call in mock_process.call_args_list:
         assert call.kwargs["mark_junction_tables"] is False
         assert call.kwargs["generate_descriptions"] is True
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_sampling_flags_are_read_once_and_passed_to_every_table(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+) -> None:
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders", "description": ""},
+        {"id": "t2", "name": "customers", "description": ""},
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "amount"}], "fks": []}
+    reads: list[str] = []
+
+    def flag(key: str) -> bool:
+        reads.append(key)
+        return key in {"data_profiling_enabled", "date_time_format_detection_enabled"}
+
+    with patch("auto_ontology.semantic.pipeline.is_flag_enabled", side_effect=flag):
+        compile_semantic_layer("dbx")
+
+    for key in (
+        "data_profiling_enabled",
+        "columns_sample_values_enabled",
+        "date_time_format_detection_enabled",
+    ):
+        assert reads.count(key) == 1
+    for call in mock_process.call_args_list:
+        assert call.kwargs["profile_uniqueness"] is True
+        assert call.kwargs["capture_sample_values"] is False
+        assert call.kwargs["detect_date_formats"] is True

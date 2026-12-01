@@ -177,6 +177,9 @@ def compile_semantic_layer(
             "classifies as junctions"
         )
     is_generate_descriptions = is_flag_enabled("description_generation_enabled")
+    is_profile_uniqueness = is_flag_enabled("data_profiling_enabled")
+    is_capture_sample_values = is_flag_enabled("columns_sample_values_enabled")
+    is_detect_date_formats = is_flag_enabled("date_time_format_detection_enabled")
     if is_generate_descriptions:
         logger.info(
             "description_generation is on — writing LLM descriptions for "
@@ -232,6 +235,9 @@ def compile_semantic_layer(
                 extract_table_sql_attributes=is_extract_table_sql_attributes,
                 mark_junction_tables=is_mark_junction_tables,
                 generate_descriptions=is_generate_descriptions,
+                profile_uniqueness=is_profile_uniqueness,
+                capture_sample_values=is_capture_sample_values,
+                detect_date_formats=is_detect_date_formats,
                 commit_slot=commit_slot,
             )
         except Exception:

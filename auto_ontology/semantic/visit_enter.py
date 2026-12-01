@@ -505,8 +505,26 @@ def calculate_columns_profiling(
     *,
     probe_distinct_values: bool = False,
     pii_columns: set[str] | None = None,
+    profile_uniqueness: bool = False,
+    capture_sample_values: bool = False,
+    detect_date_formats: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Profile a table's columns from a live sample of up to 1000 rows.
+
+    Three switches decide what the sample is used for, and the sample itself
+    runs only when at least one is on (otherwise nothing is queried and ``{}``
+    comes back):
+
+    - ``profile_uniqueness`` (the ``data_profiling_enabled`` flag): compute and
+      persist ``is_unique`` and ``distinct_ratio``.
+    - ``capture_sample_values`` (``columns_sample_values_enabled``): compute and
+      persist ``sample_values``. The ``probe_distinct_values`` probe refines
+      those values, so it runs only when this is on too.
+    - ``detect_date_formats`` (``date_time_format_detection_enabled``): infer and
+      persist the date ``format``.
+
+    A result entry carries only the keys whose switch is on; a consumer reads a
+    missing ``is_unique`` or ``sample_values`` as unknown.
 
     Columns tagged ``PII`` (``pii_columns``, looked up from the catalog when
     None) are left out of the ``SELECT`` itself, so their values never leave
@@ -556,6 +574,8 @@ def calculate_columns_profiling(
     """
     schema_name = table.get("schema_name")
     table_name = table["name"]
+    if not (profile_uniqueness or capture_sample_values or detect_date_formats):
+        return {}
     # Qualification is the connector's rule, not ours: engines with a
     # catalog.schema.table namespace prepend their bound catalog here, and a
     # two-level name would resolve against the wrong catalog.
@@ -646,7 +666,8 @@ def calculate_columns_profiling(
         # per column on warehouses where DISTINCT + LIMIT does not early-stop.
         col_values = top5
         if (
-            probe_distinct_values
+            capture_sample_values
+            and probe_distinct_values
             and not is_unique
             and len(top5) < _PROFILING_TOP_N
             and _is_text_sample_type(declared_type)
@@ -673,22 +694,26 @@ def calculate_columns_profiling(
         # and date values are short enough that keeping them costs little.
         date_format = (
             infer_date_format(series)
-            if is_date_type(declared_type) or _is_text_sample_type(declared_type)
+            if detect_date_formats
+            and (is_date_type(declared_type) or _is_text_sample_type(declared_type))
             else None
         )
         if date_format:
             date_formats[col_name] = date_format
 
-        uniqueness[col_name] = is_unique
-        if distinct_ratio is not None:
-            distinct_ratios[col_name] = distinct_ratio
-        profiling[col_name] = {
-            "sample_values": col_values,
-            "is_unique": is_unique,
-            "format": date_format,
-        }
+        entry: dict[str, Any] = {}
+        if capture_sample_values:
+            entry["sample_values"] = col_values
+        if profile_uniqueness:
+            uniqueness[col_name] = is_unique
+            if distinct_ratio is not None:
+                distinct_ratios[col_name] = distinct_ratio
+            entry["is_unique"] = is_unique
+        if detect_date_formats:
+            entry["format"] = date_format
+        profiling[col_name] = entry
 
-        if _is_excluded_sample_type(declared_type):
+        if not capture_sample_values or _is_excluded_sample_type(declared_type):
             continue
 
         # JSONB columns: the raw value is a Python dict and its string
@@ -870,10 +895,13 @@ def calculate_columns_profiling(
             sample_values[col_name] = filtered
 
     table_id = table["id"]
-    store_column_sample_values(table_id, sample_values)
-    store_column_uniqueness(table_id, uniqueness)
-    store_column_distinct_ratios(table_id, distinct_ratios)
-    store_column_date_formats(table_id, date_formats)
+    if capture_sample_values:
+        store_column_sample_values(table_id, sample_values)
+    if profile_uniqueness:
+        store_column_uniqueness(table_id, uniqueness)
+        store_column_distinct_ratios(table_id, distinct_ratios)
+    if detect_date_formats:
+        store_column_date_formats(table_id, date_formats)
 
     return profiling
 
@@ -890,6 +918,9 @@ def process_table(
     extract_table_sql_attributes: bool = False,
     mark_junction_tables: bool = False,
     generate_descriptions: bool = False,
+    profile_uniqueness: bool = False,
+    capture_sample_values: bool = False,
+    detect_date_formats: bool = False,
     commit_slot: AbstractContextManager[None] | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
@@ -911,6 +942,12 @@ def process_table(
 
     ``generate_descriptions`` mirrors the ``description_generation_enabled`` flag:
     whether undocumented columns get an LLM-written description.
+
+    ``profile_uniqueness``, ``capture_sample_values`` and ``detect_date_formats``
+    mirror the ``data_profiling_enabled``, ``columns_sample_values_enabled`` and
+    ``date_time_format_detection_enabled`` flags; see
+    :func:`calculate_columns_profiling` for what each controls. The sample is
+    skipped when all three are off.
 
     Every one of these defaults to False, like the flag behind it: a step runs
     only when the caller asks for it. ``pipeline.py`` passes the flag values.
@@ -952,6 +989,12 @@ def process_table(
         logger.warning(
             "[%s] Skipping value sampling — could not read PII tags", table_name
         )
+    elif not (profile_uniqueness or capture_sample_values or detect_date_formats):
+        logger.info(
+            "[%s] Skipping value sampling — data_profiling, columns_sample_values "
+            "and date_time_format_detection are all off",
+            table_name,
+        )
     elif connector is not None and _sampling_breaker.is_open(connector):
         # Already established that this warehouse is not answering samples.
         # Re-asking costs the timeout per table and returns nothing.
@@ -969,6 +1012,9 @@ def process_table(
                     connector,
                     probe_distinct_values=probe_distinct_values,
                     pii_columns=pii_columns,
+                    profile_uniqueness=profile_uniqueness,
+                    capture_sample_values=capture_sample_values,
+                    detect_date_formats=detect_date_formats,
                 )
         except Exception:
             logger.warning(

@@ -151,9 +151,9 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 
 | Step | Kind | Default | Controlled by |
 | --- | --- | --- | --- |
-| Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection |
-| Distinct values of low-cardinality columns | SQL | On | **Settings → Semantic Compilation → Distinct Value Scanning** |
-| Infer date formats from samples | Rules (`semantic/date_format.py`) | On | — |
+| Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection. The sample runs when any of `data_profiling_enabled` (uniqueness and `distinct_ratio`), `columns_sample_values_enabled` (sample values) or `date_time_format_detection_enabled` is on; each saves only its own part |
+| Distinct values of low-cardinality columns | SQL | On | `distinct_value_probing_enabled` flag (**Settings → Management**); also needs `columns_sample_values_enabled` |
+| Infer date formats from samples | Rules (`semantic/date_format.py`) | On | `date_time_format_detection_enabled` flag |
 | Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On | — |
 | Write column descriptions | LLM (`semantic/deterministic.py`) | On | — |
 | Name terms, with descriptions, synonyms, and display names | LLM (`semantic/term_extractor.py`) | On | — |
