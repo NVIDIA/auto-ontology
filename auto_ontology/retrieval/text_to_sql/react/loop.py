@@ -40,6 +40,9 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import conversation
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
 )
+from auto_ontology.retrieval.text_to_sql.react.table_free import (
+    table_free_rejection,
+)
 from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
@@ -140,6 +143,8 @@ def submit(
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
+    if rejection := table_free_rejection(ctx, check.statement, resubmit):
+        return rejection, None
     if not _can_run_queries(ctx):
         # Running it would be refused, and a refusal is not a wrong query.
         unrun = QueryResponse(result=[], sliced=False)

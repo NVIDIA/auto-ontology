@@ -152,6 +152,17 @@ def empty_result_check_enabled() -> bool:
     return value in _TRUTHY
 
 
+def table_free_check_enabled() -> bool:
+    """Whether a table-free final SQL is held back once when the agent has run SQL.
+
+    Off by default; `TEXT_TO_SQL_REACT_TABLE_FREE_CHECK=true` turns it on.
+    A query like `SELECT NULL` after the agent explored data is sent back
+    once with a reason, then accepted on resubmission.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_TABLE_FREE_CHECK", "").strip().lower()
+    return value in _TRUTHY
+
+
 def answer_synthesis_enabled() -> bool:
     """Whether final calculation prose is rewritten from the executed rows.
 
