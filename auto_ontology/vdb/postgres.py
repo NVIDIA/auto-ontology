@@ -99,7 +99,7 @@ _UPSERT_SQL = sql.SQL(
     "langchain_metadata = EXCLUDED.langchain_metadata"
 )
 
-_CopyRow = tuple[str, str, str, Any, Any, str]
+_CopyRow = tuple[str, str, Iterable[float], Any, Any, str]
 
 
 def _build_copy_rows(
@@ -113,9 +113,7 @@ def _build_copy_rows(
     for record in _flatten(records):
         metadata = record.get("metadata") or {}
         embedding = metadata.get("embedding")
-        text = (
-            record.get("text") or record.get("content") or metadata.get("content")
-        )
+        text = record.get("text") or record.get("content") or metadata.get("content")
         if not embedding:
             skipped += 1
             continue
@@ -132,15 +130,11 @@ def _build_copy_rows(
             missing_ids += 1
         row_id = row_id or str(uuid.uuid4())
 
-        # pgvector's text input format is ``[v1,v2,...]``.
-        embedding_text = "[" + ",".join(
-            repr(float(value)) for value in embedding
-        ) + "]"
         rows.append(
             (
                 row_id,
                 str(text or ""),
-                embedding_text,
+                embedding,
                 database_name,
                 label,
                 json.dumps(doc_metadata, default=str),
@@ -169,7 +163,13 @@ def _copy_rows(
         chunk = rows[start : start + batch_size]
         with cur.copy(_COPY_SQL.format(table, _COPY_COLUMNS)) as copy:
             for row in chunk:
-                copy.write_row(row)
+                # pgvector's text input format is ``[v1,v2,...]``. Format one
+                # row at a time so the text does not duplicate every input
+                # vector for the lifetime of the whole write.
+                embedding_text = (
+                    "[" + ",".join(repr(float(value)) for value in row[2]) + "]"
+                )
+                copy.write_row((row[0], row[1], embedding_text, *row[3:]))
 
 
 def _to_async_url(url: str) -> str:
@@ -465,6 +465,9 @@ class PostgresVDB:
         writing a record again replaces its vector rather than adding a copy
         beside it. Off by default: it relies on that ``id`` naming one row.
         """
+        if batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
+
         rows, skipped, missing_ids = _build_copy_rows(records, upsert=upsert)
 
         if not rows:
