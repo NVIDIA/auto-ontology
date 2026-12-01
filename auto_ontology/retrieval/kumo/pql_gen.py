@@ -1168,6 +1168,27 @@ def _count_entities(connector: SQLDatabase, source: str, pk: str) -> int:
 _UNCOUNTED_POPULATION = 1 << 62
 
 
+def _run_entity_sql(connector: SQLDatabase, sql: str) -> pd.DataFrame:
+    """Run the planner's entity-selection SQL the way chat runs agent SQL.
+
+    The model writes it, so it gets the same gate as the ReAct agent's SQL: one
+    side-effect-free read (``WITH u AS (UPDATE … RETURNING id) SELECT id FROM u``
+    is a SELECT at the root), then a read-only transaction under the chat
+    statement timeout where the connector supports them.
+
+    Raises:
+        ValueError: *sql* is not a single side-effect-free read; the message
+            says why, so the PQL repair loop can show the model.
+    """
+    from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
+    from auto_ontology.retrieval.text_to_sql.react.run_sql import check_read_query
+
+    problems = check_read_query(sql, getattr(connector, "dialect", None)).problems
+    if problems:
+        raise ValueError("Entity-selection SQL was not run: " + "; ".join(problems))
+    return execute_chat_sql(connector, sql, kind="KumoRFM entity SQL")
+
+
 def _resolve_indices(
     pql: str,
     entity_sql: str | None,
@@ -1196,7 +1217,7 @@ def _resolve_indices(
         else None
     )
     if entity_sql:
-        df = connector.execute(_qualify_from_clauses(entity_sql, table_names))
+        df = _run_entity_sql(connector, _qualify_from_clauses(entity_sql, table_names))
         ids = df.iloc[:, 0].dropna().tolist() if not df.empty else []
         if available is not None:
             allowed = set(available)
