@@ -253,8 +253,9 @@ Green: model call. Gray: deterministic (SQL or rules). Purple: model-chosen tool
 | `predict` | Builds a KumoRFM graph over the tables `retrieve` showed, writes PQL with the `NON_REASONING` model, and predicts. Ends the episode | `NON_REASONING` LLM + KumoRFM | Only when `KUMO_RFM_API_URL` is set |
 
 The loop uses the reasoning model, and `predict` uses the non-reasoning model.
-With `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true` (off by default; the answer is
-then the `submit.response` the model wrote before the query ran), the
+With `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true` (off by default; without it the
+agent never calls synthesis and the answer is the `submit.response` the model
+wrote before the query ran, exactly as before), the
 non-reasoning model writes the business answer after the final SQL query runs,
 from the executed rows and reviewed semantic provenance; the pre-execution
 `submit.response` is not shown to it and is not the authority for values. A narrow number check

@@ -38,6 +38,7 @@ def test_an_answer_is_handed_to_formatting(monkeypatch: pytest.MonkeyPatch) -> N
     db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
     submission = Submission("SELECT 1", "Revenue of active customers.", "", db_response)
     synthesis_calls = []
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
     monkeypatch.setattr(
         agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
     )
@@ -122,6 +123,7 @@ def test_an_unrun_submission_keeps_the_draft_instead_of_claiming_no_rows(
         "",
         QueryResponse(result=[], sliced=False),
     )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
     monkeypatch.setattr(
         agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
     )
@@ -130,6 +132,37 @@ def test_an_unrun_submission_keeps_the_draft_instead_of_claiming_no_rows(
 
     response = result["path_state"]["sql_generation_result"].response
     assert response == "Not checked against data."
+
+
+@pytest.mark.parametrize(
+    ("draft", "expected"),
+    [
+        ("Revenue of active customers.", "Revenue of active customers."),
+        ("", "Here is the result of the query."),
+    ],
+)
+def test_without_the_flag_the_answer_is_the_draft_and_synthesis_never_runs(
+    monkeypatch: pytest.MonkeyPatch, draft: str, expected: str
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", raising=False)
+    submission = Submission(
+        "SELECT 1",
+        draft,
+        "",
+        QueryResponse(result=['[{"total": 160.0}]'], sliced=False),
+    )
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    def not_called(*a: object, **k: object) -> str:
+        raise AssertionError("synthesis must not run while the flag is off")
+
+    monkeypatch.setattr(agent_module, "synthesize_answer", not_called)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["path_state"]["sql_generation_result"].response == expected
 
 
 def test_an_information_answer_is_the_final_response(
