@@ -152,6 +152,16 @@ def empty_result_check_enabled() -> bool:
     return value in _TRUTHY
 
 
+def answer_synthesis_enabled() -> bool:
+    """Whether final calculation prose is rewritten from the executed rows.
+
+    Off by default: the answer is the pre-execution draft until
+    ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true`` turns synthesis on.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "").strip().lower()
+    return value in _TRUTHY
+
+
 def grep_enabled() -> bool:
     """Whether a ``run_sql`` result too long to show is kept for ``grep``.
 

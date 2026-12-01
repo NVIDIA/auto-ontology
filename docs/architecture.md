@@ -252,10 +252,35 @@ Green: model call. Gray: deterministic (SQL or rules). Purple: model-chosen tool
 | `ask_user` | Asks the user a clarification question and returns the reply. Never answers; not offered on the last turn or after the queries run out | Caller's function | Off; `TEXT_TO_SQL_REACT_ASK_USER=true`, the caller sets `ToolContext.ask_user`, and the episode is in `sql` mode (`predict` would not see the reply) |
 | `predict` | Builds a KumoRFM graph over the tables `retrieve` showed, writes PQL with the `NON_REASONING` model, and predicts. Ends the episode | `NON_REASONING` LLM + KumoRFM | Only when `KUMO_RFM_API_URL` is set |
 
-Only the loop itself and `predict` call a language model. There's no separate
-intent classifier, SQL judge, or repair model: the reasoning model reads each
-tool result and decides what to do next, and the deterministic checks in
-`run_sql` and `submit` reject unknown names and failing queries.
+The loop uses the reasoning model, and `predict` uses the non-reasoning model.
+With `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true` (off by default; without it the
+agent never calls synthesis and the answer is the `submit.response` the model
+wrote before the query ran, exactly as before), the
+non-reasoning model writes the business answer after the final SQL query runs,
+from the executed rows and reviewed semantic provenance; the pre-execution
+`submit.response` is not shown to it and is not the authority for values. A narrow number check
+catches an answer written for a different query: when the rows hold numbers, the
+answer cites none of them, and every figure it does cite (other than years, small
+counts, and numbers from the question or SQL) is neither in the rows nor follows
+from them by a row count, sum, share of a column, or a difference or ratio, the
+answer goes back to the model once. An answer that cites its rows and adds a
+figure of its own passes; the check is deliberately not a proof of every number.
+If synthesis fails, or the rewrite is still contradicted, a
+deterministic answer made only from the rows replaces it: one `column = value`
+line per row, capped at ten rows. Answers in words without SQL, a query accepted
+without running (no budget left), and `predict` responses skip synthesis, since
+there are no executed rows to ground them in. A result too large to show the
+model whole (about 24,000 characters of rows) also skips it and keeps the
+`submit.response`, because a rewrite from part of the rows could not be checked.
+A result the database itself returned in part keeps the draft too, with a note
+that its figures may not cover every row.
+Each answer logs one `answer_synthesis outcome=...` line at INFO (`synthesized`,
+`synthesized_after_retry`, `retry_failed_fallback`, `model_failed_fallback`,
+`incomplete_result_draft_kept`, `not_run`, `disabled`, `no_structured_output`),
+so the share of each path can be counted. There's no separate intent classifier, SQL judge, or repair
+model: the reasoning model reads each tool result and decides what to do next,
+and the deterministic checks in `run_sql` and `submit` reject unknown names and
+failing queries.
 
 Two more `submit` checks are off by default.
 `TEXT_TO_SQL_REACT_FANOUT_CHECK=true` sends a query back once when a join
