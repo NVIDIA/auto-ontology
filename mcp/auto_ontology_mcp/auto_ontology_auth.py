@@ -27,9 +27,17 @@ only Auto Ontology can answer — hence the round trip below. There is no local 
 check: these tokens are opaque by design, which also means they leak nothing if
 logged. The same token is then forwarded upstream unchanged, where
 ``frontend/auth/resolve-user.ts`` resolves it to its owner.
+
+Unattended agents have no browser to complete that sign-in. With
+``AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS`` on, a caller may instead present its own
+Auto Ontology API token as the bearer. This is still a per-caller credential,
+not one the server holds: the token is checked against Auto Ontology, forwarded
+unchanged, and every call runs as the token's owner with that owner's role.
 """
 
 from __future__ import annotations
+
+import hashlib
 
 import httpx
 from fastmcp.server.auth.auth import AccessToken, RemoteAuthProvider, TokenVerifier
@@ -47,6 +55,23 @@ USERINFO_PATH = "/api/auth/oauth2/userinfo"
 CLIENT_ID_CLAIM = "urn:auto-ontology:oauth:client_id"
 SCOPE_CLAIM = "urn:auto-ontology:oauth:scope"
 
+# Auto Ontology API tokens (user menu -> API Tokens) carry this prefix, and
+# Auto Ontology's resolve-user claims any bearer that has it as an API token.
+# OAuth access tokens never do, so the prefix alone says which check applies.
+API_TOKEN_PREFIX = "auto_ontology_"
+
+# UserInfo knows nothing about API tokens, so they are checked against an
+# ordinary authenticated route instead: a cheap read that resolves the caller
+# the same way every other `/api/...` route does. 401 means Auto Ontology does
+# not recognise the token; 403 means it does, and the owner merely lacks this
+# route's permission, which is still a valid identity — each tool call is
+# authorized upstream against the owner's role anyway.
+API_TOKEN_PROBE_PATH = "/api/semantic-compilation/status"
+
+# Attributed to API-token sessions in place of an OAuth client id, which an
+# API token does not have.
+API_TOKEN_CLIENT_ID = "auto-ontology-api-token"
+
 
 class AutoOntologyTokenVerifier(TokenVerifier):
     """Validates a token by asking Auto Ontology whether it still stands.
@@ -62,10 +87,12 @@ class AutoOntologyTokenVerifier(TokenVerifier):
         api_url: str,
         timeout_s: float,
         transport: httpx.AsyncBaseTransport | None = None,
+        accept_api_tokens: bool = False,
     ) -> None:
         super().__init__()
         self._api_url = api_url
         self._timeout_s = timeout_s
+        self._accept_api_tokens = accept_api_tokens
         # A short-lived client of its own rather than the one the tools share:
         # that one rewrites the Authorization header to the caller's credential,
         # which is the very thing being checked here. `transport` is a seam for
@@ -73,6 +100,47 @@ class AutoOntologyTokenVerifier(TokenVerifier):
         self._transport = transport
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        # With API tokens disabled, a prefixed token still goes to UserInfo,
+        # which refuses it exactly as before this option existed.
+        if self._accept_api_tokens and token.startswith(API_TOKEN_PREFIX):
+            return await self._verify_api_token(token)
+        return await self._verify_oauth_token(token)
+
+    async def _verify_api_token(self, token: str) -> AccessToken | None:
+        """Accept an Auto Ontology API token if Auto Ontology still honours it.
+
+        The token is forwarded upstream unchanged by ``CallerAuth``, where
+        resolve-user maps it to its owner on every call, so revoking the token
+        or banning the owner takes effect on the next call, as with OAuth.
+        """
+        async with httpx.AsyncClient(
+            base_url=self._api_url,
+            timeout=self._timeout_s,
+            transport=self._transport,
+        ) as client:
+            response = await client.get(
+                API_TOKEN_PROBE_PATH, headers={"Authorization": f"Bearer {token}"}
+            )
+
+        if response.status_code >= 500:
+            response.raise_for_status()
+
+        if response.status_code not in (200, 403):
+            logger.debug("Auto Ontology rejected an API token")
+            return None
+
+        # The probe does not name the owner, and the plaintext must not become
+        # an identifier that ends up in logs, so the session is attributed to a
+        # digest: stable per token, useless to anyone who reads it.
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+        return AccessToken(
+            token=token,
+            client_id=API_TOKEN_CLIENT_ID,
+            scopes=[],
+            subject=f"api-token:{digest}",
+        )
+
+    async def _verify_oauth_token(self, token: str) -> AccessToken | None:
         async with httpx.AsyncClient(
             base_url=self._api_url,
             timeout=self._timeout_s,
@@ -120,7 +188,9 @@ def build_auto_ontology_auth(settings: Settings) -> RemoteAuthProvider:
     """
     return RemoteAuthProvider(
         token_verifier=AutoOntologyTokenVerifier(
-            settings.api_url, timeout_s=settings.timeout_s
+            settings.api_url,
+            timeout_s=settings.timeout_s,
+            accept_api_tokens=settings.accept_caller_api_keys,
         ),
         authorization_servers=[AnyHttpUrl(settings.api_url)],
         base_url=settings.public_url,
@@ -150,6 +220,9 @@ def auto_ontology_access_token() -> str | None:
 
 
 __all__ = [
+    "API_TOKEN_CLIENT_ID",
+    "API_TOKEN_PREFIX",
+    "API_TOKEN_PROBE_PATH",
     "CLIENT_ID_CLAIM",
     "AutoOntologyTokenVerifier",
     "SCOPE_CLAIM",

@@ -218,6 +218,11 @@ def build_server(settings: Settings) -> tuple[FastMCP, httpx.AsyncClient]:
         settings.api_url,
         settings.spec_path,
     )
+    if settings.accept_caller_api_keys:
+        logger.info(
+            "Callers may also authenticate with their own Auto Ontology API token "
+            "(AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS)."
+        )
     return mcp, client
 
 
