@@ -29,10 +29,19 @@ const navItems: NavItem[] = [
 	{ icon: IconName.Settings, href: '/settings', label: 'Settings', adminOnly: true },
 ];
 
-export const NavRail = ({ isAdmin = false }: { isAdmin?: boolean }) => {
+export const NavRail = ({
+	isAdmin = false,
+	showAnalysis = true,
+}: {
+	isAdmin?: boolean;
+	/** False when no kind of analysis is enabled, so the page is not offered. */
+	showAnalysis?: boolean;
+}) => {
 	const pathname = usePathname();
 	const [isExpanded, setIsExpanded] = useState(false);
-	const visibleItems = navItems.filter((item) => !item.adminOnly || isAdmin);
+	const visibleItems = navItems.filter(
+		(item) => (!item.adminOnly || isAdmin) && (showAnalysis || item.href !== '/analysis'),
+	);
 
 	return (
 		<nav className="relative h-full w-12 shrink-0 border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
