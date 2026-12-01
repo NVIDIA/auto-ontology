@@ -565,6 +565,7 @@ def test_chat_nvidia_sends_guided_json_at_the_payload_top_level(
     assert result == _GuidedAnswer(name="x")
     assert len(payloads) == 1
     assert payloads[0]["guided_json"] == _GuidedAnswer.model_json_schema()
+    assert payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
     assert "nvext" not in payloads[0]
     assert "response_format" not in payloads[0]
 

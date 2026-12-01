@@ -522,8 +522,15 @@ def _invoke_guided_json(
     Parsing here instead of in langchain's forgiving parser means a malformed
     answer raises ``ValidationError`` and reaches the self-correcting retry,
     rather than turning into ``None``. Empty content returns ``None``.
+
+    Thinking is turned off: a hybrid-reasoning model otherwise spends its token
+    budget and the request timeout reasoning before it writes any JSON, which
+    comes back as empty content or a timeout.
     """
-    response = llm.bind(guided_json=schema.model_json_schema()).invoke(messages)
+    response = llm.bind(
+        guided_json=schema.model_json_schema(),
+        chat_template_kwargs={"enable_thinking": False},
+    ).invoke(messages)
     text = _response_text(response).strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
