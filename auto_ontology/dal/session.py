@@ -109,7 +109,7 @@ def get_engine() -> Engine:
             # come from the connect itself.
             #
             # 3 seconds to match every other Postgres consumer in the repo
-            # (auto_ontology/server/chat/*_dal.py, auto_ontology/ingestion_service/history.py).
+            # (chat DAL and compilation history writers).
             #
             # `search_path` is pinned here, per connection, and not inherited.
             # Every table in this metadata is unqualified, so `search_path` is
