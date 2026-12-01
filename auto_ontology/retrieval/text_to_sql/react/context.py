@@ -84,6 +84,9 @@ class ToolContext:
     an empty result to check their filters; the same query is accepted next,
     and a query on the last answer attempt is accepted without checking.
 
+    ``saw_empty_source_probe`` records when an exploratory read from a named
+    table returns no rows, so a later submission can preserve the data source.
+
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
@@ -122,6 +125,7 @@ class ToolContext:
     empty_result_checked: set[str] = field(default_factory=set)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    saw_empty_source_probe: bool = False
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

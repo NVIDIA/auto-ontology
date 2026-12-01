@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, build_scope
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
@@ -337,6 +338,33 @@ def tables_not_shown(
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
+def reads_source_table(statement: exp.Expression | None) -> bool | None:
+    """Look for a named table reachable from the result, or return None if unsure."""
+    if statement is None:
+        return None
+    try:
+        root = build_scope(statement)
+        if root is None:
+            return None
+        pending = [root]
+        seen: set[int] = set()
+        while pending:
+            scope = pending.pop()
+            if id(scope) in seen:
+                continue
+            seen.add(id(scope))
+            pending.extend(scope.subquery_scopes)
+            pending.extend(scope.union_scopes)
+            for _, source in scope.selected_sources.values():
+                if isinstance(source, exp.Table) and source.name:
+                    return True
+                if isinstance(source, Scope):
+                    pending.append(source)
+    except sqlglot.errors.SqlglotError:
+        return None
+    return False
+
+
 def bound_catalog(connector: SQLDatabase) -> str | None:
     """The catalog *connector* is bound to; ``None`` on a two-level engine.
 
@@ -499,6 +527,12 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     except Exception as error:  # noqa: BLE001 — the model must see the failure
         logger.info("ReAct run_sql failed: %s", error)
         return _clip(f"Error from the database: {' '.join(str(error).split())}")
+    if (
+        len(frame) == 0
+        and config.empty_result_check_enabled()
+        and reads_source_table(check.statement) is True
+    ):
+        ctx.saw_empty_source_probe = True
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),
