@@ -26,6 +26,9 @@ MIN_CONTAINMENT = 0.9
 # column of nothing else proves nothing and is kept out of the value-only
 # search.
 _MIN_VALUE_LENGTH = 3
+# What one-argument SQL ``TRIM`` removes in SQLite, Postgres and Snowflake:
+# spaces only, not tabs or newlines.
+_PADDING = " "
 _LABEL_TOKENS = frozenset(
     {"name", "title", "label", "description", "desc", "comment", "note", "notes"}
 )
@@ -59,16 +62,23 @@ def _comparable(
 
     Numeric when the key column is numeric and every FK value reads as a
     number, so ``"42"`` stored in a text FK still finds ``42``; otherwise the
-    rendered text, which is also the order a text key was probed in.
+    rendered text, which is also the order a text key was probed in. Text is
+    compared with surrounding spaces trimmed: ``M_Cast.PID`` stores
+    ``" nm0000288"`` for ``Person.PID``'s ``"nm0000288"``.
     """
     if key_values and all(_is_number(v) for v in key_values):
         fk_numbers = [_as_number(v) for v in fk_values]
         if all(n is not None for n in fk_numbers):
             return fk_numbers, key_values
     return (
-        [render_sample_value(v) for v in fk_values],
-        [render_sample_value(v) for v in key_values],
+        [render_sample_value(v).strip(_PADDING) for v in fk_values],
+        [render_sample_value(v).strip(_PADDING) for v in key_values],
     )
+
+
+def is_padded(values: list[Any] | None) -> bool:
+    """Whether any text value carries leading or trailing spaces."""
+    return any(isinstance(v, str) and v != v.strip(_PADDING) for v in values or [])
 
 
 def containment(
@@ -85,12 +95,19 @@ def containment(
     if not fk_values or not key_values:
         return None
     fk, key = _comparable(fk_values, key_values)
+    present = set(key)
     if len(key_values) >= limit:
-        ceiling = max(key)
-        fk = [v for v in fk if v <= ceiling]
+        # The list was cut in the order of the stored text, padding included:
+        # " z" sorts before "a00", so the trimmed "z" is not where it ends. A
+        # value the list holds is a match wherever it sorts.
+        ceiling = (
+            max(render_sample_value(v) for v in key_values)
+            if isinstance(key[0], str)
+            else max(key)
+        )
+        fk = [v for v in fk if v in present or v <= ceiling]
     if not fk:
         return None
-    present = set(key)
     return sum(1 for v in fk if v in present) / len(fk)
 
 
