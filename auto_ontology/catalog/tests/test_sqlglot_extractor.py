@@ -158,6 +158,51 @@ def test_extract_tables_and_columns_correlated_subquery_reusing_the_outer_alias(
     ] == [("customers", "id", "orders", "customer_id")]
 
 
+def test_extract_tables_and_columns_derived_alias_shadowing_the_outer_alias() -> None:
+    """A derived table reusing the outer alias resolves in its own scope.
+
+    The ``d`` inside the EXISTS subquery is the derived table, not the outer
+    ``orders d``: the join must pair ``customers.id`` with the derived
+    column's real source, ``returns.customer_id``.
+    """
+    result = extract_tables_and_columns(
+        """SELECT d.id
+           FROM orders d
+           WHERE EXISTS (
+             SELECT 1
+             FROM (SELECT d.customer_id FROM returns d) d
+             JOIN customers c ON d.customer_id = c.id
+           )""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"id"}
+    assert result.tables["returns"].columns == {"customer_id"}
+    assert result.tables["customers"].columns == {"id"}
+    assert [
+        (j.left_table, j.left_column, j.right_table, j.right_column)
+        for j in result.joins
+    ] == [("customers", "id", "returns", "customer_id")]
+
+
+def test_extract_tables_and_columns_cte_alias_shadowing_the_outer_alias() -> None:
+    """A CTE name reusing an outer table alias shadows it in the CTE's scope."""
+    result = extract_tables_and_columns(
+        """WITH orders AS (SELECT r.customer_id FROM returns r)
+           SELECT o.id, c.name
+           FROM orders o JOIN customers c ON o.customer_id = c.id""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["returns"].columns == {"customer_id"}
+    assert result.tables["customers"].columns == {"id", "name"}
+    assert "orders" not in result.tables
+    assert [
+        (j.left_table, j.left_column, j.right_table, j.right_column)
+        for j in result.joins
+    ] == [("customers", "id", "returns", "customer_id")]
+
+
 def test_parse_query_single_succeeds_for_count_star() -> None:
     """parse_query_single returns a Query object for COUNT(*) over a catalogued table."""
     schema = MagicMock()

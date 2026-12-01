@@ -129,6 +129,14 @@ def _qualified_table_name(table: exp.Table) -> str:
     return ".".join(parts).lower()
 
 
+# Marker used in the per-scope alias maps for sources that are not real
+# tables (derived tables, CTE references).  The alias still owns its scope
+# and shadows any same-named alias in enclosing scopes, so the
+# enclosing-scope walk stops at the marker instead of resolving through an
+# outer alias; resolution of the reference continues via derived_map.
+_DERIVED_SHADOW = "<derived>"
+
+
 _OUTPUT_CLAUSES = (exp.Group, exp.Having, exp.Order, exp.Qualify)
 
 
@@ -225,8 +233,14 @@ def _build_scoped_alias_maps(
         local: dict[str, str] = {}
         for name, (_node, source) in scope.selected_sources.items():
             if not isinstance(source, exp.Table):
-                continue  # derived table / CTE reference, not a real table
+                # Derived table / CTE reference, not a real table.  It still
+                # owns this alias in its scope and shadows a same-named alias
+                # in enclosing scopes: skipping it let the walk below climb
+                # out and attribute the reference to the outer table.
+                local[name.lower()] = _DERIVED_SHADOW
+                continue
             if source.name.lower() in cte_names:
+                local[name.lower()] = _DERIVED_SHADOW
                 continue
             local[name.lower()] = _qualified_table_name(source)
         local_maps[id(scope)] = local
@@ -251,8 +265,8 @@ def _build_scoped_alias_maps(
             current = scope
             real = None
             while current is not None:
-                real = local_maps[id(current)].get(ref)
-                if real is not None:
+                if ref in local_maps[id(current)]:
+                    real = local_maps[id(current)][ref]
                     break
                 if not current.can_be_correlated:
                     break
@@ -354,7 +368,7 @@ def _build_derived_col_map(
             # across scopes points at different tables), then the alias map.
             tbl_ref = source_expr.table.lower() if source_expr.table else None
             real_table = (column_tables or {}).get(id(source_expr))
-            if real_table is None:
+            if real_table is None or real_table == _DERIVED_SHADOW:
                 real_table = alias_map.get(tbl_ref) if tbl_ref else None
             if real_table and real_table in source_table_names:
                 col_map[output_name] = (real_table, source_expr.name.lower())
@@ -430,7 +444,11 @@ def _extract_join_pairs(
         col_name = col.name.lower()
         tbl_ref = col.table.lower() if col.table else None
         real_table = (column_tables or {}).get(id(col))
-        if real_table is None:
+        if real_table == _DERIVED_SHADOW:
+            # A derived table or CTE owns this alias in the column's scope;
+            # the flat alias map would point at an outer table it shadows.
+            real_table = None
+        elif real_table is None:
             real_table = alias_map.get(tbl_ref) if tbl_ref else None
         if real_table and real_table in source_table_names:
             return real_table, col_name
@@ -478,7 +496,7 @@ def _extract_join_pairs(
             ft = from_clause.this
             if isinstance(ft, exp.Table):
                 resolved = scope_map.get((ft.alias or ft.name).lower())
-                if resolved:
+                if resolved and resolved != _DERIVED_SHADOW:
                     chain.append(resolved)
 
         for join_node in join_nodes:
@@ -488,6 +506,8 @@ def _extract_join_pairs(
                 right_resolved = scope_map.get(
                     (right_ast.alias or right_ast.name).lower()
                 )
+                if right_resolved == _DERIVED_SHADOW:
+                    right_resolved = None
 
             on_expr = join_node.args.get("on")
             if on_expr:
@@ -577,7 +597,7 @@ def _extract_union_pairs(
         col_name = source_expr.name.lower()
         tbl_ref = source_expr.table.lower() if source_expr.table else None
         real_table = (column_tables or {}).get(id(source_expr))
-        if real_table is None:
+        if real_table is None or real_table == _DERIVED_SHADOW:
             real_table = alias_map.get(tbl_ref) if tbl_ref else None
         if real_table and real_table in source_table_names:
             return real_table, col_name
@@ -849,6 +869,10 @@ def extract_tables_and_columns(
             continue
         table_ref = col.table.lower() if col.table else None
         real_table = column_tables.get(id(col))
+        if real_table == _DERIVED_SHADOW:
+            # Column of a derived table / CTE; join extraction traces it to a
+            # real table through derived_map.  It is not a real table's own.
+            continue
         if real_table is None:
             real_table = alias_map.get(table_ref) if table_ref else None
         if real_table and real_table in source_table_names:
