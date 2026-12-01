@@ -215,3 +215,54 @@ def test_the_history_flag_alone_runs_only_the_history_stage(
     stages = _run_with_flags(monkeypatch, {"sql_attributes_from_history_enabled"})
 
     assert {name for name, stage in stages.items() if stage.called} == {"history"}
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_the_embedder_is_closed_when_compilation_finishes(cancelled: bool) -> None:
+    """One store per database compiled; a multi-database build closes each (#553)."""
+    embedder = MagicMock()
+    with (
+        patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
+        patch.object(
+            semantic_compile, "build_semantic_embedder", return_value=embedder
+        ),
+        patch.object(semantic_compile, "compile_semantic_layer", return_value=1),
+        patch.object(semantic_compile, "is_cancelled", return_value=cancelled),
+        patch.object(semantic_compile, "resolve_term_families", return_value=0),
+        patch.object(semantic_compile, "resolve_extension_tables", return_value=0),
+        patch.object(semantic_compile, "resolve_semantic_fks", return_value=0),
+        patch.object(semantic_compile, "attach_unmatched_fk_columns", return_value=0),
+        patch(
+            "auto_ontology.semantic.sql_attribute_suggester.suggest_sql_attributes",
+            return_value=0,
+        ),
+        patch.object(
+            semantic_compile, "build_bridge_tables_sql_attributes", return_value=0
+        ),
+        patch.object(semantic_compile, "describe_column_attributes", return_value=0),
+        patch.object(
+            semantic_compile, "fetch_fallback_term_names_for_database", return_value=[]
+        ),
+    ):
+        semantic_compile.run_semantic_compilation("dbx")
+
+    embedder.close.assert_called_once_with()
+
+
+def test_the_embedder_is_closed_when_compilation_raises() -> None:
+    embedder = MagicMock()
+    with (
+        patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
+        patch.object(
+            semantic_compile, "build_semantic_embedder", return_value=embedder
+        ),
+        patch.object(
+            semantic_compile,
+            "compile_semantic_layer",
+            side_effect=RuntimeError("table visit failed"),
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        semantic_compile.run_semantic_compilation("dbx")
+
+    embedder.close.assert_called_once_with()
