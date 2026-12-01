@@ -2,14 +2,18 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from importlib.resources import files
+
 import pytest
 from langchain_core.messages import AIMessage
+
+from auto_ontology.retrieval.text_to_sql.react import skills as skills_package
 
 from auto_ontology.retrieval.text_to_sql.react import config, loop, prompts
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode
-from auto_ontology.retrieval.text_to_sql.react.skills import INTERPRETATIONS
+from auto_ontology.retrieval.text_to_sql.react.skills import SKILLS, Skill, parse
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     SHOP_CATALOG,
     SHOP_SCRIPT,
@@ -50,6 +54,46 @@ def _skill_then_submit() -> list[AIMessage]:
     ]
 
 
+def test_every_skill_file_is_read() -> None:
+    names = sorted(
+        entry.name.removesuffix(".md")
+        for entry in files(skills_package.__name__).iterdir()
+        if entry.name.endswith(".md")
+    )
+
+    assert sorted(SKILLS) == names
+    assert "interpretations" in SKILLS
+    for skill in SKILLS.values():
+        assert "\n" not in skill.when
+        assert skill.body.strip() == skill.body
+
+
+def test_a_skill_file_is_a_when_line_a_blank_line_and_the_body() -> None:
+    text = "when: the question is ambiguous\n\nFIRST LINE\nsecond line\n"
+
+    assert parse("demo", text) == Skill(
+        name="demo",
+        when="the question is ambiguous",
+        body="FIRST LINE\nsecond line",
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "FIRST LINE\n\nbody\n",
+        "when: ambiguous\nbody\n",
+        "when: ambiguous\nmore\n\nbody\n",
+        "when: \n\nbody\n",
+        "when: ambiguous\n\n\n",
+    ],
+    ids=["no-when", "no-blank-line", "two-line-when", "empty-when", "empty-body"],
+)
+def test_a_malformed_skill_file_is_refused(text: str) -> None:
+    with pytest.raises(ValueError, match="'demo'"):
+        parse("demo", text)
+
+
 def test_skills_are_off_by_default(ctx: ToolContext) -> None:
     assert config.skills() == ()
     assert "load_skill" not in prompts.system_prompt_for(EpisodeMode.SQL, None)
@@ -77,10 +121,11 @@ def test_an_enabled_skill_is_listed_and_loaded_on_demand(
 
     assert result.reason == "submitted"
     assert model.bound_tool_names[0] == ["retrieve", "run_sql", "submit", "load_skill"]
+    skill = SKILLS["interpretations"]
     system = model.seen[0][0].content
-    assert f"  - interpretations: {INTERPRETATIONS.when}." in system
+    assert f"  - interpretations: {skill.when}." in system
     observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
-    assert observations[0].startswith(INTERPRETATIONS.body)
+    assert observations[0].startswith(skill.body)
 
 
 def test_the_last_turn_offers_only_the_answer(
