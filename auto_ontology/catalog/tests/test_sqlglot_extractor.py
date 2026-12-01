@@ -186,17 +186,25 @@ def test_extract_tables_and_columns_derived_alias_shadowing_the_outer_alias() ->
 
 
 def test_extract_tables_and_columns_cte_alias_shadowing_the_outer_alias() -> None:
-    """A CTE name reusing an outer table alias shadows it in the CTE's scope."""
+    """A CTE reference reusing the outer alias resolves in its own scope.
+
+    The ``o`` inside the EXISTS subquery is the CTE, not the outer
+    ``orders o``: the join must pair ``customers.id`` with the CTE
+    column's real source, ``returns.customer_id``.
+    """
     result = extract_tables_and_columns(
-        """WITH orders AS (SELECT r.customer_id FROM returns r)
-           SELECT o.id, c.name
-           FROM orders o JOIN customers c ON o.customer_id = c.id""",
+        """WITH cte AS (SELECT r.customer_id FROM returns r)
+           SELECT o.id
+           FROM orders o
+           WHERE EXISTS (
+             SELECT 1 FROM cte o JOIN customers c ON o.customer_id = c.id
+           )""",
         ["postgres"],
         {},
     )
+    assert result.tables["orders"].columns == {"id"}
     assert result.tables["returns"].columns == {"customer_id"}
-    assert result.tables["customers"].columns == {"id", "name"}
-    assert "orders" not in result.tables
+    assert result.tables["customers"].columns == {"id"}
     assert [
         (j.left_table, j.left_column, j.right_table, j.right_column)
         for j in result.joins
