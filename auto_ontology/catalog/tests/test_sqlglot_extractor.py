@@ -125,6 +125,39 @@ def test_extract_tables_and_columns_cte_with_count_star_from_real_table() -> Non
     assert "cte" not in result.tables
 
 
+def test_extract_tables_and_columns_ctes_reusing_an_alias_resolve_per_scope() -> None:
+    """Two CTEs aliasing different tables as `t` keep their own columns."""
+    result = extract_tables_and_columns(
+        """WITH a AS (SELECT t.order_id, t.amount FROM orders t),
+                b AS (SELECT t.customer_id, t.region FROM customers t)
+           SELECT * FROM a CROSS JOIN b""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"order_id", "amount"}
+    assert result.tables["customers"].columns == {"customer_id", "region"}
+
+
+def test_extract_tables_and_columns_correlated_subquery_reusing_the_outer_alias() -> (
+    None
+):
+    """A correlated subquery reusing the outer alias resolves in its own scope."""
+    result = extract_tables_and_columns(
+        """SELECT o.id, c.name
+           FROM orders o JOIN customers c ON o.customer_id = c.id
+           WHERE NOT EXISTS (SELECT 1 FROM returns o WHERE o.order_id = 42)""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"id", "customer_id"}
+    assert result.tables["customers"].columns == {"name", "id"}
+    assert result.tables["returns"].columns == {"order_id"}
+    assert [
+        (j.left_table, j.left_column, j.right_table, j.right_column)
+        for j in result.joins
+    ] == [("customers", "id", "orders", "customer_id")]
+
+
 def test_parse_query_single_succeeds_for_count_star() -> None:
     """parse_query_single returns a Query object for COUNT(*) over a catalogued table."""
     schema = MagicMock()
