@@ -157,6 +157,16 @@ def empty_result_check_enabled() -> bool:
     return value in _TRUTHY
 
 
+def answer_synthesis_enabled() -> bool:
+    """Whether final calculation prose is rewritten from the executed rows.
+
+    Off by default: the answer is the pre-execution draft until
+    ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true`` turns synthesis on.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "").strip().lower()
+    return value in _TRUTHY
+
+
 def grep_enabled() -> bool:
     """Whether a ``run_sql`` result too long to show is kept for ``grep``.
 
@@ -184,6 +194,16 @@ def skills() -> tuple[str, ...]:
         else:
             logger.warning("TEXT_TO_SQL_REACT_SKILLS: no skill named %r", name)
     return tuple(known)
+
+
+def ask_user_enabled() -> bool:
+    """Whether an episode whose caller can reach the user offers ``ask_user``.
+
+    Off by default. ``TEXT_TO_SQL_REACT_ASK_USER=true`` turns it on; the tool
+    is still offered only when the caller sets ``ToolContext.ask_user``.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ASK_USER", "").strip().lower()
+    return value in _TRUTHY
 
 
 def max_page_rows() -> int:

@@ -56,8 +56,10 @@ import logging
 import numbers
 import re
 import threading
+from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
+from decimal import Decimal
+from typing import Any, NamedTuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
 import sqlglot
@@ -75,6 +77,7 @@ from auto_ontology.dal.attributes import (
     set_semantic_fk_join_default,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
+from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
@@ -214,6 +217,9 @@ def _resolve_semantic_fks(database_name: str) -> int:
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
+    pii = pii_tagged_column_ids([col["id"] for col in candidates])
+    for col in candidates:
+        col["is_pii"] = col["id"] in pii
 
     logger.info(
         "resolve_semantic_fks: %d candidate column(s) to process", len(candidates)
@@ -652,10 +658,13 @@ def _resolve_via_vdb(
     fk_values = parse_sample_values(col.get("distinct_values"))
     if not fk_values:
         return selected
-    confirmed = _confirm_by_values(col, fk_values, hits, selected, keys)
+    rejected: set[str] = set()
+    confirmed = _confirm_by_values(
+        col, fk_values, hits, selected, keys, rejected=rejected
+    )
     if confirmed:
         return confirmed
-    return _match_by_values_only(col, fk_values, keys, families)
+    return _match_by_values_only(col, fk_values, keys, families, rejected=rejected)
 
 
 def _vector_hits(
@@ -716,6 +725,8 @@ def _confirm_by_values(
     hits: list[dict[str, Any]],
     selected: str | None,
     keys: _KeyIndex,
+    *,
+    rejected: set[str] | None = None,
 ) -> str | None:
     """The first hit — the LLM's pick, then by distance — whose values hold *col*'s.
 
@@ -729,6 +740,9 @@ def _confirm_by_values(
     hit when *col*'s values are ones any surrogate key holds
     (:func:`is_value_search_ambiguous`) — ``votes.VoteTypeId`` in ``1..16``
     is contained in ``comments.Id`` without referring to it.
+
+    Hits the full columns reject are added to *rejected*, so the value-only
+    search does not offer them again on their stored values.
     """
     ordered = [selected] if selected else []
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
@@ -751,26 +765,43 @@ def _confirm_by_values(
         # Either the stored values cannot be compared (the FK's lowest values
         # lie beyond the key's stored ones), or this hit would overrule the
         # LLM: a few low values prove neither, so the full columns decide.
+        # A count capped after a timeout covers an arbitrary subset of the FK's
+        # values: it may back the LLM's pick, but cannot overrule the LLM, set
+        # a share for the chance check, or reject a key for the value search.
         trim = is_padded(fk_values) or is_padded(key_values)
-        counts = _full_counts(keys, col, attribute_id, trim=trim)
-        full = counts[0] / counts[1] if counts else None
+        counts = _full_counts(
+            keys, col, attribute_id, trim=trim, capped=attribute_id == selected
+        )
+        full = counts.matched / counts.total if counts else None
         if full is None or full < MIN_CONTAINMENT:
             if (
                 attribute_id == selected
                 and counts
+                and counts.complete
                 and _beats_chance(
-                    keys, col, attribute_id, fk_values, *counts, trim=trim
+                    keys,
+                    col,
+                    attribute_id,
+                    fk_values,
+                    counts.matched,
+                    counts.total,
+                    trim=trim,
                 )
             ):
                 return attribute_id
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s — hit %s holds %s of its "
-                "values over the full columns; not taken",
+                "values over %s; not taken",
                 col.get("table_name"),
                 col.get("name"),
                 attribute_id,
                 "an unknown share" if full is None else f"{full:.0%}",
+                "the full columns"
+                if not counts or counts.complete
+                else f"{counts.total} of them, capped after a timeout",
             )
+            if rejected is not None and counts and counts.complete:
+                rejected.add(attribute_id)
             continue
         if attribute_id != selected:
             logger.info(
@@ -800,14 +831,21 @@ def _match_by_values_only(
     fk_values: list[Any],
     keys: _KeyIndex,
     families: _Families,
+    *,
+    rejected: Set[str] = frozenset(),
 ) -> str | None:
-    """Pick among the key columns whose stored values hold *col*'s."""
+    """Pick among the key columns whose stored values hold *col*'s.
+
+    Key columns in *rejected* were already refused over the full columns.
+    """
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
         return None
     scored: list[tuple[float, dict[str, Any], list[Any]]] = []
     for row, values in keys.stored():
-        if row["column_id"] == col.get("id") or families.crosses(
-            col.get("table_id"), row["table_id"]
+        if (
+            row["column_id"] == col.get("id")
+            or row["attribute_id"] in rejected
+            or families.crosses(col.get("table_id"), row["table_id"])
         ):
             continue
         share = containment(fk_values, values, limit=KEY_DISTINCT_VALUES_LIMIT)
@@ -904,7 +942,9 @@ def _passes_coincidence_guard(
 
     An edge whose names share a word, or whose target key leaves gaps in the
     FK's range, passes as before. Otherwise its values prove nothing, and the
-    meaning-only LLM judgement decides.
+    meaning-only LLM judgement decides. A PII-tagged FK's range is never read,
+    as compilation reads none of its values: unless the names share a word,
+    the meaning decides.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -915,19 +955,23 @@ def _passes_coincidence_guard(
         str(target["table_name"]),
     ):
         return True
-    share = _dense_key_share(keys.connector, col, target)
-    if share is None or share < _DENSE_KEY_SHARE:
-        return True
+    if col.get("is_pii"):
+        reason = "the FK is tagged PII, so its range is not read"
+    else:
+        share = _dense_key_share(keys.connector, col, target)
+        if share is None or share < _DENSE_KEY_SHARE:
+            return True
+        reason = f"key holds {share:.0%} of the FK's range"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"
     )
     accepted, rationale = _judge_by_meaning(col, attribute_id, target)
     logger.info(
-        "resolve_semantic_fks [coincidence]: %s — key holds %.0f%% of the FK's "
-        "range and the names share no word; %s by meaning (%s)",
+        "resolve_semantic_fks [coincidence]: %s — %s and the names share no "
+        "word; %s by meaning (%s)",
         label,
-        share * 100,
+        reason,
         "kept" if accepted else "not stored",
         rationale or "no rationale",
     )
@@ -937,20 +981,35 @@ def _passes_coincidence_guard(
 def _name_words(name: str) -> set[str]:
     """The words of a column or table name, with simple singular forms."""
     words = set(_NAME_SPLIT.split(_NAME_CAMEL_BOUNDARY.sub("_", name).lower()))
-    words -= _GENERIC_NAME_WORDS | {""}
-    forms = set(words)
-    for word in words:
+    forms: set[str] = set()
+    for word in words - {""}:
         if word.endswith("ies"):
-            forms.add(word[:-3] + "y")
+            singular = word[:-3] + "y"
         elif word.endswith("s"):
-            forms.add(word[:-1])
-    return forms
+            singular = word[:-1]
+        else:
+            singular = word
+        if {word, singular} & _GENERIC_NAME_WORDS:
+            continue
+        forms |= {word, singular}
+    return forms - {""}
 
 
 def _names_share_a_word(fk_name: str, key_name: str, table_name: str) -> bool:
     """Whether the FK's name shares a word with the target key or its table."""
     return bool(
         _name_words(fk_name) & (_name_words(key_name) | _name_words(table_name))
+    )
+
+
+def _is_integral(value: Any) -> bool:
+    if isinstance(value, Decimal):
+        # float() would round 1.0000000000000000001 to an integer.
+        return value.is_finite() and value == value.to_integral_value()
+    return (
+        isinstance(value, numbers.Real)
+        and not isinstance(value, bool)
+        and float(value).is_integer()
     )
 
 
@@ -975,12 +1034,7 @@ def _dense_key_share(
     if bounds is None or len(bounds) == 0:
         return None
     low, high = bounds.iloc[0, 0], bounds.iloc[0, 1]
-    if not all(
-        isinstance(v, numbers.Real)
-        and not isinstance(v, bool)
-        and float(v).is_integer()
-        for v in (low, high)
-    ):
+    if not all(_is_integral(v) for v in (low, high)):
         return None
     low, high = int(low), int(high)
     try:
@@ -1057,7 +1111,7 @@ def _judge_by_meaning(
     )
     try:
         result = invoke_with_structured_output(
-            get_llm_client(max_tokens=1024),
+            get_llm_client(max_tokens=4096),
             [
                 SystemMessage(content=_MEANING_SYSTEM_PROMPT),
                 HumanMessage(content=human_text),
@@ -1095,7 +1149,11 @@ def _beats_chance(
     key columns (:func:`_decoys`). The real share has to be
     :data:`_CHANCE_FACTOR` times the best of them, the names have to share a
     word, and at least :data:`_MIN_MATCHED_VALUES` values have to match.
-    Without a comparison the pick is not taken.
+
+    Every comparison is counted over all of the FK's values, like the pick's
+    share: one that times out is left out rather than counted over a capped
+    subset, whose rate would not be comparable. Without a comparison the pick
+    is not taken.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1110,7 +1168,9 @@ def _beats_chance(
     if not trim and _all_integers(fk_values):
         kind = "shifted values"
         comparisons = [
-            lambda shift=shift: _full_counts(keys, col, attribute_id, offset=shift)
+            lambda shift=shift: _full_counts(
+                keys, col, attribute_id, offset=shift, capped=False
+            )
             for shift in _VALUE_SHIFTS
         ]
     else:
@@ -1121,6 +1181,7 @@ def _beats_chance(
                 col,
                 decoy,
                 trim=trim or is_padded(keys.values(decoy)),
+                capped=False,
             )
             for decoy in _decoys(keys, col, attribute_id, fk_values)
         ]
@@ -1205,6 +1266,14 @@ def _full_containment(
     return counts[0] / counts[1] if counts else None
 
 
+class _Counts(NamedTuple):
+    """FK values held by a key column, out of *total*, and whether *total* is all of them."""
+
+    matched: int
+    total: int
+    complete: bool = True
+
+
 def _full_counts(
     keys: _KeyIndex,
     col: dict[str, Any],
@@ -1212,7 +1281,8 @@ def _full_counts(
     *,
     trim: bool = False,
     offset: int = 0,
-) -> tuple[int, int] | None:
+    capped: bool = True,
+) -> _Counts | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
     Computed over the whole of both columns, not their stored lowest values;
@@ -1220,14 +1290,17 @@ def _full_counts(
     sides cast to text when the plain comparison fails; with *trim*, compared
     as trimmed text only. A count that times out or loses its connection is
     retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
-    and never as text, which would cost as much again. ``None`` when the
+    unless *capped* is false, and never as text, which would cost as much
+    again; when that retry fails too, for any reason, there is no count. A
+    capped count that reached the cap is not ``complete``. ``None`` when the
     target is unknown, the query cannot run, or *col* holds no values.
     """
     target = keys.target(attribute_id)
     if target is None:
         return None
+    limits = (None, _CAPPED_FK_VALUES) if capped else (None,)
     for as_text in (True,) if trim else (False, True):
-        for limit in (None, _CAPPED_FK_VALUES):
+        for limit in limits:
             sql = _containment_sql(
                 keys.connector,
                 col,
@@ -1250,9 +1323,11 @@ def _full_counts(
                     f" over {limit} values" if limit else "",
                     type(exc).__name__,
                 )
+                if limit:
+                    return None
                 if not _timed_out(exc):
                     break
-                if limit:
+                if not capped:
                     return None
                 continue
             if df is None or len(df) == 0:
@@ -1260,7 +1335,11 @@ def _full_counts(
             total, matched = df.iloc[0, 0], df.iloc[0, 1]
             if not total:
                 return None
-            return int(matched or 0), int(total)
+            return _Counts(
+                int(matched or 0),
+                int(total),
+                complete=limit is None or int(total) < limit,
+            )
     return None
 
 

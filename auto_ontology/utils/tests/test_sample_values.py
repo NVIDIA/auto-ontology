@@ -114,3 +114,11 @@ def test_merge_sample_values_keeps_types_apart() -> None:
     """``1``, ``"1"`` and ``True`` are different stored values."""
     assert merge_sample_values([1], ["1", True, 1]) == [1, "1", True]
     assert merge_sample_values([{"k": 1}], [{"k": 1}, ["a"]]) == [{"k": 1}, ["a"]]
+
+
+def test_decimal_sample_round_trip_keeps_scale_without_extra_quotes() -> None:
+    from decimal import Decimal
+
+    sample = Decimal("12.50")
+    assert parse_sample_values(dump_sample_values([sample])) == ["12.50"]
+    assert stringify_sample_values([sample]) == ["12.50"]

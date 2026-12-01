@@ -39,7 +39,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 10 connectors")]
+  src[("Source databases: 11 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -117,10 +117,10 @@ flowchart TD
 
 Green: model call. Gray: deterministic (SQL or rules). Dashed: off by default or optional.
 
-Catalog ingest runs in the ingestion service at startup and whenever a
-connection is added. Semantic compilation is off until an admin turns it on in
-**Settings → Semantic Compilation**; then it runs at startup, every 24 hours,
-and on demand. Each compilation processes only tables that don't have a term
+Catalog ingest runs in the ingestion service at startup, every 24 hours, and
+whenever a connection is added. Semantic compilation is off until an admin
+turns it on in **Settings → Semantic Compilation**; then it runs at startup,
+every 24 hours, and on demand. Each compilation processes only tables that don't have a term
 yet, so terms you've edited are kept.
 
 ### Inputs
@@ -188,6 +188,10 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
   uses them, and the next compilation keeps them: it compiles only tables that
   don't have a term yet. One exception: every compilation re-selects which
   semantic foreign key each join uses, so turning one off doesn't stick.
+- When the model fails to name a term, compilation stores a placeholder term
+  (generation status `fallback`) instead and logs its name. The table then has a term,
+  so later compilations skip it; edit the placeholder by hand, or reset the
+  semantic layer to regenerate it.
 - Certifying a name, description, or attribute marks it as reviewed in the UI
   and in search results. It doesn't change how the agent retrieves.
 - Import and export model definitions as Ossie YAML with **Settings → Import /
@@ -241,16 +245,51 @@ Green: model call. Gray: deterministic (SQL or rules). Purple: model-chosen tool
 
 | Tool | What it does | Kind | Offered |
 | --- | --- | --- | --- |
-| `retrieve` | Searches the semantic layer by meaning (pgvector) and by name (substring search): terms stand for tables, attributes for columns, plus definitions (SQL attributes) and analyses. Tables and columns the semantic layer doesn't describe, such as foreign keys and link tables, are searched in the catalog directly. Every hit comes back as tables and columns with their descriptions, stored values, and references; definitions with their SQL; join paths from new tables to tables already shown (`find_join_path`); and near-copies of each table. Optional `kinds` narrows to terms, attributes, definitions, or analyses. With `purpose=information`, it shows each term with its description, synonyms, attributes, and definitions instead, and an empty query lists every table, or every term with `kinds=["term"]`. | `EMBED` + SQL, no LLM | Always |
+| `retrieve` | Searches the semantic layer by meaning (pgvector) and by name (substring search): terms stand for tables, attributes for columns, plus definitions (SQL attributes) and analyses. Tables and columns the semantic layer doesn't describe, such as foreign keys and link tables, are searched in the catalog directly. Every hit comes back as tables and columns with their descriptions, stored values, and references; definitions with their SQL; join paths from new tables to tables already shown (`find_join_path`); and near-copies of each table. Optional `kinds` narrows to terms, attributes, definitions, or analyses. With `purpose=information`, it shows each term with its description, synonyms, attributes, and definitions instead, and an empty query lists every table, or every term with `kinds=["term"]`. With `purpose=conversation`, off by default, it searches past conversation transcripts. | `EMBED` + SQL, no LLM | Always |
 | `run_sql` | Checks the query's table and column names against the catalog of the database it runs on, suggesting the closest real names for unknown ones, and rejects tables no `retrieve` result named. Then runs it under the SQL query timeout and returns up to 100 rows | SQL, no model | Always |
 | `submit` | Applies the same checks and runs the final query. A clean run is the answer; an error or a rewrite goes back to the model. For an information question, `sql` is left empty and `response` is the answer | SQL, no model | Always (with `TEXT_TO_SQL_REACT_SUBMIT_TOOL=false`, `run_sql(final=true)` answers instead) |
 | `grep` | Searches all rows of a `run_sql` result too long to show | Deterministic | Off; `TEXT_TO_SQL_REACT_GREP=true` |
+| `ask_user` | Asks the user a clarification question and returns the reply. Never answers; not offered on the last turn or after the queries run out | Caller's function | Off; `TEXT_TO_SQL_REACT_ASK_USER=true`, the caller sets `ToolContext.ask_user`, and the episode is in `sql` mode (`predict` would not see the reply) |
 | `predict` | Builds a KumoRFM graph over the tables `retrieve` showed, writes PQL with the `NON_REASONING` model, and predicts. Ends the episode | `NON_REASONING` LLM + KumoRFM | Only when `KUMO_RFM_API_URL` is set |
 
-Only the loop itself and `predict` call a language model. There's no separate
-intent classifier, SQL judge, or repair model: the reasoning model reads each
-tool result and decides what to do next, and the deterministic checks in
-`run_sql` and `submit` reject unknown names and failing queries.
+The loop uses the reasoning model, and `predict` uses the non-reasoning model.
+With `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true` (off by default; without it the
+agent never calls synthesis and the answer is the `submit.response` the model
+wrote before the query ran, exactly as before), the
+non-reasoning model writes the business answer after the final SQL query runs,
+from the executed rows and reviewed semantic provenance; the pre-execution
+`submit.response` is not shown to it and is not the authority for values. A narrow number check
+catches an answer written for a different query: when the rows hold numbers, the
+answer cites none of them, and every figure it does cite (other than years, small
+counts, and numbers from the question or SQL) is neither in the rows nor follows
+from them by a row count, sum, share of a column, or a difference or ratio, the
+answer goes back to the model once. An answer that cites its rows and adds a
+figure of its own passes; the check is deliberately not a proof of every number.
+If synthesis fails, or the rewrite is still contradicted, a
+deterministic answer made only from the rows replaces it: one `column = value`
+line per row, capped at ten rows. Answers in words without SQL, a query accepted
+without running (no budget left), and `predict` responses skip synthesis, since
+there are no executed rows to ground them in. A result too large to show the
+model whole (about 24,000 characters of rows) also skips it and keeps the
+`submit.response`, because a rewrite from part of the rows could not be checked.
+A result the database itself returned in part keeps the draft too, with a note
+that its figures may not cover every row.
+Each answer logs one `answer_synthesis outcome=...` line at INFO (`synthesized`,
+`synthesized_after_retry`, `retry_failed_fallback`, `model_failed_fallback`,
+`incomplete_result_draft_kept`, `not_run`, `disabled`, `no_structured_output`),
+so the share of each path can be counted. There's no separate intent classifier, SQL judge, or repair
+model: the reasoning model reads each tool result and decides what to do next,
+and the deterministic checks in `run_sql` and `submit` reject unknown names and
+failing queries.
+
+Two more `submit` checks are off by default.
+`TEXT_TO_SQL_REACT_FANOUT_CHECK=true` sends a query back once when a join
+repeats the rows an aggregate adds up. It flags only what profiling proves: a
+single-column join on a column whose sampled values repeat.
+`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs up to four filters of an empty
+result on their own and, once per query, sends back the stored values for
+those that match nothing. Neither runs on the last answer attempt, and the
+empty-result check doesn't probe where queries are charged.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
@@ -313,7 +352,8 @@ grades how well the ontology covers a question without writing SQL
    attributes, SQL attributes, custom analyses, and the subject term, and keep
    the ones a model judges relevant (`CandidateRetrievalAgent`).
 3. Deterministic: grade coverage as the share of entities with a candidate
-   within the distance threshold.
+   within the distance threshold, or that exactly match a stored sample value
+   of a retrieved column (PII columns excluded).
 
 Chat doesn't call it. An agent calls it first and decides whether to ask the
 user to clarify.
@@ -332,7 +372,7 @@ user to clarify.
 | **Settings → Single Sign-On** | SSO | Access |
 | Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `DEFAULT_MODELS_*` | Every model call |
 | Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_MAX_*` | Predictions |
-| Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) |
+| Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) and the optional `submit` checks |
 | Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `PREVENT_SEMANTIC_FK_DB_QUERIES`, `ENABLE_TABLE_SQL_ATTRIBUTES` | Compilation concurrency, whether foreign key inference queries the source, and whether terms get table-derived SQL attributes |
 
 [`.env.example`](../.env.example) documents every environment variable.

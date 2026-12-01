@@ -101,10 +101,10 @@ def _worker_loop(
         semantic_retriever = get_semantic_objects_retriever()
         connectors = get_connectors()
         try:
-            follow_up_llm = get_non_reasoning_llm_client(max_tokens=1024)
+            follow_up_llm = get_non_reasoning_llm_client(max_tokens=4096)
         except Exception:
             try:
-                follow_up_llm = get_llm_client(max_tokens=1024)
+                follow_up_llm = get_llm_client(max_tokens=4096)
             except Exception:
                 logger.exception(
                     "No LLM available for follow-up resolution; using raw questions"
