@@ -128,6 +128,65 @@ def test_answer_sql_wins_over_the_streamed_one(
     assert persisted[0]["sql_code"] == "SELECT final"
 
 
+class _FakePool:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def replace(self, _worker: object) -> None:
+        self.calls.append("replace")
+
+    def return_alive(self, _worker: object) -> None:
+        self.calls.append("return_alive")
+
+
+def _release_through(
+    monkeypatch: pytest.MonkeyPatch, events: Iterator[dict[str, Any]]
+) -> list[str]:
+    """Run ``_pump`` with the real ``_release`` and report what the pool was told."""
+
+    pool = _FakePool()
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    class _FakeWorker:
+        def events(self) -> Iterator[dict[str, Any]]:
+            return events
+
+    slot = router._Slot(
+        key=f"user:{uuid.uuid4()}",
+        worker=_FakeWorker(),  # type: ignore[arg-type]
+        user_id="user",
+        conversation_id=uuid.uuid4(),
+        analytics_id="analytics",
+        question="how many orders?",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._pump(slot)
+    return pool.calls
+
+
+def test_a_worker_error_retires_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed worker must not be handed to the next question, which may be
+    another user's."""
+
+    def failing() -> Iterator[dict[str, Any]]:
+        yield {"type": "step", "phase": "start", "node": "react_sql_agent"}
+        raise RuntimeError("boom")
+
+    assert _release_through(monkeypatch, failing()) == ["replace"]
+
+
+def test_a_finished_run_returns_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _release_through(
+        monkeypatch, iter([{"type": "result", "answer": {"response": "ok"}}])
+    )
+
+    assert calls == ["return_alive"]
+
+
 def test_no_sql_event_leaves_the_turn_unchanged(
     persisted: list[dict[str, Any]],
 ) -> None:

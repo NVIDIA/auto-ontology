@@ -292,28 +292,37 @@ class PrewarmedWorker:
         ``None`` is yielded when the queue is empty so the router can write
         an SSE heartbeat comment to keep proxies/load balancers happy.
         Returns when the worker emits ``done`` or the subprocess dies.
-        Raises ``RuntimeError`` on worker-reported errors, and right away if
-        the worker failed to start.
+        Raises ``RuntimeError`` on a worker-reported error once the worker has
+        finished the question, and right away if the worker failed to start.
         """
 
         if self._startup_error is not None:
             raise RuntimeError(f"chat worker failed to start: {self._startup_error}")
+        error: str | None = None
         while True:
             try:
                 tag, value = self._out_q.get(timeout=_QUEUE_POLL_S)
             except Empty:
                 if not self._proc.is_alive():
-                    return
+                    break
                 yield None
                 continue
             if tag == _TAG_DONE:
-                return
+                break
             if tag == _TAG_ERROR:
-                raise RuntimeError(value)
+                # The child sends ``done`` after every error. Raising before
+                # reading it leaves it queued on a worker that goes back to the
+                # pool, and the next question asked of that worker reads it as
+                # its own end -- then receives the answer to that question in
+                # place of the following one, whoever asks it.
+                error = str(value)
+                continue
             if tag == _TAG_READY:
                 # Drained from a previous-readiness or warm-replay; ignore.
                 continue
             yield value  # _TAG_EVENT
+        if error is not None:
+            raise RuntimeError(error)
 
     def drain_until_ready(self, timeout: float | None = None) -> bool:
         """Block until the subprocess has finished its imports.
