@@ -106,18 +106,32 @@ def embed_query(text: str, params: EmbedParams | None = None) -> list[float] | N
     Repeats are served from a small cache: one question searches once per
     label (:func:`~auto_ontology.retrieval.data_access.semantic_search.search_semantic_index`)
     and entity resolution re-queries colliding entities, each with the same
-    text, and the vector cannot differ between them. A failure is not cached.
+    text, and the vector cannot differ between them. A failure is not cached,
+    and no entry outlives :data:`_QUERY_CACHE_TTL_S`.
     """
-    vector = _embed_query_cached(text, params or get_embed_params())
+    vector = _embed_query_cached(text, params or get_embed_params(), _ttl_window())
     return list(vector) if vector is not None else None
 
 
-# Process-wide and keyed on (text, params), so a changed model name or endpoint
-# misses. 128 entries of 2048 floats is about 8 MB. Nothing expires an entry: a
-# deployment that swaps the model behind an unchanged name and URL serves stale
-# vectors until restart or eviction.
+# Long enough to cover one question's searches, short enough that a model
+# swapped behind an unchanged name and URL, or a key revoked at the endpoint,
+# stops being served from the cache within minutes.
+_QUERY_CACHE_TTL_S = 300.0
+
+
+def _ttl_window() -> int:
+    """The current TTL window. Part of the cache key, so a new window misses."""
+    return int(time.monotonic() // _QUERY_CACHE_TTL_S)
+
+
+# Process-wide and keyed on (text, params, window), so a changed model name or
+# endpoint misses. 128 entries of 2048 floats is about 8 MB. An entry expires
+# when its window ends, which can be sooner than the full TTL; entries from past
+# windows are never hit again and fall out as the LRU evicts them.
 @lru_cache(maxsize=128)
-def _embed_query_cached(text: str, params: EmbedParams) -> tuple[float, ...] | None:
+def _embed_query_cached(
+    text: str, params: EmbedParams, window: int
+) -> tuple[float, ...] | None:
     for attempt in range(1, _QUERY_ATTEMPTS + 1):
         try:
             vector = embed_texts(
