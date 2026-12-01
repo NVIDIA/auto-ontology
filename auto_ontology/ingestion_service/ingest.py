@@ -121,34 +121,44 @@ def run_ingest(connector: SQLDatabase) -> None:
         (tables_df, columns_df)
     )
 
-    data_vdb = None
-    rows_written = 0
-    for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
-        records = to_vdb_records(chunk)
-        if not records:
-            # Every row in the chunk came back without an embedding. Already
-            # logged as a warning by the embed step; nothing to write.
-            continue
-        if data_vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write. Resetting up front would delete the live catalog and then
-            # spend minutes embedding, so a failed embed — a bad key, a dead
-            # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
-        rows_written += data_vdb.run(records)
+    expected_rows = _row_count(embed_rows)
 
-    if rows_written:
-        logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
-    else:
-        # Previously silent, which read exactly like a successful embed. An empty
-        # result is normal for a catalog that has not changed, but it is also what
-        # a broken embed step produces, so it is worth a line either way.
+    # Buffer every embedded record before touching the live VDB. The previous
+    # design reset the collection on the first usable chunk so that a fully dead
+    # embed endpoint left the old rows intact — but if the first chunk succeeded
+    # and a later one failed, the reset had already fired and the live index was
+    # replaced with a partial one. Collecting first means the old index survives
+    # any mid-run failure, at the cost of holding the full record set in memory
+    # until the embed loop finishes.
+    all_batches: list[list[dict[str, Any]]] = []
+    for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
+        all_batches.extend(to_vdb_records(chunk))
+
+    embedded_count = sum(len(b) for b in all_batches)
+    rows_written = 0
+
+    if embedded_count == 0:
         logger.info(
             "No embedding rows produced for database %s — nothing written to "
             "pgvector (expected when the catalog is unchanged)",
             database_name,
         )
+    elif expected_rows > 0 and embedded_count < expected_rows:
+        # A partial embed must not replace the live index. The missing rows
+        # would create gaps in search results, and the caller has no way to
+        # tell which rows survived. Keep the previous run's vectors and let
+        # the next ingest retry.
+        logger.warning(
+            "Incomplete embed for database %s: %d/%d row(s) embedded — "
+            "previous search index retained",
+            database_name,
+            embedded_count,
+            expected_rows,
+        )
+    else:
+        data_vdb = get_data_vdb(database_name=database_name, reset=True)
+        rows_written = data_vdb.run(all_batches)
+        logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
 
     # Only reached when every step above succeeded: each one raises rather than
     # returning a failure, and nothing here catches. So this line means the run
