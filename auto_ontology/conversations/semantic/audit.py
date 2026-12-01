@@ -723,7 +723,7 @@ def resolve_mutual(graph: GraphDraft) -> int:
         )
         try:
             answer = invoke_with_structured_output(
-                get_llm_client(temperature=0.0, max_tokens=1024),
+                get_llm_client(temperature=0.0, max_tokens=4096),
                 [
                     SystemMessage(content=_MUTUAL_SYSTEM),
                     HumanMessage(content=_MUTUAL_TEMPLATE.format(pairs=described)),

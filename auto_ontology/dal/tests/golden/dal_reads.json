@@ -10,6 +10,7 @@
         "database_name": "pagila",
         "datatype": "integer",
         "schema_name": "public",
+        "table_description": "",
         "table_id": "<table:pagila.public.film>",
         "table_name": "film",
         "term_name": "Film"
@@ -44,10 +45,13 @@
         "source_database": "pagila",
         "source_schema": "public",
         "source_table": "inventory",
+        "source_type": "integer",
         "target_column": "film_id",
         "target_database": "pagila",
         "target_schema": "public",
-        "target_table": "film"
+        "target_table": "film",
+        "target_type": "integer",
+        "trim": false
       }
     ],
     "attributes.find_join_path__rental_to_customer": [
@@ -56,10 +60,13 @@
         "source_database": "pagila",
         "source_schema": "public",
         "source_table": "rental",
+        "source_type": "integer",
         "target_column": "customer_id",
         "target_database": "pagila",
         "target_schema": "public",
-        "target_table": "customer"
+        "target_table": "customer",
+        "target_type": "integer",
+        "trim": false
       }
     ],
     "attributes.find_join_path__same_column": [],

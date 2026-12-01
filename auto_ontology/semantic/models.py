@@ -18,6 +18,7 @@ class ProcessTableResult:
     term_names: list[str] = field(default_factory=list)
     attr_names: list[str] = field(default_factory=list)
     sql_attr_names: list[str] = field(default_factory=list)
+    sql_attr_failed_terms: list[str] = field(default_factory=list)
 
 
 class TermColumnRef(BaseModel):
@@ -93,6 +94,9 @@ class TableTermsResult(BaseModel):
     """Sanitized Terms and column assignments for a single physical table."""
 
     terms: list[TermProposal] = Field(...)
+    # Why these Terms are a deterministic placeholder rather than the model's
+    # proposal; ``None`` when the model produced them.
+    fallback_reason: str | None = None
 
 
 class SeedSelectionResult(BaseModel):
@@ -222,6 +226,21 @@ class FkHitSelection(BaseModel):
             "The column_id of the candidate that is the primary-key column this FK "
             "references, exactly as shown in the candidate list. "
             "Return null if none of the candidates are a confident match."
+        ),
+    )
+    rationale: str = Field(default="")
+
+
+class FkMeaningJudgement(BaseModel):
+    """LLM output: whether an inferred FK refers to its target, judged by meaning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    references: bool = Field(
+        ...,
+        description=(
+            "True when each value of the source column identifies one row of the "
+            "target table, the way a foreign key does."
         ),
     )
     rationale: str = Field(default="")

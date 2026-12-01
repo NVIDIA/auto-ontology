@@ -67,7 +67,13 @@ from auto_ontology.server.model_interchange.schemas import (
     ModelTable,
     ModelTerm,
 )
-from auto_ontology.server.sql_utils import get_dialects, get_schemas, validate_sql
+from auto_ontology.catalog.sql_parse import parse_query_single
+from auto_ontology.server.sql_utils import (
+    SqlParseError,
+    get_dialects,
+    get_schemas,
+    validate_sql,
+)
 from auto_ontology.utils.sample_values import dump_sample_values, parse_sample_values
 
 logger = logging.getLogger(__name__)
@@ -277,7 +283,13 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
         .distinct()
     )
     terms = store().query_read(
-        select(s.term.c.id, s.term.c.name, s.term.c.description)
+        select(
+            s.term.c.id,
+            s.term.c.name,
+            s.term.c.description,
+            s.term.c.generation_status,
+            s.term.c.generation_note,
+        )
         .where(s.term.c.id.in_(in_scope), s.term.c.source == SEMANTIC_SOURCE)
         .order_by(s.term.c.name)
     )
@@ -329,6 +341,8 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
             "id": row["id"],
             "name": row["name"],
             "description": row["description"] or "",
+            "generation_status": row["generation_status"],
+            "generation_note": row["generation_note"],
             "represents": represents.get(row["id"], []),
             "columns_attributes": attributes.get(row["id"], []),
         }
@@ -506,6 +520,8 @@ def assemble_export_document(
             id=str(row["id"]),
             name=row.get("name") or "",
             description=row.get("description") or "",
+            generation_status=row.get("generation_status") or "generated",
+            generation_note=row.get("generation_note"),
             represents=_scoped_ids(row.get("represents") or [], table_ids),
             columns_attributes=[
                 ModelColumnAttribute(
@@ -717,9 +733,11 @@ def _column_ids_from_sql(
     sql: str, dialects: list[str], schemas: dict[str, Any]
 ) -> list[str]:
     try:
-        query_obj = validate_sql(sql, dialects, schemas)
+        query_obj = parse_query_single(sql=sql, dialects=dialects, schemas=schemas)
     except Exception:
         logger.debug("Could not resolve sql_column_is for SQL snippet", exc_info=True)
+        return []
+    if query_obj is None:
         return []
     return [str(col_id) for col_id in query_obj.get_column_ids() if col_id]
 
@@ -1339,6 +1357,8 @@ def _import_terms(
                     "name": term.name,
                     "description": term.description,
                     "source": SEMANTIC_SOURCE,
+                    "generation_status": term.generation_status,
+                    "generation_note": term.generation_note,
                 },
             )
             for term in terms
@@ -1591,7 +1611,10 @@ def _persist_sql_object(
     the zone checks afterwards.
     """
     dialects, schemas = _cached_dialects_and_schemas(schema_cache, database_name)
-    query_obj = validate_sql(sql, dialects, schemas)
+    try:
+        query_obj = validate_sql(sql, dialects, schemas)
+    except SqlParseError as exc:
+        raise ModelImportValidationError(f"{node_label} {name!r}: {exc}") from exc
     props: dict[str, Any] = {"name": name, "description": description}
     if extra_props:
         props.update(extra_props)
