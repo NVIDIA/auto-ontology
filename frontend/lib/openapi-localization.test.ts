@@ -51,3 +51,23 @@ test.each(['en', 'zh-CN', 'ja'] as const)(
 		}
 	},
 );
+
+test('operation-specific help reflects the actual effect', () => {
+	expect(
+		openApiParameterDescription('en', 'post_api_chat_cancel', 'query', 'conversation_id'),
+	).toContain('stop');
+	expect(
+		openApiParameterDescription('en', 'get_api_chat_watch', 'query', 'conversation_id'),
+	).toContain('follow');
+	expect(
+		openApiParameterDescription(
+			'en',
+			'post_api_semantic_compilation_reset',
+			'query',
+			'database_name',
+		),
+	).toContain('every database');
+	expect(
+		openApiParameterDescription('en', 'get_api_tables_schema_id_', 'query', 'database_name'),
+	).toContain('compatibility');
+});

@@ -37,7 +37,7 @@ const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 };
 
 function rowClassName(selected: boolean) {
-	return `flex min-h-9 items-center rounded-lg px-3 text-sm no-underline transition-colors ${
+	return `flex min-h-9 items-center min-w-0 wrap-anywhere rounded-lg px-1 sm:px-3 text-sm no-underline transition-colors ${
 		selected
 			? 'bg-[#76b900]/15 font-medium text-heading shadow-sm ring-1 ring-[#76b900]/30 dark:text-zinc-100'
 			: 'text-heading hover:bg-zinc-100/90 dark:text-zinc-200 dark:hover:bg-zinc-800/70'
@@ -78,7 +78,7 @@ export const SettingsNav = ({ connectionsEnvManaged }: SettingsNavProps) => {
 
 	return (
 		<nav
-			className="flex min-h-0 flex-1 flex-col gap-y-1 overflow-y-auto px-3 py-2 sm:px-4"
+			className="flex min-h-0 flex-1 flex-col gap-y-1 overflow-y-auto px-1 py-2 sm:px-4"
 			aria-label="Settings sections"
 		>
 			{items.map((item) => {

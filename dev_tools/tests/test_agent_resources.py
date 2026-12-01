@@ -28,4 +28,8 @@ def test_skill_packages_contain_exact_source_files() -> None:
             if path.is_file()
         }
         with ZipFile(RESOURCES / f"{skill.name}.zip") as archive:
-            assert {name: archive.read(name) for name in archive.namelist()} == expected
+            members = archive.infolist()
+            assert len(members) == len({member.filename for member in members})
+            assert {
+                member.filename: archive.read(member) for member in members
+            } == expected

@@ -80,16 +80,19 @@ export const skills = [
 		'nvidia-ontology-setup',
 		'Install, connect data sources and verify readiness.',
 		'部署实例、连接数据源并验证就绪状态。',
+		'インスタンスを設定し、データソースへの接続と準備状態を確認します。',
 	],
 	[
 		'nvidia-ontology-management',
 		'Model, verify and publish the semantic layer.',
 		'建模、验证并发布语义层。',
+		'セマンティック層をモデル化し、検証して公開します。',
 	],
 	[
 		'nvidia-ontology-query',
 		'Query via MCP or REST and validate SQL, rows and answers.',
 		'通过 MCP 或 REST 查询并验证 SQL、结果行和答案。',
+		'MCP または REST で問い合わせ、SQL・結果行・回答を検証します。',
 	],
 ] as const;
 
@@ -100,7 +103,8 @@ type Guide = {
 	code?: string;
 };
 
-export const agentGuides = (endpoint: string) => {
+export const agentGuides = (endpoint: string, selectedSkill: string) => {
+	const skill = skills.find(([name]) => name === selectedSkill)?.[0] ?? 'nvidia-ontology-query';
 	const url = "'" + endpoint.replaceAll("'", "'\\''") + "'";
 	const cursorConfig = JSON.stringify(
 		{ mcpServers: { 'auto-ontology': { url: endpoint } } },
@@ -118,10 +122,10 @@ export const agentGuides = (endpoint: string) => {
 				code: `codex mcp add auto-ontology --url ${url}\ncodex mcp login auto-ontology`,
 			},
 			skill: {
-				en: 'Run in your project to install for Codex, then mention $nvidia-ontology-query in a session.',
-				zh: '在项目目录运行，安装后在会话中输入 $nvidia-ontology-query。',
+				en: `Run in your project to install for Codex, then mention $${skill} in a session.`,
+				zh: `在项目目录运行，安装后在会话中输入 $${skill}。`,
 
-				code: 'mkdir -p .agents/skills && unzip nvidia-ontology-query.zip -d .agents/skills',
+				code: `mkdir -p .agents/skills && unzip ${skill}.zip -d .agents/skills`,
 			},
 		},
 		{
@@ -133,10 +137,10 @@ export const agentGuides = (endpoint: string) => {
 				code: `claude mcp add --transport http auto-ontology ${url}`,
 			},
 			skill: {
-				en: 'Install for Claude Code and invoke /nvidia-ontology-query. In Claude desktop or web, upload the complete skill as a ZIP under Customize → Skills if uploads are available.',
-				zh: '为 Claude Code 安装后输入 /nvidia-ontology-query。Claude 桌面版或网页版若开放上传，可在「自定义 → 技能」中导入完整 Skill 的 ZIP。',
+				en: `Install for Claude Code and invoke /${skill}. In Claude desktop or web, upload the complete skill as a ZIP under Customize → Skills if uploads are available.`,
+				zh: `为 Claude Code 安装后输入 /${skill}。Claude 桌面版或网页版若开放上传，可在「自定义 → 技能」中导入完整 Skill 的 ZIP。`,
 
-				code: 'mkdir -p .claude/skills && unzip nvidia-ontology-query.zip -d .claude/skills',
+				code: `mkdir -p .claude/skills && unzip ${skill}.zip -d .claude/skills`,
 			},
 		},
 		{
@@ -146,8 +150,8 @@ export const agentGuides = (endpoint: string) => {
 				zh: '在「Customize → MCPs」中添加自定义 MCP，选择 HTTP、OAuth 和 Personal 访问范围，再连接个人账号。',
 			},
 			skill: {
-				en: 'For Devin CLI, copy the complete skill folder into .devin/skills/ in your project and invoke /nvidia-ontology-query. For cloud Devin, install a compatible skill plugin from Customize → Plugins.',
-				zh: '使用 Devin CLI 时，将完整技能目录复制到项目的 .devin/skills/，再输入 /nvidia-ontology-query。使用云端 Devin 时，从「Customize → Plugins」安装兼容的技能插件。',
+				en: `For Devin CLI, copy the complete skill folder into .devin/skills/ in your project and invoke /${skill}. For cloud Devin, install a compatible skill plugin from Customize → Plugins.`,
+				zh: `使用 Devin CLI 时，将完整技能目录复制到项目的 .devin/skills/，再输入 /${skill}。使用云端 Devin 时，从「Customize → Plugins」安装兼容的技能插件。`,
 			},
 		},
 		{
@@ -159,10 +163,10 @@ export const agentGuides = (endpoint: string) => {
 				code: cursorConfig,
 			},
 			skill: {
-				en: 'Install for Cursor, then start a new Agent conversation and select /nvidia-ontology-query.',
-				zh: '为 Cursor 安装后，新建 Agent 会话并选择 /nvidia-ontology-query。',
+				en: `Install for Cursor, then start a new Agent conversation and select /${skill}.`,
+				zh: `为 Cursor 安装后，新建 Agent 会话并选择 /${skill}。`,
 
-				code: 'mkdir -p .cursor/skills && unzip nvidia-ontology-query.zip -d .cursor/skills',
+				code: `mkdir -p .cursor/skills && unzip ${skill}.zip -d .cursor/skills`,
 			},
 		},
 		{

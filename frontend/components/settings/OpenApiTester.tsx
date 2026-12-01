@@ -16,7 +16,14 @@ import {
 	openApiRequestBodyDescription,
 } from '@/lib/openapi-localization';
 import type { OpenApiDocument, PublishedOpenApiOperation } from '@/types/openapi';
-import { fieldsSchema, outcomeSchema, useDebugEntry } from './mcp-debug-storage';
+import {
+	fieldsSchema,
+	outcomeSchema,
+	useDebugEntry,
+	markCleared,
+	readClearVersion,
+	useClearVersion,
+} from './mcp-debug-storage';
 import { CodePreview, formatJson, languages } from './CodePreview';
 import { openApiSpec } from './integration-guides';
 
@@ -25,9 +32,7 @@ const field =
 const queryOptions = {
 	queryKey: ['agent-resources', 'openapi'],
 	queryFn: async ({ signal }: { signal: AbortSignal }) => {
-		const response = await fetch(openApiSpec, { signal });
-		if (!response.ok) throw new Error(`OpenAPI HTTP ${response.status}`);
-		const spec: OpenApiDocument = await response.json();
+		const spec = await requests.getPublicResource<OpenApiDocument>(openApiSpec, signal);
 		const operations = Object.entries(spec.paths).flatMap(([path, item]) =>
 			Object.entries(item).flatMap(([method, operation]) =>
 				operation?.operationId
@@ -57,33 +62,41 @@ const httpErrors: Partial<Record<number, Message>> = {
 	504: 'The API request timed out.',
 };
 
-const OperationRequest = ({
-	storagePrefix,
-	id,
-	path,
-	method,
-	operation,
-}: {
+type OperationProps = {
 	storagePrefix: string;
 	id: string;
 	path: string;
 	method: string;
 	operation: PublishedOpenApiOperation;
-}) => {
+};
+const OperationRequest = (props: OperationProps) => {
+	const scope = props.storagePrefix + ':' + props.id;
+	const version = useClearVersion(scope);
+	return <OperationForm key={version} {...props} />;
+};
+const OperationForm = ({ storagePrefix, id, path, method, operation }: OperationProps) => {
 	const { locale, t } = useLocale();
 	const pending = useRef<AbortController | null>(null);
 	const [formatError, setFormatError] = useState(false);
 	const [previewLanguage, setPreviewLanguage] = useState('auto');
 	const [running, setRunning] = useState(false);
+	const scope = storagePrefix + ':' + id;
+	const accountVersion = readClearVersion(storagePrefix);
+	const opVersion = readClearVersion(scope);
+	const current = () =>
+		accountVersion === readClearVersion(storagePrefix) && opVersion === readClearVersion(scope);
+	const [clearFailed, setClearFailed] = useState(false);
 	const [fields, saveFields, fieldsFailed, clearFields] = useDebugEntry(
 		storagePrefix + ':fields:' + id,
 		fieldsSchema,
 		{},
+		current,
 	);
 	const [{ result, error }, saveOutcome, outcomeFailed, clearOutcome] = useDebugEntry(
 		storagePrefix + ':outcome:' + id,
 		outcomeSchema,
 		{},
+		current,
 	);
 	const responsePreview = useMemo(() => {
 		const raw = result?.body ?? '';
@@ -310,15 +323,21 @@ const OperationRequest = ({
 							pending.current = null;
 							setRunning(false);
 							setFormatError(false);
-							clearFields();
-							clearOutcome();
+							const fieldsCleared = clearFields();
+							const outcomeCleared = clearOutcome();
+							if (!fieldsCleared || !outcomeCleared) return;
+							try {
+								markCleared(scope);
+							} catch {
+								setClearFailed(true);
+							}
 						}}
 					>
 						{t('Clear this operation')}
 					</Button>
 				</div>
 			</form>
-			{(fieldsFailed || outcomeFailed) && (
+			{(clearFailed || fieldsFailed || outcomeFailed) && (
 				<p role="alert">
 					{t('Browser storage is unavailable or full. Changes may be lost on refresh.')}
 				</p>

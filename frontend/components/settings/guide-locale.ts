@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useSyncExternalStore } from 'react';
-export type Locale = 'en' | 'zh-CN' | 'ja';
+import type { Locale } from '@/types/guide-locale';
 const messages = {
 	'Browser storage is unavailable or full. Changes may be lost on refresh.': {
 		'zh-CN': '浏览器存储不可用或已满，刷新后可能丢失本次更改。',

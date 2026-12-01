@@ -18,6 +18,7 @@ on:
       - 'frontend/lib/openapiSchemas.ts'
       - 'frontend/types/openapi.ts'
       - 'frontend/package.json'
+      - 'frontend/pnpm-lock.yaml'
       - 'auto_ontology/**'
       - 'dev_tools/generate_backend_openapi.py'
       - 'docs/openapi/**'
@@ -58,12 +59,14 @@ jobs:
         working-directory: frontend
         run: pnpm openapi
 
-      # `pnpm openapi` writes the packaged copy too (auto-ontology-mcp reads it at
-      # startup and must work outside a checkout), so both paths are diffed.
-      - name: Fail if the committed spec drifted
+      - name: Verify all published OpenAPI documents are tracked and current
+        shell: bash
         run: |
-          git diff --exit-code -- docs/openapi/auto-ontology-api.json mcp/auto_ontology_mcp/auto-ontology-api.json frontend/public/agent-resources/auto-ontology-api.json \
-            || { echo '::error::the committed OpenAPI spec is stale — run `pnpm openapi` and commit both files'; exit 1; }
+          outputs=(docs/openapi/auto-ontology-api.json mcp/auto_ontology_mcp/auto-ontology-api.json frontend/public/agent-resources/auto-ontology-api.json)
+          git ls-files --error-unmatch -- "${outputs[@]}" && git diff --exit-code -- "${outputs[@]}" || {
+            echo "::error::Run pnpm openapi and commit all three outputs: ${outputs[*]}"
+            exit 1
+          }
 
   # Building the FastAPI apps needs the full backend environment, so this job
   # is the expensive one; it only guards the internal spec it produces.

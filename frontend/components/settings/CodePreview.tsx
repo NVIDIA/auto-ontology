@@ -33,7 +33,7 @@ export function formatJson(text: string): string {
 	).trim();
 }
 
-export function CodePreview({ text, language }: { text: string; language: string }) {
+export const CodePreview = ({ text, language }: { text: string; language: string }) => {
 	const markup = useMemo(
 		() => (Object.hasOwn(grammars, language) ? hljs.highlight(text, { language }).value : null),
 		[text, language],
@@ -47,4 +47,4 @@ export function CodePreview({ text, language }: { text: string; language: string
 			)}
 		</pre>
 	);
-}
+};

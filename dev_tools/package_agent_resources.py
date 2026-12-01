@@ -45,6 +45,11 @@ def render_markdown(text: str, path: Path, files: set[str]) -> str:
                 )
                 if target in files:
                     child.attrs.update({"href": "#" + target, "data-open": target})
+                else:
+                    child.tag = "span"
+                link_tag = child.tag
+            elif child.type == "link_close":
+                child.tag = link_tag
             elif child.type == "image":
                 child.type = "text"
     return metadata + markdown.renderer.render(tokens, markdown.options, {})

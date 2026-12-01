@@ -13,6 +13,8 @@ import { useLocale } from './guide-locale';
 
 import {
 	clearAccountDebugEntries,
+	useClearVersion,
+	readClearVersion,
 	migrateDebugEntries,
 	selectionSchema,
 	useDebugEntry,
@@ -107,8 +109,15 @@ const Section = ({ title, children }: { title: string; children: ReactNode }) =>
 type GuideProps = { endpoint?: string; accountId: string };
 export const IntegrationGuide = (props: GuideProps) => {
 	const origin = useSyncExternalStore(subscribeOrigin, currentOrigin, serverOrigin);
+	const resetVersion = useClearVersion('ao:mcp-debug:v1:' + props.accountId);
 	if (!origin) return null;
-	return <GuideContent key={props.accountId} {...props} origin={origin} />;
+	return (
+		<GuideContent
+			key={props.accountId + (props.endpoint ? resetVersion : '')}
+			{...props}
+			origin={origin}
+		/>
+	);
 };
 
 const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: string }) => {
@@ -131,16 +140,17 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 			}
 		});
 	}, [mode, storagePrefix]);
-	const [selection, saveSelection, selectionFailed, clearSelection] = useDebugEntry(
+	const version = readClearVersion(storagePrefix);
+	const [selection, saveSelection, selectionFailed] = useDebugEntry(
 		storagePrefix + ':selection',
 		selectionSchema,
 		{ tool: tools[0][0], operations: {} as Record<string, string> },
+		() => version === readClearVersion(storagePrefix),
 	);
 	const { tool: toolName, operations: lastOperations } = selection;
 	const activeTool = tools.find(([name]) => name === toolName);
 	const operation = lastOperations[toolName] ?? activeTool?.[4][0] ?? tools[0][4][0];
 	const [visited, setVisited] = useState<readonly string[]>([operation]);
-	const [resetCount, setResetCount] = useState(0);
 	const clearAll = () => {
 		if (
 			!accountId ||
@@ -153,9 +163,6 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 			return;
 		try {
 			clearAccountDebugEntries(storagePrefix);
-			clearSelection();
-			setVisited([tools[0][4][0]]);
-			setResetCount((count) => count + 1);
 			setMigrationFailed(false);
 		} catch {
 			setMigrationFailed(true);
@@ -165,7 +172,7 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 		saveSelection({ tool: name, operations: { ...lastOperations, [name]: id } });
 		setVisited((previous) => (previous.includes(id) ? previous : [...previous, id]));
 	};
-	const guides = agentGuides(endpoint ?? '');
+	const guides = agentGuides(endpoint ?? '', skill);
 	const guide = guides.find((agent) => agent.name === agentName)![mode];
 	return (
 		<div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
@@ -226,7 +233,14 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 								'ツールと API テスト',
 							)}
 						>
-							<div className="flex justify-end">
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<p className="text-sm">
+									{copy(
+										'Drafts and responses stay in this browser after sign-out until cleared. Avoid entering secrets.',
+										'请求草稿和响应会在退出账号后保留在此浏览器中，直到手动清除。请避免输入密钥。',
+										'下書きと応答はサインアウト後も消去するまでこのブラウザーに残ります。秘密情報の入力は避けてください。',
+									)}
+								</p>
 								<Button
 									type="button"
 									theme={ButtonTheme.DangerSubtle}
@@ -299,7 +313,6 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 											</p>
 										)}
 										<OpenApiTester
-											key={resetCount}
 											storagePrefix={storagePrefix}
 											operationId={operation}
 											allowedOperations={activeTool?.[4]}
@@ -316,7 +329,7 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 				) : (
 					<Section title={copy('Skill library', '技能目录', 'スキル一覧')}>
 						<div className="grid gap-3 md:grid-cols-3">
-							{skills.map(([name, en, zh], i) => (
+							{skills.map(([name, en, zh, ja], i) => (
 								<div
 									className={
 										card +
@@ -344,7 +357,7 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 										{name}
 									</button>
 									<p className="flex-1 text-sm text-secondary">
-										{locale === 'zh-CN' ? zh : en}
+										{copy(en, zh, ja)}
 									</p>
 									<div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
 										<button
@@ -433,6 +446,11 @@ const GuideContent = ({ endpoint, accountId, origin }: GuideProps & { origin: st
 								<p className="text-sm leading-relaxed">
 									{locale === 'zh-CN' ? guide.zh : guide.en}
 								</p>
+								{mode === 'skill' && (
+									<code className="block text-sm wrap-anywhere">
+										{skill || 'nvidia-ontology-query'}.zip
+									</code>
+								)}
 								{guide.code && <Snippet text={guide.code} />}
 							</div>
 						</div>

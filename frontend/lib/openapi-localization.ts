@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Locale } from '@/components/settings/guide-locale';
+import type { Locale } from '@/types/guide-locale';
 
 type LocalizedCopy = readonly [english: string, simplifiedChinese: string, japanese: string];
 
@@ -649,11 +649,6 @@ const defaultParameters: Record<string, LocalizedCopy> = {
 		'每页记录数，最多 100 条。留空时返回全部匹配记录。',
 		'1 ページの件数です。最大 100 件で、空欄の場合は一致するすべての行を返します。',
 	],
-	'query:conversation_id': [
-		'ID of your conversation whose running request you want to follow.',
-		'要订阅其运行请求的会话 ID，必须属于当前用户。',
-		'実行中の処理を購読する自分の会話の ID。',
-	],
 	'query:layer': [
 		'Graph layer. Use data for tables or semantic for terms.',
 		'探索图层。表使用 data，术语使用 semantic。',
@@ -663,11 +658,6 @@ const defaultParameters: Record<string, LocalizedCopy> = {
 		'HTTPS issuer URL. The endpoint appends /.well-known/openid-configuration.',
 		'HTTPS 签发方 URL。接口会附加 /.well-known/openid-configuration。',
 		'HTTPS の発行者 URL。末尾に /.well-known/openid-configuration が追加されます。',
-	],
-	'query:database_name': [
-		'Legacy parameter kept for compatibility. The schema ID already identifies the database.',
-		'为兼容旧客户端保留。模式 ID 已能确定数据库。',
-		'互換性のための旧パラメーターです。データベースはスキーマ ID で特定されます。',
 	],
 	'query:authors': [
 		'Include the creator and last editor when available. Off by default.',
@@ -692,6 +682,34 @@ const analysisFilter: LocalizedCopy = [
 	'分析名を部分一致で絞り込みます。大文字と小文字は区別しません。',
 ];
 const parameterOverrides: Record<string, Record<string, LocalizedCopy>> = {
+	get_api_chat_watch: {
+		'query:conversation_id': [
+			'ID of your conversation whose running request you want to follow.',
+			'要订阅其运行请求的会话 ID，必须属于当前用户。',
+			'実行中の処理を購読する自分の会話の ID。',
+		],
+	},
+	get_api_tables_schema_id_: {
+		'query:database_name': [
+			'Legacy parameter kept for compatibility. The schema ID already identifies the database.',
+			'为兼容旧客户端保留。模式 ID 已能确定数据库。',
+			'互換性のための旧パラメーターです。データベースはスキーマ ID で特定されます。',
+		],
+	},
+	post_api_chat_cancel: {
+		'query:conversation_id': [
+			'ID of your conversation whose running request you want to stop.',
+			'要停止运行请求的会话 ID。',
+			'実行中のリクエストを停止する会話の ID。',
+		],
+	},
+	post_api_semantic_compilation_reset: {
+		'query:database_name': [
+			'Specify a database to reset its compiled semantic layer. Leaving this blank resets every database.',
+			'填写数据库名仅重置该库的编译语义层。留空会重置所有数据库。',
+			'指定したデータベースのコンパイル済みセマンティック層をリセットします。空欄の場合は全データベースが対象です。',
+		],
+	},
 	get_api_analytics: {
 		'query:skip': [
 			'Number of rows to skip. Invalid values fall back to 0.',
