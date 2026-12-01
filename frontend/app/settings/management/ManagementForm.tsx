@@ -15,33 +15,13 @@ import { SqlQueryTimeoutCard } from './SqlQueryTimeoutCard';
 
 const SEMANTIC_COMPILATION_KEY = 'semantic_compilation_enabled' satisfies FeatureFlagKey;
 
-// Registered, but not offered as a toggle here; they keep resolving from their
-// env var or registry default.
-const HIDDEN_FLAGS = new Set<FeatureFlagKey>([
-	'ask_question_enabled',
-	'information_questions_enabled',
-	'export_ao_model_enabled',
-	'import_ao_model_enabled',
-	'export_ossie_model_enabled',
-	'import_ossie_model_enabled',
-	'glossary_configuration_enabled',
-	'custom_domain_prompts_enabled',
-	'sql_attributes_from_history_enabled',
-	'rules_based_taxonomy_labels_enabled',
-]);
-
 // Shown in the Agent section with the SQL timeout instead of their registry group.
 const AGENT_FLAGS: FeatureFlagKey[] = ['visualization_enabled', 'kumo_prediction_enabled'];
 
 // Groups in the order their first flag appears in the registry. Semantic
 // Compilation and the agent flags are left out: they get their own sections.
 const FLAG_GROUPS = (Object.keys(FEATURE_FLAG_DETAILS) as FeatureFlagKey[])
-	.filter(
-		(key) =>
-			key !== SEMANTIC_COMPILATION_KEY &&
-			!HIDDEN_FLAGS.has(key) &&
-			!AGENT_FLAGS.includes(key),
-	)
+	.filter((key) => key !== SEMANTIC_COMPILATION_KEY && !AGENT_FLAGS.includes(key))
 	.reduce<{ name: string; keys: FeatureFlagKey[] }[]>((groups, key) => {
 		const { group } = FEATURE_FLAG_DETAILS[key];
 		const existing = groups.find((entry) => entry.name === group);

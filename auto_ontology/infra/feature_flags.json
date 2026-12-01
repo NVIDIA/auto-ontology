@@ -57,14 +57,6 @@
       "description": "LLM proposes derived-metric SQL attributes from each term's columns."
     },
     {
-      "key": "rules_based_taxonomy_labels_enabled",
-      "name": "Rules Based Taxonomies Labels",
-      "group": "Semantic Layer",
-      "category": "Structured - population",
-      "default": true,
-      "description": "Tags attached to terms, attributes, tables, columns and sql attributes."
-    },
-    {
       "key": "junction_tables_enabled",
       "name": "Junction Tables Identification",
       "group": "Semantic Layer",
@@ -97,68 +89,12 @@
       "description": "Queries the warehouse to confirm inferred foreign keys: value probes on key columns and a join check before an inferred FK is stored."
     },
     {
-      "key": "sql_attributes_from_history_enabled",
-      "name": "SQL Attribute Based on SQL History",
-      "group": "Semantic Layer",
-      "category": "Structured - population",
-      "default": true,
-      "description": "Builds sql attributes from users' sql history."
-    },
-    {
       "key": "custom_analysis_enabled",
       "name": "Custom Analysis",
       "group": "Semantic Layer",
       "category": "Structured - population",
       "default": true,
       "description": "SQL snippets across tables."
-    },
-    {
-      "key": "export_ao_model_enabled",
-      "name": "Export AO Model",
-      "group": "General Settings and Operations",
-      "category": "Structured - settings",
-      "default": true,
-      "description": "Exports the compiled semantic model as a portable file."
-    },
-    {
-      "key": "import_ao_model_enabled",
-      "name": "Import AO Model",
-      "group": "General Settings and Operations",
-      "category": "Structured - settings",
-      "default": true,
-      "description": "Imports a previously exported AO model."
-    },
-    {
-      "key": "export_ossie_model_enabled",
-      "name": "Export Ossie Model",
-      "group": "General Settings and Operations",
-      "category": "Structured - settings",
-      "default": true,
-      "description": "Exports the semantic model as Apache Ossie YAML."
-    },
-    {
-      "key": "import_ossie_model_enabled",
-      "name": "Import Ossie Model",
-      "group": "General Settings and Operations",
-      "category": "Structured - settings",
-      "default": true,
-      "description": "Imports an Apache Ossie YAML semantic model."
-    },
-    {
-      "key": "glossary_configuration_enabled",
-      "name": "Glossary Configuration",
-      "group": "General Settings and Operations",
-      "category": "Structured - settings",
-      "default": true,
-      "description": "Settings for the business glossary."
-    },
-    {
-      "key": "custom_domain_prompts_enabled",
-      "name": "Custom System / Domain Prompts",
-      "group": "General Settings and Operations",
-      "category": "Structured - settings",
-      "default": true,
-      "description": "Lets admins override system/domain prompts."
     },
     {
       "key": "semantic_compilation_enabled",
@@ -177,28 +113,12 @@
       "description": "Graph, indicator and table views of the sql result."
     },
     {
-      "key": "information_questions_enabled",
-      "name": "Information Questions",
-      "group": "Retrieval",
-      "category": "Structured - Retrieval",
-      "default": true,
-      "description": "Answers catalog and semantic-metadata questions."
-    },
-    {
       "key": "kumo_prediction_enabled",
       "name": "Kumo Prediction",
       "group": "Retrieval",
       "category": "Structured - Retrieval",
       "default": false,
       "description": "Predictive questions via KumoRFM."
-    },
-    {
-      "key": "ask_question_enabled",
-      "name": "Ask Question",
-      "group": "Retrieval",
-      "category": "Structured - Retrieval",
-      "default": true,
-      "description": "Runs all retrieval steps."
     }
   ]
 }

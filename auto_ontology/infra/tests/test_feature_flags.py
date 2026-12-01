@@ -299,9 +299,7 @@ def test_unknown_flag_is_an_error() -> None:
         feature_flags.get_flag("no_such_flag_enabled")
 
 
-@pytest.mark.parametrize(
-    "key", ["glossary_configuration_enabled", "pii_detection_enabled"]
-)
+@pytest.mark.parametrize("key", ["data_profiling_enabled", "pii_detection_enabled"])
 @pytest.mark.parametrize("stored", ["true", "false"])
 def test_is_flag_enabled_stored_value_beats_the_registry_default(
     monkeypatch: pytest.MonkeyPatch, key: str, stored: str
@@ -311,9 +309,7 @@ def test_is_flag_enabled_stored_value_beats_the_registry_default(
     assert cursor.executed[0][1] == (key,)
 
 
-@pytest.mark.parametrize(
-    "key", ["glossary_configuration_enabled", "pii_detection_enabled"]
-)
+@pytest.mark.parametrize("key", ["data_profiling_enabled", "pii_detection_enabled"])
 def test_is_flag_enabled_missing_row_uses_the_registry_default(
     monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
@@ -350,11 +346,11 @@ def test_env_var_beats_the_default_when_postgres_has_no_decision(
 def test_unrecognised_env_var_falls_back_to_the_default(
     monkeypatch: pytest.MonkeyPatch, env: str
 ) -> None:
-    monkeypatch.setenv("GLOSSARY_CONFIGURATION_ENABLED", env)
+    monkeypatch.setenv("DATA_PROFILING_ENABLED", env)
     with _patched(monkeypatch, None):
         assert (
-            is_flag_enabled("glossary_configuration_enabled")
-            is feature_flags.get_flag("glossary_configuration_enabled").default
+            is_flag_enabled("data_profiling_enabled")
+            is feature_flags.get_flag("data_profiling_enabled").default
         )
 
 
@@ -407,8 +403,4 @@ def test_every_flag_has_a_category() -> None:
     categories = {flag.category for flag in feature_flags.FEATURE_FLAGS.values()}
     assert all(c.strip() for c in categories)
     # The sheet's Flow values, as the registry uses them.
-    assert {
-        "Structured - population",
-        "Structured - settings",
-        "Structured - Retrieval",
-    } <= categories
+    assert {"Structured - population", "Structured - Retrieval"} <= categories

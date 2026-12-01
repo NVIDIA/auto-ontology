@@ -106,7 +106,6 @@ def test_fallback_report_limits_the_names_on_one_log_line(
 
 _STAGE_FLAGS = {
     "families": {"term_families_enabled"},
-    "history": {"sql_attributes_from_history_enabled"},
     "bridge": {"bridge_tables_enabled"},
     "describe": {"description_generation_enabled"},
 }
@@ -116,7 +115,7 @@ def _run_with_flags(
     monkeypatch: pytest.MonkeyPatch, enabled: set[str]
 ) -> dict[str, MagicMock]:
     """Run a compilation with only the *enabled* flags on; report stage calls."""
-    stages = {name: MagicMock(return_value=0) for name in _STAGE_FLAGS}
+    stages = {name: MagicMock(return_value=0) for name in (*_STAGE_FLAGS, "history")}
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: key in enabled)
     with (
         patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
@@ -158,11 +157,18 @@ def test_every_stage_runs_when_all_flags_are_on(
     assert all(stage.called for stage in stages.values())
 
 
-def test_no_stage_runs_when_all_flags_are_off(
+def test_no_gated_stage_runs_when_all_flags_are_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stages = _run_with_flags(monkeypatch, set())
-    assert not any(stage.called for stage in stages.values())
+    assert not any(stages[name].called for name in _STAGE_FLAGS)
+
+
+def test_sql_attributes_from_history_always_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stages = _run_with_flags(monkeypatch, set())
+    stages["history"].assert_called_once_with("db")
 
 
 @pytest.mark.parametrize(
@@ -173,7 +179,7 @@ def test_each_flag_turns_on_only_its_own_stages(
     monkeypatch: pytest.MonkeyPatch, flag: str
 ) -> None:
     stages = _run_with_flags(monkeypatch, {flag})
-    ran = {name for name, stage in stages.items() if stage.called}
+    ran = {name for name in _STAGE_FLAGS if stages[name].called}
     assert ran == {name for name, flags in _STAGE_FLAGS.items() if flag in flags}
 
 
