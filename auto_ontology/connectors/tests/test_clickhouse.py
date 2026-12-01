@@ -330,27 +330,99 @@ def test_get_tables_classifies_views_by_engine() -> None:
             ("table_schema", "String"),
             ("table_name", "String"),
             ("table_type", "String"),
+            ("description", "Nullable(String)"),
         ],
         [
-            ["analytics", "orders", TableTypes.BASE_TABLE],
-            ["analytics", "order_summary", TableTypes.MATERIALIZED_VIEW],
+            ["analytics", "orders", TableTypes.BASE_TABLE, "One row per order"],
+            ["analytics", "order_summary", TableTypes.MATERIALIZED_VIEW, None],
         ],
     )
 
     frame = db.get_tables()
 
-    assert list(frame.columns) == ["table_schema", "table_name", "table_type"]
+    assert list(frame.columns) == [
+        "table_schema",
+        "table_name",
+        "table_type",
+        "description",
+    ]
     statement = server.statements[0]
     assert "system.tables" in statement
     assert "'MaterializedView'" in statement
     assert "NOT is_temporary" in statement
     assert "database = 'analytics'" in statement
+    assert "nullIf(comment, '') AS description" in statement
+
+
+def test_get_tables_reads_a_view_comment_like_a_table_comment() -> None:
+    """ClickHouse stores a view's comment in the same column as a table's.
+
+    Unlike MySQL's ``TABLE_COMMENT``, which carries a ``VIEW`` marker on
+    views, this is the comment the author wrote, so it must not be dropped.
+    """
+    db, server = _database()
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("table_type", "String"),
+            ("description", "Nullable(String)"),
+        ],
+        [["analytics", "late_orders", TableTypes.VIEW, "Orders past their due date"]],
+    )
+
+    frame = db.get_tables()
+
+    assert frame.loc[0, "table_type"] == TableTypes.VIEW
+    assert frame.loc[0, "description"] == "Orders past their due date"
 
 
 def test_get_tables_returns_a_shaped_frame_when_the_database_is_empty() -> None:
     db, server = _database()
     server.queue_rows([], [])
-    assert list(db.get_tables().columns) == ["table_schema", "table_name", "table_type"]
+    assert list(db.get_tables().columns) == [
+        "table_schema",
+        "table_name",
+        "table_type",
+        "description",
+    ]
+
+
+def test_get_tables_reads_no_description_on_a_server_without_the_comment_column() -> (
+    None
+):
+    """``system.tables.comment`` is newer than the servers this connector targets."""
+    db, server = _database()
+    server.queue_error(
+        400,
+        "Code: 47. DB::Exception: Missing columns: 'comment' "
+        "while processing query: SELECT comment AS description FROM system.tables",
+    )
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("table_type", "String"),
+            ("description", "Nullable(String)"),
+        ],
+        [["analytics", "orders", TableTypes.BASE_TABLE, None]],
+    )
+
+    frame = db.get_tables()
+
+    assert len(server.statements) == 2
+    assert "nullIf(comment, '') AS description" in server.statements[0]
+    assert "NULL AS description" in server.statements[1]
+    # The scope and the filters survive the retry unchanged.
+    assert "database = 'analytics'" in server.statements[1]
+    assert "NOT is_temporary" in server.statements[1]
+    assert list(frame.columns) == [
+        "table_schema",
+        "table_name",
+        "table_type",
+        "description",
+    ]
+    assert pd.isna(frame.loc[0, "description"])
 
 
 def test_get_columns_derives_nullability_from_the_type() -> None:
@@ -362,12 +434,13 @@ def test_get_columns_derives_nullability_from_the_type() -> None:
             ("column_name", "String"),
             ("data_type", "String"),
             ("ordinal_position", "UInt64"),
+            ("description", "Nullable(String)"),
         ],
         [
-            ["analytics", "orders", "id", "UInt64", 1],
-            ["analytics", "orders", "note", "Nullable(String)", 2],
-            ["analytics", "orders", "tag", "LowCardinality(Nullable(String))", 3],
-            ["analytics", "orders", "tags", "Array(Nullable(String))", 4],
+            ["analytics", "orders", "id", "UInt64", 1, "Surrogate key"],
+            ["analytics", "orders", "note", "Nullable(String)", 2, None],
+            ["analytics", "orders", "tag", "LowCardinality(Nullable(String))", 3, None],
+            ["analytics", "orders", "tags", "Array(Nullable(String))", 4, None],
         ],
     )
 
@@ -380,6 +453,7 @@ def test_get_columns_derives_nullability_from_the_type() -> None:
         "data_type",
         "is_nullable",
         "ordinal_position",
+        "description",
     ]
     assert dict(zip(frame.column_name, frame.is_nullable)) == {
         "id": False,
@@ -388,6 +462,98 @@ def test_get_columns_derives_nullability_from_the_type() -> None:
         # An array that may hold nulls is not itself a nullable column.
         "tags": False,
     }
+    assert dict(zip(frame.column_name, frame.description)) == {
+        "id": "Surrogate key",
+        "note": None,
+        "tag": None,
+        "tags": None,
+    }
+    assert "nullIf(comment, '') AS description" in server.statements[0]
+
+
+def test_get_columns_reads_an_empty_comment_as_no_description() -> None:
+    """An unannotated column stores ``''``; the catalog expects missing, not blank."""
+    db, server = _database()
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("column_name", "String"),
+            ("data_type", "String"),
+            ("ordinal_position", "UInt64"),
+            ("description", "Nullable(String)"),
+        ],
+        [["analytics", "orders", "amount", "Decimal(18, 2)", 1, None]],
+    )
+
+    frame = db.get_columns()
+
+    assert pd.isna(frame.loc[0, "description"])
+
+
+def test_get_columns_returns_a_shaped_frame_when_the_database_is_empty() -> None:
+    db, server = _database()
+    server.queue_rows([], [])
+    assert list(db.get_columns().columns) == [
+        "table_schema",
+        "table_name",
+        "column_name",
+        "data_type",
+        "is_nullable",
+        "ordinal_position",
+        "description",
+    ]
+
+
+def test_get_columns_reads_no_description_on_a_server_without_the_comment_column() -> (
+    None
+):
+    db, server = _database()
+    server.queue_error(
+        400,
+        "Code: 16. DB::Exception: No such column comment in table system.columns",
+    )
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("column_name", "String"),
+            ("data_type", "String"),
+            ("ordinal_position", "UInt64"),
+            ("description", "Nullable(String)"),
+        ],
+        [["analytics", "orders", "id", "Nullable(UInt64)", 1, None]],
+    )
+
+    frame = db.get_columns()
+
+    assert len(server.statements) == 2
+    assert "nullIf(comment, '') AS description" in server.statements[0]
+    assert "NULL AS description" in server.statements[1]
+    assert "database = 'analytics'" in server.statements[1]
+    assert list(frame.columns) == [
+        "table_schema",
+        "table_name",
+        "column_name",
+        "data_type",
+        "is_nullable",
+        "ordinal_position",
+        "description",
+    ]
+    # Nullability is still derived on the retry path.
+    assert bool(frame.loc[0, "is_nullable"]) is True
+
+
+def test_an_unknown_comment_column_does_not_hide_other_introspection_errors() -> None:
+    """Only an absent column is retried; a server that fails otherwise must fail here."""
+    db, server = _database()
+    server.queue_error(
+        400, "Code: 60. DB::Exception: Table system.columns does not exist"
+    )
+
+    with pytest.raises(ClickHouseError, match="Code: 60"):
+        db.get_columns()
+    assert len(server.statements) == 1
 
 
 def test_get_columns_nullability_is_a_bool_dtype() -> None:
@@ -400,8 +566,9 @@ def test_get_columns_nullability_is_a_bool_dtype() -> None:
             ("column_name", "String"),
             ("data_type", "String"),
             ("ordinal_position", "UInt64"),
+            ("description", "Nullable(String)"),
         ],
-        [["analytics", "orders", "id", "UInt64", 1]],
+        [["analytics", "orders", "id", "UInt64", 1, None]],
     )
     assert db.get_columns().is_nullable.dtype == bool
 
