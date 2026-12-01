@@ -467,6 +467,36 @@ def test_parse_schemas_from_url_preserves_percent_encoded_spaces() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("raw_url", "expected_url"),
+    [
+        (
+            "postgresql:///pagila?schemas=analytics",
+            "postgresql:///pagila",
+        ),
+        (
+            "postgres:///pagila?schemas=analytics&sslmode=require",
+            "postgres:///pagila?sslmode=require",
+        ),
+        (
+            "postgresql://?host=/var/run/postgresql&schemas=public,analytics",
+            "postgresql://?host=/var/run/postgresql",
+        ),
+        (
+            "postgres://?host=/tmp&schemas=analytics",
+            "postgres://?host=/tmp",
+        ),
+    ],
+)
+def test_parse_schemas_from_url_preserves_empty_host_prefix(
+    raw_url: str, expected_url: str
+) -> None:
+    schemas, clean_url = _parse_schemas_from_url(raw_url)
+
+    assert schemas is not None
+    assert clean_url == expected_url
+
+
 def _stub_pool_and_execute(
     monkeypatch: MonkeyPatch,
     *,

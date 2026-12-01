@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 import weakref
 from typing import Optional
-from urllib.parse import unquote, urlparse, urlunparse
+from urllib.parse import unquote, urlparse
 
 import pandas as pd
 import psycopg
@@ -49,7 +49,17 @@ def _parse_schemas_from_url(
     if not saw_param:
         return None, connection_string
     schemas = [s.strip() for raw in raw_values for s in raw.split(",") if s.strip()]
-    clean_url = urlunparse(parsed._replace(query="&".join(kept_parts)))
+    # Rebuild around the raw query/fragment rather than urlunparse(): Python's
+    # urlunparse drops the "//" authority on postgres(ql):// URIs with an empty
+    # host (e.g. postgresql:///pagila -> postgresql:/pagila).
+    base, _, rest = connection_string.partition("?")
+    _, hash_sep, fragment = rest.partition("#")
+    new_query = "&".join(kept_parts)
+    clean_url = base
+    if new_query:
+        clean_url += f"?{new_query}"
+    if hash_sep:
+        clean_url += f"#{fragment}"
     return (schemas or None), clean_url
 
 
