@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -36,8 +37,17 @@ def _episode(submission: Submission | None, reason: str) -> EpisodeResult:
 def test_an_answer_is_handed_to_formatting(monkeypatch: pytest.MonkeyPatch) -> None:
     db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
     submission = Submission("SELECT 1", "Revenue of active customers.", "", db_response)
+    synthesis_calls = []
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
     monkeypatch.setattr(
         agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "synthesize_answer",
+        lambda *a, **k: (
+            synthesis_calls.append((a, k)) or "Active-customer revenue is 160."
+        ),
     )
 
     result = agent_module.ReactSQLAgent().execute(_state())
@@ -46,13 +56,113 @@ def test_an_answer_is_handed_to_formatting(monkeypatch: pytest.MonkeyPatch) -> N
     assert result["decision"] == "valid_sql"
     assert path_state["sql_generation_result"].sql_code == "SELECT 1"
     assert (
-        path_state["sql_generation_result"].response == "Revenue of active customers."
+        path_state["sql_generation_result"].response
+        == "Active-customer revenue is 160."
     )
+    assert synthesis_calls[0][1]["result"] == ['[{"total": 160.0}]']
+    assert synthesis_calls[0][1]["draft"] == "Revenue of active customers."
     assert path_state["sql_response_from_db"] == ['[{"total": 160.0}]']
     assert path_state["thoughts_log"] == [
         {"node": "react_sql_agent", "text": "Searching for: revenue"}
     ]
     assert pipeline.route_react(result) == "format_and_respond"
+
+
+def test_synthesis_is_given_the_tables_and_analyses_of_the_episode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import answer_synthesis
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+    analyses = [
+        {"id": "a1", "name": "Revenue", "fingerprint": "f", "stage": "executed"}
+    ]
+    table = {
+        "id": "t1",
+        "name": "orders",
+        "description": "One row per order.",
+        "columns": [{"name": "total", "description": "USD."}],
+    }
+    db_response = QueryResponse(result=['[{"revenue": 160}]'], sliced=False)
+    submission = Submission(
+        "SELECT SUM(total) AS revenue FROM orders", "stale", "", db_response
+    )
+
+    def episode(_llm: object, ctx: object, *a: object, **k: object) -> EpisodeResult:
+        ctx.seen_tables["t1"] = table
+        return _episode(submission, "submitted")
+
+    seen = {}
+
+    def invoke(llm: object, messages: list, schema: object) -> object:
+        seen["payload"] = json.loads(messages[1].content)
+        return answer_synthesis.GroundedAnswer(response="Revenue is 160.")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+    monkeypatch.setattr(agent_module, "custom_analyses_used", lambda *a, **k: analyses)
+    monkeypatch.setattr(answer_synthesis, "invoke_with_structured_output", invoke)
+    state = {**_state(), "llm": SimpleNamespace(with_structured_output=lambda *a: None)}
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    metadata = seen["payload"]["reviewed_semantic_metadata"]
+    assert metadata["custom_analyses_used"] == analyses
+    assert metadata["relevant_tables"][0]["name"] == "orders"
+    assert metadata["relevant_tables"][0]["columns_used"][0]["name"] == "total"
+    assert seen["payload"]["question"] == "How much revenue came from active customers?"
+    assert result["path_state"]["custom_analyses_used"] == analyses
+    assert result["path_state"]["sql_generation_result"].response == "Revenue is 160."
+
+
+def test_an_unrun_submission_keeps_the_draft_instead_of_claiming_no_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submission = Submission(
+        "SELECT 1",
+        "Not checked against data.",
+        "",
+        QueryResponse(result=[], sliced=False),
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    response = result["path_state"]["sql_generation_result"].response
+    assert response == "Not checked against data."
+
+
+@pytest.mark.parametrize(
+    ("draft", "expected"),
+    [
+        ("Revenue of active customers.", "Revenue of active customers."),
+        ("", "Here is the result of the query."),
+    ],
+)
+def test_without_the_flag_the_answer_is_the_draft_and_synthesis_never_runs(
+    monkeypatch: pytest.MonkeyPatch, draft: str, expected: str
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", raising=False)
+    submission = Submission(
+        "SELECT 1",
+        draft,
+        "",
+        QueryResponse(result=['[{"total": 160.0}]'], sliced=False),
+    )
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    def not_called(*a: object, **k: object) -> str:
+        raise AssertionError("synthesis must not run while the flag is off")
+
+    monkeypatch.setattr(agent_module, "synthesize_answer", not_called)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["path_state"]["sql_generation_result"].response == expected
 
 
 def test_an_information_answer_is_the_final_response(
