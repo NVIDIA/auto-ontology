@@ -1092,6 +1092,42 @@ def test_a_scoped_import_keeps_links_to_other_databases(world: World) -> None:
     assert summary["updated"]["column_attributes"] == 0
 
 
+def test_a_scoped_import_keeps_an_out_of_scope_attribute_source(
+    world: World,
+) -> None:
+    """A retained external link remains the shared attribute's merge identity."""
+    other_db = _add(s.catalog_database, name=f"{world.prefix}-other")
+    other_schema = _add(s.catalog_schema, database_id=other_db, name="public")
+    other_table = _add(s.catalog_table, schema_id=other_schema, name="returns")
+    other_column = _add(
+        s.catalog_column,
+        table_id=other_table,
+        name="return_id",
+        data_type="integer",
+        ordinal_position=1,
+        is_nullable=False,
+    )
+    _link(s.column__has_attribute, column_id=other_column, attribute_id=world.attribute)
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(source_column="return_id", table_id=other_table)
+    )
+    document = _document(world)
+
+    summary = mi.apply_import_model(document, replace=True)
+
+    row = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )[0]
+    assert _attribute_columns(world.attribute) == {world.order_id, other_column}
+    assert (row["source_column"], row["table_id"]) == ("return_id", other_table)
+    assert summary["updated"]["column_attributes"] == 0
+
+
 def _other_database_column(world: World) -> tuple[str, str]:
     """A table and column in a second database, which the world's Term also
     represents. Named under the world's prefix so the fixture cleans it up."""

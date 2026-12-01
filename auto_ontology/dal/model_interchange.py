@@ -1672,11 +1672,11 @@ def _update_matched_attributes(
 
     ``name`` and ``description`` keep their stored values when the attribute
     is certified, reported in *conflicts*. The denormalised ``term_name``,
-    ``source_column`` and ``table_id`` always follow the document, since the
-    import rewrites the links they copy. A shared attribute keeps its stored
-    source when that column is still among its declared ones. Of the columns
-    the document describes (*scope_columns*), it loses the links the document
-    no longer declares; links to other columns stay. A removed or restored
+    ``source_column`` and ``table_id`` follow the document when their copied
+    link is no longer kept. A shared attribute keeps its stored source while
+    that column remains linked, including when it is outside a scoped import.
+    Of the columns the document describes (*scope_columns*), it loses the links
+    the document no longer declares; links to other columns stay. A removed or restored
     link counts as a change and re-embeds, so each database's vector follows
     the links. Returns the live ids changed.
     """
@@ -1695,16 +1695,31 @@ def _update_matched_attributes(
         )
     }
     stored_links: dict[str, set[str]] = {}
+    stored_link_sources: dict[str, dict[str, tuple[str, str]]] = {}
     for link in store().query_read(
         select(
-            s.column__has_attribute.c.attribute_id, s.column__has_attribute.c.column_id
-        ).where(
+            s.column__has_attribute.c.attribute_id,
+            s.column__has_attribute.c.column_id,
+            s.catalog_column.c.name.label("source_column"),
+            s.catalog_column.c.table_id,
+        )
+        .select_from(
+            s.column__has_attribute.join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+        )
+        .where(
             s.column__has_attribute.c.attribute_id.in_(
                 [live for live, _ in matched.values()]
             )
         )
     ):
         stored_links.setdefault(link["attribute_id"], set()).add(link["column_id"])
+        stored_link_sources.setdefault(link["attribute_id"], {})[link["column_id"]] = (
+            link["source_column"],
+            link["table_id"],
+        )
     changed: set[str] = set()
     for yaml_id, (live_id, props) in matched.items():
         row = stored.get(live_id)
@@ -1728,17 +1743,21 @@ def _update_matched_attributes(
                 )
                 continue
             changes[field] = value
-        still_declared = (row["source_column"] or "", row["table_id"] or "") in (
-            (declared_sources or {}).get(yaml_id, set())
-        )
-        for field in _ATTRIBUTE_STRUCTURE:
-            if still_declared and field in ("source_column", "table_id"):
-                continue
-            if (props.get(field) or "") != (row[field] or ""):
-                changes[field] = props.get(field)
         declared = set((declared_columns or {}).get(yaml_id) or ())
         linked = stored_links.get(live_id, set())
         obsolete = (linked & (scope_columns or set())) - declared if declared else set()
+        stored_source = (row["source_column"] or "", row["table_id"] or "")
+        source_still_linked = stored_source in (
+            (declared_sources or {}).get(yaml_id, set())
+        ) or any(
+            source == stored_source and column_id not in obsolete
+            for column_id, source in stored_link_sources.get(live_id, {}).items()
+        )
+        for field in _ATTRIBUTE_STRUCTURE:
+            if source_still_linked and field in ("source_column", "table_id"):
+                continue
+            if (props.get(field) or "") != (row[field] or ""):
+                changes[field] = props.get(field)
         restored = declared - linked
         # Renaming the Term already rewrote term_name here, so nothing above
         # differs, but the vector still embeds the old name.
