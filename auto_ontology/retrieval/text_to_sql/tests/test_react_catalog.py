@@ -270,6 +270,77 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
     assert calls["join"] == [("customers.customer_id", "orders.order_id")]
 
 
+def test_a_join_on_padded_values_is_shown_trimmed() -> None:
+    hop = {
+        "source_schema": "main",
+        "source_table": "M_Cast",
+        "source_column": "PID",
+        "target_schema": "main",
+        "target_table": "Person",
+        "target_column": "PID",
+    }
+
+    assert tool._hop_text(hop) == "main.M_Cast.PID = main.Person.PID"
+    assert (
+        tool._hop_text({**hop, "trim": True})
+        == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+    )
+    typed = {**hop, "source_type": "varchar(20)", "target_type": "text", "trim": True}
+    assert tool._hop_text(typed) == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+
+
+_TEXT_TO_INTEGER = {
+    "source_schema": "public",
+    "source_table": "orders",
+    "source_column": "customer_ref",
+    "source_type": "character varying",
+    "target_schema": "public",
+    "target_table": "customers",
+    "target_column": "id",
+    "target_type": "integer",
+}
+
+
+def test_a_padded_text_key_trims_only_the_text_side() -> None:
+    """``TRIM`` takes no integer: the integer side is cast to text instead."""
+    assert tool._hop_text({**_TEXT_TO_INTEGER, "trim": True}, "postgres") == (
+        "TRIM(public.orders.customer_ref) = CAST(public.customers.id AS TEXT)"
+    )
+
+
+def test_a_text_key_on_an_integer_column_is_compared_as_text() -> None:
+    """Postgres refuses ``text = integer`` whether or not the values are padded."""
+    assert tool._hop_text({**_TEXT_TO_INTEGER, "trim": False}, "postgres") == (
+        "public.orders.customer_ref = CAST(public.customers.id AS TEXT)"
+    )
+
+
+def test_the_cast_names_the_dialects_text_type() -> None:
+    assert tool._hop_text(_TEXT_TO_INTEGER, "mysql") == (
+        "public.orders.customer_ref = CAST(public.customers.id AS CHAR)"
+    )
+
+
+def test_columns_of_the_same_non_text_type_are_joined_as_they_are() -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "bigint", "trim": True}
+    assert tool._hop_text(hop, "postgres") == (
+        "public.orders.customer_ref = public.customers.id"
+    )
+
+
+def test_the_dialect_is_the_connector_of_the_tables_database() -> None:
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="a", dialect="mysql"),
+            SimpleNamespace(database_name="b", dialect="postgres"),
+        ]
+    )
+
+    assert tool._dialect(ctx, "b") == "postgres"
+    assert tool._dialect(ctx, "gone") == ""
+    assert tool._dialect(ToolContext(connectors=[]), "a") == ""
+
+
 def test_a_table_already_shown_is_not_repeated_in_full(calls: dict) -> None:
     ctx = _ctx()
     tool.retrieve(ctx, "customer status")
