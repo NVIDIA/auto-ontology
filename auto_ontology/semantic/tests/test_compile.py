@@ -106,6 +106,7 @@ def test_fallback_report_limits_the_names_on_one_log_line(
 
 _STAGE_FLAGS = {
     "families": {"term_families_enabled"},
+    "history": {"sql_attributes_from_history_enabled"},
     "bridge": {"bridge_tables_enabled"},
     "describe": {"description_generation_enabled"},
 }
@@ -115,7 +116,7 @@ def _run_with_flags(
     monkeypatch: pytest.MonkeyPatch, enabled: set[str]
 ) -> dict[str, MagicMock]:
     """Run a compilation with only the *enabled* flags on; report stage calls."""
-    stages = {name: MagicMock(return_value=0) for name in (*_STAGE_FLAGS, "history")}
+    stages = {name: MagicMock(return_value=0) for name in _STAGE_FLAGS}
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: key in enabled)
     with (
         patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
@@ -164,11 +165,18 @@ def test_no_gated_stage_runs_when_all_flags_are_off(
     assert not any(stages[name].called for name in _STAGE_FLAGS)
 
 
-def test_sql_attributes_from_history_always_run(
+def test_sql_attributes_from_history_run_when_their_flag_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stages = _run_with_flags(monkeypatch, {"sql_attributes_from_history_enabled"})
+    stages["history"].assert_called_once_with("db")
+
+
+def test_sql_attributes_from_history_are_skipped_when_their_flag_is_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stages = _run_with_flags(monkeypatch, set())
-    stages["history"].assert_called_once_with("db")
+    stages["history"].assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -188,3 +196,20 @@ def test_the_stage_flags_are_registered() -> None:
 
     for flags in _STAGE_FLAGS.values():
         assert flags <= set(FEATURE_FLAGS)
+
+
+def test_the_table_aggregation_flag_does_not_turn_on_the_history_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The two SQL-attribute flags are independent: that one is per table."""
+    stages = _run_with_flags(monkeypatch, {"table_sql_attributes_enabled"})
+
+    assert not stages["history"].called
+
+
+def test_the_history_flag_alone_runs_only_the_history_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stages = _run_with_flags(monkeypatch, {"sql_attributes_from_history_enabled"})
+
+    assert {name for name, stage in stages.items() if stage.called} == {"history"}

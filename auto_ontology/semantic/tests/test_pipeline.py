@@ -228,3 +228,39 @@ def test_sampling_flags_are_read_once_and_passed_to_every_table(
         assert call.kwargs["profile_uniqueness"] is True
         assert call.kwargs["capture_sample_values"] is False
         assert call.kwargs["detect_date_formats"] is True
+
+
+@pytest.mark.parametrize(
+    ("enabled", "expected"),
+    [
+        ({"table_sql_attributes_enabled"}, True),
+        ({"sql_attributes_from_history_enabled"}, False),
+        (set(), False),
+    ],
+)
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_table_aggregations_follow_their_own_flag_only(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    enabled: set[str],
+    expected: bool,
+) -> None:
+    mock_fetch_tables.return_value = [{"id": "t1", "name": "orders", "description": ""}]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "amount"}], "fks": []}
+    reads: list[str] = []
+
+    def flag(key: str) -> bool:
+        reads.append(key)
+        return key in enabled
+
+    with patch("auto_ontology.semantic.pipeline.is_flag_enabled", side_effect=flag):
+        compile_semantic_layer("dbx")
+
+    assert mock_process.call_args.kwargs["extract_table_sql_attributes"] is expected
+    # The history flag belongs to the cross-table pass, not to the per-table one.
+    assert "sql_attributes_from_history_enabled" not in reads

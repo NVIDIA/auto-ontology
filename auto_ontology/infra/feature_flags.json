@@ -54,7 +54,15 @@
       "group": "Semantic Layer",
       "category": "Structured - population",
       "default": false,
-      "description": "LLM proposes derived-metric SQL attributes from each term's columns."
+      "description": "Rolls table field formulas into common ontology-level aggregations."
+    },
+    {
+      "key": "sql_attributes_from_history_enabled",
+      "name": "SQL Attribute Based on SQL History",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Builds SQL attributes from users' SQL history."
     },
     {
       "key": "junction_tables_enabled",

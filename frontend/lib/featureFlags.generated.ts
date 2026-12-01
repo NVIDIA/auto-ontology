@@ -14,6 +14,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	date_time_format_detection_enabled: true,
 	pii_detection_enabled: false,
 	table_sql_attributes_enabled: false,
+	sql_attributes_from_history_enabled: true,
 	junction_tables_enabled: true,
 	bridge_tables_enabled: true,
 	term_families_enabled: true,
@@ -74,7 +75,13 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		name: "SQL Attribute - Table Aggregations",
 		group: "Semantic Layer",
 		category: "Structured - population",
-		description: "LLM proposes derived-metric SQL attributes from each term's columns.",
+		description: "Rolls table field formulas into common ontology-level aggregations.",
+	},
+	sql_attributes_from_history_enabled: {
+		name: "SQL Attribute Based on SQL History",
+		group: "Semantic Layer",
+		category: "Structured - population",
+		description: "Builds SQL attributes from users' SQL history.",
 	},
 	junction_tables_enabled: {
 		name: "Junction Tables Identification",

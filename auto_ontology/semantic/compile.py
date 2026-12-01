@@ -139,15 +139,22 @@ def _run_semantic_compilation(
         )
         logger.info("Unmatched FK columns attached: %d", unmatched_count)
 
-        from auto_ontology.semantic.sql_attribute_suggester import (
-            suggest_sql_attributes,
-        )
+        attr_count = 0
+        if is_flag_enabled("sql_attributes_from_history_enabled"):
+            from auto_ontology.semantic.sql_attribute_suggester import (
+                suggest_sql_attributes,
+            )
 
-        logger.info("=" * 60)
-        logger.info("Suggesting SqlAttributes from query history…")
-        logger.info("=" * 60)
-        attr_count = suggest_sql_attributes(database_name)
-        logger.info("New SqlAttribute nodes written: %d", attr_count)
+            logger.info("=" * 60)
+            logger.info("Suggesting SqlAttributes from query history…")
+            logger.info("=" * 60)
+            attr_count = suggest_sql_attributes(database_name)
+            logger.info("New SqlAttribute nodes written: %d", attr_count)
+        else:
+            logger.info(
+                "Skipping SqlAttributes from query history — "
+                "sql_attributes_from_history_enabled is off"
+            )
 
         bridge_table_count = 0
         if is_flag_enabled("bridge_tables_enabled"):
