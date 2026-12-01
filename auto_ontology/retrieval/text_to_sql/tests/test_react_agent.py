@@ -72,6 +72,7 @@ def test_synthesis_is_given_the_tables_and_analyses_of_the_episode(
 ) -> None:
     from auto_ontology.retrieval.text_to_sql.react import answer_synthesis
 
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
     analyses = [
         {"id": "a1", "name": "Revenue", "fingerprint": "f", "stage": "executed"}
     ]

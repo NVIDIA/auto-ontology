@@ -155,11 +155,11 @@ def empty_result_check_enabled() -> bool:
 def answer_synthesis_enabled() -> bool:
     """Whether final calculation prose is rewritten from the executed rows.
 
-    On by default; ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=false`` restores the
-    pre-execution draft for rollout comparison or emergency rollback.
+    Off by default: the answer is the pre-execution draft until
+    ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true`` turns synthesis on.
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "").strip().lower()
-    return value in _TRUTHY or not value
+    return value in _TRUTHY
 
 
 def grep_enabled() -> bool:

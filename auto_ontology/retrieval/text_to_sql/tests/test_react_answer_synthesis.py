@@ -14,6 +14,12 @@ import pytest
 from auto_ontology.retrieval.text_to_sql.react import answer_synthesis
 
 
+@pytest.fixture(autouse=True)
+def _synthesis_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Synthesis is off by default; these tests exercise it switched on."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+
+
 class StructuredLLM:
     """Only the capability gate matters; invocation is patched in these tests."""
 
@@ -136,10 +142,14 @@ def test_failed_synthesis_never_returns_the_stale_draft(
     assert response == "The executed result is: count = 2."
 
 
-def test_synthesis_can_be_disabled_for_rollout_comparison(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("value", [None, "", "false", "0"])
+def test_synthesis_is_off_unless_switched_on(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
 ) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "false")
+    if value is None:
+        monkeypatch.delenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS")
+    else:
+        monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", value)
 
     response = answer_synthesis.synthesize_answer(
         StructuredLLM(),

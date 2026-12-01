@@ -253,9 +253,11 @@ Green: model call. Gray: deterministic (SQL or rules). Purple: model-chosen tool
 | `predict` | Builds a KumoRFM graph over the tables `retrieve` showed, writes PQL with the `NON_REASONING` model, and predicts. Ends the episode | `NON_REASONING` LLM + KumoRFM | Only when `KUMO_RFM_API_URL` is set |
 
 The loop uses the reasoning model, and `predict` uses the non-reasoning model.
-After a final SQL query runs, the non-reasoning model writes the business answer
+With `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true` (off by default; the answer is
+then the `submit.response` the model wrote before the query ran), the
+non-reasoning model writes the business answer after the final SQL query runs,
 from the executed rows and reviewed semantic provenance; the pre-execution
-`submit.response` is context, not the authority for values. A narrow number check
+`submit.response` is not shown to it and is not the authority for values. A narrow number check
 catches an answer written for a different query: when the rows hold numbers, the
 answer cites none of them, and every figure it does cite (other than years, small
 counts, and numbers from the question or SQL) is neither in the rows nor follows
@@ -266,9 +268,7 @@ If synthesis fails, or the rewrite is still contradicted, a
 deterministic answer made only from the rows replaces it: one `column = value`
 line per row, capped at ten rows. Answers in words without SQL, a query accepted
 without running (no budget left), and `predict` responses skip synthesis, since
-there are no executed rows to ground them in. Set
-`TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=false` only for rollout comparison or
-emergency rollback. There's no separate intent classifier, SQL judge, or repair
+there are no executed rows to ground them in. There's no separate intent classifier, SQL judge, or repair
 model: the reasoning model reads each tool result and decides what to do next,
 and the deterministic checks in `run_sql` and `submit` reject unknown names and
 failing queries.
