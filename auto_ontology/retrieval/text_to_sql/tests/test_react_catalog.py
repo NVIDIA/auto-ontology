@@ -890,6 +890,25 @@ def test_a_near_copy_is_named_once_per_episode(
     assert len(with_siblings.sql) == 2
 
 
+def test_a_clipped_sibling_warning_can_be_retrieved_after_the_table_was_shown(
+    with_siblings: CountingConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = ToolContext(connectors=[with_siblings], database_name="shop")
+    monkeypatch.setattr(tool, "_resolve_tables", lambda *_: (["t-orders"], {}))
+    limit = len(tool._table_block(ORDERS, set(), False)) + 80
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: limit)
+
+    first = tool.retrieve(ctx, "orders")
+
+    assert "t-orders" in ctx.seen_tables
+    assert "SIMILAR" not in first
+    assert not ctx.sibling_pairs
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 4000)
+    assert "SIMILAR sales.orders" in tool.retrieve(ctx, "orders")
+    assert "SIMILAR" not in tool.retrieve(ctx, "orders")
+    assert len(with_siblings.sql) == 2
+
+
 def test_a_count_is_qualified_by_the_connector_and_capped_in_time(
     with_siblings: CountingConnector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1072,8 +1091,9 @@ def test_a_clipped_join_route_can_be_retrieved_after_both_tables_were_shown(
     assert len(calls["join"]) == 2
 
 
-def test_a_clipped_pair_does_not_starve_an_untried_join_route(
-    calls: dict, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("already_deferred", [False, True])
+def test_a_clipped_pair_does_not_starve_another_join_route(
+    calls: dict, monkeypatch: pytest.MonkeyPatch, already_deferred: bool
 ) -> None:
     branch = {
         **ORDERS,
@@ -1085,6 +1105,11 @@ def test_a_clipped_pair_does_not_starve_an_untried_join_route(
     ctx.seen_tables.update(
         {"t-customers": CUSTOMERS, "t-orders": ORDERS, "t-branch": branch}
     )
+    if already_deferred:
+        ctx.deferred_join_pairs = {
+            frozenset(("t-customers", "t-orders")): 1,
+            frozenset(("t-customers", "t-branch")): 1,
+        }
     monkeypatch.setattr(tool, "_JOIN_PAIRS_PER_CALL", 1)
     monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 250)
     monkeypatch.setattr(tool, "_resolve_tables", lambda *_: (["t-customers"], {}))

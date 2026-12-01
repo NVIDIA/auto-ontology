@@ -630,9 +630,9 @@ def _join_lines(
             pair = frozenset((str(table["id"]), str(other["id"])))
             if len(pair) == 2 and pair not in ctx.joined_pairs:
                 candidates.setdefault(pair, (table, other))
-    # Probe untried pairs before retrying clipped ones. An oversized prefix
-    # must not consume the lookup budget on every search.
-    pairs = sorted(candidates, key=lambda pair: pair in ctx.deferred_join_pairs)
+    # Prefer untried pairs, then the least-retried clipped pairs. An oversized
+    # prefix must not consume the lookup budget on every search.
+    pairs = sorted(candidates, key=lambda pair: ctx.deferred_join_pairs.get(pair, 0))
     for pair in pairs[:_JOIN_PAIRS_PER_CALL]:
         table, other = candidates[pair]
         anchor = _anchor_column_id(table)
@@ -640,7 +640,7 @@ def _join_lines(
         hops = find_join_path(anchor, dest) if anchor and dest else []
         if not hops:
             ctx.joined_pairs.add(pair)
-            ctx.deferred_join_pairs.discard(pair)
+            ctx.deferred_join_pairs.pop(pair, None)
             continue
         dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
         line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
@@ -803,11 +803,19 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     join_routes = _join_lines(ctx, new_tables, table_ids)
     named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
-    if config.siblings_enabled():
-        named += [
-            (line, set().union(*(own(t) for t in tables)))
-            for line, tables in sibling_lines(ctx, new_tables)
-        ]
+    sibling_warnings = (
+        sibling_lines(
+            ctx,
+            new_tables
+            + [ctx.seen_tables[tid] for tid in table_ids if tid in ctx.seen_tables],
+        )
+        if config.siblings_enabled()
+        else []
+    )
+    named += [
+        (warning.line, set().union(*(own(t) for t in warning.tables)))
+        for warning in sibling_warnings
+    ]
     named += definitions
     definitions = certified + definitions
     analysis_by_block = {
@@ -853,10 +861,15 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     for route in join_routes:
         if route.line in kept:
             ctx.joined_pairs.add(route.pair)
-            ctx.deferred_join_pairs.discard(route.pair)
+            ctx.deferred_join_pairs.pop(route.pair, None)
             ctx.join_paths.append({"path": route.hops})
         else:
-            ctx.deferred_join_pairs.add(route.pair)
+            ctx.deferred_join_pairs[route.pair] = (
+                ctx.deferred_join_pairs.get(route.pair, 0) + 1
+            )
+    ctx.sibling_pairs.update(
+        warning.pair for warning in sibling_warnings if warning.line in kept
+    )
     for block, hit in analysis_by_block.items():
         if kept.get(block) == block:
             ctx.shown_analyses[str(hit["id"])] = {

@@ -103,7 +103,7 @@ class ToolContext:
     seen_tables: dict[str, dict[str, Any]] = field(default_factory=dict)
     submitted_database: str | None = None
     joined_pairs: set[frozenset[str]] = field(default_factory=set)
-    deferred_join_pairs: set[frozenset[str]] = field(default_factory=set)
+    deferred_join_pairs: dict[frozenset[str], int] = field(default_factory=dict)
     join_paths: list[dict[str, Any]] = field(default_factory=list)
     sibling_pairs: set[frozenset[str]] = field(default_factory=set)
     catalog_tables: list[dict[str, Any]] | None = None
