@@ -636,6 +636,15 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in store().query_read(statement)]
 
 
+def _compile_may_delete(attribute: Any) -> Any:
+    """A semantic attribute nobody certified or edited."""
+    return and_(
+        attribute.c.source == SEMANTIC_SOURCE,
+        attribute.c.certified.is_(False),
+        attribute.c.modified.is_(None),
+    )
+
+
 def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
     """Every Term-bearing table of *database_name* keyed by one attributed column.
 
@@ -652,11 +661,7 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
     ``pk_column_id``, ``pk_column``, ``data_type`` and ``distinct_values``.
     """
     attribute = s.column_attribute
-    deletable = and_(
-        attribute.c.source == SEMANTIC_SOURCE,
-        attribute.c.certified.is_(False),
-        attribute.c.modified.is_(None),
-    )
+    deletable = _compile_may_delete(attribute)
     declared_fk = (
         select(literal(1))
         .where(s.column__foreign_key.c.source_column_id == s.catalog_column.c.id)
@@ -723,8 +728,13 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in store().query_read(statement)]
 
 
-def delete_column_attributes(attribute_ids: list[str]) -> list[str]:
-    """Delete the given ColumnAttributes; return the ids actually deleted.
+def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[str]:
+    """Delete *column_id*'s given ColumnAttributes; return the ids actually deleted.
+
+    The ids are a compile's earlier read, and a person may have certified or
+    edited one since. The statement itself checks again: it deletes nothing
+    while the column owns any attribute a compile must not delete, so a key
+    is never left half-demoted, and otherwise only the ids still deletable.
 
     The delete cascades to the attribute's ``HAS_ATTRIBUTE`` and Term links and
     to every ``SEMANTIC_FK`` that referenced it, so the columns on either side
@@ -732,10 +742,29 @@ def delete_column_attributes(attribute_ids: list[str]) -> list[str]:
     """
     if not attribute_ids:
         return []
+    attribute = s.column_attribute
+    owned = s.column_attribute.alias("owned")
+    protected = (
+        select(literal(1))
+        .select_from(
+            s.column__has_attribute.join(
+                owned, owned.c.id == s.column__has_attribute.c.attribute_id
+            )
+        )
+        .where(
+            s.column__has_attribute.c.column_id == column_id,
+            ~_compile_may_delete(owned),
+        )
+        .exists()
+    )
     rows = store().query_write(
-        delete(s.column_attribute)
-        .where(s.column_attribute.c.id.in_(list(attribute_ids)))
-        .returning(s.column_attribute.c.id)
+        delete(attribute)
+        .where(
+            attribute.c.id.in_(list(attribute_ids)),
+            _compile_may_delete(attribute),
+            ~protected,
+        )
+        .returning(attribute.c.id)
     )
     return [row["id"] for row in rows]
 

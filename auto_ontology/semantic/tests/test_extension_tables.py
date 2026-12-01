@@ -118,7 +118,8 @@ def _resolve(
         patch(f"{_MODULE}.get_llm_client"),
         patch(f"{_MODULE}.invoke_with_structured_output", return_value=selection),
         patch(
-            f"{_MODULE}.delete_column_attributes", side_effect=lambda ids: list(ids)
+            f"{_MODULE}.delete_column_attributes",
+            side_effect=lambda column_id, ids: list(ids),
         ) as delete,
     ):
         count = resolve_extension_tables("warehouse", embedder)
@@ -134,7 +135,7 @@ def test_resolve_deletes_the_key_attributes_of_a_confirmed_extension() -> None:
     count, delete, embedder = _resolve(rows, selection)
 
     assert count == 1
-    delete.assert_called_once_with(["a:dim_customer.id"])
+    delete.assert_called_once_with("c:dim_customer.id", ["a:dim_customer.id"])
     embedder.vdb.delete_by_id.assert_called_once_with("a:dim_customer.id")
 
 

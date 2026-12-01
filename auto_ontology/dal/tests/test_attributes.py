@@ -1228,7 +1228,9 @@ def test_deleting_attributes_unlinks_both_sides(world) -> None:
     world.references("orders.customer_id", "customers-id")
     attribute_id = world.attributes["customers-id"]
 
-    assert a.delete_column_attributes([attribute_id, "missing"]) == [attribute_id]
+    assert a.delete_column_attributes(
+        world.columns["customers.id"], [attribute_id, "missing"]
+    ) == [attribute_id]
 
     unlinked = {
         row["id"] for row in a.find_unlinked_fk_columns(f"{world.prefix}-shopdb")
@@ -1242,7 +1244,48 @@ def test_deleting_attributes_unlinks_both_sides(world) -> None:
             s.column_attribute__term.c.attribute_id == attribute_id
         )
     )
-    assert a.delete_column_attributes([]) == []
+    assert a.delete_column_attributes(world.columns["customers.id"], []) == []
+
+
+def _attribute_exists(attribute_id: str) -> bool:
+    return bool(
+        store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.id == attribute_id
+            )
+        )
+    )
+
+
+def test_an_attribute_certified_since_the_read_is_not_deleted(world) -> None:
+    _keyed_table(world, "customers")
+    attribute_id = world.attributes["customers-id"]
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+    assert row["attribute_ids"] == [attribute_id]
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == attribute_id)
+        .values(certified=True)
+    )
+
+    assert a.delete_column_attributes(row["pk_column_id"], row["attribute_ids"]) == []
+    assert _attribute_exists(attribute_id)
+
+
+def test_a_key_that_gained_a_protected_attribute_is_left_whole(world) -> None:
+    _keyed_table(world, "customers")
+    attribute_id = world.attributes["customers-id"]
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+    edited = world.attribute("customers-id-edited", owner="customers.id")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == edited)
+        .values(modified=func.now())
+    )
+
+    assert a.delete_column_attributes(row["pk_column_id"], row["attribute_ids"]) == []
+    assert _attribute_exists(attribute_id)
+    assert _attribute_exists(edited)
 
 
 # --------------------------------------------------------------------------

@@ -324,7 +324,9 @@ def resolve_extension_tables(
             logger.info("resolve_extension_tables: cancelled")
             break
         table = by_id[child]
-        deleted = delete_column_attributes(table["attribute_ids"])
+        deleted = delete_column_attributes(
+            table["pk_column_id"], table["attribute_ids"]
+        )
         if not deleted:
             continue
         demoted += 1
