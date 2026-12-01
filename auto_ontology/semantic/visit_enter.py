@@ -21,6 +21,7 @@ import pandas as pd
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import is_infrastructure_error
+from auto_ontology.dal.fk_candidates import replace_fk_screening_decisions
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
     clear_column_values,
@@ -889,6 +890,7 @@ def process_table(
     probe_key_values: bool = True,
     extract_table_sql_attributes: bool = False,
     commit_slot: AbstractContextManager[None] | None = None,
+    compile_run_id: int | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
@@ -973,12 +975,23 @@ def process_table(
             database_name,
         )
 
-    # --- FK detection (LLM + declared); results not written to the store ---
+    # --- FK detection (LLM + declared) ---
     declared_fks = ctx.get("fks", [])
     with _step(table_name, "Detecting foreign keys"):
         fk_suggestions = suggest_potential_foreign_keys(
             table, ctx, columns_profiling_samples
         )
+    if compile_run_id is not None:
+        try:
+            replace_fk_screening_decisions(
+                compile_run_id, fk_suggestions.screening_decisions
+            )
+        except Exception:
+            logger.warning(
+                "[%s] could not record FK screening decisions",
+                table_name,
+                exc_info=True,
+            )
     suggested_fk_names = {s.column_name for s in fk_suggestions.suggestions}
     declared_fk_names = {
         fk["source_column"] for fk in declared_fks if fk.get("source_column")

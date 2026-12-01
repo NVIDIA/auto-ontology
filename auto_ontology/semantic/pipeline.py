@@ -132,6 +132,7 @@ def compile_semantic_layer(
     *,
     domain_summary: DomainSummary | None = None,
     embedder: SemanticEmbedder | None = None,
+    compile_run_id: int | None = None,
 ) -> int:
     """Run full taxonomy compilation over every table in the store.
 
@@ -219,6 +220,7 @@ def compile_semantic_layer(
                 probe_key_values=is_probe_key_values,
                 extract_table_sql_attributes=is_extract_table_sql_attributes,
                 commit_slot=commit_slot,
+                compile_run_id=compile_run_id,
             )
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)

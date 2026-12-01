@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Set
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -19,6 +20,7 @@ from auto_ontology.utils.llm_invoke import (
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.semantic.models import (
     FkAndPkResult,
+    FkScreeningDecision,
     PotentialFkResult,
     PotentialFkSuggestion,
 )
@@ -95,6 +97,45 @@ def _candidate_columns(
     ]
 
 
+def _screening_decisions(
+    columns: list[dict[str, Any]],
+    *,
+    pk_names: set[str],
+    known_fk_names: set[str],
+    suggestions: list[PotentialFkSuggestion] | None,
+    model_suggestions: Set[str] = frozenset(),
+) -> list[FkScreeningDecision]:
+    by_name = {item.column_name: item for item in suggestions or []}
+    decisions: list[FkScreeningDecision] = []
+    for column in columns:
+        name, column_id = column.get("name"), column.get("id")
+        if not name or not column_id:
+            continue
+        if name in known_fk_names:
+            decision = FkScreeningDecision(column_id, "flagged", "declared_fk")
+        elif name in pk_names:
+            decision = FkScreeningDecision(column_id, "not_considered", "declared_pk")
+        elif column.get("is_foreign_key_target"):
+            decision = FkScreeningDecision(
+                column_id, "not_considered", "declared_fk_target"
+            )
+        elif suggestion := by_name.get(name):
+            reason = (
+                "model_suggested" if name in model_suggestions else "uuid_heuristic"
+            )
+            decision = FkScreeningDecision(
+                column_id, "flagged", reason, suggestion.rationale or None
+            )
+        elif suggestions is not None:
+            decision = FkScreeningDecision(column_id, "rejected", "not_suggested")
+        else:
+            decision = FkScreeningDecision(
+                column_id, "not_considered", "screening_unavailable"
+            )
+        decisions.append(decision)
+    return decisions
+
+
 def _format_sample_values(raw: Any) -> str:
     """Return a 'samples: ...' string filtered to ≤30-char values, or empty."""
     values = stringify_sample_values(raw, max_len=30)
@@ -133,11 +174,21 @@ def suggest_potential_foreign_keys(
     excluded = pk_names | known_fk_names
     candidates = _candidate_columns(columns, excluded=excluded)
 
+    def empty_result() -> PotentialFkResult:
+        return PotentialFkResult(
+            screening_decisions=_screening_decisions(
+                columns,
+                pk_names=pk_names,
+                known_fk_names=known_fk_names,
+                suggestions=None,
+            ),
+        )
+
     # A payload-bearing junction can have no FK-suggestion candidates because
     # all of its key columns are already declared. Tables wider than two
     # columns still need the table-grain decision from this same LLM call.
     if not candidates and len(columns) <= 2:
-        return PotentialFkResult()
+        return empty_result()
 
     schema_name = table.get("schema_name") or ""
     table_header = f"{schema_name}.{table['name']}" if schema_name else table["name"]
@@ -186,7 +237,7 @@ def suggest_potential_foreign_keys(
         FkAndPkResult,
     )
     if result is None:
-        return PotentialFkResult()
+        return empty_result()
 
     llm_pk_names = {
         name
@@ -205,6 +256,7 @@ def suggest_potential_foreign_keys(
         filtered.append(
             PotentialFkSuggestion(column_name=name, rationale=item.rationale.strip())
         )
+    model_suggestions = seen.copy()
     for col in candidates:
         name = col.get("name", "")
         if name in seen:
@@ -228,6 +280,13 @@ def suggest_potential_foreign_keys(
 
     column_names = {col.get("name") for col in columns}
     return PotentialFkResult(
+        screening_decisions=_screening_decisions(
+            columns,
+            pk_names=pk_names,
+            known_fk_names=known_fk_names,
+            suggestions=filtered,
+            model_suggestions=model_suggestions,
+        ),
         suggestions=filtered,
         pk_column_names=sorted(
             name for name in llm_pk_names if name in column_names and name not in seen

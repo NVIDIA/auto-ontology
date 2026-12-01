@@ -6,11 +6,13 @@
 
 Usage:
     python -m auto_ontology.semantic --database-name <database_name>
+    python -m auto_ontology.semantic --show-fk-screening <table_id>
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 
 from auto_ontology.env import load_env
@@ -22,10 +24,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Compile business taxonomy (Term, ColumnAttribute, sample values)"
     )
-    parser.add_argument(
+    command = parser.add_mutually_exclusive_group(required=True)
+    command.add_argument(
         "--database-name",
-        required=True,
         help="Database name — must match the SQL connector and tabular ingest.",
+    )
+    command.add_argument(
+        "--show-fk-screening",
+        metavar="TABLE_ID",
+        help="Print the latest FK screening decisions for a catalog table as JSON",
     )
     parser.add_argument(
         "--log-level",
@@ -40,9 +47,30 @@ def main() -> None:
         datefmt="%H:%M:%S",
     )
 
+    if args.show_fk_screening is not None:
+        from auto_ontology.dal.fk_candidates import fetch_fk_screening_decisions
+
+        print(
+            json.dumps(fetch_fk_screening_decisions(args.show_fk_screening), indent=2)
+        )
+        return
+
+    from auto_ontology.ingestion_service.history import (
+        RUN_FAILED,
+        RUN_SUCCEEDED,
+        record_run_finish,
+        record_run_start,
+    )
     from auto_ontology.semantic.compile import run_semantic_compilation
 
-    run_semantic_compilation(args.database_name)
+    run_id = record_run_start()
+    try:
+        run_semantic_compilation(args.database_name, compile_run_id=run_id)
+    except Exception:
+        record_run_finish(run_id, RUN_FAILED)
+        raise
+    else:
+        record_run_finish(run_id, RUN_SUCCEEDED)
 
 
 if __name__ == "__main__":

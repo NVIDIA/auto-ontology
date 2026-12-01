@@ -102,6 +102,10 @@
     "fetch_table_zones_map": "(zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, table_ids: 'list[str] | None' = None) -> 'dict[str, list[dict[str, Any]]]'",
     "fetch_term_exploration_details": "(term_id: 'str', zone_ids: 'list[str] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'"
   },
+  "fk_candidates": {
+    "fetch_fk_screening_decisions": "(table_id: 'str') -> 'list[dict[str, Any]]'",
+    "replace_fk_screening_decisions": "(run_id: 'int', decisions: 'Sequence[FkScreeningDecision]') -> 'None'"
+  },
   "groups": {
     "GroupNameTaken": "class(ValueError)",
     "UnknownGroupMembers": "class(ValueError)",
