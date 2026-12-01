@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import random
 import time
+from functools import lru_cache
 from typing import Any
 
 from openai import APIConnectionError, APIStatusError
@@ -101,17 +102,32 @@ def embed_query(text: str, params: EmbedParams | None = None) -> list[float] | N
     anything else, or a blip that outlasts the attempts, raises. Every search
     path embeds through here, so a stalled endpoint costs each one the same
     three short attempts rather than the ingest-sized wait.
+
+    Repeats are served from a small cache: one question searches once per
+    label (:func:`~auto_ontology.retrieval.data_access.semantic_search.search_semantic_index`)
+    and entity resolution re-queries colliding entities, each with the same
+    text, and the vector cannot differ between them. A failure is not cached.
     """
-    params = params or get_embed_params()
+    vector = _embed_query_cached(text, params or get_embed_params())
+    return list(vector) if vector is not None else None
+
+
+# Process-wide and keyed on (text, params), so a changed model name or endpoint
+# misses. 128 entries of 2048 floats is about 8 MB. Nothing expires an entry: a
+# deployment that swaps the model behind an unchanged name and URL serves stale
+# vectors until restart or eviction.
+@lru_cache(maxsize=128)
+def _embed_query_cached(text: str, params: EmbedParams) -> tuple[float, ...] | None:
     for attempt in range(1, _QUERY_ATTEMPTS + 1):
         try:
-            return embed_texts(
+            vector = embed_texts(
                 [text],
                 params,
                 "query",
                 timeout=_QUERY_TIMEOUT_S,
                 retries=0,
             )[0]
+            return tuple(vector) if vector is not None else None
         except Exception as exc:
             if attempt == _QUERY_ATTEMPTS or not _is_transient(exc):
                 raise
