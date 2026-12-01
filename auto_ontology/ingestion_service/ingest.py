@@ -172,9 +172,13 @@ def run_ingest(connector: SQLDatabase) -> None:
     if staging_vdb is not None:
         # Every expected row is staged; swap it into the live collection in
         # one transaction. Until this runs, retrieval still sees the previous
-        # run's rows.
+        # run's rows. The publish re-checks the staged count against
+        # rows_written inside its transaction: staging is shared with any
+        # concurrent run on this database, so the set it holds now may not
+        # be exactly this run's — and a mismatch must fail this run rather
+        # than install someone else's partial index under a success log.
         data_vdb = get_data_vdb(database_name=database_name)
-        data_vdb.publish_from(staging_vdb)
+        data_vdb.publish_from(staging_vdb, expected=rows_written)
 
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)

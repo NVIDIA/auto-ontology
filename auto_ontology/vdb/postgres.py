@@ -458,7 +458,7 @@ class PostgresVDB:
         store.delete(filter=filter)
         return ids
 
-    def publish_from(self, staging: "PostgresVDB") -> int:
+    def publish_from(self, staging: "PostgresVDB", expected: int | None = None) -> int:
         """Replace this database's rows with the ones staged in *staging*.
 
         One transaction: delete this database's live rows, copy the staged
@@ -469,6 +469,16 @@ class PostgresVDB:
         Both stores must be bound to the same database and the same
         Postgres: the copy is a single statement against both tables, and
         the staged rows it moves are this database's only.
+
+        When *expected* is given, the copy must move exactly that many rows
+        or the transaction rolls back and the publish raises. The staging
+        collection is shared by every run on this database, so what it
+        holds at publish time is not necessarily what the calling run
+        wrote: a concurrent run's rows can land in it, and a concurrent
+        publish can clear this run's rows out of it. The caller's own count
+        sees neither, so without this check the swap would install a set
+        that is not the caller's complete index while the run still
+        reports success.
         """
         database_name = self.database_name
         if not database_name:
@@ -482,6 +492,12 @@ class PostgresVDB:
         # been written to it.
         self._get_store()
         if not staging._table_exists():
+            if expected:
+                raise RuntimeError(
+                    "PostgresVDB.publish_from: no staging table for database "
+                    f"{database_name}, expected {expected} staged row(s); "
+                    "refusing to publish"
+                )
             return 0
 
         live_table = sql.Identifier(self.schema_name, self.collection_name)
@@ -490,6 +506,12 @@ class PostgresVDB:
             with conn.cursor() as cur:
                 columns = self._shared_columns(cur, staging)
                 if not columns:
+                    if expected:
+                        raise RuntimeError(
+                            "PostgresVDB.publish_from: no columns shared with "
+                            f"staging for database {database_name}, expected "
+                            f"{expected} staged row(s); refusing to publish"
+                        )
                     return 0
                 column_list = sql.SQL(", ").join(
                     sql.Identifier(name) for name in columns
@@ -515,6 +537,19 @@ class PostgresVDB:
                     (database_name,),
                 )
                 published = cur.rowcount
+                if expected is not None and published != expected:
+                    # Staging held more or fewer rows than the caller
+                    # wrote — a concurrent run shares the collection.
+                    # Raising here rolls the whole swap back: the live
+                    # rows the DELETE above removed are restored, and the
+                    # staged rows stay staged.
+                    raise RuntimeError(
+                        "PostgresVDB.publish_from: copied "
+                        f"{published} staged row(s) for database "
+                        f"{database_name}, expected {expected}; the staged "
+                        "set is not the caller's complete index, so the "
+                        "publish was rolled back"
+                    )
                 cur.execute(
                     sql.SQL("DELETE FROM {table} WHERE {database} = %s").format(
                         table=staging_table, database=database_column
