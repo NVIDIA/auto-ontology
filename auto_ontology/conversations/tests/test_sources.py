@@ -89,6 +89,32 @@ def test_missing_root_lists_nothing(tmp_path: Path) -> None:
     assert create_source("chat", tmp_path / "absent").get_conversations() == []
 
 
+@pytest.mark.parametrize("conversation_id", ["../secret", "a/b", "", ".", ".."])
+def test_an_id_that_is_not_a_file_name_reads_nothing(
+    tmp_path: Path, conversation_id: str
+) -> None:
+    """Ids arrive as a caller's argument and are interpolated into a path.
+
+    ``../secret`` would read a file beside the export rather than in it, and
+    the caller would get its contents back as a transcript.
+    """
+    _write(tmp_path, "1", _SESSIONS)
+    (tmp_path / "secret.json").write_text('{"chat": []}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not a file name"):
+        create_source("chat", tmp_path).get_turns(conversation_id)
+
+
+def test_a_file_that_is_not_a_transcript_says_which_file(tmp_path: Path) -> None:
+    # A bare KeyError names the key and not the file it was missing from.
+    directory = tmp_path / "conversations"
+    directory.mkdir(parents=True)
+    (directory / "1.json").write_text('{"messages": []}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="no 'chat' key"):
+        create_source("chat", tmp_path).get_turns("1")
+
+
 def test_unknown_source_names_the_known_ones(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Unknown conversation source"):
         create_source("teams", tmp_path)

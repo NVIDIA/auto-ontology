@@ -20,6 +20,7 @@ rewrite underneath a number we compare against.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from auto_ontology.conversations.model import Turn, turns_from_sessions
@@ -47,8 +48,37 @@ class ChatSource(ConversationSource):
 
     def get_turns(self, conversation_id: str) -> list[Turn]:
         payload = self._payload(conversation_id)
-        return turns_from_sessions(payload["chat"])
+        sessions = payload.get("chat")
+        if sessions is None:
+            # A file that parsed but holds something else: an export of the
+            # wrong shape, or the wrong file under the right name. Said here
+            # rather than left as a KeyError, which names the key and not the
+            # file it was missing from.
+            raise ValueError(
+                f"conversation {conversation_id!r} has no 'chat' key: "
+                f"{self._path(conversation_id)} is not a chat transcript"
+            )
+        return turns_from_sessions(sessions)
+
+    def _path(self, conversation_id: str) -> Path:
+        """Where *conversation_id* lives, if it names a file in the export.
+
+        Ids reach here from a caller's argument -- a CLI, a request, a job
+        row -- and are interpolated into a path, so one containing ``..`` or
+        a separator would read a file outside the export. Only a bare name is
+        accepted: these ids come from :meth:`get_conversations`, which returns
+        file stems, so nothing legitimate has either in it.
+        """
+        if conversation_id != Path(conversation_id).name or conversation_id in (
+            "",
+            ".",
+            "..",
+        ):
+            raise ValueError(
+                f"conversation id {conversation_id!r} is not a file name: "
+                "ids name one transcript in the export and cannot point out of it"
+            )
+        return self.root / _SUBDIR / f"{conversation_id}.json"
 
     def _payload(self, conversation_id: str) -> dict[str, Any]:
-        path = self.root / _SUBDIR / f"{conversation_id}.json"
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(self._path(conversation_id).read_text(encoding="utf-8"))

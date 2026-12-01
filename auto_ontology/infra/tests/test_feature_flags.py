@@ -14,8 +14,8 @@ import pytest
 from auto_ontology.infra import feature_flags
 from auto_ontology.infra.feature_flags import (
     get_sql_query_timeout_seconds,
-    is_distinct_value_probing_enabled,
     is_conversation_verify_enabled,
+    is_distinct_value_probing_enabled,
     is_pii_detection_enabled,
     is_table_sql_attribute_extraction_enabled,
     read_configuration_flag,
