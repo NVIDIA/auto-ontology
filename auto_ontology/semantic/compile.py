@@ -172,6 +172,12 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         described_count = describe_column_attributes(database_name)
         logger.info("ColumnAttributes described: %d", described_count)
+    except Exception as later_error:
+        if table_failure is not None:
+            # Keep the partial table count visible to the scheduler while
+            # retaining the later-stage failure as the chained cause.
+            raise table_failure from later_error
+        raise
     finally:
         # unmatched-FK can create a fallback Term after the table-by-table pass.
         # Read the database at the end of the complete Term-producing sequence.
