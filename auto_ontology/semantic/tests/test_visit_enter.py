@@ -74,6 +74,8 @@ def _mock_connector(dialect: str = "postgres") -> MagicMock:
         (datetime(2020, 1, 2, 3, 4, 5), "2020-01-02T03:04:05"),
         (date(2020, 1, 2), "2020-01-02"),
         (b"bytes", "bytes"),
+        (b"with\x00nul", "withnul"),
+        ("with\x00nul", "withnul"),
         (["a", np.int64(1)], ["a", 1]),
         ({"k": Decimal("2")}, {"k": 2}),
         ("plain", "plain"),
@@ -105,6 +107,34 @@ def test_keep_persisted_sample_caps_text_only() -> None:
     # Non-scalars are judged by how long they render.
     assert _keep_persisted_sample(["a", "b"]) is True
     assert _keep_persisted_sample(["x" * 40]) is False
+
+
+@pytest.mark.parametrize(
+    "data_type",
+    ["GEOMETRY", "BLOB", "BYTEA", "WKB_BLOB", "binary", "VARBINARY"],
+)
+def test_binary_and_spatial_types_are_excluded_from_samples(
+    data_type: str,
+) -> None:
+    """Binary and spatial types must not have sample values persisted (issue #804)."""
+    from auto_ontology.semantic.visit_enter import _is_excluded_sample_type
+
+    assert _is_excluded_sample_type(data_type) is True
+
+
+def test_json_ready_sample_strips_nul_from_bytes() -> None:
+    """WKB geometry bytes contain NUL (0x00) which Postgres rejects (issue #804)."""
+    # A minimal WKB-like byte sequence with NUL bytes
+    wkb = b"\x01\x01\x00\x00\x00I7x\x15"
+    result = _json_ready_sample(wkb)
+    assert "\x00" not in result
+
+
+def test_json_ready_sample_strips_nul_from_string() -> None:
+    """String values with embedded NUL must be cleaned (issue #804)."""
+    result = _json_ready_sample("hello\x00world")
+    assert result == "helloworld"
+    assert "\x00" not in result
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")

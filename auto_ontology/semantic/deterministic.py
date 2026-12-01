@@ -255,8 +255,10 @@ def fill_missing_column_descriptions(
             refresh_catalog_embeddings([*written_ids, table_id])
         except Exception:
             logger.warning(
-                "data VDB refresh after describing columns of table %s failed",
+                "data VDB refresh after describing columns of table %s failed "
+                "(columns: %s)",
                 table_id,
+                ", ".join(written) or "<none>",
                 exc_info=True,
             )
     return written
