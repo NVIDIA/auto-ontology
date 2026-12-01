@@ -27,12 +27,15 @@ and rely solely on ``qualify()``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import OptimizeError, ParseError, TokenError
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
+
+logger = logging.getLogger(__name__)
 
 
 class SQLSyntaxError(ValueError):
@@ -368,7 +371,12 @@ def _build_derived_col_map(
             # across scopes points at different tables), then the alias map.
             tbl_ref = source_expr.table.lower() if source_expr.table else None
             real_table = (column_tables or {}).get(id(source_expr))
-            if real_table is None or real_table == _DERIVED_SHADOW:
+            if real_table == _DERIVED_SHADOW:
+                # A derived table or CTE owns this alias in the column's
+                # scope; the flat alias map would point at the outer table
+                # it shadows.
+                real_table = None
+            elif real_table is None:
                 real_table = alias_map.get(tbl_ref) if tbl_ref else None
             if real_table and real_table in source_table_names:
                 col_map[output_name] = (real_table, source_expr.name.lower())
@@ -597,7 +605,9 @@ def _extract_union_pairs(
         col_name = source_expr.name.lower()
         tbl_ref = source_expr.table.lower() if source_expr.table else None
         real_table = (column_tables or {}).get(id(source_expr))
-        if real_table is None or real_table == _DERIVED_SHADOW:
+        if real_table == _DERIVED_SHADOW:
+            real_table = None
+        elif real_table is None:
             real_table = alias_map.get(tbl_ref) if tbl_ref else None
         if real_table and real_table in source_table_names:
             return real_table, col_name
@@ -860,6 +870,10 @@ def extract_tables_and_columns(
     except Exception:
         # e.g. OptimizeError on a duplicate alias in one scope: keep the
         # tables found, resolved through the statement-wide map as before.
+        logger.debug(
+            "per-scope alias resolution failed; using the statement-wide map",
+            exc_info=True,
+        )
         column_tables, select_sources = {}, {}
 
     # Walk every Column node; after qualify, col.table names the resolved table/alias.
@@ -872,6 +886,10 @@ def extract_tables_and_columns(
         if real_table == _DERIVED_SHADOW:
             # Column of a derived table / CTE; join extraction traces it to a
             # real table through derived_map.  It is not a real table's own.
+            # A column qualified by a CTE name still goes to the
+            # schema-assisted lookup, as it did before per-scope resolution.
+            if table_ref in cte_names:
+                unresolved.add(col_name)
             continue
         if real_table is None:
             real_table = alias_map.get(table_ref) if table_ref else None
