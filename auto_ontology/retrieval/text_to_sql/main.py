@@ -218,9 +218,10 @@ def stream_agent_response(
     node — ``"start"`` as it begins (so a client can label the work in
     progress) and ``"end"`` when it returns, carrying its ``thought`` — plus
     ``{"type": "sql", "node": ..., "sql": ...}`` once the agent has submitted
-    its query, then ``{"type": "result", "answer": ...}`` with the final answer
-    (its ``thoughts`` key summarizes every ``thought`` collected along the way).
-    On error yields ``{"type": "error", "message": ...}``."""
+    its query, then ``{"type": "result", "answer": ..., "target_db": ...}`` with
+    the final answer (its ``thoughts`` key summarizes every ``thought`` collected
+    along the way) and the database the run was scoped to, or ``None`` when none
+    was. On error yields ``{"type": "error", "message": ...}``."""
     t0 = time.perf_counter()
 
     logger.info("Text-to-SQL agent started for question: %s", payload["question"])
@@ -269,13 +270,20 @@ def stream_agent_response(
             _merge_step_output(final_state, step_output)
 
         answer = _extract_answer(final_state)
-        thoughts_log = final_state.get("path_state", {}).get("thoughts_log") or []
+        final_path_state = final_state.get("path_state") or {}
+        thoughts_log = final_path_state.get("thoughts_log") or []
         thoughts_summary = _build_thoughts_summary(thoughts_log)
         if isinstance(answer, dict) and thoughts_summary:
             answer["thoughts"] = thoughts_summary
         elapsed = time.perf_counter() - t0
         logger.debug("Final answer (%.2fs):\n%s", elapsed, answer)
-        yield {"type": "result", "answer": answer}
+        # Read from the final state rather than the request: without a
+        # requested database, routing picks one while the run is under way.
+        yield {
+            "type": "result",
+            "answer": answer,
+            "target_db": final_path_state.get("target_db") or None,
+        }
 
     except Exception as exc:
         logger.exception("Error during agent stream")
