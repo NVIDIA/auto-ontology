@@ -381,6 +381,32 @@ def test_update_connection_refuses_to_blank_the_access_key_id() -> None:
         raise AssertionError("expected a ValueError for the blank access key ID")
 
 
+def test_testing_an_edit_does_not_hand_the_stored_secret_to_another_driver() -> None:
+    """A test that names another type would otherwise fill in the stored AWS
+    secret and send it, as a password, to the host in the request."""
+    stored = _athena_connection()
+    request = {
+        "type": "postgres",
+        "database": "database",
+        "host": "elsewhere.example.com",
+        "port": "5432",
+        "user": stored["user"],
+        "password": "",
+    }
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        try:
+            service.test_connection(request, replacing="database")
+        except ValueError as exc:
+            assert "type cannot be changed" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the changed type")
+
+    create_connector.assert_not_called()
+
+
 def test_testing_an_edit_refuses_a_new_access_key_id_without_its_secret() -> None:
     """The test runs on what the update would save, so it stops at the same point."""
     with (

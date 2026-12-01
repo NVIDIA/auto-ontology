@@ -199,6 +199,13 @@ def test_connection(
             raise LookupError(f"No connection found for database {replacing!r}")
         if database_name != replacing:
             raise ValueError("A connection's database name cannot be changed")
+        # Checked before the stored secrets are filled in, as on update: with
+        # another type the stored secret would be handed to that type's driver
+        # and sent to whatever host the request names.
+        stored_type = str(stored.get("type") or "").strip()
+        incoming_type = str(connection.get("type") or "").strip()
+        if incoming_type and stored_type and incoming_type != stored_type:
+            raise ValueError("A connection's type cannot be changed")
         connection = _with_stored_secrets(connection, stored)
 
     requested_schema = str(connection.get("schema") or "").strip()
