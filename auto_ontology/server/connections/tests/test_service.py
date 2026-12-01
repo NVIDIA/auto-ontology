@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
@@ -326,7 +326,7 @@ def test_an_athena_connection_that_cannot_be_built_is_not_saved() -> None:
         insert_connection.assert_not_called()
 
 
-def _create_athena_connection(**extra: object):
+def _create_athena_connection(**extra: object) -> MagicMock:
     """Create an Athena connection with every side effect stubbed; returns the
     ``insert_connection`` mock."""
     with (
