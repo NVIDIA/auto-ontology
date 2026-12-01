@@ -1539,65 +1539,14 @@ def fetch_bridge_table_candidates(database_name: str) -> list[dict[str, Any]]:
     return [{**dict(c), "fk_pairs": pairs.get(c["table_id"], [])} for c in candidates]
 
 
-def find_column_id_by_table_and_name(
-    table_name: str,
-    column_name: str,
-    database_name: str | None = None,
-) -> str | None:
-    """Resolve a ``table.column`` reference from generated SQL to its Column id.
-
-    Case-insensitive on both table and column name, since the SQL came from an
-    LLM and may not match the catalog's stored casing exactly. When
-    *database_name* is given, scopes the match to that database only — the
-    same table/column name can exist in multiple co-resident databases
-    (see :func:`auto_ontology.dal.attributes.find_unlinked_fk_columns`), and an unscoped
-    match could silently resolve to the wrong database's column. Returns
-    ``None`` (not an exception) on no match or an ambiguous multi-database
-    match without *database_name*, so callers can treat "can't verify" the
-    same as "no known edge" rather than crash.
-    """
-    if not table_name or not column_name:
-        return None
-    join = s.catalog_column.join(
-        s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id
-    )
-    where = [
-        func.lower(s.catalog_table.c.name) == table_name.lower(),
-        func.lower(s.catalog_column.c.name) == column_name.lower(),
-    ]
-    if database_name:
-        join = join.join(
-            s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
-        ).join(
-            s.catalog_database,
-            s.catalog_database.c.id == s.catalog_schema.c.database_id,
-        )
-        where.append(s.catalog_database.c.name == database_name)
-        limit = 1
-    else:
-        limit = 2
-    rows = store().query_read(
-        select(s.catalog_column.c.id).select_from(join).where(*where).limit(limit)
-    )
-    if not database_name and len(rows) > 1:
-        logger.info(
-            "find_column_id_by_table_and_name: ambiguous match for %s.%s "
-            "with no database_name given — treating as unresolved",
-            table_name,
-            column_name,
-        )
-        return None
-    return rows[0]["id"] if rows else None
-
-
 def find_table_id_by_name(
     table_name: str, database_name: str | None = None
 ) -> str | None:
     """Resolve a bare table name (from a join-path hop) to its Table id.
 
-    Same database-scoping rationale as :func:`find_column_id_by_table_and_name`
-    — an unscoped lookup (e.g. :func:`fetch_table_by_name`) risks matching a
-    same-named table in a different co-resident database.
+    Scoped to *database_name* because an unscoped lookup (e.g.
+    :func:`fetch_table_by_name`) risks matching a same-named table in a
+    different co-resident database.
     """
     if not table_name:
         return None
