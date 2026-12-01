@@ -13,6 +13,7 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 from __future__ import annotations
 
 import os
+from typing import Any
 import uuid
 
 import pytest
@@ -77,18 +78,14 @@ class World:
         return tid
 
     def column(
-        self,
-        table: str,
-        name: str,
-        position: int = 1,
-        sample_values: str | None = None,
+        self, table: str, name: str, position: int = 1, **properties: Any
     ) -> str:
         cid = _add(
             s.catalog_column,
             table_id=self.tables[table],
             name=name,
             ordinal_position=position,
-            sample_values=sample_values,
+            **properties,
         )
         self.columns[f"{table}.{name}"] = cid
         return cid
@@ -252,11 +249,46 @@ def test_a_two_column_join_is_one_hop(joined) -> None:
             "source_schema": "public",
             "source_table": "orders",
             "source_column": "customer_id",
+            "source_type": "",
             "target_database": f"{joined.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "customers",
             "target_column": "id",
+            "target_type": "",
+            "trim": False,
         }
+    ]
+
+
+def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
+    """`M_Cast.PID` stores `" nm0000288"` for `Person.PID`'s `"nm0000288"`."""
+    world.table("person", pk=["pid"])
+    world.column("person", "pid", distinct_values='["nm0000288", "nm0000289"]')
+    world.table("m_cast")
+    world.column("m_cast", "pid", distinct_values='[" nm0000288", " nm0000289"]')
+    world.attribute("person-id", owner="person.pid")
+    world.references("m_cast.pid", "person-id")
+
+    hops = a.find_join_path(world.columns["m_cast.pid"], world.columns["person.pid"])
+
+    assert [hop["trim"] for hop in hops] == [True]
+
+
+def test_a_hop_carries_each_sides_data_type(world) -> None:
+    """A text key on an integer column is joined as text, which needs both types."""
+    world.table("customers", pk=["id"])
+    world.column("customers", "id", data_type="integer")
+    world.table("orders")
+    world.column("orders", "customer_ref", data_type="character varying")
+    world.attribute("customer-id", owner="customers.id")
+    world.references("orders.customer_ref", "customer-id")
+
+    hops = a.find_join_path(
+        world.columns["orders.customer_ref"], world.columns["customers.id"]
+    )
+
+    assert [(hop["source_type"], hop["target_type"]) for hop in hops] == [
+        ("character varying", "integer")
     ]
 
 
@@ -480,10 +512,13 @@ def test_endpoints_are_tables_to_connect_not_required_join_columns(world) -> Non
             "source_schema": "public",
             "source_table": "customers",
             "source_column": "address_id",
+            "source_type": "",
             "target_database": f"{world.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "addresses",
             "target_column": "id",
+            "target_type": "",
+            "trim": False,
         }
     ]
 
@@ -813,6 +848,7 @@ def test_contexts_read_semantic_fk_backwards(joined) -> None:
     assert context["table_name"] in {"customers", "orders"}
     assert context["schema_name"] == "public"
     assert context["database_name"] == f"{joined.prefix}-shopdb"
+    assert isinstance(context["table_description"], str)
 
 
 def test_contexts_are_empty_for_an_empty_list() -> None:

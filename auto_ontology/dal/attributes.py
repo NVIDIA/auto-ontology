@@ -35,7 +35,11 @@ from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
-from auto_ontology.utils.sample_values import stringify_sample_values
+from auto_ontology.semantic.fk_values import is_padded
+from auto_ontology.utils.sample_values import (
+    parse_sample_values,
+    stringify_sample_values,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -404,6 +408,7 @@ def fetch_attr_column_contexts(
             s.catalog_column.c.name.label("col_name"),
             s.catalog_table.c.id.label("table_id"),
             s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.description.label("table_description"),
             s.catalog_schema.c.name.label("schema_name"),
             s.catalog_database.c.name.label("database_name"),
             s.term.c.name.label("term_name"),
@@ -451,6 +456,7 @@ def fetch_attr_column_contexts(
                 "col_name": row["col_name"] or "",
                 "table_id": row["table_id"],
                 "table_name": row["table_name"] or "",
+                "table_description": row["table_description"] or "",
                 "schema_name": row["schema_name"] or "",
                 "database_name": row["database_name"] or "",
                 "term_name": row["term_name"] or "",
@@ -1117,6 +1123,37 @@ def _name_columns(node_ids: list[str]) -> dict[str, str]:
     }
 
 
+def _join_columns(
+    node_ids: list[str],
+) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """The join columns' names and data types, and those whose values are padded.
+
+    A join on a column whose stored values carry surrounding spaces matches
+    only when both sides are trimmed, as ``resolve_semantic_fks`` compared
+    them when it confirmed the edge.
+    """
+    if not node_ids:
+        return {}, {}, set()
+    rows = store().query_read(
+        select(
+            s.catalog_column.c.id,
+            s.catalog_column.c.name,
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.distinct_values,
+            s.catalog_column.c.sample_values,
+        ).where(s.catalog_column.c.id.in_(node_ids))
+    )
+    names = {r["id"]: r["name"] for r in rows}
+    types = {r["id"]: r["data_type"] or "" for r in rows}
+    padded = {
+        r["id"]
+        for r in rows
+        if is_padded(parse_sample_values(r["distinct_values"]))
+        or is_padded(parse_sample_values(r["sample_values"]))
+    }
+    return names, types, padded
+
+
 def _name_tables(node_ids: list[str]) -> dict[str, str]:
     if not node_ids:
         return {}
@@ -1316,7 +1353,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
         return []
 
     col_ids = list(dict.fromkeys(col_id for pair in hop_pairs for col_id in pair))
-    names = _name_columns(col_ids)
+    names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
     hops: list[dict] = []
@@ -1329,10 +1366,13 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
                 "source_schema": source_context.get("schema_name", ""),
                 "source_table": source_context.get("table_name", ""),
                 "source_column": names.get(source_id, ""),
+                "source_type": types.get(source_id, ""),
                 "target_database": target_context.get("database_name", ""),
                 "target_schema": target_context.get("schema_name", ""),
                 "target_table": target_context.get("table_name", ""),
                 "target_column": names.get(target_id, ""),
+                "target_type": types.get(target_id, ""),
+                "trim": source_id in padded or target_id in padded,
             }
         )
     return hops
@@ -1634,7 +1674,7 @@ def find_table_bridge(
             continue
 
         col_ids = list(dict.fromkeys(cid for pair in hop_pairs for cid in pair))
-        names = _name_columns(col_ids)
+        names, types, padded = _join_columns(col_ids)
         col_ctx = fetch_col_table_contexts(col_ids)
 
         # Every hop's target table is the next table on the path; the last
@@ -1668,9 +1708,12 @@ def find_table_bridge(
                     "source_schema": source_context.get("schema_name", ""),
                     "source_table": source_context.get("table_name", ""),
                     "source_column": names.get(source_id, ""),
+                    "source_type": types.get(source_id, ""),
                     "target_schema": target_context.get("schema_name", ""),
                     "target_table": target_context.get("table_name", ""),
                     "target_column": names.get(target_id, ""),
+                    "target_type": types.get(target_id, ""),
+                    "trim": source_id in padded or target_id in padded,
                 }
             )
         table_names = _name_tables(bridge_ids)

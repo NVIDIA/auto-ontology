@@ -65,7 +65,7 @@ COPY vendor/ vendor/
 
 # Resolve and install the dependency closure into /opt/venv.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --no-dev --no-install-project
+    uv sync --extra kumo --no-dev --no-install-project
 
 ############################
 # Stage 2: runtime
@@ -115,6 +115,9 @@ case "$mode" in
   ingestion_service)
     exec python -m auto_ontology.ingestion_service
     ;;
+  kumo_catalog_gateway)
+    exec python -m auto_ontology.retrieval.kumo.catalog_gateway
+    ;;
   migrate)
     # Owns `public` only. Prisma owns `frontend` and migrates separately;
     # the two are independent and may run in either order.
@@ -122,7 +125,7 @@ case "$mode" in
     ;;
   *)
     echo "Unknown mode: $mode" >&2
-    echo "Usage: docker run <image> [server|ingestion_service|migrate]" >&2
+    echo "Usage: docker run <image> [server|ingestion_service|kumo_catalog_gateway|migrate]" >&2
     exit 2
     ;;
 esac

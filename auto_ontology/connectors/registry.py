@@ -91,7 +91,9 @@ def _redact(connection_string: str) -> str:
     parsed = urlparse(connection_string)
     if not parsed.password:
         return connection_string
-    return connection_string.replace(parsed.password, "***", 1)
+    userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
+    username = userinfo.split(":", 1)[0]
+    return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
 
 
 # One ``name=value`` pair of a query string. The name is matched the way the
