@@ -5,10 +5,9 @@
 """``check_readiness`` — whether this deployment can answer questions yet.
 
 Hand-written rather than generated, because the answer is not any one endpoint.
-A deployment can only answer a question when a catalog has been ingested, a live
-database connection exists to run the SQL against, *and* the semantic layer has
-been compiled to resolve the question with. Those three facts come from
-unrelated routes, and no one of them is sufficient alone.
+The tool checks for an ingested catalog, a configured database connection, and
+a compiled semantic layer. These are setup checks: it does not open a database
+connection or run SQL.
 
 The combination is worth a tool of its own because its failure is silent. A
 compiled glossary over no connection reads perfectly: ``search_terms`` returns
@@ -36,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 STATUS_PATH = "/api/semantic-compilation/status"
 CONNECTIONS_PATH = "/api/connections"
+CONNECTION_SOURCE_PATH = "/api/connections/source"
 DATABASES_PATH = "/api/datasources/dbs"
 
 
@@ -49,13 +49,10 @@ FORBIDDEN = _Forbidden()
 
 
 class Readiness(BaseModel):
-    """What this deployment can currently do."""
+    """What the setup checks could verify about this deployment."""
 
     ready: bool = Field(
-        description=(
-            "True when a question can be understood, executed, and has data to "
-            "run against."
-        )
+        description="True when the setup checks found no blockers. This is not a SQL execution test."
     )
     semantic_layer_built: bool | None = Field(
         default=False,
@@ -67,9 +64,9 @@ class Readiness(BaseModel):
     can_execute_sql: bool | None = Field(
         default=False,
         description=(
-            "Whether a live database connection exists to run SQL against. "
-            "Null when the caller is not permitted to see it, which is normal "
-            "for non-admins: reading connections is often admin-only."
+            "Whether a database connection was found in the UI-managed list or "
+            "the environment configuration. Does not verify reachability. Null "
+            "when the caller lacks permission to check the configuration."
         ),
     )
     catalog_present: bool | None = Field(
@@ -142,8 +139,31 @@ async def _probe(client: httpx.AsyncClient, path: str) -> Any:
         return None
 
 
-def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
-    """Fold the three probes into one verdict.
+async def _probe_connection_configuration(
+    client: httpx.AsyncClient,
+) -> tuple[bool | _Forbidden | None, str]:
+    """Check managed connections first, then the environment fallback if needed."""
+    managed = await _probe(client, CONNECTIONS_PATH)
+    if managed is FORBIDDEN:
+        return FORBIDDEN, CONNECTIONS_PATH
+    count = managed.get("count") if isinstance(managed, dict) else None
+    if type(count) is not int or count < 0:
+        return None, CONNECTIONS_PATH
+    if count > 0:
+        return True, CONNECTIONS_PATH
+
+    source = await _probe(client, CONNECTION_SOURCE_PATH)
+    if isinstance(source, (bool, _Forbidden)):
+        return source, CONNECTION_SOURCE_PATH
+    return None, CONNECTION_SOURCE_PATH
+
+
+def _summarise(
+    status: Any,
+    connection: tuple[bool | _Forbidden | None, str],
+    databases: Any,
+) -> Readiness:
+    """Fold the setup checks into one verdict.
 
     A forbidden probe is recorded as unverified rather than as a blocker, so a
     caller who cannot read connections still gets a usable verdict instead of a
@@ -176,28 +196,26 @@ def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
                 "UI; nothing can be asked of the data until it finishes."
             )
 
-    if connections is FORBIDDEN:
+    configured, connection_path = connection
+    if configured is FORBIDDEN:
         unverified.append(
-            "Whether a live database connection exists could not be checked: "
-            f"this account is not permitted to read {CONNECTIONS_PATH}, which "
-            "is often admin-only. Questions can still be asked; if one comes "
-            "back empty, a missing connection is a likely cause."
+            "Whether a database connection is configured could not be checked: "
+            f"this account is not permitted to read {connection_path}. Questions "
+            "can still be asked; if one comes back empty, check the connection."
         )
         can_execute: bool | None = None
-    elif connections is None:
-        blockers.append(
-            f"Could not read the configured connections ({CONNECTIONS_PATH} was "
-            "unreadable), so it is unknown whether SQL can execute."
-        )
-        can_execute = False
     else:
-        can_execute = int(connections.get("count") or 0) > 0
-        if not can_execute:
+        can_execute = configured is True
+        if configured is None:
+            blockers.append(
+                f"Could not read the configured connections ({connection_path} was "
+                "unreadable), so it is unknown whether a connection is configured."
+            )
+        elif not configured:
             blockers.append(
                 "No database connection is configured, so generated SQL cannot "
-                "execute. Questions will still be accepted and will still cost "
-                "a full agent run before failing with an empty answer. Add a "
-                "connection in the Auto Ontology UI."
+                "execute. Add a connection in the Auto Ontology UI or configure "
+                "a source through the deployment environment."
             )
 
     if databases is FORBIDDEN:
@@ -248,28 +266,25 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
     @mcp.tool(
         name="check_readiness",
         description=(
-            "Report whether this Auto Ontology deployment can answer questions at all: "
-            "whether a catalog has been ingested, whether a live database "
-            "connection exists to run SQL against, and whether the semantic "
-            "layer has been compiled. All three are required.\n\n"
-            "Use it before the first question against an unfamiliar "
-            "deployment, and whenever ask_question returns an empty answer. It is "
-            "three cheap reads, and it separates 'this deployment is not set "
-            "up' from 'the question was not understood' — which otherwise look "
-            "identical and are fixed in completely different places.\n\n"
+            "Check whether this deployment has an ingested catalog, a configured "
+            "database connection, and a compiled semantic layer. It does not run "
+            "SQL or verify database reachability.\n\n"
+            "Use it before the first question against an unfamiliar deployment, "
+            "and whenever ask_question returns an empty answer, to rule out "
+            "missing setup before rephrasing the question.\n\n"
             "Facts the signed-in account may not read come back under "
             "'unverified' rather than as blockers, so a ready verdict with "
             "unverified entries still means questions can be asked."
         ),
     )
     async def check_readiness() -> Readiness:
-        """Probe the deployment and report what it can currently do."""
-        status, connections, databases = await asyncio.gather(
+        """Probe the deployment setup without executing SQL."""
+        status, connection, databases = await asyncio.gather(
             _probe(client, STATUS_PATH),
-            _probe(client, CONNECTIONS_PATH),
+            _probe_connection_configuration(client),
             _probe(client, DATABASES_PATH),
         )
-        readiness = _summarise(status, connections, databases)
+        readiness = _summarise(status, connection, databases)
         if not readiness.ready:
             logger.info("Deployment not ready: %s", "; ".join(readiness.blockers))
         return readiness

@@ -30,6 +30,7 @@ _COMPILED = {"calculated": True}
 _NO_CONNECTIONS: dict[str, Any] = {"data": [], "count": 0}
 _ONE_CONNECTION = {"data": [{"database_name": "dw"}], "count": 1}
 _ONE_DATABASE = {"data": [{"id": "d1", "name": "dw"}], "count": 1}
+_CONNECTION_SOURCE_PATH = "/api/connections/source"
 
 
 def _settings() -> Settings:
@@ -43,7 +44,9 @@ def _settings() -> Settings:
     )
 
 
-def _routed(**bodies: Any) -> Callable[[httpx.Request], httpx.Response]:
+def _routed(
+    calls: list[str] | None = None, **bodies: Any
+) -> Callable[[httpx.Request], httpx.Response]:
     """Answer each probe from *bodies*, keyed by path, defaulting to 200 JSON.
 
     A value may be an ``int`` status to fail that one probe, or ``None`` to make
@@ -52,14 +55,19 @@ def _routed(**bodies: Any) -> Callable[[httpx.Request], httpx.Response]:
     routes = {
         STATUS_PATH: bodies.get("status", _COMPILED),
         CONNECTIONS_PATH: bodies.get("connections", _ONE_CONNECTION),
+        _CONNECTION_SOURCE_PATH: bodies.get("source", False),
         DATABASES_PATH: bodies.get("databases", _ONE_DATABASE),
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if calls is not None:
+            calls.append(request.url.path)
         body = routes[request.url.path]
         if body is None:
             raise httpx.ConnectError("boom", request=request)
-        if isinstance(body, int):
+        if isinstance(body, httpx.Response):
+            return body
+        if type(body) is int:
             return httpx.Response(body, json={"detail": "nope"})
         return httpx.Response(200, json=body)
 
@@ -85,7 +93,10 @@ def _check(handler: Callable[[httpx.Request], httpx.Response]) -> Readiness:
 
 
 def test_a_configured_deployment_is_ready() -> None:
-    result = _check(_routed())
+    calls: list[str] = []
+    result = _check(_routed(calls, source=404))
+
+    assert _CONNECTION_SOURCE_PATH not in calls
 
     assert result.ready is True
     assert result.semantic_layer_built is True
@@ -106,6 +117,68 @@ def test_a_compiled_layer_with_no_connection_is_not_ready() -> None:
     # that a question can be answered.
     assert result.databases == ["dw"]
     assert any("No database connection" in blocker for blocker in result.blockers)
+
+
+def test_environment_source_detected_without_managed_connections() -> None:
+    calls: list[str] = []
+    result = _check(_routed(calls, connections=_NO_CONNECTIONS, source=True))
+
+    assert calls.index(CONNECTIONS_PATH) < calls.index(_CONNECTION_SOURCE_PATH)
+    assert result.ready is True
+    assert result.can_execute_sql is True
+    assert result.blockers == []
+
+
+@pytest.mark.parametrize(
+    "other_probe",
+    [{"status": {"calculated": False}}, {"databases": {"data": [], "count": 0}}],
+)
+def test_environment_source_does_not_clear_other_blockers(
+    other_probe: dict[str, Any],
+) -> None:
+    result = _check(_routed(connections=_NO_CONNECTIONS, source=True, **other_probe))
+
+    assert result.can_execute_sql is True
+    assert result.ready is False
+    assert len(result.blockers) == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    [404, 503, None, "true", {"configured": True}, httpx.Response(200, text="<html>")],
+)
+def test_unreadable_source_is_not_reported_as_absent(source: Any) -> None:
+    result = _check(_routed(connections=_NO_CONNECTIONS, source=source))
+
+    assert result.ready is False
+    assert result.can_execute_sql is False
+    assert any(_CONNECTION_SOURCE_PATH in blocker for blocker in result.blockers)
+    assert not any("No database connection" in blocker for blocker in result.blockers)
+
+
+def test_source_read_permission_gap_is_unverified() -> None:
+    result = _check(_routed(connections=_NO_CONNECTIONS, source=403))
+
+    assert result.ready is True
+    assert result.can_execute_sql is None
+    assert any(_CONNECTION_SOURCE_PATH in note for note in result.unverified)
+
+
+def test_source_auth_rejection_requires_sign_in() -> None:
+    with pytest.raises(ToolError, match="rejected the credentials"):
+        _check(_routed(connections=_NO_CONNECTIONS, source=401))
+
+
+@pytest.mark.parametrize("managed", [{}, {"count": True}, {"count": -1}])
+def test_invalid_managed_count_is_not_treated_as_zero(managed: dict[str, Any]) -> None:
+    calls: list[str] = []
+    result = _check(_routed(calls, connections=managed, source=True))
+
+    assert _CONNECTION_SOURCE_PATH not in calls
+    assert result.ready is False
+    assert any(
+        "Could not read the configured connections" in b for b in result.blockers
+    )
 
 
 def test_an_uncompiled_layer_says_to_compile_it() -> None:
@@ -174,8 +247,10 @@ def test_connections_a_caller_may_not_read_do_not_make_it_unready() -> None:
     A viewer who cannot see them can still ask questions, so the fact goes in
     unverified and the verdict stands on what could be checked.
     """
-    result = _check(_routed(connections=403))
+    calls: list[str] = []
+    result = _check(_routed(calls, connections=403))
 
+    assert _CONNECTION_SOURCE_PATH not in calls
     assert result.ready is True
     assert result.can_execute_sql is None
     assert result.blockers == []

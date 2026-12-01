@@ -128,7 +128,7 @@ underlying databases.
 | --- | --- |
 | `ask_question` | **The primary tool.** Ask a question in plain language; get the answer, the SQL Auto-Ontology ran, and the rows. |
 | `check_answerable` | Grade whether the semantic layer covers a question. Cheap pre-flight before `ask_question`. |
-| `check_readiness` | Whether this deployment can answer anything at all. |
+| `check_readiness` | Check the catalog, semantic compilation, and source configuration before asking a question. |
 | `search_terms` | Search the business glossary. |
 | `get_term` | One term: description, synonyms, related terms. |
 | `get_term_columns` | The physical columns a term maps to. |
@@ -158,19 +158,18 @@ works, mirroring the reasoning trace the web UI shows.
 
 ### About `check_readiness`
 
-Answering a question needs two independent things: a compiled semantic layer to
-resolve the question against, and a live database connection to run the SQL on.
-Having one without the other is this deployment's most misleading state, because
-everything looks healthy — the glossary reads, terms resolve — and every question
-still fails, expensively and vaguely, after minutes of model calls.
-`check_readiness` tells that apart up front, and reports every blocker at once.
+`check_readiness` looks for an ingested catalog, a compiled semantic layer, and
+a configured source. It checks the list of UI-managed connections first. If
+that list is empty, it checks for an environment-configured source
+(`CONNECTION_STRINGS`).
 
-Note that `databases` can be non-empty while `can_execute_sql` is false: the
-catalog outlives the connection it was ingested from, so a named database is not
-evidence that anything can be queried. Reading connections is also admin-only by
-default, so a viewer gets a 403 there while chat and the catalog read fine — that
-is neither a broken deployment nor a bad credential, so the fact is reported
-under `unverified` and the verdict stands on what could be checked.
+`can_execute_sql` reports whether the tool found a configured source. The tool
+does not connect to the database or run SQL, so a positive verdict is a setup
+check, not proof that a query will succeed. The catalog can still list a
+previously ingested database after its connection is removed.
+
+When the account cannot read connection configuration, the tool records the
+permission gap under `unverified` and reports the other checks it could run.
 
 ## Configuration
 

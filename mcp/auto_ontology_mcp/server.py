@@ -66,11 +66,10 @@ check your assumptions after. A productive sequence is usually:
    the entities involved.
 3. `ask_question` to get the answer.
 
-`check_readiness` answers a different question: whether this deployment can
-answer anything at all. A deployment with no database connection reads normally
-and still fails every question, so reach for it before a first question here, or
-when `ask_question` comes back empty — an empty answer is far more often a
-deployment that is not set up than a question that was misunderstood.
+`check_readiness` looks for setup blockers: a missing source configuration,
+missing catalog, or uncompiled semantic layer. Use it before a first question
+here or when `ask_question` comes back empty. A ready verdict does not verify
+that the source is reachable or that SQL will execute.
 
 Work through the semantic layer, not around it. `get_term_columns` tells you
 which physical columns a term stands for, `get_term_sql_attributes` and
