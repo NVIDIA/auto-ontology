@@ -57,6 +57,7 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     connector_for,
     join_fanouts,
     no_database_error,
+    reads_source_table,
     run_sql,
 )
 
@@ -145,6 +146,13 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
+    if ctx.saw_empty_source_probe and reads_source_table(check.statement) is False:
+        return (
+            "Not accepted. The earlier source query returned no rows on this snapshot. "
+            "Keep its source tables and filters in the calculation so the result "
+            f"can be recomputed when the data changes, then {resubmit}.",
+            None,
+        )
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
