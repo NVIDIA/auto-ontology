@@ -19,6 +19,7 @@ descriptions on and exposes only the query.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -29,6 +30,9 @@ from pydantic import BaseModel, Field
 from auto_ontology_mcp.config import Settings
 
 SEARCH_PATH = "/api/search/global-search"
+# Same body, uncapped per-type counts. The list above is capped (200 overall,
+# fewer for synonym-only hits), so its length undercounts the real total.
+COUNT_PATH = "/api/search/global-search/count"
 
 # The server caps a search at 200 hits, already ranked best-first. An agent
 # needs the top of that list, not all of it in its context.
@@ -65,13 +69,15 @@ class TermSearch(BaseModel):
     )
 
 
-def _build_result(payload: Any) -> TermSearch:
+def _build_result(payload: Any, count_payload: Any) -> TermSearch:
     hits = payload.get("data") if isinstance(payload, dict) else None
     terms = [TermMatch.model_validate(hit) for hit in hits or []]
+    counts = count_payload.get("data") if isinstance(count_payload, dict) else None
+    total = (counts or {}).get("Term", 0)
     return TermSearch(
         terms=terms[:MAX_TERMS],
-        total=len(terms),
-        truncated=len(terms) > MAX_TERMS,
+        total=total,
+        truncated=total > MAX_TERMS,
     )
 
 
@@ -105,18 +111,30 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
             "filters": {"objects": ["Term"], "description": True},
         }
         try:
-            response = await client.post(SEARCH_PATH, json=body)
+            responses = await asyncio.gather(
+                client.post(SEARCH_PATH, json=body),
+                client.post(COUNT_PATH, json=body),
+            )
         except httpx.HTTPError as exc:
             raise ToolError(
                 f"Could not reach Auto Ontology at {settings.api_url}: {exc}"
             ) from exc
 
-        if response.status_code != 200:
-            raise ToolError(
-                f"Auto Ontology could not search the glossary "
-                f"(HTTP {response.status_code}): {response.text.strip()[:300]}"
-            )
-        return _build_result(response.json())
+        for response in responses:
+            if response.status_code != 200:
+                raise ToolError(
+                    f"Auto Ontology could not search the glossary "
+                    f"(HTTP {response.status_code}): {response.text.strip()[:300]}"
+                )
+        listed, counted = responses
+        return _build_result(listed.json(), counted.json())
 
 
-__all__ = ["MAX_TERMS", "SEARCH_PATH", "TermMatch", "TermSearch", "register"]
+__all__ = [
+    "COUNT_PATH",
+    "MAX_TERMS",
+    "SEARCH_PATH",
+    "TermMatch",
+    "TermSearch",
+    "register",
+]
