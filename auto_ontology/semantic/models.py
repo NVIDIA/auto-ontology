@@ -231,6 +231,21 @@ class FkHitSelection(BaseModel):
     rationale: str = Field(default="")
 
 
+class FkMeaningJudgement(BaseModel):
+    """LLM output: whether an inferred FK refers to its target, judged by meaning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    references: bool = Field(
+        ...,
+        description=(
+            "True when each value of the source column identifies one row of the "
+            "target table, the way a foreign key does."
+        ),
+    )
+    rationale: str = Field(default="")
+
+
 class SemanticFkJoinDefaultSelection(BaseModel):
     """LLM output selecting one FK column as the default join relationship."""
 
