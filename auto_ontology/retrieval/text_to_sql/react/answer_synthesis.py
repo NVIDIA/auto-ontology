@@ -31,6 +31,10 @@ _MAX_TABLE_DESCRIPTION_CHARS = 300
 _MAX_COLUMN_CHARS = 200
 _FALLBACK_ROW_LIMIT = 10
 _FALLBACK_VALUE_CHARS = 120
+_SLICED_NOTICE = (
+    "Note: the database returned only part of the result, so figures above may "
+    "not cover every row."
+)
 _NOT_RUN = "The query was accepted without being run, so there is no result to report."
 
 
@@ -288,7 +292,13 @@ def synthesize_answer(
         return fallback
     if not complete:
         _outcome("incomplete_result_draft_kept", len(rows))
-        return draft.strip() or fallback
+        kept = draft.strip()
+        if not kept:
+            return fallback
+        # A database-truncated result is partial for the reader too, so a total
+        # the draft states may not cover every row. A result only too large for
+        # the model's preview is whole in the attached rows and needs no notice.
+        return f"{kept}\n\n{_SLICED_NOTICE}" if sliced else kept
 
     payload = {
         "question": question,

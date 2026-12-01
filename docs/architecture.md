@@ -272,6 +272,8 @@ without running (no budget left), and `predict` responses skip synthesis, since
 there are no executed rows to ground them in. A result too large to show the
 model whole (about 24,000 characters of rows) also skips it and keeps the
 `submit.response`, because a rewrite from part of the rows could not be checked.
+A result the database itself returned in part keeps the draft too, with a note
+that its figures may not cover every row.
 Each answer logs one `answer_synthesis outcome=...` line at INFO (`synthesized`,
 `synthesized_after_retry`, `retry_failed_fallback`, `model_failed_fallback`,
 `incomplete_result_draft_kept`, `not_run`, `disabled`, `no_structured_output`),

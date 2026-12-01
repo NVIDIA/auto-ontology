@@ -321,7 +321,8 @@ def test_an_incomplete_result_skips_the_model_and_keeps_the_draft(
     )
 
     assert calls == []
-    assert response == "stale 999"
+    assert response.startswith("stale 999\n\n")
+    assert response.endswith(answer_synthesis._SLICED_NOTICE)
 
 
 def test_an_incomplete_result_without_a_draft_lists_the_rows(
