@@ -48,7 +48,21 @@ def render() -> str:
             f"\t{f.key}: {json.dumps(f.default)}," for f in FEATURE_FLAGS.values()
         )
         + "\n};\n\n"
-        + "export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;\n"
+        + "export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;\n\n"
+        + "export interface FeatureFlagDetails {\n"
+        + "\tname: string;\n\tgroup: string;\n\tcategory: string;\n\tdescription: string;\n"
+        + "}\n\n"
+        + "export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = {\n"
+        + "".join(
+            f"\t{f.key}: {{\n"
+            f"\t\tname: {json.dumps(f.name)},\n"
+            f"\t\tgroup: {json.dumps(f.group)},\n"
+            f"\t\tcategory: {json.dumps(f.category)},\n"
+            f"\t\tdescription: {json.dumps(f.description)},\n"
+            "\t},\n"
+            for f in FEATURE_FLAGS.values()
+        )
+        + "};\n"
     )
 
 

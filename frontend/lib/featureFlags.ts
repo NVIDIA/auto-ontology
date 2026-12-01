@@ -13,8 +13,13 @@
 
 import { FEATURE_FLAG_DEFAULTS, type FeatureFlagKey } from '@/lib/featureFlags.generated';
 
-export { FEATURE_FLAG_DEFAULTS } from '@/lib/featureFlags.generated';
-export type { FeatureFlagKey } from '@/lib/featureFlags.generated';
+export { FEATURE_FLAG_DEFAULTS, FEATURE_FLAG_DETAILS } from '@/lib/featureFlags.generated';
+export type { FeatureFlagDetails, FeatureFlagKey } from '@/lib/featureFlags.generated';
+
+/** Whether `key` names a registered flag; narrows untrusted input such as a request body. */
+export function isFeatureFlagKey(key: unknown): key is FeatureFlagKey {
+	return typeof key === 'string' && Object.hasOwn(FEATURE_FLAG_DEFAULTS, key);
+}
 
 const ENV_TRUE = new Set(['1', 'true', 'yes', 'on']);
 const ENV_FALSE = new Set(['0', 'false', 'no', 'off']);

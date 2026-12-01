@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getPrisma } from '@/lib/prisma';
-import { readFlag, type FeatureFlagKey } from '@/lib/featureFlags';
+import { FEATURE_FLAG_DEFAULTS, readFlag, type FeatureFlagKey } from '@/lib/featureFlags';
 
 /** Key in the `configurations` table written by Settings > Agent Settings. */
 export const VISUALIZATION_ENABLED_KEY = 'visualization_enabled';
@@ -29,4 +29,15 @@ export const PII_DETECTION_ENABLED_KEY = 'pii_detection_enabled';
 export async function isFlagEnabled(key: FeatureFlagKey): Promise<boolean> {
 	const row = await getPrisma().configuration.findUnique({ where: { key } });
 	return readFlag(key, row?.value);
+}
+
+/** Every registered flag's current value, resolved like `isFlagEnabled` in one query. */
+export async function getAllFlags(): Promise<Record<FeatureFlagKey, boolean>> {
+	const keys = Object.keys(FEATURE_FLAG_DEFAULTS) as FeatureFlagKey[];
+	const rows = await getPrisma().configuration.findMany({ where: { key: { in: keys } } });
+	const stored = new Map(rows.map((row) => [row.key, row.value]));
+	return Object.fromEntries(keys.map((key) => [key, readFlag(key, stored.get(key))])) as Record<
+		FeatureFlagKey,
+		boolean
+	>;
 }

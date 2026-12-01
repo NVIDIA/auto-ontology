@@ -42,11 +42,16 @@ _ENV_FALSE = {"0", "false", "no", "off"}
 
 @dataclass(frozen=True)
 class FeatureFlag:
-    """One registered boolean flag."""
+    """One registered boolean flag.
+
+    ``category`` is the sheet's "Flow" column (for example
+    ``"Structured - population"``); ``group`` is the narrower step group.
+    """
 
     key: str
     name: str
     group: str
+    category: str
     description: str
     default: bool
 
@@ -69,11 +74,14 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, FeatureFlag]:
             key=entry["key"],
             name=entry["name"],
             group=entry["group"],
+            category=entry["category"],
             description=entry["description"],
             default=entry["default"],
         )
         if not _KEY_PATTERN.match(flag.key):
             raise ValueError(f"Invalid feature flag key {flag.key!r}")
+        if not isinstance(flag.category, str) or not flag.category.strip():
+            raise ValueError(f"Feature flag {flag.key!r} needs a non-empty category")
         if not isinstance(flag.default, bool):
             raise ValueError(f"Feature flag {flag.key!r} default must be a boolean")
         if flag.key in flags:
