@@ -20,10 +20,10 @@
  * Run with `pnpm openapi`. The output is committed and CI diffs it.
  */
 
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { format, resolveConfig } from 'prettier';
 import { z } from 'zod';
 import type { ZodObject, ZodType } from 'zod';
 import { Node, Project, SyntaxKind } from 'ts-morph';
@@ -126,7 +126,7 @@ const upstreamFetchPath = (scope: Node[]): string | undefined => {
 const leadingComment = (statement: VariableStatement): string | undefined => {
 	const text = statement
 		.getLeadingCommentRanges()
-		.map((range) => range.getText())
+		.map((range) => range.getText().replace(/\r\n/g, '\n'))
 		.join('\n')
 		.replace(/^\s*\/\/ ?/gm, '')
 		.replace(/^\/\*+|\*+\/$/g, '')
@@ -169,7 +169,7 @@ const collectOperations = (): Operation[] => {
 	const operations: Operation[] = [];
 	project.getSourceFiles().forEach((sourceFile) => {
 		const path = routePath(sourceFile.getFilePath());
-		const file = relative(repoRoot, sourceFile.getFilePath());
+		const file = relative(repoRoot, sourceFile.getFilePath()).split(sep).join('/');
 		let found = 0;
 
 		sourceFile.getVariableStatements().forEach((statement) => {
@@ -636,18 +636,15 @@ const build = async (): Promise<{
 };
 
 const { spec, operations, undocumented } = await build();
-writeFileSync(outputPath, `${JSON.stringify(spec, null, 2)}\n`);
-
-// Prettier owns formatting for committed files, and CI runs `format:check`.
-execFileSync('npx', ['prettier', '--write', '--log-level', 'silent', outputPath], {
-	cwd: frontendDir,
-});
+// Use the installed Prettier directly so generation needs no command shim.
+const config = await resolveConfig(outputPath, { editorconfig: true });
+const formatted = await format(JSON.stringify(spec, null, 2), { ...config, filepath: outputPath });
+writeFileSync(outputPath, formatted);
 
 // The MCP server builds its tool surface from this spec and has to run from an
 // ordinary `pip`/`uvx` install, where there is no docs/ directory to read — so a
-// copy ships inside the package. Copied after Prettier so the two are
-// byte-identical; CI diffs both paths, and auto-ontology-mcp's tests compare them.
-copyFileSync(outputPath, mcpSpecPath);
+// byte-identical copy ships inside the package.
+writeFileSync(mcpSpecPath, formatted);
 
 const paths = Object.keys(spec.paths as Json).length;
 console.log(`${relative(repoRoot, outputPath)}: ${paths} paths, ${operations.length} operations`);
