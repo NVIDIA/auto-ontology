@@ -22,6 +22,11 @@ an aggregate, with no GROUP BY, is held back when its one row holds only
 NULLs and zero counts. A zero from anything but ``COUNT`` can come from rows,
 so it does not count.
 
+A query that groups but returns only aggregates, as ``SELECT COUNT(*) ...
+GROUP BY g HAVING COUNT(o.id) = 0`` does, returns one row per group that
+qualifies, so none when no group does: not the one row holding 0 a question
+asking for one number expects. The rejection says so as well.
+
 It happens once per query. An empty result can be the right answer, and the
 model that has seen the evidence and submits the same query again is
 believed; a different query is checked on its own. When the
@@ -162,9 +167,10 @@ def empty_result_rejection(
     if query in ctx.empty_result_checked:
         return None
     ctx.empty_result_checked.add(query)
+    dialect = getattr(connector, "dialect", None) or None
+    again = _grouped_scalar_note(statement, dialect) + again
     if ctx.cost_status is not None or ctx.can_run_queries is not None:
         return _unchecked(outcome, "queries here are charged, so none were run", again)
-    dialect = getattr(connector, "dialect", None) or None
     filters = literal_filters(statement, catalog_for(ctx, connector))
     probed = [f for f in filters if f.table is not None][:_MAX_FILTERS]
     not_checked = [
@@ -204,6 +210,23 @@ def empty_result_rejection(
         "against its table:\n"
         + "\n".join(lines)
         + f"\nFix the query if a filter is wrong. {again}"
+    )
+
+
+def _grouped_scalar_note(statement: exp.Expression, dialect: str | None) -> str:
+    """A sentence when *statement* groups but returns only aggregates, else ``""``."""
+    if not isinstance(statement, exp.Select):
+        return ""
+    group = statement.args.get("group")
+    outputs = [e.unalias() for e in statement.expressions]
+    if group is None or not outputs or not all(map(_aggregates_only, outputs)):
+        return ""
+    keys = ", ".join(key.sql(dialect=dialect) for key in group.expressions)
+    return (
+        f"It groups by {keys} but returns only aggregates, so it returns one row "
+        "per group that qualifies, and none when no group does. If the question "
+        "asks for one number, compute it over the groups instead, for example "
+        "SELECT COUNT(*) FROM (<this query>) AS g, which returns 0 here. "
     )
 
 
