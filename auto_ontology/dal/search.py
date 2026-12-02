@@ -225,7 +225,7 @@ _SEPARATORS = (
 #: would also match ``orderXid``.
 _LIKE_ESCAPE = "\\"
 
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[^\W_]+")
 
 # Typed NULLs, so every arm of the UNION agrees on a column's type. Postgres
 # rejects a bare NULL in a union branch it cannot infer a type for, and these
@@ -274,7 +274,7 @@ def search_tokens(search_term: str) -> list[str]:
 
 
 def synonym_word_tokens(search_term: str) -> list[str]:
-    """Alphanumeric tokens for whole-word ``Term.synonyms`` matching.
+    """Unicode alphanumeric tokens for whole-word ``Term.synonyms`` matching.
 
     ``unit`` matches the synonym ``Business Unit``; ``uni`` does not. Unlike the
     name and description match, synonyms are never matched on a substring.
@@ -295,7 +295,7 @@ def synonym_matches_tokens(synonym: str, tokens: list[str]) -> bool:
         return False
     text = synonym.lower()
     return all(
-        re.search(rf"(^|[^a-z0-9]){re.escape(tok)}([^a-z0-9]|$)", text) is not None
+        re.search(rf"(^|[^\w_]){re.escape(tok)}([^\w_]|$)", text) is not None
         for tok in tokens
     )
 
@@ -626,7 +626,7 @@ def _synonym_exists(synonym_tokens: list[str]):
     "business unit" find the alias ``Business Unit`` rather than any Term with
     one alias mentioning business and another mentioning units.
 
-    Tokens are ``[a-z0-9]+`` by construction, so they are safe to concatenate
+    Tokens are Unicode word characters by construction, so they are safe to concatenate
     into a pattern -- there is no regex metacharacter left to escape.
     """
     # ``render_derived`` and not ``alias``: the alias alone emits
@@ -643,7 +643,7 @@ def _synonym_exists(synonym_tokens: list[str]):
             and_(
                 *(
                     func.lower(synonym.c.synonym).op("~")(
-                        f"(^|[^a-z0-9]){token}([^a-z0-9]|$)"
+                        rf"(^|[^\w_]){re.escape(token)}([^\w_]|$)"
                     )
                     for token in synonym_tokens
                 )
