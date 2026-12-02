@@ -11,7 +11,7 @@ import {
 	TABLE_CELL,
 	TABLE_FRAME,
 	TABLE_HEADER_CELL,
-	TABLE_ROW,
+	LinkRow,
 } from './CatalogListParts';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -99,7 +99,7 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 				</thead>
 				<tbody>
 					{databases.map((database) => (
-						<tr key={database.id} className={TABLE_ROW}>
+						<LinkRow key={database.id} href={catalogPathFromFocusId(database.id)}>
 							<td className={TABLE_CELL}>
 								<Icon
 									name={connectorIcon(database)}
@@ -128,7 +128,7 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 							<td className={`${TABLE_CELL} whitespace-nowrap`}>
 								{dateOrDash(database.pulled)}
 							</td>
-						</tr>
+						</LinkRow>
 					))}
 				</tbody>
 			</table>

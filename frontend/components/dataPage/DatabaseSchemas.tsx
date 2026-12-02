@@ -28,7 +28,7 @@ import {
 	TABLE_CELL,
 	TABLE_FRAME,
 	TABLE_HEADER_CELL,
-	TABLE_ROW,
+	LinkRow,
 } from './CatalogListParts';
 
 /** The design's date format for a schema's Added. */
@@ -167,7 +167,7 @@ const SchemaList = ({
 			</thead>
 			<tbody>
 				{schemas.map((schema) => (
-					<tr key={schema.id} className={TABLE_ROW}>
+					<LinkRow key={schema.id} href={schemaPath(databaseId, schema)}>
 						<td className={TABLE_CELL}>
 							<Icon name={IconName.Schema} className="mx-auto h-6 w-6" aria-hidden />
 							<span className="sr-only">Schema</span>
@@ -186,7 +186,7 @@ const SchemaList = ({
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							{addedOrNa(schema.created)}
 						</td>
-					</tr>
+					</LinkRow>
 				))}
 			</tbody>
 		</table>

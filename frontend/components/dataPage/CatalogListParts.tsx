@@ -4,7 +4,8 @@
 
 'use client';
 
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
 import { ConnectorView } from '@/enums/connectorList';
@@ -140,3 +141,40 @@ export const StatBox = ({
 		<div className="px-4 py-2.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{children}</div>
 	</div>
 );
+
+/**
+ * A table row that opens `href` wherever it is clicked. A link, button or field
+ * inside the row acts on its own and is left alone, and a modified click opens
+ * a new tab, as it would on a link. `disabled` makes it a plain row, for edit
+ * mode where the cells hold controls.
+ */
+export const LinkRow = ({
+	href,
+	disabled = false,
+	children,
+}: {
+	href: string;
+	disabled?: boolean;
+	children: ReactNode;
+}) => {
+	const router = useRouter();
+	const open = (event: MouseEvent<HTMLTableRowElement>) => {
+		if (disabled || event.defaultPrevented || event.button !== 0) return;
+		if (
+			event.target instanceof Element &&
+			event.target.closest('a,button,select,input,textarea')
+		) {
+			return;
+		}
+		if (event.metaKey || event.ctrlKey) {
+			window.open(href, '_blank');
+			return;
+		}
+		router.push(href);
+	};
+	return (
+		<tr onClick={open} className={`${TABLE_ROW}${disabled ? '' : ' cursor-pointer'}`}>
+			{children}
+		</tr>
+	);
+};

@@ -30,7 +30,7 @@ import {
 	TABLE_CELL,
 	TABLE_FRAME,
 	TABLE_HEADER_CELL,
-	TABLE_ROW,
+	LinkRow,
 } from './CatalogListParts';
 
 const certificationOf = (table: Table): CertificationStatus =>
@@ -210,7 +210,11 @@ const TableList = ({
 			</thead>
 			<tbody>
 				{tables.map((table) => (
-					<tr key={table.id} className={TABLE_ROW}>
+					<LinkRow
+						key={table.id}
+						href={tablePath(databaseId, schemaId, table)}
+						disabled={edit != null}
+					>
 						<td className={TABLE_CELL}>
 							<Icon name={IconName.Table} className="mx-auto h-6 w-6" aria-hidden />
 							<span className="sr-only">Table</span>
@@ -281,7 +285,7 @@ const TableList = ({
 							</div>
 						</td>
 						<td className={`${TABLE_CELL} text-center`}>{table.columns_count ?? 0}</td>
-					</tr>
+					</LinkRow>
 				))}
 			</tbody>
 		</table>
