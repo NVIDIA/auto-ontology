@@ -18,9 +18,7 @@ import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { downloadTextFile } from '@/lib/data/connector-list';
 import { searchTables, tablesToCsv } from '@/lib/data/table-list';
 import { findOwner, ownerChoices } from '@/lib/owners';
-import { useQueryClient } from '@tanstack/react-query';
 import { OwnersSelect } from '@/common/OwnersSelect';
-import { fetchTagOptions } from '@/lib/tags';
 import type { SchemaTablesProps, TableEdit } from '@/types/dataConnectors';
 import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
@@ -111,63 +109,6 @@ const TableCard = ({ href, table, owners }: { href: string; table: Table; owners
 	</Link>
 );
 
-/** A table's tags in edit mode: each can be taken off, and any other tag added. */
-const TagsEditor = ({
-	tags,
-	options,
-	onChange,
-	disabled,
-	label,
-}: {
-	tags: TagChip[];
-	options: TagChip[];
-	onChange: (next: TagChip[]) => void;
-	disabled: boolean;
-	label: string;
-}) => {
-	const unassigned = options.filter((option) => !tags.some((tag) => tag.id === option.id));
-	return (
-		<div className="flex flex-wrap items-center gap-1">
-			{tags.map((tag) => (
-				<span
-					key={tag.id}
-					className="inline-flex h-6 items-center gap-1 rounded-lg bg-[var(--color-action-light-hover)] pr-1 pl-2 text-sm text-[var(--color-action)]"
-				>
-					{tag.name}
-					<button
-						type="button"
-						disabled={disabled}
-						aria-label={`Remove tag ${tag.name} from ${label}`}
-						onClick={() => onChange(tags.filter((current) => current.id !== tag.id))}
-						className="inline-flex h-4 w-4 items-center justify-center rounded text-xs leading-none disabled:opacity-50"
-					>
-						×
-					</button>
-				</span>
-			))}
-			{unassigned.length > 0 ? (
-				<select
-					value=""
-					disabled={disabled}
-					aria-label={`Add a tag to ${label}`}
-					onChange={(event) => {
-						const added = unassigned.find((option) => option.id === event.target.value);
-						if (added) onChange([...tags, added]);
-					}}
-					className="h-6 w-12 rounded border border-[#e9eaea] bg-transparent text-sm text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]"
-				>
-					<option value="">+</option>
-					{unassigned.map((option) => (
-						<option key={option.id} value={option.id}>
-							{option.name}
-						</option>
-					))}
-				</select>
-			) : null}
-		</div>
-	);
-};
-
 /** The list layout: one row per table. */
 const TableList = ({
 	databaseId,
@@ -183,7 +124,6 @@ const TableList = ({
 	/** Set in edit mode: the drafts, the tag options and how to change a draft. */
 	edit?: {
 		drafts: Record<string, TableEdit>;
-		tagOptions: TagChip[];
 		canEdit: (table: Table) => boolean;
 		onChange: (table: Table, patch: TableEdit) => void;
 		disabled: boolean;
@@ -217,30 +157,18 @@ const TableList = ({
 							</Link>
 						</td>
 						<td className={TABLE_CELL}>
-							{edit?.canEdit(table) ? (
-								<TagsEditor
-									tags={edit.drafts[table.id]?.tags ?? table.tags ?? []}
-									options={edit.tagOptions}
-									onChange={(next) => edit.onChange(table, { tags: next })}
-									disabled={edit.disabled}
-									label={table.name}
-								/>
-							) : (
-								<div className="flex items-center gap-1">
-									{(table.tags ?? []).slice(0, 1).map((tag) => (
-										<TagPill key={tag.id} tag={tag} />
-									))}
-									{(table.tags ?? []).length > 1 ? (
-										<span
-											title={(table.tags ?? [])
-												.map((tag) => tag.name)
-												.join(', ')}
-										>
-											...
-										</span>
-									) : null}
-								</div>
-							)}
+							<div className="flex items-center gap-1">
+								{(table.tags ?? []).slice(0, 1).map((tag) => (
+									<TagPill key={tag.id} tag={tag} />
+								))}
+								{(table.tags ?? []).length > 1 ? (
+									<span
+										title={(table.tags ?? []).map((tag) => tag.name).join(', ')}
+									>
+										...
+									</span>
+								) : null}
+							</div>
 						</td>
 						<td className={TABLE_CELL}>
 							{edit?.canEdit(table) ? (
@@ -313,13 +241,11 @@ export const SchemaTables = ({
 	const [attempt, setAttempt] = useState(0);
 	// Edit mode: the changes not yet saved, by table; the ones saved here, laid
 	// over the tables as read; and the tags a table can be given.
-	const queryClient = useQueryClient();
 	const [editing, setEditing] = useState(false);
 	const [drafts, setDrafts] = useState<Record<string, TableEdit>>({});
 	const [saved, setSaved] = useState<Record<string, TableEdit>>({});
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
-	const [tagOptions, setTagOptions] = useState<TagChip[]>([]);
 
 	const needsFetch = schema.tables.length === 0 && (schema.tables_count ?? 0) > 0;
 	useEffect(() => {
@@ -364,7 +290,6 @@ export const SchemaTables = ({
 	const startEditing = () => {
 		setView(ConnectorView.List);
 		setEditing(true);
-		void fetchTagOptions(queryClient).then(setTagOptions);
 	};
 	const discard = () => {
 		setEditing(false);
@@ -472,7 +397,6 @@ export const SchemaTables = ({
 								editing
 									? {
 											drafts,
-											tagOptions,
 											canEdit,
 											disabled: saving,
 											onChange: (table, patch) =>

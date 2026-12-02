@@ -6,7 +6,6 @@ import type { MouseEvent, ReactNode } from 'react';
 import type { IconName } from '@/common/icons';
 import type { ConnectorView } from '@/enums/connectorList';
 import type { Database, Schema, Table } from './datasources';
-import type { TagChip } from './tags';
 import type { Owner } from './owners';
 
 export type DataConnectorCardsProps = {
@@ -58,8 +57,8 @@ export type CanEditSchema = (schema: Schema) => boolean;
 /** What edit mode can change on a schema. */
 export type SchemaEdit = { description?: string; owner_id?: string | null };
 
-/** What edit mode can change on a table: its owner and its tags. */
-export type TableEdit = { owner_id?: string | null; tags?: TagChip[] };
+/** What edit mode can change on a table: its owner. */
+export type TableEdit = { owner_id?: string | null };
 
 export type SchemaTablesProps = {
 	database: Database;
