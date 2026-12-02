@@ -123,7 +123,6 @@ const SchemaEditCard = ({
 						value={ownerId ?? ''}
 						onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
 						disabled={disabled}
-						variant="plain"
 					/>
 				</div>
 			</div>

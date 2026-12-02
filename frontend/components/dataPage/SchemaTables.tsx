@@ -16,8 +16,7 @@ import { CertificationStatus } from '@/enums/certification';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
-import { downloadTextFile } from '@/lib/data/connector-list';
-import { searchTables, tablesToCsv } from '@/lib/data/table-list';
+import { searchTables } from '@/lib/data/table-list';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import type {
@@ -138,7 +137,6 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 						value={ownerId ?? ''}
 						onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
 						disabled={disabled}
-						variant="plain"
 					/>
 				</div>
 			</div>
@@ -377,13 +375,6 @@ export const SchemaTables = ({
 		setEditing(false);
 	};
 
-	const handleDownload = () =>
-		downloadTextFile(
-			`${schema.schema_name}-tables.csv`,
-			tablesToCsv(visible, owners),
-			'text/csv;charset=utf-8',
-		);
-
 	return (
 		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
 			<CatalogToolbar
@@ -392,8 +383,6 @@ export const SchemaTables = ({
 				searchLabel={`Search tables in ${schema.schema_name}`}
 				view={view}
 				onViewChange={setView}
-				onDownload={handleDownload}
-				downloadDisabled={visible.length === 0}
 				onEdit={onSaveTable != null && tables.some(canEdit) ? startEditing : undefined}
 				editing={
 					editing
