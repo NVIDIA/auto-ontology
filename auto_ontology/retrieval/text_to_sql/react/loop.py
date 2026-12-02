@@ -34,7 +34,7 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _run_sql,
 )
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
-from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
+from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts, skills
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import conversation
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
@@ -274,6 +274,7 @@ def _dispatch(
         ToolName.GREP: lambda page=0, pattern="", offset=0: grep(
             ctx, page, pattern, offset
         ),
+        ToolName.LOAD_SKILL: lambda name="": skills.load(name, config.skills()),
         ToolName.ASK_USER: lambda question: _ask_user(ctx, question),
     }
     try:

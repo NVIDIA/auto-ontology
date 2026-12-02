@@ -23,6 +23,7 @@ from auto_ontology.retrieval.text_to_sql.react.mode import (
     ToolName,
 )
 from auto_ontology.retrieval.text_to_sql.react.catalog import KIND_LABELS
+from auto_ontology.retrieval.text_to_sql.react.skills import SKILLS
 
 _SQL_OPENING = """\
 You answer a question about a database by writing one {dialect} SQL query."""
@@ -585,6 +586,38 @@ ASK_USER_TOOL = {
 }
 
 
+def load_skill_tool(names: tuple[str, ...]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": ToolName.LOAD_SKILL,
+            "description": (
+                "Read the instructions for one of the situations the system "
+                "prompt lists under load_skill."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "enum": list(names),
+                        "description": "The skill to read.",
+                    },
+                },
+                "required": ["name"],
+            },
+        },
+    }
+
+
+def _skill_lines(names: tuple[str, ...]) -> str:
+    listed = "".join(f"  - {name}: {SKILLS[name].when}.\n" for name in names)
+    return (
+        "- load_skill: read instructions for a situation before you write the "
+        "query. Load a skill when your question is in its situation:\n" + listed
+    )
+
+
 FINAL_RUN_SQL_TOOL = {
     "type": "function",
     "function": {
@@ -774,6 +807,8 @@ def _mode_tools(
         answer, sql_tools = FINAL_RUN_SQL_TOOL, [RETRIEVE_TOOL, FINAL_RUN_SQL_TOOL]
     if config.grep_enabled():
         sql_tools.insert(2, GREP_TOOL)
+    if skills := config.skills():
+        sql_tools.append(load_skill_tool(skills))
     if mode == EpisodeMode.AUTO:
         return [answer, PREDICT_TOOL] if last_turn else [*sql_tools, PREDICT_TOOL]
     return [answer] if last_turn else sql_tools
@@ -864,6 +899,8 @@ def system_prompt_for(
     lines = _SUBMIT_LINES if config.submit_tool_enabled() else _FINAL_RUN_LINES
     if config.grep_enabled():
         lines += _GREP_LINE
+    if skills := config.skills():
+        lines += _skill_lines(skills)
     opening = _opening_for(information_answers, conversation_answers)
     dialect = dialect or "SQL"
     prompt = SYSTEM_PROMPT.replace(_SUBMIT_LINES, lines, 1).format(

@@ -18,6 +18,7 @@ class ToolName(StrEnum):
     SUBMIT = "submit"
     PREDICT = "predict"
     GREP = "grep"
+    LOAD_SKILL = "load_skill"
     ASK_USER = "ask_user"
 
 
