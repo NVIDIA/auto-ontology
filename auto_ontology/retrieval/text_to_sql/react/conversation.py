@@ -25,7 +25,7 @@ from __future__ import annotations
 import html
 
 from auto_ontology.conversations.store import fetch_turns
-from auto_ontology.retrieval.conversation import TurnHit, search_semantic
+from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _fit
@@ -135,6 +135,36 @@ def _turn_attributes(hit: TurnHit) -> str:
     return "".join(parts)
 
 
+def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
+    """Which turns are worth their body: the best matches, then the earliest.
+
+    Decided once, before anything is written, because the order the turns are
+    written in has nothing to say about it. They arrive sorted by transcript
+    position so that a reader meets a revision after the thing it revised;
+    taking the first few of that for the full tier gave the bodies to the
+    earliest turns and left the best match as a title, and a question whose
+    answer was said late read as unanswerable while the sentence holding it
+    sat one tier down.
+
+    Matches first, then transcript order until the tier is full. A widened
+    neighbour is not a match and is absent from ``by_relevance``, so a result
+    of nine turns around one match would otherwise show one answer where
+    three fit -- and the two spare places are better spent on neighbouring
+    turns than left empty.
+
+    Returned as a set rather than applied here, so that the count of what is
+    left as a title is taken from the same decision that hid them.
+    """
+    chosen = list(hits.by_relevance[:_FULL_TURNS])
+    for hit in hits.turns:
+        if len(chosen) >= _FULL_TURNS:
+            break
+        key = (hit.conversation_id, hit.turn_index)
+        if key not in chosen:
+            chosen.append(key)
+    return set(chosen)
+
+
 def conversation(ctx: ToolContext, query: str) -> str:
     """What past conversations on this database say about *query*.
 
@@ -162,14 +192,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
         )
 
     limit = config.max_conversation_observation_chars()
-    # Which turns are worth their body, decided before anything is written,
-    # because the order they are written in has nothing to say about it. The
-    # turns arrive sorted by transcript position so that a reader meets a
-    # revision after the thing it revised; taking the first few of that for
-    # the full tier gave the bodies to the earliest turns and left the best
-    # match as a title. A question whose answer was said late read as
-    # unanswerable while the sentence holding it sat one tier down.
-    best = set(hits.by_relevance[:_FULL_TURNS])
+    full = _full_turns(hits)
     blocks = []
     if hits.note:
         # Clear of the 120 _fit holds back for its own trailer, so the note is
@@ -183,22 +206,17 @@ def conversation(ctx: ToolContext, query: str) -> str:
     # missing on exactly the long results that have the most to read. No
     # transcript name is quoted into it -- those are stored text, and a line
     # the model reads as an instruction is the wrong place to interpolate any.
-    if len(hits.turns) > _FULL_TURNS:
+    if hidden := len(hits.turns) - len(full):
         blocks.append(
-            f"{len(hits.turns) - _FULL_TURNS} of the turns below are shown by "
+            f"{hidden} of the turns below are shown by "
             "question alone. read_turn, with the conversation and n from one "
             "of their tags, reads that turn's answer."
         )
-    for position, hit in enumerate(hits.turns):
-        # Nothing ranked means nothing to rank by -- every turn was widened
-        # into rather than matched -- and position is as good a tiebreak as
-        # any other.
-        full = (
-            (hit.conversation_id, hit.turn_index) in best
-            if best
-            else position < _FULL_TURNS
+    for hit in hits.turns:
+        shown = (
+            _turn_block if (hit.conversation_id, hit.turn_index) in full else _turn_line
         )
-        blocks.append(_turn_block(hit) if full else _turn_line(hit))
+        blocks.append(shown(hit))
     return _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
 
 

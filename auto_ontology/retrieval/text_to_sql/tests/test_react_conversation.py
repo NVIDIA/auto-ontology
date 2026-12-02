@@ -178,6 +178,39 @@ def test_the_turns_shown_in_full_are_the_ones_that_matched(
     assert [index for index in range(6) if f"ANSWERED: a{index}" in text] == [0, 3, 5]
 
 
+def test_fewer_matches_than_places_still_fills_the_places(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A widened neighbour is not a match, so a result can carry one.
+
+    Six turns around a single match would otherwise show one answer where
+    three fit, which is less than the code this replaced showed. The spare
+    places go to the earliest turns, as they did before relevance had a say.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(6), by_relevance=[("c1", 4)]))
+
+    text = conversation(ctx, "rate limit")
+
+    assert [index for index in range(6) if f"ANSWERED: a{index}" in text] == [0, 1, 4]
+
+
+def test_the_hint_counts_the_turns_it_actually_hid(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counted off the same decision that hid them, not off the tier's size.
+
+    An agent told that six turns are title-only, when eight are, has been
+    given a number it cannot act on -- and two of the turns it was not told
+    about are the ones it would have read.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(9), by_relevance=[("c1", 4)]))
+
+    text = conversation(ctx, "rate limit")
+
+    assert text.count("ANSWERED:") == conv_module._FULL_TURNS
+    assert "6 of the turns below are shown by question alone" in text
+
+
 def test_a_matched_turn_is_still_read_in_the_order_it_was_said(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
