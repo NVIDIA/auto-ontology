@@ -721,6 +721,46 @@ def prose_answers_offered(
     )
 
 
+OPEN_EVIDENCE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "open_evidence",
+        "description": (
+            "Open a piece of evidence by its reference and read the full text "
+            "that was absent from the compact preview. Use the source_kind, "
+            "source_id, and locator from a turn tag you already received. Do "
+            "not search again -- this opens the exact hit. Returns the label, "
+            "the excerpt, and whether it was truncated."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "source_kind": {
+                    "type": "string",
+                    "description": 'The source kind, e.g. "conversation".',
+                },
+                "source_id": {
+                    "type": "string",
+                    "description": "The source identifier, e.g. the conversation ID.",
+                },
+                "locator": {
+                    "type": "object",
+                    "description": (
+                        'Source-specific locator, e.g. {"turn_index": 3} for '
+                        "a conversation turn."
+                    ),
+                },
+                "revision": {
+                    "type": "string",
+                    "description": "Optional revision identifier.",
+                },
+            },
+            "required": ["source_kind", "source_id", "locator"],
+        },
+    },
+}
+
+
 def tools_for(
     mode: EpisodeMode,
     *,
@@ -768,12 +808,16 @@ def _mode_tools(
         # No run_sql with nothing to run it on. A tool that can only fail is
         # worse than an absent one: the model spends turns discovering that.
         if not calculation_answers:
+            if conversation_answers:
+                return [submit] if last_turn else [retrieve, OPEN_EVIDENCE_TOOL, submit]
             return [submit] if last_turn else [retrieve, submit]
         answer, sql_tools = submit, [retrieve, RUN_SQL_TOOL, submit]
     else:
         answer, sql_tools = FINAL_RUN_SQL_TOOL, [RETRIEVE_TOOL, FINAL_RUN_SQL_TOOL]
     if config.grep_enabled():
         sql_tools.insert(2, GREP_TOOL)
+    if conversation_answers:
+        sql_tools.insert(1, OPEN_EVIDENCE_TOOL)
     if mode == EpisodeMode.AUTO:
         return [answer, PREDICT_TOOL] if last_turn else [*sql_tools, PREDICT_TOOL]
     return [answer] if last_turn else sql_tools

@@ -37,6 +37,7 @@ from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import conversation
+from auto_ontology.retrieval.evidence import EvidenceRef, open_evidence
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
 )
@@ -255,6 +256,38 @@ def _ask_user(ctx: ToolContext, question: str) -> str:
     return reply
 
 
+def _open_evidence(
+    ctx: ToolContext,
+    source_kind: str,
+    source_id: str,
+    locator: dict,
+    revision: str | None = None,
+) -> str:
+    """Open a piece of evidence by its reference.
+
+    Returns the full text of the referenced evidence -- e.g. a conversation
+    turn's body -- that was absent from the compact preview. The agent calls
+    this with the ``source_kind``, ``source_id`` and ``locator`` from a tag it
+    already received, so it does not re-run similarity search.
+    """
+    if not ctx.database_name:
+        return "No database selected, so evidence cannot be opened."
+
+    ref = EvidenceRef(
+        source_kind=source_kind,
+        source_id=source_id,
+        locator=locator or {},
+        revision=revision,
+    )
+    result = open_evidence(ref, database_name=ctx.database_name)
+    if not result.available:
+        return f"Evidence unavailable: {result.label}"
+    body = result.excerpt
+    if result.truncated:
+        body += " [truncated]"
+    return f"[{result.label}]\n{body}"
+
+
 def _dispatch(
     ctx: ToolContext, name: str, args: dict, offered: list[str]
 ) -> tuple[str, Submission | Prediction | None]:
@@ -275,6 +308,9 @@ def _dispatch(
             ctx, page, pattern, offset
         ),
         ToolName.ASK_USER: lambda question: _ask_user(ctx, question),
+        ToolName.OPEN_EVIDENCE: lambda source_kind, source_id, locator, revision=None: (
+            _open_evidence(ctx, source_kind, source_id, locator, revision)
+        ),
     }
     try:
         if name not in offered:

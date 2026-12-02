@@ -1068,7 +1068,11 @@ def test_no_calculation_offers_no_way_to_run_a_query() -> None:
         EpisodeMode.SQL, calculation_answers=False, conversation_answers=True
     )
 
-    assert [t["function"]["name"] for t in tools] == ["retrieve", "submit"]
+    assert [t["function"]["name"] for t in tools] == [
+        "retrieve",
+        "open_evidence",
+        "submit",
+    ]
     retrieve = tools[0]["function"]["parameters"]["properties"]
     assert retrieve["purpose"]["enum"] == ["conversation"]
     assert prompts.tools_for(
