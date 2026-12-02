@@ -17,6 +17,8 @@ import logging
 from typing import Any
 
 from sqlalchemy import (
+    ColumnElement,
+    FromClause,
     and_,
     any_,
     bindparam,
@@ -1208,13 +1210,28 @@ _owner_column = s.catalog_column.alias("join_owner_column")
 _owner_table = s.catalog_table.alias("join_owner_table")
 _owner_schema = s.catalog_schema.alias("join_owner_schema")
 
+
+def _identifies_rows(column: FromClause, table: FromClause) -> ColumnElement[bool]:
+    """Whether *column*'s value names one row of *table*.
+
+    True for a column of the table's declared primary key, and for a column
+    profiled unique whose sample repeated no value (``distinct_ratio`` of 1).
+    ``is_unique`` alone is not enough: profiling can set it on a column whose
+    sample later showed a repeat, and the ratio is the measured fact.
+    """
+    return or_(
+        column.c.name == any_(table.c.pk),
+        and_(column.c.is_unique.is_(True), column.c.distinct_ratio >= 1.0),
+    )
+
+
 _SEMANTIC_TABLE_EDGES = (
     select(
         _fk_table.c.id.label("fk_table_id"),
         _fk_column.c.id.label("fk_column_id"),
         _owner_table.c.id.label("owner_table_id"),
         _owner_column.c.id.label("owner_column_id"),
-        (_owner_column.c.name == any_(_owner_table.c.pk)).label("owner_is_pk"),
+        _identifies_rows(_owner_column, _owner_table).label("owner_is_key"),
     )
     .select_from(
         s.column__semantic_fk.join(
@@ -1255,16 +1272,19 @@ def _find_table_join_hops(
     actual FK/owner column pair, letting input column choice be irrelevant.
     The FK -> owner direction is always a real join (that is what a foreign
     key means) and is added both ways. The reverse, owner -> FK, is only
-    added when the owner column is the owner table's own declared primary
-    key — i.e. a genuine identity, not just any attribute two unrelated FK
-    columns happen to share. Without that check, two FK columns referencing
-    the same non-identity attribute (e.g. two different tables' FKs into a
-    shared, non-PK status-code column) would read as joinable to each other
-    through it, which is a fabricated join: the columns merely reference the
-    same thing, not each other. See :func:`find_shared_hub_bridge`, which
-    applies the identical PK-only discipline for the one case this still
-    can't reach (both endpoints are FK columns *into* the same identity hub,
-    so there's no forward edge on either side to start from).
+    added when the owner column identifies the owner table's rows: its
+    declared primary key, or a column profiled unique with no repeated value
+    (:func:`_identifies_rows`), such as a ``uuid`` or natural ``code`` beside
+    a surrogate ``id`` key — i.e. a genuine identity, not just any attribute
+    two unrelated FK columns happen to share. Without that check, two FK
+    columns referencing the same non-identity attribute (e.g. two different
+    tables' FKs into a shared status-code column) would read as joinable to
+    each other through it, which is a fabricated join: the columns merely
+    reference the same thing, not each other. See
+    :func:`find_shared_hub_bridge`, which applies the identical discipline
+    for the one case this still can't reach (both endpoints are FK columns
+    *into* the same identity hub, so there's no forward edge on either side
+    to start from).
     """
     rows = store().query_read(
         _SEMANTIC_TABLE_EDGES,
@@ -1279,7 +1299,7 @@ def _find_table_join_hops(
         adjacency[fk_table_id].append(
             (owner_table_id, row["fk_column_id"], row["owner_column_id"])
         )
-        if row["owner_is_pk"]:
+        if row["owner_is_key"]:
             adjacency[owner_table_id].append(
                 (fk_table_id, row["owner_column_id"], row["fk_column_id"])
             )
@@ -1609,9 +1629,10 @@ def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
     This is intentionally much narrower than lifting the forward-only guard
     in general: it only reports a bridge when BOTH columns independently
     hold a *forward* ``SEMANTIC_FK`` edge to the exact same
-    ``ColumnAttribute``, AND that attribute's defining column is the real,
-    declared primary key of its own table (``hubCol.name IN hubTable.pk``)
-    — the same discipline :func:`find_anchor_hub_siblings` already applies.
+    ``ColumnAttribute``, AND that attribute's defining column identifies the
+    rows of its own table: its declared primary key, or a column profiled
+    unique with no repeated value (:func:`_identifies_rows`), the same rule
+    :func:`_find_table_join_hops` uses to step from a hub back to its spokes.
     Requiring the shared target to be a genuine identity column (not just
     any attribute two FK columns happen to share) is what keeps this from
     reopening the "two unrelated FK columns, coincidentally shared target"
@@ -1649,10 +1670,10 @@ def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
             fk_b.c.column_id == col_b_id,
             fk_a.c.use_in_join_paths.is_(True),
             fk_b.c.use_in_join_paths.is_(True),
-            # The shared target must be the hub table's own declared PK, not
+            # The shared target must identify the hub table's rows, not be
             # just any attribute the two columns happen to share -- see the
             # docstring above.
-            s.catalog_column.c.name == any_(s.catalog_table.c.pk),
+            _identifies_rows(s.catalog_column, s.catalog_table),
         )
         .limit(1)
     )

@@ -446,6 +446,72 @@ def test_sibling_fks_do_not_join_through_a_non_identity_shared_attribute(
     )
 
 
+@pytest.fixture
+def unique_natural_key(world):
+    """`cards.uuid` is unique but `cards` is keyed by a surrogate `id`.
+
+    `rulings` and `foreign_data` reference `uuid`, so the only way from
+    `cards` to either of them is to enter it from the `uuid` side.
+    """
+    world.table("cards", pk=["id"])
+    world.column("cards", "id", 1)
+    world.column("cards", "uuid", 2, is_unique=True, distinct_ratio=1.0)
+    world.attribute("card-uuid", owner="cards.uuid")
+    for spoke in ("rulings", "foreign_data"):
+        world.table(spoke)
+        world.column(spoke, "uuid")
+        world.references(f"{spoke}.uuid", "card-uuid")
+    return world
+
+
+def test_a_unique_column_beside_a_surrogate_key_is_joined_from_its_own_table(
+    unique_natural_key,
+) -> None:
+    hops = a.find_join_path(
+        unique_natural_key.columns["cards.id"],
+        unique_natural_key.columns["rulings.uuid"],
+    )
+    assert [
+        (h["source_table"], h["source_column"], h["target_table"], h["target_column"])
+        for h in hops
+    ] == [("cards", "uuid", "rulings", "uuid")]
+
+
+def test_two_tables_referencing_a_unique_column_join_through_its_table(
+    unique_natural_key,
+) -> None:
+    hops = a.find_join_path(
+        unique_natural_key.columns["rulings.uuid"],
+        unique_natural_key.columns["foreign_data.uuid"],
+    )
+    assert [(h["source_table"], h["target_table"]) for h in hops] == [
+        ("rulings", "cards"),
+        ("cards", "foreign_data"),
+    ]
+    assert a.find_shared_hub_bridge(
+        unique_natural_key.columns["rulings.uuid"],
+        unique_natural_key.columns["foreign_data.uuid"],
+    ) == {"hub_table": "cards", "hub_column": "uuid"}
+
+
+def test_a_unique_flag_with_a_repeat_in_the_sample_is_not_an_identity(world) -> None:
+    """`is_unique` alone does not open the owner side; the measured ratio decides."""
+    world.table("team", pk=["id"])
+    world.column("team", "id", 1)
+    world.column("team", "fifa_id", 2, is_unique=True, distinct_ratio=0.99)
+    world.attribute("team-fifa-id", owner="team.fifa_id")
+    world.table("team_attributes")
+    world.column("team_attributes", "fifa_id")
+    world.references("team_attributes.fifa_id", "team-fifa-id")
+
+    assert (
+        a.find_join_path(
+            world.columns["team.id"], world.columns["team_attributes.fifa_id"]
+        )
+        == []
+    )
+
+
 def test_join_path_is_oriented_from_anchor_table_in_both_directions(joined) -> None:
     forward = a.find_join_path(
         joined.columns["orders.customer_id"], joined.columns["customers.id"]
