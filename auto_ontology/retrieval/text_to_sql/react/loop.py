@@ -48,6 +48,9 @@ from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
 from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
+from auto_ontology.retrieval.text_to_sql.react.requirements import (
+    requirements_rejection,
+)
 from auto_ontology.utils.llm_invoke import invoke_with_retry
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     check_query,
@@ -112,7 +115,9 @@ def submit(
     model sees why and can fix it. When the caller's budget can no longer pay
     for a query, the query is accepted after the schema checks without running.
     The first 0-row result from a filtered query comes back with its filters
-    checked against the stored values (:mod:`.empty_result`).
+    checked against the stored values (:mod:`.empty_result`), and the first
+    query that does not show a requirement the question states comes back
+    before it runs (:mod:`.requirements`).
     """
     sql = (sql or "").strip().rstrip(";")
     if not sql:
@@ -142,6 +147,8 @@ def submit(
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
+        return refusal, None
+    if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if not _can_run_queries(ctx):
         # Running it would be refused, and a refusal is not a wrong query.

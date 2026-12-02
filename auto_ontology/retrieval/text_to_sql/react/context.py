@@ -87,6 +87,10 @@ class ToolContext:
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
+
+    ``requirements`` is what the question states, read once on the first SQL
+    submission (``None`` until then); ``requirements_checked`` holds the queries
+    ``submit`` held back once for missing one of them.
     """
 
     connectors: list[SQLDatabase]
@@ -122,6 +126,8 @@ class ToolContext:
     empty_result_checked: set[str] = field(default_factory=set)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    requirements: list[Any] | None = None
+    requirements_checked: set[str] = field(default_factory=set)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:
