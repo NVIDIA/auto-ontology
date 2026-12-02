@@ -356,6 +356,7 @@ export const ImportExportView = () => {
 
 				<FileUpload
 					value={importFile}
+					uploading={importing}
 					onChange={handleImportFileChange}
 					onError={setImportError}
 					validate={validateYamlFile}

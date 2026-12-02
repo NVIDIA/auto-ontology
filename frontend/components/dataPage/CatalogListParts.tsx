@@ -8,7 +8,7 @@ import type { MouseEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
-import { Spinner } from '@nvidia/foundations-react-core';
+import { Spinner } from '@/common/Spinner';
 import { ConnectorView } from '@/enums/connectorList';
 import type {
 	CatalogToolbarProps,

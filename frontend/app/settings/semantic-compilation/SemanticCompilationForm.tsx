@@ -176,7 +176,7 @@ export const SemanticCompilationForm = ({
 								</div>
 								{running ? (
 									<span title="Semantic Compilation Is Running">
-										<Spinner className="h-4 w-4 shrink-0 text-[#76b900]" />
+										<Spinner className="h-4 w-4 shrink-0" />
 									</span>
 								) : failed ? (
 									<span

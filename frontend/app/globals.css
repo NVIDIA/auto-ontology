@@ -127,6 +127,9 @@
 	 */
 	--font-sf: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', system-ui, sans-serif;
 
+	/* Normal text weight: 450 instead of the standard 400 (variable fonts only). */
+	--font-weight-normal: 450;
+
 	/*
 	 * Design-system "Shadow - Menus" (0 2px 6px), used for raised surfaces such
 	 * as menus and hovered cards. The colour is --color-shadow-menu, which has
@@ -396,6 +399,7 @@
  */
 body {
 	box-sizing: border-box;
+	font-weight: var(--font-weight-normal);
 }
 
 @media (min-width: 640px) {
