@@ -13,6 +13,7 @@ import StopSvg from './svg/stop.svg';
 import CheckSvg from './svg/check.svg';
 import CopySvg from './svg/copy.svg';
 import ChatBubbleSvg from './svg/chat-bubble.svg';
+import ChevronDownSvg from './svg/chevron-down.svg';
 import ChevronRightSvg from './svg/chevron-right.svg';
 import NvidiaLogoSvg from './svg/nvidia-logo.svg';
 import DatabaseSvg from './svg/database.svg';
@@ -62,6 +63,7 @@ export enum IconName {
 	Check = 'check',
 	Copy = 'copy',
 	ChatBubble = 'chat-bubble',
+	ChevronDown = 'chevron-down',
 	ChevronRight = 'chevron-right',
 	NvidiaLogo = 'nvidia-logo',
 	Database = 'database',
@@ -110,6 +112,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Check]: CheckSvg,
 	[IconName.Copy]: CopySvg,
 	[IconName.ChatBubble]: ChatBubbleSvg,
+	[IconName.ChevronDown]: ChevronDownSvg,
 	[IconName.ChevronRight]: ChevronRightSvg,
 	[IconName.NvidiaLogo]: NvidiaLogoSvg,
 	[IconName.Database]: DatabaseSvg,

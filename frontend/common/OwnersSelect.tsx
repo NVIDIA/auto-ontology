@@ -2,6 +2,13 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+'use client';
+
+import { useState } from 'react';
+import { Icon, IconName } from '@/common/icons';
+import { initials } from '@/common/OwnerLabel';
+import { Popover } from '@/common/Popover';
+import { PopoverAlign } from '@/enums/popover';
 import type { OwnerKind } from '@/types/owners';
 
 export type OwnerOption = {
@@ -11,12 +18,165 @@ export type OwnerOption = {
 	color: string | null;
 };
 
-const FIELD_CLASS =
-	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300';
+const UNASSIGNED_LABEL = 'Unassigned';
+
+/** Design system "AO-IL Menu Items": 14/20 text, 4px vertical padding, 24px leading icon. */
+const ITEM_BASE =
+	'flex w-full items-center justify-between py-1 pr-2 pl-3 text-left text-sm leading-5 transition-colors';
+
+const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
+	if (owner == null) {
+		return (
+			<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-illustration-green text-action">
+				<Icon name={IconName.User} className="h-3.5 w-3.5" />
+			</span>
+		);
+	}
+	if (owner.kind === 'group') {
+		return <Icon name={IconName.Users} className="h-6 w-6 shrink-0" />;
+	}
+	return (
+		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#76b900] text-[10px] font-semibold text-white">
+			{initials(owner.name)}
+		</span>
+	);
+};
+
+const SectionHeading = ({ children }: { children: string }) => (
+	<p className="pt-2.5 pb-1.5 pl-4 text-sm leading-5 text-secondary">{children}</p>
+);
+
+const OwnerItem = ({
+	owner,
+	selected,
+	onSelect,
+}: {
+	owner: OwnerOption | null;
+	selected: boolean;
+	onSelect: () => void;
+}) => (
+	<button
+		type="button"
+		role="option"
+		aria-selected={selected}
+		onClick={onSelect}
+		// Selected and hover are the design's "Action/Action Selected" and
+		// "Action/Action Light Hover" fills with the brand-green text.
+		className={`${ITEM_BASE} ${
+			selected
+				? 'bg-action-selected text-action'
+				: 'text-body hover:bg-action-light-hover hover:text-action'
+		}`}
+	>
+		<span className="flex min-w-0 items-center gap-1">
+			<Avatar owner={owner} />
+			<span className="truncate">{owner?.name ?? UNASSIGNED_LABEL}</span>
+		</span>
+	</button>
+);
+
+const OwnersMenu = ({
+	owners,
+	value,
+	onSelect,
+}: {
+	owners: OwnerOption[];
+	value: string;
+	onSelect: (ownerId: string) => void;
+}) => {
+	const [query, setQuery] = useState('');
+	const needle = query.trim().toLowerCase();
+	const matches = (name: string): boolean => needle === '' || name.toLowerCase().includes(needle);
+	const users = owners.filter((owner) => owner.kind === 'user' && matches(owner.name));
+	const groups = owners.filter((owner) => owner.kind === 'group' && matches(owner.name));
+	const showUnassigned = matches(UNASSIGNED_LABEL);
+	const empty = !showUnassigned && users.length === 0 && groups.length === 0;
+	const firstMatch = showUnassigned ? '' : (users[0]?.id ?? groups[0]?.id);
+
+	return (
+		<div className="flex max-h-80 flex-col">
+			{/* "Search" row, with the design's 1px divider under it. */}
+			<div className="flex shrink-0 items-center justify-between border-b border-zinc-200 py-1 pr-2 pl-4 dark:border-zinc-800">
+				<input
+					autoFocus
+					type="text"
+					value={query}
+					onChange={(event) => setQuery(event.target.value)}
+					onKeyDown={(event) => {
+						if (event.key === 'Enter' && firstMatch !== undefined) {
+							event.preventDefault();
+							onSelect(firstMatch);
+						}
+					}}
+					placeholder="Search"
+					aria-label="Search owners"
+					className="min-w-0 flex-1 bg-transparent text-sm leading-5 text-body outline-none placeholder:text-secondary"
+				/>
+				{query === '' ? (
+					<Icon name={IconName.Search} className="h-6 w-6 shrink-0 text-body" />
+				) : (
+					// The search icon turns into a clear button once there is text.
+					<button
+						type="button"
+						aria-label="Clear search"
+						onClick={() => setQuery('')}
+						className="shrink-0 text-body"
+					>
+						<Icon name={IconName.Close} className="h-6 w-6" />
+					</button>
+				)}
+			</div>
+			<div role="listbox" aria-label="Owner" className="min-h-0 overflow-y-auto pb-1.5">
+				{(showUnassigned || users.length > 0) && (
+					<>
+						<SectionHeading>Users</SectionHeading>
+						{showUnassigned && (
+							<OwnerItem
+								owner={null}
+								selected={value === ''}
+								onSelect={() => onSelect('')}
+							/>
+						)}
+						{users.map((owner) => (
+							<OwnerItem
+								key={owner.id}
+								owner={owner}
+								selected={owner.id === value}
+								onSelect={() => onSelect(owner.id)}
+							/>
+						))}
+					</>
+				)}
+				{groups.length > 0 && (
+					<>
+						{(showUnassigned || users.length > 0) && (
+							<div className="py-1.5">
+								<div className="h-px bg-zinc-200 dark:bg-zinc-800" />
+							</div>
+						)}
+						<SectionHeading>Groups</SectionHeading>
+						{groups.map((owner) => (
+							<OwnerItem
+								key={owner.id}
+								owner={owner}
+								selected={owner.id === value}
+								onSelect={() => onSelect(owner.id)}
+							/>
+						))}
+					</>
+				)}
+				{empty && (
+					<p className="py-1.5 pl-4 text-sm leading-5 text-secondary">No owners found</p>
+				)}
+			</div>
+		</div>
+	);
+};
 
 /**
- * One owner, or nobody. Users and groups are separate groups in the list,
- * which is how an id that could be either stays obvious.
+ * One owner, or nobody, picked from the design system's "Users & Search"
+ * dropdown. Users and groups are separate sections in the list, which is how
+ * an id that could be either stays obvious.
  */
 export const OwnersSelect = ({
 	owners,
@@ -30,35 +190,52 @@ export const OwnersSelect = ({
 	onChange: (ownerId: string) => void;
 	disabled?: boolean;
 }) => {
-	const users = owners.filter((owner) => owner.kind === 'user');
-	const groups = owners.filter((owner) => owner.kind === 'group');
+	const selected = owners.find((owner) => owner.id === value) ?? null;
 	return (
-		<select
-			className={FIELD_CLASS}
-			value={value}
-			disabled={disabled}
-			onChange={(event) => onChange(event.target.value)}
-			aria-label="Owner"
+		<Popover
+			className="w-full"
+			align={PopoverAlign.Right}
+			// The panel's default surface is a bordered card with a large shadow;
+			// the design's menu has neither, only "Shadow - Menus" on the default
+			// background, hence the importants. Its right edge meets the trigger's.
+			panelClassName="w-60 overflow-hidden border-0! bg-surface-default! shadow-menu! dark:border-0! dark:bg-surface-default!"
+			trigger={({ open, toggle }) => (
+				<button
+					type="button"
+					onClick={toggle}
+					disabled={disabled}
+					aria-label="Owner"
+					aria-haspopup="listbox"
+					aria-expanded={open}
+					// "AO-IL Inputs and Dropdowns": 36px, 8px radius, divider border; the
+					// text is secondary on hover, primary while open, disabled when off.
+					className={`flex h-9 w-full items-center justify-between rounded-lg border border-zinc-200 bg-surface-default py-1.5 pr-1 pl-3 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none dark:border-zinc-800 ${
+						disabled
+							? 'cursor-default text-disabled'
+							: open
+								? 'text-body'
+								: 'text-body hover:text-secondary'
+					}`}
+				>
+					<span className="flex min-w-0 items-center gap-1">
+						<Avatar owner={selected} />
+						<span className="truncate">{selected?.name ?? UNASSIGNED_LABEL}</span>
+					</span>
+					{/* "AO-IL Arrows": Down, Thin — the design keeps it down while open. */}
+					<Icon name={IconName.ChevronDown} className="h-6 w-6 shrink-0" />
+				</button>
+			)}
 		>
-			<option value="">Unassigned</option>
-			{users.length > 0 && (
-				<optgroup label="Users">
-					{users.map((owner) => (
-						<option key={owner.id} value={owner.id}>
-							{owner.name}
-						</option>
-					))}
-				</optgroup>
+			{({ close }) => (
+				<OwnersMenu
+					owners={owners}
+					value={value}
+					onSelect={(ownerId) => {
+						close();
+						onChange(ownerId);
+					}}
+				/>
 			)}
-			{groups.length > 0 && (
-				<optgroup label="Groups">
-					{groups.map((owner) => (
-						<option key={owner.id} value={owner.id}>
-							{owner.name}
-						</option>
-					))}
-				</optgroup>
-			)}
-		</select>
+		</Popover>
 	);
 };
