@@ -103,8 +103,10 @@ class ToolContext:
     it cannot tell a title from a body.
 
     ``citations`` is what the submission said it rests on, read against those
-    two sets. Set only where ``submit`` was given any, and nothing is refused
-    on it: it is the record a run is measured from.
+    two sets. Set only where ``submit`` was given any; it is the record a run
+    is measured from. ``unread_refused`` holds the citations ``submit`` refused
+    for naming turns that were not read -- empty until it does, which is at
+    most once an episode, and only under :func:`config.citations_read_first`.
     """
 
     connectors: list[SQLDatabase]
@@ -145,6 +147,7 @@ class ToolContext:
     shown: set[Reference] = field(default_factory=set)
     received: set[Reference] = field(default_factory=set)
     citations: Citations | None = None
+    unread_refused: tuple[str, ...] = ()
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

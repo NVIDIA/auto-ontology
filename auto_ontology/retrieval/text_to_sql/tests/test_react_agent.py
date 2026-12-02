@@ -278,6 +278,7 @@ def test_what_the_answer_said_it_rests_on_leaves_with_the_run(
 
     def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
         ctx.citations = Citations(("c1#14",), unread=("c1#14",))
+        ctx.unread_refused = ("c1#14", "c1#20")
         return _episode(None, "budget_exhausted")
 
     monkeypatch.setattr(agent_module, "run_episode", episode)
@@ -290,6 +291,7 @@ def test_what_the_answer_said_it_rests_on_leaves_with_the_run(
         "unread": ("c1#14",),
         "unseen": (),
     }
+    assert result["path_state"]["react_unread_refused"] == ["c1#14", "c1#20"]
 
 
 def test_a_run_that_kept_no_record_leaves_none(
@@ -302,6 +304,7 @@ def test_a_run_that_kept_no_record_leaves_none(
     result = agent_module.ReactSQLAgent().execute(_state())
 
     assert "react_citations" not in result["path_state"]
+    assert "react_unread_refused" not in result["path_state"]
 
 
 def test_no_answer_is_reported_as_unconstructable(

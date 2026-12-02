@@ -139,6 +139,8 @@ class ReactSQLAgent(BaseAgent):
         # model saw, and this is what was made of it afterwards.
         if ctx.citations is not None:
             path_state["react_citations"] = asdict(ctx.citations)
+        if ctx.unread_refused:
+            path_state["react_unread_refused"] = list(ctx.unread_refused)
         path_state["relevant_tables"] = list(ctx.seen_tables.values())
 
         if result.prediction is not None:

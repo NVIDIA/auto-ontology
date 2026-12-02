@@ -421,3 +421,35 @@ def citations(ctx: ToolContext, cited: Sequence[str] | None) -> Citations:
         else:
             unseen.append(text)
     return Citations(tuple(cited or ()), tuple(read), tuple(unread), tuple(unseen))
+
+
+def unread_refusal(ctx: ToolContext) -> str | None:
+    """Why ``submit`` refuses the citations just recorded; ``None`` to accept.
+
+    Under :func:`config.citations_read_first`, the first submission that
+    cites turns the episode has not read is refused, naming them; any later
+    one is accepted. The note is never named: it has no rest to read, and
+    when it was not shown there is nothing ``read_turn`` could open for it.
+    On the last answer attempt there is no turn left to read in.
+    """
+    record = ctx.citations
+    if (
+        not config.citations_read_first()
+        or record is None
+        or ctx.unread_refused
+        or ctx.last_answer_attempt
+    ):
+        return None
+    unopened = tuple(
+        text
+        for text in record.unread + record.unseen
+        if text.strip().lower() != NOTE_CITATION
+    )
+    if not unopened:
+        return None
+    ctx.unread_refused = unopened
+    return (
+        f"Not accepted. You cite {', '.join(unopened)} without having read "
+        "the whole turn. Read each with read_turn, or take it out of cited, "
+        "then submit again."
+    )

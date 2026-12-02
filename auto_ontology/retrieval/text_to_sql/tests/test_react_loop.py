@@ -8,10 +8,12 @@ from collections.abc import Callable
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
+from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, loop, prompts
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.conversation import TURNS
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     SHOP_CATALOG,
@@ -1229,6 +1231,116 @@ def test_an_answer_that_cites_nothing_is_accepted_as_it_always_was(
 
     assert result.reason == "submitted"
     assert conversation_ctx.citations is None
+
+
+@pytest.fixture
+def read_first(citations_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "true")
+
+
+def _turn(number: int) -> Reference:
+    return Reference(TURNS, "c1", str(number))
+
+
+@pytest.fixture
+def previewed_ctx(conversation_ctx: ToolContext) -> ToolContext:
+    """Turn 14 printed in full, turn 15 by its question alone."""
+    conversation_ctx.conversation_retrieved = True
+    conversation_ctx.shown |= {_turn(14), _turn(15)}
+    conversation_ctx.received.add(_turn(14))
+    return conversation_ctx
+
+
+@pytest.mark.usefixtures("read_first")
+def test_an_answer_citing_a_turn_it_did_not_read_is_refused_once(
+    previewed_ctx: ToolContext,
+) -> None:
+    """The second submission stands whatever it cites, so the refusal can
+    send the model to read and never keep its answer from it."""
+    refused, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#14", "c1#15", "c1#99"]
+    )
+
+    assert submission is None
+    assert "c1#15, c1#99" in refused and "c1#14," not in refused
+    assert previewed_ctx.unread_refused == ("c1#15", "c1#99")
+
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#15"]
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations.unread == ("c1#15",)
+
+
+@pytest.mark.usefixtures("read_first")
+def test_an_answer_citing_what_it_read_and_the_note_is_accepted(
+    previewed_ctx: ToolContext,
+) -> None:
+    # Not shown this episode, so the note lands with the unseen -- and there
+    # is still nothing read_turn could open for it.
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#14", "note"]
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.unread_refused == ()
+
+
+@pytest.mark.usefixtures("read_first")
+def test_the_last_answer_attempt_is_not_refused_for_what_it_cites(
+    previewed_ctx: ToolContext,
+) -> None:
+    previewed_ctx.last_answer_attempt = True
+
+    observation, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert observation == "Accepted."
+
+
+@pytest.mark.usefixtures("read_first")
+def test_reading_the_turn_refused_is_what_lets_the_next_answer_through(
+    previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def opened(ctx: ToolContext, conversation: str, turn: int) -> str:
+        ctx.received.add(_turn(turn))
+        return f"TURN {turn} in full"
+
+    monkeypatch.setattr(loop, "read_turn", opened)
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", response="4,800.", cited=["c1#15"])),
+            _reply(call("read_turn", "2", conversation="c1", turn=15)),
+            _reply(call("submit", "3", response="4,800.", cited=["c1#15"])),
+        ]
+    )
+
+    result = loop.run_episode(model, previewed_ctx, "what cap did we agree?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0].startswith("Not accepted. You cite c1#15")
+    assert result.reason == "submitted"
+    assert previewed_ctx.citations.read == ("c1#15",)
+
+
+@pytest.mark.usefixtures("citations_on")
+def test_without_the_read_first_switch_nothing_cited_is_refused(
+    previewed_ctx: ToolContext,
+) -> None:
+    observation, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert observation == "Accepted."
+    assert previewed_ctx.unread_refused == ()
+
+
+def test_the_read_first_switch_needs_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "true")
+
+    assert config.citations_read_first() is False
 
 
 def _asker(answers: list[str], asked: list[str]) -> Callable[[str], str]:

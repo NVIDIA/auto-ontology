@@ -40,6 +40,7 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     citations,
     conversation,
     read_turn,
+    unread_refusal,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
@@ -123,15 +124,18 @@ def submit(
 
     *cited* is what the answer rests on, offered only when
     :func:`config.citations_recorded` is on. It is read against what the
-    episode was shown and written down, and nothing about it can fail a
-    submission -- including naming a turn that was never read. The gate below
-    is unchanged: the rule is still that something was looked up.
+    episode was shown and written down. Naming a turn that was never read
+    fails a submission once, under :func:`config.citations_read_first`, and
+    nothing else about it does. The gate below is unchanged: the rule is
+    still that something was looked up.
     """
     # Before the checks, so that a submission recorded at any of the exits
     # below carries what it claimed; a later attempt overwrites it, which is
     # right, since the submission that stands is the last one made.
     if cited:
         ctx.citations = citations(ctx, cited)
+        if refusal := unread_refusal(ctx):
+            return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(
