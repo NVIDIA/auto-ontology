@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from auto_ontology.utils import llm_invoke
 from auto_ontology.utils.llm_invoke import (
+    _endpoint_of,
     _structured_output_kwargs,
     _system_messages_first,
 )
@@ -28,6 +29,7 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+    monkeypatch.setattr(llm_invoke, "_TOOL_CHOICE_REFUSED", set())
 
 
 class _Model:
@@ -37,21 +39,44 @@ class _Model:
         self.model_name = model_name
 
 
-def test_claude_uses_function_calling_without_a_tool_choice() -> None:
-    """Bedrock behind LiteLLM rejects any explicit tool choice.
+def test_claude_forces_the_tool_call() -> None:
+    """Unforced, Claude sometimes answers in prose instead of calling the tool.
 
-    The gateway maps tool_choice into ``toolConfig.toolChoice`` *and* forwards the
-    original ``tool_choice.type``, and Bedrock refuses the pair:
+    Asked a question about data values, it read InformationAgentAction as a
+    metadata-lookup tool, judged it could not help and said so in text, three
+    times running. Leaving tool_choice out lets langchain name the tool.
+    """
+    kwargs = _structured_output_kwargs(_Model("claude-haiku-4-5"))
+
+    assert kwargs == {"method": "function_calling"}
+
+
+def test_an_endpoint_that_refused_the_tool_choice_is_called_without_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bedrock behind LiteLLM rejects any explicit tool choice::
 
         The additional field tool_choice/type conflicts with the existing field
         toolConfig.toolChoice.tool.
 
-    Measured against the live endpoint: "auto", "any", "required" and langchain's
-    default (naming the tool) all hit it; only omitting the choice succeeds.
+    Which endpoints do that is learned, not configured.
     """
-    kwargs = _structured_output_kwargs(_Model("aws/anthropic/bedrock-claude-opus-4-8"))
+    monkeypatch.setattr(llm_invoke, "_TOOL_CHOICE_REFUSED", {"https://gw/v1"})
 
-    assert kwargs == {"method": "function_calling", "tool_choice": None}
+    refused = _Endpoint("aws/anthropic/bedrock-claude-opus-4-8", "https://gw/v1")
+    other = _Endpoint("aws/anthropic/bedrock-claude-opus-4-8", "https://other/v1")
+
+    assert _structured_output_kwargs(refused) == {
+        "method": "function_calling",
+        "tool_choice": None,
+    }
+    assert _structured_output_kwargs(other) == {"method": "function_calling"}
+
+
+class _Endpoint(_Model):
+    def __init__(self, model_name: str, base: str) -> None:
+        super().__init__(model_name)
+        self.openai_api_base = base
 
 
 def test_claude_is_matched_on_either_vendor_or_family_name() -> None:
@@ -75,7 +100,7 @@ def test_a_client_exposing_model_instead_of_model_name_still_matches() -> None:
     class _AltModel:
         model: Any = "aws/anthropic/bedrock-claude-opus-4-8"
 
-    assert _structured_output_kwargs(_AltModel())["tool_choice"] is None
+    assert _structured_output_kwargs(_AltModel())["method"] == "function_calling"
 
 
 def _interleaved() -> list[BaseMessage]:
@@ -142,6 +167,93 @@ def test_validation_retry_note_reaches_claude_ahead_of_the_conversation() -> Non
 
     roles = [m.type for m in sent[1]]
     assert roles == ["system", "system", "human"]
+
+
+class _Gateway(_Endpoint):
+    """A Claude client whose structured calls follow a script, recording each.
+
+    Each entry is an exception to raise or a value to return; ``calls`` keeps
+    the keyword arguments and messages of every call.
+    """
+
+    def __init__(self, script: list[Any]) -> None:
+        super().__init__("claude-haiku-4-5", "https://gw/v1")
+        self.script = list(script)
+        self.calls: list[tuple[dict, list[BaseMessage]]] = []
+
+    def with_structured_output(self, _schema: Any, **kwargs: Any) -> Any:
+        gateway = self
+
+        class _Structured:
+            def invoke(self, messages: list[BaseMessage]) -> Any:
+                gateway.calls.append((kwargs, messages))
+                step = gateway.script.pop(0)
+                if isinstance(step, Exception):
+                    raise step
+                return step
+
+        return _Structured()
+
+
+def test_a_refused_tool_choice_is_learned_and_the_call_retried_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+    gateway = _Gateway(
+        [
+            RuntimeError(
+                "Error code: 400 - The additional field tool_choice/type conflicts "
+                "with the existing field toolConfig.toolChoice.tool."
+            ),
+            _SystemCheckModel(answer="ok"),
+        ]
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        gateway,  # type: ignore[arg-type]
+        [HumanMessage(content="question")],
+        _SystemCheckModel,
+    )
+
+    assert result.answer == "ok"
+    assert "tool_choice" not in gateway.calls[0][0]
+    assert gateway.calls[1][0]["tool_choice"] is None
+    assert "https://gw/v1" in llm_invoke._TOOL_CHOICE_REFUSED
+
+
+def test_an_unforced_prose_reply_is_retried_with_a_reminder_to_call_the_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(llm_invoke, "_TOOL_CHOICE_REFUSED", {"https://gw/v1"})
+    gateway = _Gateway([None, None, _SystemCheckModel(answer="ok")])
+
+    llm_invoke.safe_invoke_with_structured_output(
+        gateway,  # type: ignore[arg-type]
+        [HumanMessage(content="question")],
+        _SystemCheckModel,
+    )
+
+    reminders = [
+        m for m in gateway.calls[-1][1] if "Reply only by calling" in str(m.content)
+    ]
+    assert len(reminders) == 1  # added once, not once per retry
+    assert "`_SystemCheckModel`" in reminders[0].content
+
+
+def test_other_errors_mentioning_nothing_of_tool_choice_are_not_learned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _Gateway([RuntimeError("Error code: 400 - bad request")])
+
+    with pytest.raises(RuntimeError):
+        llm_invoke.safe_invoke_with_structured_output(
+            gateway,  # type: ignore[arg-type]
+            [HumanMessage(content="question")],
+            _SystemCheckModel,
+        )
+
+    assert llm_invoke._TOOL_CHOICE_REFUSED == set()
 
 
 def _bound() -> int | None:
@@ -643,3 +755,44 @@ def test_other_clients_keep_with_structured_output() -> None:
     assert result == _GuidedAnswer(name="x")
     llm.with_structured_output.assert_called_once()
     assert not llm.bind.called
+
+
+def _client_for(base_url: str, model: str) -> Any:
+    return llm_invoke._build_client(
+        model=model,
+        api_key="sk-test",
+        base_url=base_url,
+        temperature=0.0,
+        max_tokens=256,
+    )
+
+
+def test_a_listed_openai_compatible_gateway_uses_chatopenai(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LiteLLM-style names carry no prefix; ChatNVIDIA's nvext breaks Anthropic."""
+    from langchain_openai import ChatOpenAI
+
+    monkeypatch.setenv("OPENAI_COMPATIBLE_HOSTS", "gw.example.com, other.example")
+
+    llm = _client_for("https://GW.example.com/v1", model="claude-haiku-4-5")
+
+    assert isinstance(llm, ChatOpenAI)
+    assert _structured_output_kwargs(llm) == {"method": "function_calling"}
+    assert _endpoint_of(llm) == "https://GW.example.com/v1"
+
+
+def test_an_unlisted_gateway_stays_on_chatnvidia(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+    from langchain_nvidia_ai_endpoints._common import _NVIDIABaseClient
+
+    monkeypatch.setattr(_NVIDIABaseClient, "available_models", property(lambda _s: []))
+    monkeypatch.setenv("OPENAI_COMPATIBLE_HOSTS", "gw.example.com")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        llm = _client_for("https://unlisted.example.com/v1", model="claude-haiku-4-5")
+
+    assert isinstance(llm, ChatNVIDIA)
