@@ -294,8 +294,21 @@ def import_model(
                 embed_buffer=embed_buffer,
             )
         except IntegrityError as exc:
-            # The DAL transaction has rolled back. Do not expose SQL/parameters or
-            # driver messages, which can include connection details and user data.
+            # Do not log the exception itself: SQLAlchemy includes the statement and
+            # parameters in its text, and those can contain connection or user data.
+            sqlstate = getattr(exc.orig, "sqlstate", None)
+            constraint = getattr(
+                getattr(exc.orig, "diag", None), "constraint_name", None
+            )
+            logger.warning(
+                "Model import integrity error: sqlstate=%s constraint=%s",
+                sqlstate or "unknown",
+                constraint or "unknown",
+            )
+            if sqlstate != "23505":
+                raise
+            # A uniqueness race may still happen after preflight. Keep its database
+            # details private and return the same conflict envelope as preflight.
             raise dal.ModelImportConflictError(
                 [{"kind": "integrity_conflict", "existing_ids": []}]
             ) from exc

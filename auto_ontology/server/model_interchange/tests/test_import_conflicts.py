@@ -5,6 +5,7 @@
 """Import identity checks against SQL-backed catalog rows and the HTTP route."""
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -29,6 +30,13 @@ from auto_ontology.server.model_interchange.schemas import (
 
 
 Catalog = tuple[Engine, dict[str, Table]]
+
+
+class _DriverIntegrityError(Exception):
+    def __init__(self, message: str, *, sqlstate: str, constraint: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+        self.diag = SimpleNamespace(constraint_name=constraint)
 
 
 @pytest.fixture
@@ -281,14 +289,22 @@ def test_duplicate_payload_catalog_objects_are_rejected(
     )
 
 
-def test_integrity_error_rolls_back_and_is_redacted(catalog: Catalog) -> None:
+def test_unique_integrity_error_rolls_back_and_is_redacted(
+    catalog: Catalog, caplog: pytest.LogCaptureFixture
+) -> None:
     engine, tables = catalog
 
     def fail_after_write(*args: Any, **kwargs: Any) -> None:
         dal.store().query_write(
             tables["catalog_database"].insert().values(id="partial", name="partial")
         )
-        raise IntegrityError("private SQL", {"secret": "private"}, Exception("private"))
+        raise IntegrityError(
+            "private SQL",
+            {"secret": "private"},
+            _DriverIntegrityError(
+                "private", sqlstate="23505", constraint="uq_term_name_source"
+            ),
+        )
 
     with (
         patch.object(dal, "_import_catalog", side_effect=fail_after_write),
@@ -303,11 +319,38 @@ def test_integrity_error_rolls_back_and_is_redacted(catalog: Catalog) -> None:
         {"kind": "integrity_conflict", "existing_ids": []}
     ]
     assert "private" not in response.text
+    assert "sqlstate=23505 constraint=uq_term_name_source" in caplog.text
+    assert "private SQL" not in caplog.text
+    assert "secret" not in caplog.text
     flush.assert_not_called()
     with engine.connect() as connection:
         assert connection.execute(
             select(tables["catalog_database"].c.id)
         ).scalars().all() == ["db"]
+
+
+def test_non_unique_integrity_error_remains_a_server_error(
+    catalog: Catalog, caplog: pytest.LogCaptureFixture
+) -> None:
+    error = IntegrityError(
+        "private SQL",
+        {"secret": "private"},
+        _DriverIntegrityError(
+            "private", sqlstate="23503", constraint="fk_catalog_schema_database"
+        ),
+    )
+    with (
+        patch.object(dal, "apply_import_model", side_effect=error),
+        pytest.raises(IntegrityError) as raised,
+    ):
+        service.import_model(
+            yaml.safe_dump(document().model_dump()), embed=False, replace=True
+        )
+
+    assert raised.value is error
+    assert "sqlstate=23503 constraint=fk_catalog_schema_database" in caplog.text
+    assert "private SQL" not in caplog.text
+    assert "secret" not in caplog.text
 
 
 @pytest.mark.parametrize("inconsistent", [False, True])
