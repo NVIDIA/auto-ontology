@@ -134,7 +134,7 @@ const TermCard = ({
 			tabIndex={0}
 			onClick={() => onClick(term)}
 			onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onClick(term)}
-			className="cursor-pointer rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700"
+			className="cursor-pointer rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow hover:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
 		>
 			{/* Card header */}
 			<div className="flex items-start justify-between gap-3">
@@ -185,10 +185,10 @@ const TermCard = ({
 			</div>
 
 			{/* Four-column section */}
-			<div className="mt-4 grid grid-cols-4 gap-0 overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-700">
+			<div className="mt-4 grid grid-cols-4 gap-0 overflow-hidden rounded-xl border border-[#e9eaea] dark:border-[#2e2e33]">
 				{/* Column Attributes */}
-				<div className="border-r border-zinc-200 dark:border-zinc-700">
-					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
+				<div className="border-r border-[#e9eaea] dark:border-[#2e2e33]">
+					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
 							Column Attributes
 						</span>
@@ -204,8 +204,8 @@ const TermCard = ({
 				</div>
 
 				{/* SQL Attributes */}
-				<div className="border-r border-zinc-200 dark:border-zinc-700">
-					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
+				<div className="border-r border-[#e9eaea] dark:border-[#2e2e33]">
+					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
 							SQL Attributes
 						</span>
@@ -221,8 +221,8 @@ const TermCard = ({
 				</div>
 
 				{/* Related Terms */}
-				<div className="border-r border-zinc-200 dark:border-zinc-700">
-					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
+				<div className="border-r border-[#e9eaea] dark:border-[#2e2e33]">
+					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
 							Related Terms
 						</span>
@@ -237,7 +237,7 @@ const TermCard = ({
 
 				{/* Zones */}
 				<div>
-					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
+					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
 							Zones
 						</span>
