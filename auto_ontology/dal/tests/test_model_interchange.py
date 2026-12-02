@@ -677,9 +677,92 @@ def test_a_failed_import_leaves_nothing_behind(world) -> None:
         _cleanup(f"{world.prefix}-copy")
 
 
+def test_two_joins_between_the_same_tables_are_rejected(world) -> None:
+    """``table__join`` holds one join per table pair.
+
+    A second join for the same pair used to reach the batched upsert, which
+    Postgres refuses with a CardinalityViolation -- a 500. An Apache Ossie model
+    with two relationships between the same datasets converts into exactly this.
+    """
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+    join = document.data_layer.joins[0]
+    document.data_layer.joins.append(
+        join.model_copy(update={"join_columns": [{"source": "id", "target": "id"}]})
+    )
+
+    try:
+        with pytest.raises(
+            mi.ModelImportValidationError,
+            match=rf"{target}\.public\.orders -> {target}\.public\.customers \(2\)",
+        ):
+            mi.apply_import_model(document, replace=True)
+
+        assert (
+            store().query_read(
+                select(s.catalog_database.c.id).where(
+                    s.catalog_database.c.name == target
+                )
+            )
+            == []
+        )
+    finally:
+        _cleanup(f"{world.prefix}-copy")
+
+
 # --------------------------------------------------------------------------
 # replace
 # --------------------------------------------------------------------------
+
+
+def test_replacing_with_a_reexport_of_an_imported_catalog_keeps_its_ids(
+    world,
+) -> None:
+    """Export what an import created, then replace with it: nothing is re-created.
+
+    Rows an import created carry an ``imported_id`` that differs from their live
+    id, and the export emits the live id. Replacement used to keep only the rows
+    whose ``imported_id`` the payload named, so it deleted every such term and
+    attribute and created it again under a new id.
+    """
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+
+    try:
+        mi.apply_import_model(document, replace=False)
+        copy_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == target)
+        )[0]["id"]
+        reexport = mi.assemble_export_document(
+            mi.fetch_export_rows([copy_id]),
+            dialect_by_db_name={target: "postgres"},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        term_ids = {term.id for term in reexport.semantic_layer.terms}
+        attribute_ids = {
+            attribute.id
+            for term in reexport.semantic_layer.terms
+            for attribute in term.columns_attributes
+        }
+
+        summary = mi.apply_import_model(reexport, replace=True)
+
+        assert sum(summary["created"].values()) == 0, summary["created"]
+        after = mi.assemble_export_document(
+            mi.fetch_export_rows([copy_id]),
+            dialect_by_db_name={target: "postgres"},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        assert {term.id for term in after.semantic_layer.terms} == term_ids
+        assert {
+            attribute.id
+            for term in after.semantic_layer.terms
+            for attribute in term.columns_attributes
+        } == attribute_ids
+    finally:
+        _cleanup(f"{world.prefix}-copy")
 
 
 def _add_semantic_fk_target(world: World) -> str:

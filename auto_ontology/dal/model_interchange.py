@@ -18,6 +18,7 @@ behind rather than a catalog with half its semantics on top.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -1453,6 +1454,7 @@ def apply_import_model(
     term_names = {term.id: term.name for term in document.semantic_layer.terms}
     schema_cache: dict[str | None, tuple[list[str], dict[str, Any]]] = {}
 
+    _reject_duplicate_joins(document)
     with write_transaction():
         _preflight_import(document, replace=replace)
         live_db_ids = _import_catalog(
@@ -1721,6 +1723,42 @@ def _import_foreign_keys(
             for fk in document.data_layer.foreign_keys
         ],
     )
+
+
+def _reject_duplicate_joins(document: AutoOntologyModelDocument) -> None:
+    """Refuse a document declaring more than one join between the same tables.
+
+    ``table__join`` is keyed on the (source, target) table pair, so it holds one
+    join per pair. Two of them in one payload cannot both be stored, and the
+    batched upsert would otherwise fail in Postgres with a ``CardinalityViolation``
+    (a 500). Keeping one would silently drop the other, and merging their
+    columns would turn two alternative joins into one composite join, so the
+    document is rejected instead. An Apache Ossie model with two relationships
+    between the same datasets (``customer_id`` and ``bill_to_customer_id``, say)
+    converts into exactly this shape.
+    """
+    table_names = {
+        table.id: f"{schema.database_name}.{schema.name}.{table.name}"
+        for database in document.data_layer.databases
+        for schema in database.schemas
+        for table in schema.tables
+    }
+    counts = Counter(
+        (join.source_table_id, join.target_table_id)
+        for join in document.data_layer.joins
+    )
+    duplicates = [
+        f"{table_names.get(source, source)} -> {table_names.get(target, target)}"
+        f" ({count})"
+        for (source, target), count in counts.items()
+        if count > 1
+    ]
+    if duplicates:
+        raise ModelImportValidationError(
+            "Only one join can be stored between a pair of tables, but the "
+            f"document declares several for: {', '.join(duplicates)}. Keep one "
+            "join per pair; foreign keys can still describe each relationship."
+        )
 
 
 def _import_joins(document: AutoOntologyModelDocument, id_map: dict[str, str]) -> None:
