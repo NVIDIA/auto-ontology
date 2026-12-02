@@ -48,9 +48,9 @@ const TYPE_ICON_COLOR: Record<ExpansionEntityKind, string> = {
 	column: 'text-obj-column',
 	term: 'text-action',
 	table: 'text-obj-table',
-	columnAttribute: 'text-obj-attribute',
+	columnAttribute: 'text-obj-visualization',
 	sqlAttribute: 'text-obj-metric',
-	sql: 'text-obj-query',
+	sql: 'text-obj-project',
 	customAnalysis: 'text-obj-analysis',
 	connection: 'text-action',
 };
@@ -105,7 +105,7 @@ const PATH_NODE_ICON_COLOR: Record<string, string> = {
 	term: 'text-action',
 	table: 'text-obj-table',
 	column: 'text-obj-column',
-	columnAttribute: 'text-obj-attribute',
+	columnAttribute: 'text-obj-visualization',
 };
 
 /** One Term/Table/Column/ColumnAttribute stop, connected to the next by its own relationship type. */

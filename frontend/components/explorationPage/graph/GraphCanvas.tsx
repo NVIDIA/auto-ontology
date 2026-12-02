@@ -113,9 +113,9 @@ const NODE_TYPE_COLOR_LIGHT: Record<NodeType, string> = {
 	table: '#fce7de',
 	schema: '#def4e7',
 	column: '#f6cbe2',
-	columnAttribute: '#c8e0ce',
+	columnAttribute: '#d2daee',
 	sqlAttribute: '#fcf1d6',
-	sql: '#c9e7cc',
+	sql: '#f6d0cb',
 	customAnalysis: '#eecef6',
 };
 const NODE_TYPE_COLOR_DARK: Record<NodeType, string> = {
@@ -123,9 +123,9 @@ const NODE_TYPE_COLOR_DARK: Record<NodeType, string> = {
 	table: '#60483f',
 	schema: '#3d574a',
 	column: '#592644',
-	columnAttribute: '#223f2d',
+	columnAttribute: '#2f3852',
 	sqlAttribute: '#615336',
-	sql: '#24482a',
+	sql: '#592c29',
 	customAnalysis: '#502a5d',
 };
 const LABEL_COLOR_LIGHT = '#2b3036';
