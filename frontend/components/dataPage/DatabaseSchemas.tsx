@@ -31,8 +31,8 @@ import {
 } from './CatalogListParts';
 
 /** The design's date format for a schema's Added. */
-const addedOrDash = (value: string | null | undefined): string =>
-	value ? formatDate(value, 'DD/MM/YYYY') : '—';
+const addedOrNa = (value: string | null | undefined): string =>
+	value ? formatDate(value, 'DD/MM/YYYY') : 'NA';
 
 const schemaPath = (databaseId: string, schema: Schema): string =>
 	catalogPathFromFocusId(`${databaseId}|${schema.id}`);
@@ -62,7 +62,7 @@ const SchemaStats = ({ schema }: { schema: Schema }) => (
 			{schema.tables_count ?? 0}
 		</StatBox>
 		<StatBox icon={IconName.Date} label="Added">
-			{addedOrDash(schema.created)}
+			{addedOrNa(schema.created)}
 		</StatBox>
 	</div>
 );
@@ -204,7 +204,7 @@ const SchemaList = ({
 							{schema.tables_count ?? 0}
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{addedOrDash(schema.created)}
+							{addedOrNa(schema.created)}
 						</td>
 					</tr>
 				))}
