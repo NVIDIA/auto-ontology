@@ -21,6 +21,7 @@ import { ToastVariant } from '@/enums/toast';
 import { DataTree } from './DataTree';
 import { DataConnectorCards } from './DataConnectorCards';
 import { DatabaseSchemas } from './DatabaseSchemas';
+import { SchemaTables } from './SchemaTables';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import type { ComposerEditValue } from '@/common/SinglePageComposer';
 import { Toast } from '@/common/Toast';
@@ -430,6 +431,13 @@ export function DataWorkspaceView() {
 		owners,
 	});
 
+	const focusedSchema = useMemo(() => {
+		const resolved = resolveTreeNode(treeFocusId, treeDatabases);
+		return resolved.type === DataModels.SCHEMA
+			? { database: resolved.database, schema: resolved.schema }
+			: null;
+	}, [treeFocusId, treeDatabases]);
+
 	// Each schema is checked against its own owner, as focusing it would.
 	const canEditSchema = (schema: Schema): boolean =>
 		canEditEntity({
@@ -512,6 +520,13 @@ export function DataWorkspaceView() {
 						owners={owners}
 						onSaveSchema={handleSaveSchema}
 						canEditSchema={canEditSchema}
+					/>
+				) : focusedSchema != null ? (
+					<SchemaTables
+						key={focusedSchema.schema.id}
+						database={focusedSchema.database}
+						schema={focusedSchema.schema}
+						owners={owners}
 					/>
 				) : (
 					<SinglePageView

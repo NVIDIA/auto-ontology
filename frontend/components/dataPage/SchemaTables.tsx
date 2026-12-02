@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { datasources } from '@/api/datasources';
+import { CertificationBadge } from '@/common/CertificationBadge';
+import { NoResults } from '@/common/EmptyState';
+import { Icon, IconName } from '@/common/icons';
+import { OwnerLabel } from '@/common/OwnerLabel';
+import { SkeletonCard } from '@/common/Skeleton';
+import { CertificationStatus } from '@/enums/certification';
+import { ConnectorView } from '@/enums/connectorList';
+import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { downloadTextFile } from '@/lib/data/connector-list';
+import { searchTables, tablesToCsv } from '@/lib/data/table-list';
+import { findOwner } from '@/lib/owners';
+import type { SchemaTablesProps } from '@/types/dataConnectors';
+import type { Table } from '@/types/datasources';
+import type { TagChip } from '@/types/tags';
+import type { Owner } from '@/types/owners';
+import {
+	CatalogToolbar,
+	RangeFooter,
+	StatBox,
+	TABLE_CELL,
+	TABLE_FRAME,
+	TABLE_HEADER_CELL,
+	TABLE_ROW,
+} from './CatalogListParts';
+
+const certificationOf = (table: Table): CertificationStatus =>
+	table.description_certified === true
+		? CertificationStatus.Certified
+		: CertificationStatus.Pending;
+
+/** "AO-IL Tags": a tag as a pill, in the design system's action colours. */
+const TagPill = ({ tag }: { tag: TagChip }) => (
+	<span className="inline-flex h-6 items-center rounded-lg bg-[var(--color-action-light-hover)] px-2 text-sm text-[var(--color-action)]">
+		{tag.name}
+	</span>
+);
+
+const tablePath = (databaseId: string, schemaId: string, table: Table): string =>
+	catalogPathFromFocusId(`${databaseId}|${schemaId}|${table.id}`);
+
+/** One table as a card: name, certification, tags and owner, then its columns and terms. */
+const TableCard = ({ href, table, owners }: { href: string; table: Table; owners: Owner[] }) => (
+	<Link
+		href={href}
+		className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
+		data-testid={`table-card-${table.name}`}
+	>
+		<div className="flex items-center gap-5">
+			<div className="flex min-w-0 flex-1 items-center gap-1">
+				<Icon
+					name={IconName.Table}
+					className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
+				/>
+				<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+					{table.name}
+				</span>
+				<CertificationBadge status={certificationOf(table)} iconOnly decorative />
+				<span className="sr-only">
+					{table.description_certified === true ? 'Certified' : 'Not certified'}
+				</span>
+			</div>
+			<div className="flex shrink-0 items-center gap-3">
+				{(table.tags ?? []).length > 0 ? (
+					<div className="flex items-center gap-2">
+						<Icon
+							name={IconName.Tag}
+							className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]"
+						/>
+						<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">
+							Tags
+						</span>
+						<div className="flex gap-1">
+							{(table.tags ?? []).map((tag) => (
+								<TagPill key={tag.id} tag={tag} />
+							))}
+						</div>
+					</div>
+				) : null}
+				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+					<OwnerLabel
+						owner={findOwner(owners, table.owner_id)}
+						brandUnassigned
+						inheritColor
+					/>
+				</span>
+			</div>
+		</div>
+		{table.description ? (
+			<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{table.description}</p>
+		) : null}
+		<div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+			<StatBox icon={IconName.Column} label="Columns">
+				{table.columns_count ?? 0}
+			</StatBox>
+			<StatBox icon={IconName.Terms} label="Terms">
+				{table.terms_count ?? 0}
+			</StatBox>
+		</div>
+	</Link>
+);
+
+/** The list layout: one row per table. */
+const TableList = ({
+	databaseId,
+	schemaId,
+	tables,
+	owners,
+}: {
+	databaseId: string;
+	schemaId: string;
+	tables: Table[];
+	owners: Owner[];
+}) => (
+	<div className={TABLE_FRAME}>
+		<table className="w-full border-collapse text-sm">
+			<thead>
+				<tr>
+					<th className={`${TABLE_HEADER_CELL} w-[88px] text-center`}>Type</th>
+					<th className={TABLE_HEADER_CELL}>Name</th>
+					<th className={TABLE_HEADER_CELL}>Tags</th>
+					<th className={TABLE_HEADER_CELL}>Owner</th>
+					<th className={`${TABLE_HEADER_CELL} text-center`}>Certification</th>
+					<th className={`${TABLE_HEADER_CELL} text-center`}>Columns</th>
+				</tr>
+			</thead>
+			<tbody>
+				{tables.map((table) => (
+					<tr key={table.id} className={TABLE_ROW}>
+						<td className={TABLE_CELL}>
+							<Icon name={IconName.Table} className="mx-auto h-6 w-6" aria-hidden />
+							<span className="sr-only">Table</span>
+						</td>
+						<td className={TABLE_CELL}>
+							<Link
+								href={tablePath(databaseId, schemaId, table)}
+								className="block truncate"
+							>
+								{table.name}
+							</Link>
+						</td>
+						<td className={TABLE_CELL}>
+							<div className="flex items-center gap-1">
+								{(table.tags ?? []).slice(0, 1).map((tag) => (
+									<TagPill key={tag.id} tag={tag} />
+								))}
+								{(table.tags ?? []).length > 1 ? (
+									<span
+										title={(table.tags ?? []).map((tag) => tag.name).join(', ')}
+									>
+										...
+									</span>
+								) : null}
+							</div>
+						</td>
+						<td className={TABLE_CELL}>
+							<OwnerLabel
+								owner={findOwner(owners, table.owner_id)}
+								brandUnassigned
+								inheritColor
+							/>
+						</td>
+						<td className={TABLE_CELL}>
+							<div className="flex justify-center">
+								<CertificationBadge
+									status={certificationOf(table)}
+									iconOnly
+									decorative
+								/>
+								<span className="sr-only">
+									{table.description_certified === true
+										? 'Certified'
+										: 'Not certified'}
+								</span>
+							</div>
+						</td>
+						<td className={`${TABLE_CELL} text-center`}>{table.columns_count ?? 0}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	</div>
+);
+
+/** A schema's page: its tables as cards or a list, with a toolbar. */
+export const SchemaTables = ({ database, schema, owners }: SchemaTablesProps) => {
+	const [query, setQuery] = useState('');
+	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
+	// The tree loads a schema's tables lazily; read them here when it has not. A
+	// request is tracked by its settled outcome, so an error or an empty answer
+	// ends the loading state and a retry can start another.
+	const [fetched, setFetched] = useState<{
+		id: string;
+		tables: Table[] | null;
+		error: boolean;
+	} | null>(null);
+	const [attempt, setAttempt] = useState(0);
+
+	const needsFetch = schema.tables.length === 0 && (schema.tables_count ?? 0) > 0;
+	useEffect(() => {
+		if (!needsFetch) return;
+		let cancelled = false;
+		void datasources
+			.getTablesForSchema(schema.id, { databaseName: database.name })
+			.then((response) => {
+				if (cancelled) return;
+				setFetched(
+					response.data
+						? { id: schema.id, tables: response.data, error: false }
+						: { id: schema.id, tables: null, error: true },
+				);
+			})
+			.catch(() => {
+				if (!cancelled) setFetched({ id: schema.id, tables: null, error: true });
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [schema.id, database.name, needsFetch, attempt]);
+
+	const settled = fetched?.id === schema.id ? fetched : null;
+	const tables = useMemo(
+		() => (schema.tables.length > 0 ? schema.tables : (settled?.tables ?? [])),
+		[schema.tables, settled],
+	);
+	const loading = needsFetch && settled == null;
+	const failed = needsFetch && settled?.error === true;
+	const retry = () => {
+		setFetched(null);
+		setAttempt((n) => n + 1);
+	};
+	const visible = useMemo(() => searchTables(tables, query), [tables, query]);
+
+	const handleDownload = () =>
+		downloadTextFile(
+			`${schema.schema_name}-tables.csv`,
+			tablesToCsv(visible, owners),
+			'text/csv;charset=utf-8',
+		);
+
+	return (
+		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
+			<CatalogToolbar
+				query={query}
+				onQueryChange={setQuery}
+				searchLabel={`Search tables in ${schema.schema_name}`}
+				view={view}
+				onViewChange={setView}
+				onDownload={handleDownload}
+				downloadDisabled={visible.length === 0}
+			/>
+			{loading ? (
+				<div role="status" aria-label="Loading tables">
+					<SkeletonCard rows={3} />
+				</div>
+			) : failed ? (
+				<div
+					role="alert"
+					className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
+				>
+					<p>Couldn&apos;t load tables.</p>
+					<button
+						type="button"
+						onClick={retry}
+						className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+					>
+						Retry
+					</button>
+				</div>
+			) : visible.length === 0 ? (
+				<NoResults className="flex-1" />
+			) : (
+				<div className="flex flex-1 flex-col justify-between gap-5">
+					{view === ConnectorView.List ? (
+						<TableList
+							databaseId={database.id}
+							schemaId={schema.id}
+							tables={visible}
+							owners={owners}
+						/>
+					) : (
+						<div className="flex flex-col gap-4">
+							{visible.map((table) => (
+								<TableCard
+									key={table.id}
+									href={tablePath(database.id, schema.id, table)}
+									table={table}
+									owners={owners}
+								/>
+							))}
+						</div>
+					)}
+					<RangeFooter count={visible.length} />
+				</div>
+			)}
+		</div>
+	);
+};

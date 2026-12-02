@@ -56,3 +56,5 @@ export type CanEditSchema = (schema: Schema) => boolean;
 
 /** What edit mode can change on a schema. */
 export type SchemaEdit = { description?: string; owner_id?: string | null };
+
+export type SchemaTablesProps = { database: Database; schema: Schema; owners: Owner[] };
