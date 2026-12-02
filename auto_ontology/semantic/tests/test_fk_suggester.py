@@ -372,3 +372,33 @@ def test_a_failed_call_leaves_not_useful_unknown(
     }
 
     assert suggest_potential_foreign_keys(table, ctx).not_useful_column_names is None
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        not_useful_column_names=["id", "uuid", "set_code", "scryfall_id"],
+    ),
+)
+def test_declared_keys_are_never_flagged_not_useful(
+    _mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {"id": "t1", "name": "cards", "schema_name": "public", "pk": ["id"]}
+    ctx = {
+        "columns": [
+            {"name": "id", "data_type": "integer"},
+            {"name": "uuid", "data_type": "text", "is_foreign_key_target": True},
+            {"name": "set_code", "data_type": "text"},
+            {"name": "scryfall_id", "data_type": "text"},
+        ],
+        "fks": [{"source_column": "set_code", "target_table": "sets"}],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert result.not_useful_column_names == ["scryfall_id"]

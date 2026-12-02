@@ -195,10 +195,17 @@ def suggest_potential_foreign_keys(
         return PotentialFkResult()
 
     column_names = {col.get("name") for col in columns}
+    # A declared key is a join the catalog already knows; flagging it would
+    # cut every table that references it off from this one.
+    declared_keys = (
+        pk_names
+        | known_fk_names
+        | {col.get("name") for col in columns if col.get("is_foreign_key_target")}
+    )
     not_useful = {
         name
         for raw_name in result.not_useful_column_names
-        if (name := raw_name.strip()) in column_names
+        if (name := raw_name.strip()) in column_names and name not in declared_keys
     }
     llm_pk_names = {
         name
