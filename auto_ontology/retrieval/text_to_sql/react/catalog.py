@@ -114,11 +114,9 @@ _PHYSICAL_KEEP: dict[str, int] = {Labels.TABLE: 3, Labels.COLUMN: 5}
 _NAME_SEARCH_LIMIT = 10
 _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
+_MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
-# Profiling stores a column's five most common values, or every value of a text
-# column with at most 25. All of those are shown: a value past the fifth is one
-# only the full set holds, which is what a filter on a rare value needs.
-_MAX_SAMPLE_VALUES = 25
+_MAX_SAMPLE_VALUES = 5
 
 # A word the model most likely copied from a schema rather than wrote in
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.
@@ -441,12 +439,8 @@ def _qualified(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
 
 
-def _one_line(text: Any) -> str:
-    return " ".join(str(text or "").split())
-
-
 def _clip(text: Any, limit: int) -> str:
-    collapsed = _one_line(text)
+    collapsed = " ".join(str(text or "").split())
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
@@ -470,9 +464,9 @@ _CERTIFIED_MARK = "[certified]"
 
 
 def _described(text: Any, certified: Any) -> str:
-    """*text* on one line, marked when it is certified."""
-    line = _one_line(text)
-    return f"{_CERTIFIED_MARK} {line}" if certified else line
+    """*text* clipped for display, marked when it is certified."""
+    clipped = _clip(text, _MAX_DESCRIPTION_CHARS)
+    return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
 
 
 def _key_marks(table: dict) -> dict[str, str]:
@@ -615,7 +609,7 @@ def _definition_block(hit: dict) -> str | None:
     """A line for a hit that carries meaning beyond a table: a definition."""
     label = hit.get("label")
     name = hit.get("name") or hit.get("text") or ""
-    description = _one_line(hit.get("description"))
+    description = _clip(hit.get("description"), _MAX_DESCRIPTION_CHARS)
     if label == LABEL_SQL_ATTRIBUTE:
         line = f"ATTRIBUTE {name}"
         if hit.get("term_name"):

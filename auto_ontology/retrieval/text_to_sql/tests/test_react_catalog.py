@@ -346,7 +346,7 @@ def test_the_dialect_is_the_connector_of_the_tables_database() -> None:
     assert tool._dialect(ToolContext(connectors=[]), "a") == ""
 
 
-def test_every_stored_value_of_a_low_cardinality_column_is_shown() -> None:
+def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
     statuses = ["ACTIVE", "CHURNED", "PENDING", "PAUSED", "TRIAL", "BANNED", "CLOSED"]
     table = {
         **CUSTOMERS,
@@ -355,7 +355,22 @@ def test_every_stored_value_of_a_low_cardinality_column_is_shown() -> None:
 
     text = tool._table_block(table, set(), seen_before=False)
 
-    assert "values: " + ", ".join(repr(s) for s in statuses) in text
+    assert "values: " + ", ".join(repr(s) for s in statuses[:5]) in text
+    assert "BANNED" not in text
+
+
+def test_a_long_description_is_clipped() -> None:
+    long = "word " * 60
+    table = {
+        **CUSTOMERS,
+        "description": long,
+        "columns": [{"name": "status", "data_type": "TEXT", "description": long}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    clipped = " ".join(long.split())[:159] + "…"
+    assert text.count(clipped) == 2
 
 
 def test_a_column_flagged_not_useful_is_left_out(
