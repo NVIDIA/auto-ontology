@@ -40,7 +40,10 @@ from sqlalchemy import select  # noqa: E402
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
-from auto_ontology.server.model_interchange.schemas import AutoOntologyModelDocument  # noqa: E402
+from auto_ontology.server.model_interchange.schemas import (  # noqa: E402
+    AutoOntologyModelDocument,
+    ModelColumnAttribute,
+)
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -1067,6 +1070,44 @@ def test_replace_renames_a_term_and_its_attributes_follow(world) -> None:
 
     assert _term_row(world.term)["name"] == new_name
     assert _attribute_row(world.attribute)["term_name"] == new_name
+
+
+def test_preflight_projects_attribute_keys_through_term_renames(world: World) -> None:
+    """A retained attribute moves with its renamed Term before new rows insert."""
+    old_name = f"{world.prefix}-Order"
+    new_name = f"{world.prefix}-Purchase"
+    other_name = f"{world.prefix}-Other"
+    other_term = _add(
+        s.term,
+        name=other_name,
+        description="another concept",
+        source=SEMANTIC_SOURCE,
+    )
+    _link(s.table__term, table_id=world.orders, term_id=other_term)
+
+    document = _document(world)
+    terms = {term.id: term for term in document.semantic_layer.terms}
+    terms[world.term].name = new_name
+    terms[other_term].name = old_name
+    terms[other_term].columns_attributes.append(
+        ModelColumnAttribute(
+            id=f"{world.prefix}-new-attribute",
+            name=f"{world.prefix}-order-id",
+            description="the replacement identifier",
+            column_id=world.order_id,
+        )
+    )
+    document.semantic_layer.terms.sort(key=lambda term: term.id != world.term)
+
+    mi.apply_import_model(document, replace=True)
+
+    assert _attribute_row(world.attribute)["term_name"] == new_name
+    rows = store().query_read(
+        select(s.column_attribute.c.term_name).where(
+            s.column_attribute.c.name == f"{world.prefix}-order-id"
+        )
+    )
+    assert {row["term_name"] for row in rows} == {new_name, old_name}
 
 
 def test_a_rename_onto_another_terms_name_is_reported_not_fatal(world) -> None:

@@ -839,6 +839,7 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
     seen_ids: dict[str, tuple[str, tuple[Any, ...]]] = {}
     bindings: dict[str, Any] = {}
     claimed_live_ids: set[tuple[str, str]] = set()
+    term_name_updates: dict[str, str] = {}
 
     def check(
         table: Table,
@@ -857,11 +858,30 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
             if all(type(props[key]) is not object for key in keys)
         ]
         natural_match = or_(*key_matches) if key_matches else literal(False)
+        renamed_term_attribute = (
+            table is s.column_attribute
+            and bool(term_name_updates)
+            and table.c.term_name.in_(term_name_updates)
+        )
         rows = store().query_read(
             select(
                 *(table.c[key] for key in dict.fromkeys(("id", "imported_id", *keys)))
-            ).where(table.c.id.in_(ids) | table.c.imported_id.in_(ids) | natural_match)
+            ).where(
+                table.c.id.in_(ids)
+                | table.c.imported_id.in_(ids)
+                | natural_match
+                | renamed_term_attribute
+            )
         )
+
+        def stored_key(row: dict[str, Any]) -> tuple[Any, ...]:
+            return tuple(
+                term_name_updates.get(row[key], row[key])
+                if table is s.column_attribute and key == "term_name"
+                else row[key]
+                for key in keys
+            )
+
         by_id: dict[str, dict[str, dict[str, Any]]] = {}
         by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         for row in rows:
@@ -870,7 +890,7 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
             for identity in (row["id"], row["imported_id"]):
                 if identity is not None:
                     by_id.setdefault(identity, {})[row["id"]] = row
-            by_key.setdefault(tuple(row[key] for key in keys), []).append(row)
+            by_key.setdefault(stored_key(row), []).append(row)
 
         proposed_keys: dict[tuple[Any, ...], str] = {}
         for identity, props, path in nodes:
@@ -878,9 +898,7 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
             identities = list(by_id.get(identity, {}).values())
             # All current import writers skip properties on matched rows.
             # Check the retained key, not a name edit this writer never applies.
-            effective_key = (
-                tuple(identities[0][k] for k in keys) if len(identities) == 1 else key
-            )
+            effective_key = stored_key(identities[0]) if len(identities) == 1 else key
             same_key = by_key.get(effective_key, [])
             if table is s.catalog_database and not path and identities:
                 same_key = []  # No database name was supplied to compare.
@@ -1049,6 +1067,7 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
         )
         effective_term_names[term.id] = effective_name
         if effective_name != matched["name"]:
+            term_name_updates[matched["name"]] = effective_name
             occupied_term_names.get(matched["name"], set()).discard(matched["id"])
             occupied_term_names.setdefault(effective_name, set()).add(matched["id"])
     column_props = {identity: props for identity, props, _ in column_nodes}
