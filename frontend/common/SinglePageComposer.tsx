@@ -39,7 +39,7 @@ import { OwnersSelect } from '@/common/OwnersSelect';
 import { ownerChoices } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { Owner } from '@/types/owners';
-import { SidePanel, type SidePanelBulk } from '@/common/SidePanel';
+import { CatalogPanelContext, SidePanel, type SidePanelBulk } from '@/common/SidePanel';
 import { Toast } from '@/common/Toast';
 import { Label } from '@/common/Label';
 import { PopoverMenu } from '@/common/PopoverMenu';
@@ -152,7 +152,43 @@ export type SinglePageComposerProps = {
 	inlineSaveSectionId?: string;
 	hideEditToolbar?: boolean;
 	headerActions?: ReactNode;
+	/**
+	 * Draws the page the way the design's catalog (Data tab) pages are drawn: a
+	 * grey canvas with compact cards, each with a ruled title row.
+	 */
+	catalogStyle?: boolean;
 };
+
+/** The design's catalog card: a 32px title row over a 1px rule, then the body. */
+const CatalogCard = ({
+	id,
+	title,
+	icon,
+	trailing,
+	children,
+}: {
+	id?: string;
+	title: string;
+	icon?: IconName;
+	trailing?: ReactNode;
+	children: ReactNode;
+}) => (
+	<section
+		id={id}
+		className="overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+	>
+		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] px-2 dark:border-[#2e2e33]">
+			{icon ? (
+				<Icon name={icon} className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]" />
+			) : null}
+			<h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[#171b20] dark:text-white">
+				{title}
+			</h2>
+			{trailing}
+		</div>
+		{children}
+	</section>
+);
 
 function composerSectionHeading(section: ComposerSection): string {
 	switch (section.type) {
@@ -606,9 +642,30 @@ function renderComposerSection(
 		certified: boolean,
 	) => void | Promise<void>,
 	canCertifyDataTableRow?: (sectionId: string, rowId: string, ownerId: string | null) => boolean,
+	catalog = false,
 ): ReactNode {
 	switch (section.type) {
 		case ComposerSectionKind.TEXT_CARD:
+			if (catalog) {
+				return (
+					<CatalogCard
+						id={section.id === 'description' ? 'description-section' : undefined}
+						title={section.title}
+						trailing={
+							section.certification ? (
+								<CertificationBadge
+									status={fieldStatus(section.certification.certified)}
+									iconOnly
+								/>
+							) : null
+						}
+					>
+						<p className="px-2 py-1.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+							{section.body || '—'}
+						</p>
+					</CatalogCard>
+				);
+			}
 			return (
 				<div
 					id={section.id === 'description' ? 'description-section' : undefined}
@@ -629,6 +686,38 @@ function renderComposerSection(
 				</div>
 			);
 		case ComposerSectionKind.TAG_LIST:
+			if (catalog) {
+				const values = section.values.filter((v) => v.trim() !== '');
+				return (
+					<CatalogCard
+						id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
+						title={section.title}
+						icon={IconName.Tag}
+					>
+						<div className="px-2 py-1.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+							{values.length === 0 ? (
+								'—'
+							) : (
+								<ul className="flex flex-wrap gap-1">
+									{values.map((v, i) => (
+										<li
+											key={`${v}-${i}`}
+											className="rounded-lg bg-[#f1f8e5] px-2 py-0.5 text-[#76b900] dark:bg-[#8ad21a]/12 dark:text-[#8ad21a]"
+										>
+											{v}
+										</li>
+									))}
+								</ul>
+							)}
+							{isEditingActive && section.editable !== true && section.hint ? (
+								<p className="mt-2 text-[11px] text-[#5a5e64] dark:text-[#b8b8c1]">
+									{section.hint}
+								</p>
+							) : null}
+						</div>
+					</CatalogCard>
+				);
+			}
 			return (
 				<ReadOnlyTagList
 					title={section.title}
@@ -640,6 +729,27 @@ function renderComposerSection(
 				/>
 			);
 		case ComposerSectionKind.INFO_GRID:
+			if (catalog) {
+				return (
+					<CatalogCard title={section.title}>
+						<dl className="grid grid-cols-1 sm:grid-cols-2">
+							{section.items.map((item) => (
+								<div
+									key={item.label}
+									className="flex min-h-9 items-center justify-between gap-4 border-b border-[#e9eaea] px-2 py-1.5 text-sm odd:sm:border-r dark:border-[#2e2e33] [&:nth-last-child(-n+2)]:sm:border-b-0"
+								>
+									<dt className="text-[#2b3036] dark:text-[#f0f0f3]">
+										{item.label}
+									</dt>
+									<dd className="min-w-0 truncate text-right text-[#2b3036] dark:text-[#f0f0f3]">
+										{item.value}
+									</dd>
+								</div>
+							))}
+						</dl>
+					</CatalogCard>
+				);
+			}
 			return (
 				<div className="rounded-lg border border-zinc-200/90 bg-white/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
 					<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
@@ -665,127 +775,152 @@ function renderComposerSection(
 		case ComposerSectionKind.DATA_TABLE: {
 			const isClickable =
 				section.rowIdKey != null && onDataTableRowClick != null && section.rowIdKey !== '';
+			const tableNode = (
+				<Table
+					className={catalog ? undefined : 'mt-4'}
+					containerClassName={
+						catalog
+							? 'overflow-x-auto'
+							: 'overflow-x-auto rounded-md border border-zinc-200/90 dark:border-zinc-700'
+					}
+					layout={section.layout ?? 'auto'}
+					minWidthClass="min-w-[28rem]"
+					cellClassName={catalog ? 'px-5 py-1.5' : 'px-3 py-2'}
+					theadClassName={
+						catalog
+							? 'border-b border-[#e9eaea] bg-[#f4f4f5] text-left text-sm font-semibold text-[#171b20] dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white'
+							: undefined
+					}
+					bodyClassName={
+						catalog
+							? 'text-[#2b3036] dark:text-[#f0f0f3]'
+							: 'text-heading dark:text-zinc-200'
+					}
+					rowClassName={
+						catalog
+							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]'
+							: 'border-b border-zinc-100 transition-colors hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50'
+					}
+					columns={section.columns.map((col) => {
+						const alignClass =
+							col.align === 'center'
+								? 'text-center'
+								: col.align === 'right'
+									? 'text-right'
+									: undefined;
+						const textColumn =
+							col.type == null || col.type === ComposerColumnType.TEXT
+								? col
+								: undefined;
+						return {
+							key: col.key,
+							header: col.label,
+							width: col.width,
+							headerClassName: alignClass,
+							className: alignClass,
+							truncate: textColumn?.truncate,
+							maxWidthClass: textColumn?.maxWidthClass,
+							cell: (row: Record<string, string | string[]>) => {
+								const value = row[col.key];
+								if (col.type === ComposerColumnType.TAGS) {
+									return <LabelList values={Array.isArray(value) ? value : []} />;
+								}
+								if (col.type === ComposerColumnType.CERTIFICATION) {
+									const status =
+										typeof value === 'string'
+											? (value as CertificationStatus)
+											: CertificationStatus.Pending;
+									const rowId = section.rowIdKey
+										? row[section.rowIdKey]
+										: undefined;
+									const storedOwnerId =
+										typeof row.owner_id === 'string' && row.owner_id !== ''
+											? row.owner_id
+											: null;
+									const rowIdText = typeof rowId === 'string' ? rowId : '';
+									const mayCertify =
+										canCertifyDataTableRow != null
+											? canCertifyDataTableRow(
+													section.id,
+													rowIdText,
+													storedOwnerId,
+												)
+											: isEditingActive;
+									const control =
+										mayCertify &&
+										onDataTableCertificationChange != null &&
+										rowIdText !== '' ? (
+											// Stop propagation so toggling certification
+											// never triggers the row's navigation click.
+											<span
+												role="presentation"
+												onClick={(e) => e.stopPropagation()}
+											>
+												<CertificationSelect
+													certified={
+														status === CertificationStatus.Certified
+													}
+													onChange={(next) =>
+														onDataTableCertificationChange(
+															section.id,
+															rowIdText,
+															next,
+														)
+													}
+												/>
+											</span>
+										) : (
+											// A clickable row is one tab stop, and
+											// the badge's name folds into it, so the
+											// badge does not take focus of its own.
+											<CertificationBadge
+												status={status}
+												iconOnly
+												focusable={!isClickable}
+											/>
+										);
+									return col.align === 'center' ? (
+										<span className="flex justify-center">{control}</span>
+									) : (
+										control
+									);
+								}
+								const text = typeof value === 'string' ? value : '';
+								return text || '—';
+							},
+						};
+					})}
+					rows={section.rows}
+					rowKey={(row, index) => {
+						const rowId = section.rowIdKey ? row[section.rowIdKey] : undefined;
+						return isClickable && typeof rowId === 'string' ? rowId : String(index);
+					}}
+					onRowClick={
+						isClickable && section.rowIdKey
+							? (row) => {
+									const rowId = row[section.rowIdKey as string];
+									if (rowId) {
+										onDataTableRowClick(section.id, rowId as string);
+									}
+								}
+							: undefined
+					}
+					emptyMessage={section.emptyMessage}
+				/>
+			);
+			if (catalog) {
+				return (
+					<CatalogCard title={section.title} icon={IconName.Column}>
+						{tableNode}
+					</CatalogCard>
+				);
+			}
 			return (
 				<div className="rounded-lg border border-zinc-200/90 bg-white/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
 					<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
 						{section.title}
 					</h2>
-					<Table
-						className="mt-4"
-						containerClassName="overflow-x-auto rounded-md border border-zinc-200/90 dark:border-zinc-700"
-						layout={section.layout ?? 'auto'}
-						minWidthClass="min-w-[28rem]"
-						cellClassName="px-3 py-2"
-						bodyClassName="text-heading dark:text-zinc-200"
-						rowClassName="border-b border-zinc-100 transition-colors hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50"
-						columns={section.columns.map((col) => {
-							const alignClass =
-								col.align === 'center'
-									? 'text-center'
-									: col.align === 'right'
-										? 'text-right'
-										: undefined;
-							const textColumn =
-								col.type == null || col.type === ComposerColumnType.TEXT
-									? col
-									: undefined;
-							return {
-								key: col.key,
-								header: col.label,
-								width: col.width,
-								headerClassName: alignClass,
-								className: alignClass,
-								truncate: textColumn?.truncate,
-								maxWidthClass: textColumn?.maxWidthClass,
-								cell: (row: Record<string, string | string[]>) => {
-									const value = row[col.key];
-									if (col.type === ComposerColumnType.TAGS) {
-										return (
-											<LabelList values={Array.isArray(value) ? value : []} />
-										);
-									}
-									if (col.type === ComposerColumnType.CERTIFICATION) {
-										const status =
-											typeof value === 'string'
-												? (value as CertificationStatus)
-												: CertificationStatus.Pending;
-										const rowId = section.rowIdKey
-											? row[section.rowIdKey]
-											: undefined;
-										const storedOwnerId =
-											typeof row.owner_id === 'string' && row.owner_id !== ''
-												? row.owner_id
-												: null;
-										const rowIdText = typeof rowId === 'string' ? rowId : '';
-										const mayCertify =
-											canCertifyDataTableRow != null
-												? canCertifyDataTableRow(
-														section.id,
-														rowIdText,
-														storedOwnerId,
-													)
-												: isEditingActive;
-										const control =
-											mayCertify &&
-											onDataTableCertificationChange != null &&
-											rowIdText !== '' ? (
-												// Stop propagation so toggling certification
-												// never triggers the row's navigation click.
-												<span
-													role="presentation"
-													onClick={(e) => e.stopPropagation()}
-												>
-													<CertificationSelect
-														certified={
-															status === CertificationStatus.Certified
-														}
-														onChange={(next) =>
-															onDataTableCertificationChange(
-																section.id,
-																rowIdText,
-																next,
-															)
-														}
-													/>
-												</span>
-											) : (
-												// A clickable row is one tab stop, and
-												// the badge's name folds into it, so the
-												// badge does not take focus of its own.
-												<CertificationBadge
-													status={status}
-													iconOnly
-													focusable={!isClickable}
-												/>
-											);
-										return col.align === 'center' ? (
-											<span className="flex justify-center">{control}</span>
-										) : (
-											control
-										);
-									}
-									const text = typeof value === 'string' ? value : '';
-									return text || '—';
-								},
-							};
-						})}
-						rows={section.rows}
-						rowKey={(row, index) => {
-							const rowId = section.rowIdKey ? row[section.rowIdKey] : undefined;
-							return isClickable && typeof rowId === 'string' ? rowId : String(index);
-						}}
-						onRowClick={
-							isClickable && section.rowIdKey
-								? (row) => {
-										const rowId = row[section.rowIdKey as string];
-										if (rowId) {
-											onDataTableRowClick(section.id, rowId as string);
-										}
-									}
-								: undefined
-						}
-						emptyMessage={section.emptyMessage}
-					/>
+					{tableNode}
 				</div>
 			);
 		}
@@ -926,6 +1061,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			inlineSaveSectionId,
 			hideEditToolbar = false,
 			headerActions,
+			catalogStyle = false,
 		} = props;
 		const router = useRouter();
 
@@ -1223,7 +1359,9 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 		return (
 			<div
 				ref={ref}
-				className="box-border flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-0 overflow-hidden bg-white dark:bg-zinc-950"
+				className={`box-border flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-0 overflow-hidden ${
+					catalogStyle ? 'bg-[#f5f7f9] dark:bg-[#121214]' : 'bg-white dark:bg-zinc-950'
+				}`}
 			>
 				{header.errorBanner ? (
 					<div className="border-b border-amber-200/90 bg-amber-50 px-7 py-4 text-sm text-amber-950 sm:px-10 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-100">
@@ -1231,7 +1369,13 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					</div>
 				) : null}
 
-				<header className="flex shrink-0 items-center gap-3 border-b border-zinc-200 px-7 py-4 sm:px-10 dark:border-zinc-800">
+				<header
+					className={`flex shrink-0 items-center gap-3 border-b px-7 py-4 sm:px-10 ${
+						catalogStyle
+							? 'border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]'
+							: 'border-zinc-200 dark:border-zinc-800'
+					}`}
+				>
 					{titleBlock}
 					{statusBadge ? <div className="shrink-0">{statusBadge}</div> : null}
 					{editControls != null || headerActions != null ? (
@@ -1264,7 +1408,13 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 						</aside>
 					) : null}
 
-					<main className="min-h-0 min-w-0 overflow-y-auto overflow-x-clip bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
+					<main
+						className={`min-h-0 min-w-0 overflow-y-auto overflow-x-clip px-7 py-6 sm:px-10 sm:py-7 ${
+							catalogStyle
+								? 'bg-[#f5f7f9] dark:bg-[#121214]'
+								: 'bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]'
+						}`}
+					>
 						<div className="space-y-5">
 							{sections.length === 0 ? (
 								<EmptyState
@@ -1389,6 +1539,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 													handleEntityClick,
 													onDataTableCertificationChange,
 													canCertifyDataTableRow,
+													catalogStyle,
 												)
 											)}
 										</div>
@@ -1418,21 +1569,29 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					</main>
 
 					{rightPanel ? (
-						<aside className="flex min-h-0 min-w-0 flex-col overflow-y-auto border-l border-zinc-200/80 bg-gradient-to-b from-zinc-50/95 to-white dark:border-zinc-700/80 dark:from-zinc-950 dark:to-zinc-950/90">
-							{rightPanel.slot ? (
-								<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-5">
-									{rightPanel.slot}
-								</div>
-							) : (
-								<SidePanel
-									bulks={rightPanel.bulks}
-									isEditing={isEditingActive}
-									onChange={(id, value) => {
-										pendingEditsRef.current[id] = value;
-									}}
-								/>
-							)}
-						</aside>
+						<CatalogPanelContext.Provider value={catalogStyle}>
+							<aside
+								className={`flex min-h-0 min-w-0 flex-col overflow-y-auto border-l ${
+									catalogStyle
+										? 'border-[#e9eaea] bg-[#f5f7f9] dark:border-[#2e2e33] dark:bg-[#121214]'
+										: 'border-zinc-200/80 bg-gradient-to-b from-zinc-50/95 to-white dark:border-zinc-700/80 dark:from-zinc-950 dark:to-zinc-950/90'
+								}`}
+							>
+								{rightPanel.slot ? (
+									<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-5">
+										{rightPanel.slot}
+									</div>
+								) : (
+									<SidePanel
+										bulks={rightPanel.bulks}
+										isEditing={isEditingActive}
+										onChange={(id, value) => {
+											pendingEditsRef.current[id] = value;
+										}}
+									/>
+								)}
+							</aside>
+						</CatalogPanelContext.Provider>
 					) : null}
 				</div>
 

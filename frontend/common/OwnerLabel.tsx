@@ -14,14 +14,42 @@ export const initials = (name: string): string => {
 	return letters.join('').toUpperCase() || '?';
 };
 
+/**
+ * The design system's "AO-IL System / Unassigned" avatar. Its Hover state is
+ * the same artwork on a transparent ground, so the icon takes the row's hover
+ * tint instead of painting its own.
+ */
+const UnassignedIcon = () => (
+	<>
+		{/* Plain <img>s: static, fixed-size design icons that need no optimization. */}
+		{/* eslint-disable-next-line @next/next/no-img-element */}
+		<img
+			src="/unassigned/default.svg"
+			alt=""
+			aria-hidden
+			width={24}
+			height={24}
+			className="h-6 w-6 shrink-0 rounded-full dark:hidden"
+		/>
+		{/* eslint-disable-next-line @next/next/no-img-element */}
+		<img
+			src="/unassigned/default-dark.svg"
+			alt=""
+			aria-hidden
+			width={24}
+			height={24}
+			className="hidden h-6 w-6 shrink-0 rounded-full dark:block"
+		/>
+	</>
+);
+
 /** The owner's name, or "Unassigned" when the id names nobody. */
 export const OwnerLabel = ({
 	owner,
-	brandUnassigned = false,
 	inheritColor = false,
 }: {
 	owner?: OwnerLabelOwner | null;
-	/** Draws the unassigned avatar in the brand green, as the connector cards do. */
+	/** No longer changes anything: the unassigned avatar is always the design system's. */
 	brandUnassigned?: boolean;
 	/** Takes the text colour from the parent instead of the default body tone, so it can follow the parent's hover. */
 	inheritColor?: boolean;
@@ -33,15 +61,7 @@ export const OwnerLabel = ({
 					inheritColor ? '' : 'text-body dark:text-zinc-300'
 				}`}
 			>
-				<span
-					className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
-						brandUnassigned
-							? 'bg-[#ddedbf] text-[#76b900] dark:bg-[#76b900]/25'
-							: 'bg-zinc-200 text-secondary dark:bg-zinc-700 dark:text-zinc-400'
-					}`}
-				>
-					<Icon name={IconName.User} className="h-3.5 w-3.5" />
-				</span>
+				<UnassignedIcon />
 				<span className="truncate">Unassigned</span>
 			</span>
 		);

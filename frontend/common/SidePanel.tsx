@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { Button } from '@/common/Button';
@@ -103,6 +103,9 @@ const useLiveOwnerOptions = (section: ComposerOwnerSection): ComposerOwnerOption
 	return source.map(ownerOption);
 };
 
+/** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
+export const CatalogPanelContext = createContext(false);
+
 const PanelBlock = ({
 	title,
 	editing = false,
@@ -111,20 +114,33 @@ const PanelBlock = ({
 	title: string;
 	editing?: boolean;
 	children: ReactNode;
-}) => (
-	<section className="min-w-0">
-		<h2 className="mb-2 text-sm font-semibold text-heading dark:text-zinc-100">{title}</h2>
-		<div
-			className={`min-w-0 rounded-lg border bg-white p-3.5 dark:bg-zinc-950 ${
-				editing
-					? 'border-[#76b900]/60 ring-1 ring-[#76b900]/10'
-					: 'border-zinc-200/90 dark:border-zinc-700/90'
-			}`}
-		>
-			{children}
-		</div>
-	</section>
-);
+}) => {
+	const catalog = useContext(CatalogPanelContext);
+	if (catalog && !editing) {
+		return (
+			<section className="min-w-0 overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
+				<h2 className="flex h-8 items-center border-b border-[#e9eaea] px-2 text-sm font-semibold text-[#171b20] dark:border-[#2e2e33] dark:text-white">
+					{title}
+				</h2>
+				<div className="min-w-0 px-2 py-1.5">{children}</div>
+			</section>
+		);
+	}
+	return (
+		<section className="min-w-0">
+			<h2 className="mb-2 text-sm font-semibold text-heading dark:text-zinc-100">{title}</h2>
+			<div
+				className={`min-w-0 rounded-lg border bg-white p-3.5 dark:bg-zinc-950 ${
+					editing
+						? 'border-[#76b900]/60 ring-1 ring-[#76b900]/10'
+						: 'border-zinc-200/90 dark:border-zinc-700/90'
+				}`}
+			>
+				{children}
+			</div>
+		</section>
+	);
+};
 
 const CalendarIcon = () => (
 	<svg

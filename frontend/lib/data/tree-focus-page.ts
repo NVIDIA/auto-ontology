@@ -303,7 +303,13 @@ export function buildTreeFocusPageFormat(
 					},
 				},
 				rightPanel: entitySidePanel({
-					owner: entityOwnerSection(table.owner_id, owners, OwnerPermission.catalog),
+					owner: entityOwnerSection(
+						table.owner_id,
+						owners,
+						OwnerPermission.catalog,
+						undefined,
+						'Table Owner',
+					),
 					tags: entityTagsSection(table.tags, tagOptions),
 				}),
 			};

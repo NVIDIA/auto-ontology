@@ -376,19 +376,17 @@ export function DataWorkspaceView() {
 		[applyNodePatch],
 	);
 
-	// Saves one table from the schema page's edit mode (its owner), then patches
+	// Saves one table from the schema page's edit mode (owner, description), then patches
 	// the tree so the node reads the same everywhere.
 	const handleSaveTable = useCallback(
 		async (table: Table, edit: TableEdit) => {
-			if (edit.owner_id !== undefined) {
-				const res = await datasources.updateNode(table.id, {
-					owner_id: edit.owner_id,
-				} as NodePatch);
-				if (res.error) {
-					return { error: true, message: res.message ?? 'Failed to save changes' };
-				}
-				applyNodePatch(table.id, { owner_id: edit.owner_id } as CatalogNodePatch);
+			const patch = { ...edit } as NodePatch;
+			if (Object.keys(patch).length === 0) return { error: false };
+			const res = await datasources.updateNode(table.id, patch);
+			if (res.error) {
+				return { error: true, message: res.message ?? 'Failed to save changes' };
 			}
+			applyNodePatch(table.id, patch as CatalogNodePatch);
 			return { error: false };
 		},
 		[applyNodePatch],
@@ -559,6 +557,7 @@ export function DataWorkspaceView() {
 					/>
 				) : (
 					<SinglePageView
+						catalogStyle
 						dataId={workspaceDataId}
 						treeFocusId={treeFocusId}
 						treeDataEpoch={treeDataEpoch}

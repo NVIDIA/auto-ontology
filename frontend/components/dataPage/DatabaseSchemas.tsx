@@ -75,11 +75,7 @@ const SchemaCard = ({
 				</span>
 			</div>
 			<span className="shrink-0 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-				<OwnerLabel
-					owner={findOwner(owners, schema.owner_id)}
-					brandUnassigned
-					inheritColor
-				/>
+				<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
 			</span>
 		</div>
 		{schema.description ? (
@@ -182,11 +178,7 @@ const SchemaList = ({
 							</Link>
 						</td>
 						<td className={TABLE_CELL}>
-							<OwnerLabel
-								owner={findOwner(owners, schema.owner_id)}
-								brandUnassigned
-								inheritColor
-							/>
+							<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							{schema.tables_count ?? 0}

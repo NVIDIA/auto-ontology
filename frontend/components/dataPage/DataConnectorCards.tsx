@@ -74,11 +74,7 @@ const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 			</div>
 			<div className="flex flex-col px-5 pb-5">
 				<CardRow label="Owner">
-					<OwnerLabel
-						owner={findOwner(owners, database.owner_id)}
-						brandUnassigned
-						inheritColor
-					/>
+					<OwnerLabel owner={findOwner(owners, database.owner_id)} inheritColor />
 				</CardRow>
 				<CardRow label="Created">{dateOrDash(database.created)}</CardRow>
 				<CardRow label="Last Pulled">{dateOrDash(database.pulled)}</CardRow>
@@ -123,7 +119,6 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 							<td className={TABLE_CELL}>
 								<OwnerLabel
 									owner={findOwner(owners, database.owner_id)}
-									brandUnassigned
 									inheritColor
 								/>
 							</td>

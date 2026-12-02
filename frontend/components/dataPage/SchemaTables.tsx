@@ -109,6 +109,73 @@ const TableCard = ({ href, table, owners }: { href: string; table: Table; owners
 	</Link>
 );
 
+/** One table in edit mode: the description and owner can change. */
+const TableEditCard = ({
+	table,
+	owners,
+	draft,
+	onChange,
+	disabled,
+}: {
+	table: Table;
+	owners: Owner[];
+	draft: TableEdit;
+	onChange: (patch: TableEdit) => void;
+	/** True while a save is pending, so a change cannot slip in behind it. */
+	disabled: boolean;
+}) => {
+	const ownerId = draft.owner_id !== undefined ? draft.owner_id : table.owner_id;
+	const description = draft.description ?? table.description ?? '';
+	return (
+		<div
+			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
+			data-testid={`table-edit-card-${table.name}`}
+		>
+			<div className="flex items-center gap-5">
+				<div className="flex min-w-0 flex-1 items-center gap-1">
+					<Icon
+						name={IconName.Table}
+						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
+					/>
+					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+						{table.name}
+					</span>
+					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
+				</div>
+				<div className="w-56 shrink-0">
+					<OwnersSelect
+						owners={ownerChoices(owners, OwnerPermission.catalog, table.owner_id)}
+						value={ownerId ?? ''}
+						onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
+						disabled={disabled}
+						variant="plain"
+					/>
+				</div>
+			</div>
+			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
+			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
+				<textarea
+					value={description}
+					readOnly={disabled}
+					onChange={(event) => onChange({ description: event.target.value })}
+					rows={Math.max(1, description.split('\n').length)}
+					placeholder="Add a description"
+					aria-label={`Description of ${table.name}`}
+					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
+				/>
+			</div>
+			<div className="flex gap-2">
+				<StatBox icon={IconName.Column} label="Columns">
+					{table.columns_count ?? 0}
+				</StatBox>
+				<StatBox icon={IconName.Terms} label="Terms">
+					{table.terms_count ?? 0}
+				</StatBox>
+			</div>
+		</div>
+	);
+};
+
 /** The list layout: one row per table. */
 const TableList = ({
 	databaseId,
@@ -289,7 +356,6 @@ export const SchemaTables = ({
 	const canEdit = (table: Table): boolean => canEditTable?.(table) ?? false;
 	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
 	const startEditing = () => {
-		setView(ConnectorView.List);
 		setEditing(true);
 	};
 	const discard = () => {
@@ -411,14 +477,30 @@ export const SchemaTables = ({
 						/>
 					) : (
 						<div className="flex flex-col gap-4">
-							{visible.map((table) => (
-								<TableCard
-									key={table.id}
-									href={tablePath(database.id, schema.id, table)}
-									table={table}
-									owners={owners}
-								/>
-							))}
+							{visible.map((table) =>
+								editing && canEdit(table) ? (
+									<TableEditCard
+										key={table.id}
+										table={table}
+										owners={owners}
+										draft={drafts[table.id] ?? {}}
+										disabled={saving}
+										onChange={(patch) =>
+											setDrafts((current) => ({
+												...current,
+												[table.id]: { ...current[table.id], ...patch },
+											}))
+										}
+									/>
+								) : (
+									<TableCard
+										key={table.id}
+										href={tablePath(database.id, schema.id, table)}
+										table={table}
+										owners={owners}
+									/>
+								),
+							)}
 						</div>
 					)}
 					<RangeFooter count={visible.length} />
