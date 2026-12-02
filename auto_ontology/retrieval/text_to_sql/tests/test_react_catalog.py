@@ -386,13 +386,14 @@ def test_the_primary_key_column_is_marked(calls: dict) -> None:
     assert "amount REAL PRIMARY KEY" not in text
 
 
-def test_each_column_of_a_composite_key_names_the_whole_key() -> None:
+def test_the_columns_of_a_composite_key_are_not_marked() -> None:
     table = {**ORDERS, "pk": ["order_id", "cust_ref"]}
 
     text = tool._table_block(table, set(), seen_before=False)
 
-    assert "order_id INT PRIMARY KEY (order_id, cust_ref)" in text
-    assert "cust_ref INT PRIMARY KEY (order_id, cust_ref) — Who placed" in text
+    assert "PRIMARY KEY" not in text
+    assert "  order_id INT\n" in text
+    assert "cust_ref INT — Who placed" in text
 
 
 def test_a_shortened_table_still_marks_its_key() -> None:

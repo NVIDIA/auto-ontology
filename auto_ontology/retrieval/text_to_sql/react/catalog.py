@@ -476,14 +476,15 @@ def _described(text: Any, certified: Any) -> str:
 
 
 def _key_marks(table: dict) -> dict[str, str]:
-    """The mark each column of *table*'s primary key gets, by lowercase name.
+    """The mark *table*'s primary key column gets, by lowercase name.
 
-    A key of several columns is named in full on each of them: any one alone
-    does not identify a row.
+    Only a single-column key is marked. A key of several columns is not: named
+    on its columns, it reads as "many rows per entity" and invites a
+    ``COUNT(DISTINCT ...)`` where the question counts rows; and marking any one
+    of them alone would claim it identifies a row.
     """
     keys = [str(k) for k in table.get("pk") or []]
-    mark = " PRIMARY KEY" if len(keys) == 1 else f" PRIMARY KEY ({', '.join(keys)})"
-    return {k.lower(): mark for k in keys}
+    return {keys[0].lower(): " PRIMARY KEY"} if len(keys) == 1 else {}
 
 
 def _column_head(column: dict, key_marks: dict[str, str]) -> str:
