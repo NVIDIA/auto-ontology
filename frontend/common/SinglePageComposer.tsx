@@ -29,7 +29,8 @@ import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { TagInput } from '@/common/TagInput';
 import { Table } from '@/common/Table';
-import { Text } from '@/common/Text';
+import { Text, TOOLTIP_CLASS } from '@/common/Text';
+import { Tooltip } from '@nvidia/foundations-react-core';
 import { SqlBlock } from '@/common/SqlBlock';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { columnTypeIcon } from '@/lib/data/column-type-icon';
@@ -171,12 +172,15 @@ const CatalogCard = ({
 	id,
 	title,
 	icon,
+	info,
 	trailing,
 	children,
 }: {
 	id?: string;
 	title: string;
 	icon?: IconName;
+	/** Explains the card: an Info icon beside the title shows this in a tooltip on hover or focus. */
+	info?: string;
 	trailing?: ReactNode;
 	children: ReactNode;
 }) => (
@@ -188,9 +192,21 @@ const CatalogCard = ({
 			{icon ? (
 				<Icon name={icon} className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]" />
 			) : null}
-			<h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
+			<h2 className="min-w-0 truncate text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
 				{title}
 			</h2>
+			{info ? (
+				<Tooltip slotContent={info} side="bottom" align="start" className={TOOLTIP_CLASS}>
+					<button
+						type="button"
+						aria-label={`About ${title}`}
+						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
+					>
+						<Icon name={IconName.Info} className="h-6 w-6" />
+					</button>
+				</Tooltip>
+			) : null}
+			<span className="flex-1" />
 			{trailing}
 		</div>
 		{children}
@@ -573,20 +589,17 @@ const EditableTagListCard = ({
 			<CatalogCard
 				id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
 				title={section.title}
-				icon={IconName.Tag}
+				icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
 			>
-				<div className="p-3">
+				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
 					<TagInput
+						catalog
 						value={tags}
 						onChange={handleChange}
 						autoFocus={autoFocus}
 						placeholder="Type a Value And Press Enter"
 						ariaLabel={section.title}
 					/>
-					<p className="mt-2 text-[11px] text-[#5a5e64] dark:text-[#b8b8c1]">
-						{section.hint ??
-							'Press Enter or comma to add. Backspace to remove the last tag. Paste comma-separated values to add many at once.'}
-					</p>
 				</div>
 			</CatalogCard>
 		);
@@ -944,7 +957,8 @@ function renderComposerSection(
 					<CatalogCard
 						id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
 						title={section.title}
-						icon={IconName.Tag}
+						icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
+						info={section.editable !== true ? section.hint : undefined}
 					>
 						<div className="px-2 py-1.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
 							{values.length === 0 ? (
@@ -961,11 +975,6 @@ function renderComposerSection(
 									))}
 								</ul>
 							)}
-							{isEditingActive && section.editable !== true && section.hint ? (
-								<p className="mt-2 text-[11px] text-[#5a5e64] dark:text-[#b8b8c1]">
-									{section.hint}
-								</p>
-							) : null}
 						</div>
 					</CatalogCard>
 				);
@@ -1623,8 +1632,13 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 									onClick={() => {
 										void handleSave();
 									}}
-									className={CATALOG_PRIMARY_BUTTON + ' px-4'}
+									className={
+										CATALOG_PRIMARY_BUTTON + (saving ? ' pr-4 pl-2' : ' px-4')
+									}
 								>
+									{saving ? (
+										<Spinner aria-label="Saving" className="h-6 w-6" />
+									) : null}
 									{saving ? 'Saving…' : 'Save'}
 								</button>
 							)}

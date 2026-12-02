@@ -8,6 +8,7 @@ import type { MouseEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
+import { Spinner } from '@nvidia/foundations-react-core';
 import { ConnectorView } from '@/enums/connectorList';
 import type {
 	CatalogToolbarProps,
@@ -46,6 +47,21 @@ export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIco
 		<Icon name={icon} className="h-6 w-6" />
 	</button>
 );
+
+/** "Save" from the design's edit mode; a spinner shows on its left while it saves. */
+const SaveButton = ({ editing }: { editing: NonNullable<CatalogToolbarProps['editing']> }) => {
+	return (
+		<button
+			type="button"
+			onClick={editing.onSave}
+			disabled={editing.saving || !editing.canSave}
+			className={`inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[#437c00] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:enabled:hover:bg-[#a3e33a] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94] ${editing.saving ? 'pr-4 pl-2' : 'px-4'}`}
+		>
+			{editing.saving ? <Spinner aria-label="Saving" className="h-6 w-6" /> : null}
+			{editing.saving ? 'Saving…' : 'Save'}
+		</button>
+	);
+};
 
 /** Search, the card/list switch and Download: the toolbar of every catalog list page. */
 export const CatalogToolbar = ({
@@ -101,14 +117,7 @@ export const CatalogToolbar = ({
 					>
 						Discard
 					</button>
-					<button
-						type="button"
-						onClick={editing.onSave}
-						disabled={editing.saving || !editing.canSave}
-						className="inline-flex h-9 items-center rounded-lg bg-[#4f8a00] px-4 text-sm text-white transition-colors enabled:hover:bg-[#437c00] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:enabled:hover:bg-[#a3e33a] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]"
-					>
-						{editing.saving ? 'Saving…' : 'Save'}
-					</button>
+					<SaveButton editing={editing} />
 				</>
 			) : onEdit ? (
 				<button

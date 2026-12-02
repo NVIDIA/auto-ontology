@@ -65,6 +65,7 @@ import ArrowDownFullSvg from './svg/arrow-down-full.svg';
 import SortDescendingSvg from './svg/sort-descending.svg';
 import CheckedSvg from './svg/checked.svg';
 import InfoSvg from './svg/info.svg';
+import SampleValuesSvg from './svg/sample-values.svg';
 import CertificationMarkSvg from './svg/certification-mark.svg';
 import EditSvg from './svg/edit.svg';
 import ExcelSvg from './svg/excel.svg';
@@ -138,6 +139,7 @@ export enum IconName {
 	Checked = 'checked',
 	Description = 'description',
 	Info = 'info',
+	SampleValues = 'sample-values',
 	/** The design system's "AO-IL System / Certification": a card's title icon. */
 	CertificationMark = 'certification-mark',
 	Edit = 'edit',
@@ -208,6 +210,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Checked]: CheckedSvg,
 	[IconName.Description]: DescriptionSvg,
 	[IconName.Info]: InfoSvg,
+	[IconName.SampleValues]: SampleValuesSvg,
 	[IconName.CertificationMark]: CertificationMarkSvg,
 	[IconName.Edit]: EditSvg,
 	[IconName.Excel]: ExcelSvg,
