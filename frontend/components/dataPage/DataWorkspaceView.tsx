@@ -430,9 +430,6 @@ export function DataWorkspaceView() {
 		owners,
 	});
 
-	// A database opens on its schemas; its own details (description, certification) are one link away.
-	const [detailsDatabaseId, setDetailsDatabaseId] = useState<string | null>(null);
-
 	// Each schema is checked against its own owner, as focusing it would.
 	const canEditSchema = (schema: Schema): boolean =>
 		canEditEntity({
@@ -508,18 +505,13 @@ export function DataWorkspaceView() {
 			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
 				{treeFocusId == null ? (
 					<DataConnectorCards databases={treeDatabases} owners={owners} />
-				) : focusedDatabase != null && detailsDatabaseId !== focusedDatabase.id ? (
+				) : focusedDatabase != null ? (
 					<DatabaseSchemas
 						key={focusedDatabase.id}
 						database={focusedDatabase}
 						owners={owners}
 						onSaveSchema={handleSaveSchema}
 						canEditSchema={canEditSchema}
-						onOpenDetails={
-							canEditFocusedCatalog
-								? () => setDetailsDatabaseId(focusedDatabase.id)
-								: undefined
-						}
 					/>
 				) : (
 					<SinglePageView
@@ -540,17 +532,6 @@ export function DataWorkspaceView() {
 							})
 						}
 						hideEditToolbar={!canEditFocusedCatalog}
-						headerActions={
-							focusedDatabase != null ? (
-								<button
-									type="button"
-									onClick={() => setDetailsDatabaseId(null)}
-									className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
-								>
-									Back to schemas
-								</button>
-							) : undefined
-						}
 					/>
 				)}
 			</main>
