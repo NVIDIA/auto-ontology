@@ -11,7 +11,8 @@ import { userCan } from '@/auth/permissions';
 import { SelectButton } from '@/common/Button';
 import { Popover } from '@/common/Popover';
 import { SelectButtonTheme } from '@/enums/button';
-import { useThemeMode, type ThemeMode } from '@/lib/theme';
+import { useThemeMode } from '@/lib/theme';
+import type { MenuIconName, ThemeMode } from '@/types/theme';
 
 const MODE_OPTIONS: { value: ThemeMode; label: string }[] = [
 	{ value: 'light', label: 'Light' },
@@ -19,24 +20,22 @@ const MODE_OPTIONS: { value: ThemeMode; label: string }[] = [
 	{ value: 'device', label: 'Default' },
 ];
 
-type MenuIconName = 'user' | 'api-tokens' | 'theme' | 'sign-out' | 'chevron';
-
 /**
  * The design ships these as single-color SVGs; painting them as a mask lets
  * one file take the row's text color in both schemes and on hover.
  */
+const ICON_MASKS: Record<MenuIconName, string> = {
+	user: 'mask-[url(/user-menu/user.svg)]',
+	'api-tokens': 'mask-[url(/user-menu/api-tokens.svg)]',
+	theme: 'mask-[url(/user-menu/theme.svg)]',
+	'sign-out': 'mask-[url(/user-menu/sign-out.svg)]',
+	chevron: 'mask-[url(/user-menu/chevron.svg)]',
+};
+
 const MenuIcon = ({ name }: { name: MenuIconName }) => (
 	<span
 		aria-hidden="true"
-		className="block size-6 shrink-0 bg-current"
-		style={{
-			maskImage: `url(/user-menu/${name}.svg)`,
-			WebkitMaskImage: `url(/user-menu/${name}.svg)`,
-			maskSize: 'contain',
-			WebkitMaskSize: 'contain',
-			maskRepeat: 'no-repeat',
-			WebkitMaskRepeat: 'no-repeat',
-		}}
+		className={`block size-6 shrink-0 bg-current mask-contain mask-no-repeat ${ICON_MASKS[name]}`}
 	/>
 );
 

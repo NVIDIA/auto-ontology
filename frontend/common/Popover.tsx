@@ -11,6 +11,12 @@ import { PopoverAlign } from '@/enums/popover';
 const DEFAULT_SURFACE =
 	'rounded-lg border border-zinc-200 bg-white shadow-lg dark:border-zinc-700 dark:bg-zinc-800';
 
+/**
+ * Open popovers, oldest first. Escape closes only the last one, so a popover
+ * opened from another's panel is dismissed before the one it belongs to.
+ */
+const openPopovers: symbol[] = [];
+
 /** Distance between the trigger and the panel, in pixels. */
 const GAP = 4;
 
@@ -153,6 +159,8 @@ export const Popover = ({
 	useEffect(() => {
 		if (!open) return;
 
+		const id = Symbol('popover');
+		openPopovers.push(id);
 		const close = () => setPosition(null);
 		const handleMouseDown = (e: MouseEvent) => {
 			const target = e.target as Node;
@@ -165,6 +173,7 @@ export const Popover = ({
 		// inside a modal is all it closes — the modal listens on the way back up.
 		const handleKeyDown = (e: KeyboardEvent) => {
 			if (e.key !== 'Escape') return;
+			if (openPopovers[openPopovers.length - 1] !== id) return;
 			e.stopPropagation();
 			closeToTriggerRef.current();
 		};
@@ -181,6 +190,7 @@ export const Popover = ({
 		window.addEventListener('scroll', handleScroll, true);
 		window.addEventListener('resize', close);
 		return () => {
+			openPopovers.splice(openPopovers.indexOf(id), 1);
 			document.removeEventListener('mousedown', handleMouseDown);
 			document.removeEventListener('keydown', handleKeyDown, true);
 			window.removeEventListener('scroll', handleScroll, true);
