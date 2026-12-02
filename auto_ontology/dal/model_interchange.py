@@ -17,7 +17,6 @@ behind rather than a catalog with half its semantics on top.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -1133,47 +1132,6 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
         raise ModelImportConflictError(conflicts)
 
 
-# Each import resolves the eight entity kinds in a fixed order. Disjoint
-# bucket ranges per table and sorted buckets within each batch preserve that
-# lock order, while bounding the total advisory-lock namespace to 8 * 64 entries.
-_IMPORT_LOCK_BUCKETS = 64
-_IMPORT_LOCK_NAMESPACE = 0x414F494D  # AOIM: Auto-Ontology import identities.
-_IMPORT_LOCK_TABLES = (
-    s.catalog_database,
-    s.catalog_schema,
-    s.catalog_table,
-    s.catalog_column,
-    s.term,
-    s.column_attribute,
-    s.sql_attribute,
-    s.custom_analysis,
-)
-
-
-def _lock_import_identities(table: Table, identities: list[str]) -> None:
-    """Serialize absent-ID resolution with bounded transaction-scoped locks."""
-    if not identities or session.get_engine().dialect.name != "postgresql":
-        return
-    table_offset = _IMPORT_LOCK_TABLES.index(table) * _IMPORT_LOCK_BUCKETS
-    buckets = sorted(
-        {
-            table_offset
-            + int.from_bytes(hashlib.sha256(identity.encode()).digest()[:8], "big")
-            % _IMPORT_LOCK_BUCKETS
-            for identity in identities
-        }
-    )
-    # Bucket collisions intentionally serialize unrelated IDs. No catalog
-    # uniqueness constraint is added; identical source IDs always share a lock,
-    # regardless of parent, and catalog size cannot grow the lock namespace.
-    store().query_read(
-        "SELECT pg_advisory_xact_lock(:namespace, bucket) FROM "
-        "(SELECT unnest(CAST(:buckets AS integer[])) AS bucket "
-        "ORDER BY bucket) AS import_locks",
-        {"namespace": _IMPORT_LOCK_NAMESPACE, "buckets": buckets},
-    )
-
-
 def _resolve_entities_batch(
     table,
     items: list[tuple[str, dict[str, Any]]],
@@ -1187,8 +1145,8 @@ def _resolve_entities_batch(
     A row found this way has its ``imported_id`` stamped if it had none, so the
     *next* import matches it the fast way.
 
-    One batched lock read followed by resolution, stamping and
-    ``INSERT ... RETURNING``; no per-row insert or lock round trips.
+    One batched read followed by resolution, stamping and ``INSERT ... RETURNING``;
+    no per-row insert or lock round trips.
     """
     if not items:
         return {}
@@ -1199,8 +1157,6 @@ def _resolve_entities_batch(
     for imported_id, create_props in items:
         deduped.setdefault(imported_id, create_props)
     imported_ids = list(deduped)
-
-    _lock_import_identities(table, imported_ids)
 
     parent_key = {
         s.catalog_schema: "database_id",
@@ -1442,7 +1398,8 @@ def apply_import_model(
 
     **The whole import is one transaction**, SQL attributes and analyses
     included, so a failure part-way leaves nothing behind rather than a catalog
-    with half its semantics on top.
+    with half its semantics on top. The caller must serialize concurrent imports;
+    the model interchange service owns that deployment-wide admission lock.
     """
     id_map: dict[str, str] = {}
     column_meta: dict[str, ColumnCatalogMeta] = {}
