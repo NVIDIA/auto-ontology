@@ -40,8 +40,10 @@ from sqlalchemy import values as sa_values
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import (
+    column_attribute_certified_expr,
     column_attribute_description_expr,
     column_description_expr,
+    table_description_certified_expr,
     table_description_expr,
 )
 from auto_ontology.dal.tags import TARGET_COLUMN, TARGET_TABLE, fetch_tags_map
@@ -661,6 +663,25 @@ def set_not_useful_columns(table_id: str, names: set[str]) -> None:
     )
 
 
+def _certified_by_metadata(
+    incoming: ColumnElement, existing_certified: ColumnElement
+) -> ColumnElement:
+    """``description_certified`` after a metadata batch writes *incoming*.
+
+    Supplied metadata is a source's own documentation, not generated text, so
+    a description of more than one word is certified. A single word -- often
+    just the column name again -- is not. With nothing incoming the existing
+    description is kept, and so is its flag.
+    """
+    words = func.array_length(
+        func.regexp_split_to_array(func.trim(incoming), r"\s+"), 1
+    )
+    return case(
+        (incoming.is_(None), existing_certified),
+        else_=func.coalesce(words, 0) > 1,
+    )
+
+
 def apply_metadata_batch(
     database_name: str,
     table_rows: list[dict],
@@ -670,6 +691,9 @@ def apply_metadata_batch(
 
     ``coalesce(new, existing)``, and the direction matters: a curated
     description survives a batch that has nothing to say about it.
+
+    A written description of more than one word is marked certified; see
+    :func:`_certified_by_metadata`.
 
     Two statements, both ``UPDATE ... FROM (VALUES ...)``, in one transaction.
     A row-at-a-time loop was one autocommitted round trip per table *and* per
@@ -711,7 +735,11 @@ def apply_metadata_batch(
                 .values(
                     description=func.coalesce(
                         incoming.c.description, s.catalog_table.c.description
-                    )
+                    ),
+                    description_certified=_certified_by_metadata(
+                        incoming.c.description,
+                        s.catalog_table.c.description_certified,
+                    ),
                 )
             )
 
@@ -753,6 +781,10 @@ def apply_metadata_batch(
                 .values(
                     description=func.coalesce(
                         incoming.c.description, s.catalog_column.c.description
+                    ),
+                    description_certified=_certified_by_metadata(
+                        incoming.c.description,
+                        s.catalog_column.c.description_certified,
                     ),
                     sample_values=func.coalesce(
                         incoming.c.sample_values, s.catalog_column.c.sample_values
@@ -1120,6 +1152,29 @@ def _joined_descriptions(*texts: str | None) -> str | None:
     return " ".join(p if p.endswith((".", "!", "?")) else f"{p}." for p in parts)
 
 
+def _shown_description(
+    own: str | None,
+    own_certified: bool,
+    attribute: str | None,
+    attribute_certified: bool,
+) -> tuple[str | None, bool]:
+    """The description a column shows, and whether it is certified.
+
+    A certified description is shown alone, or beside the other when both are
+    certified. Without certification the attribute's is shown, and the
+    column's own only when there is no attribute description.
+    """
+    own_certified = own_certified and bool((own or "").strip())
+    attribute_certified = attribute_certified and bool((attribute or "").strip())
+    if own_certified and attribute_certified:
+        return _joined_descriptions(own, attribute), True
+    if own_certified:
+        return _joined_descriptions(own), True
+    if attribute_certified:
+        return _joined_descriptions(attribute), True
+    return _joined_descriptions(attribute) or _joined_descriptions(own), False
+
+
 def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     """Tables with catalog column IDs, names, types, descriptions, and samples.
 
@@ -1140,9 +1195,11 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     missing; ``None`` means the connector could not determine it.
     ``semantic_fk`` resolves the referenced attribute back to its owning column
     and returns that target as ``schema.table.column`` for SQL prompts.
-    A column's description is its own followed by its attribute's -- the one
-    it owns, else the one it references -- each when there is one, once when
-    they say the same; its sample values are always its own.
+    A column's description is chosen between its own and its attribute's --
+    the one it owns, else the one it references -- by certification; see
+    :func:`_shown_description`. ``description_certified`` says whether the
+    shown description is certified, on tables (their own or their Term's) and
+    on columns. Its sample values are always its own.
     """
     if not table_ids:
         return []
@@ -1153,6 +1210,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_table.c.id,
                 s.catalog_table.c.name,
                 table_description_expr().label("description"),
+                table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
                 s.catalog_database.c.name.label("database_name"),
                 s.catalog_schema.c.name.label("schema_name"),
@@ -1160,7 +1218,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.name.label("column_name"),
                 s.catalog_column.c.data_type,
                 s.catalog_column.c.description.label("own_description"),
+                s.catalog_column.c.description_certified.label("own_certified"),
                 column_attribute_description_expr().label("attribute_description"),
+                column_attribute_certified_expr().label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.is_nullable,
@@ -1191,6 +1251,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 "id": row["id"],
                 "name": row["name"] or "",
                 "description": row["description"] or "",
+                "description_certified": bool(row["description_certified"]),
                 "database_name": row["database_name"] or "",
                 "schema_name": row["schema_name"] or "",
                 "label": "Table",
@@ -1205,14 +1266,19 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
         # `name` is NOT NULL, so this cannot fire today -- kept so the shape
         # stays the same if that ever changes.
         if row["column_name"]:
+            description, certified = _shown_description(
+                row["own_description"],
+                bool(row["own_certified"]),
+                row["attribute_description"],
+                bool(row["attribute_certified"]),
+            )
             table["columns"].append(
                 {
                     "id": row["column_id"],
                     "name": row["column_name"],
                     "data_type": row["data_type"],
-                    "description": _joined_descriptions(
-                        row["own_description"], row["attribute_description"]
-                    ),
+                    "description": description,
+                    "description_certified": certified,
                     "format": row["format"],
                     "sample_values": parse_sample_values(row["sample_values"]),
                     "is_nullable": row["is_nullable"],

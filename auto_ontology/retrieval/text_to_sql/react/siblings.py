@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from auto_ontology.dal.datasources import fetch_table_column_names
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
@@ -155,27 +155,29 @@ def _only(table: dict, columns: list[str]) -> str:
     return f"only {_qualified(table)} has {listed}"
 
 
-def sibling_lines(
-    ctx: ToolContext, new_tables: list[dict]
-) -> list[tuple[str, list[dict]]]:
-    """A line for each near-copy of each new table, once per pair per episode.
+class SiblingLine(NamedTuple):
+    pair: frozenset[str]
+    line: str
+    tables: tuple[dict, dict]
 
-    Each line comes with the two tables it names.
-    """
-    lines: list[tuple[str, list[dict]]] = []
+
+def sibling_lines(ctx: ToolContext, tables: list[dict]) -> list[SiblingLine]:
+    """Build warnings for pairs that have not appeared in an observation."""
+    lines: list[SiblingLine] = []
+    pending: set[frozenset[str]] = set()
     ctx.counts_left = config.max_sibling_counts()
-    catalog = _catalog(ctx) if new_tables else []
-    for table in new_tables:
+    catalog = _catalog(ctx) if tables else []
+    for table in tables:
         for sibling in find_siblings(table, catalog):
             pair = frozenset((str(table["id"]), str(sibling.table["id"])))
-            if pair in ctx.sibling_pairs:
+            if pair in ctx.sibling_pairs or pair in pending:
                 continue
-            ctx.sibling_pairs.add(pair)
+            pending.add(pair)
             line = (
                 f"SIMILAR {_with_rows(ctx, table)} ~ {_with_rows(ctx, sibling.table)}: "
                 f"{sibling.shared} shared columns; "
                 f"{_only(table, sibling.only_here)}; "
                 f"{_only(sibling.table, sibling.only_there)}"
             )
-            lines.append((line, [table, sibling.table]))
+            lines.append(SiblingLine(pair, line, (table, sibling.table)))
     return lines

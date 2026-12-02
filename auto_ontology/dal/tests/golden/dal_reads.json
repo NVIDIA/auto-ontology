@@ -4097,6 +4097,7 @@
           {
             "data_type": "integer",
             "description": "Primary key of customer.",
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.rental.customer_id>",
             "is_nullable": false,
@@ -4107,6 +4108,7 @@
           {
             "data_type": "integer",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.rental.inventory_id>",
             "is_nullable": false,
@@ -4117,6 +4119,7 @@
           {
             "data_type": "integer",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.rental.rental_id>",
             "is_nullable": false,
@@ -4127,6 +4130,7 @@
           {
             "data_type": "integer",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.rental.staff_id>",
             "is_nullable": false,
@@ -4137,6 +4141,7 @@
           {
             "data_type": "timestamp with time zone",
             "description": "When the rental started.",
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.rental.rental_date>",
             "is_nullable": false,
@@ -4147,6 +4152,7 @@
           {
             "data_type": "timestamp with time zone",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.rental.last_update>",
             "is_nullable": false,
@@ -4157,6 +4163,7 @@
           {
             "data_type": "timestamp with time zone",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.rental.return_date>",
             "is_nullable": true,
@@ -4167,6 +4174,7 @@
         ],
         "database_name": "pagila",
         "description": "A single film rental transaction.",
+        "description_certified": true,
         "id": "<table:pagila.public.rental>",
         "label": "Table",
         "name": "rental",
@@ -4180,6 +4188,7 @@
           {
             "data_type": "integer",
             "description": "Primary key of film.",
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.film_id>",
             "is_nullable": false,
@@ -4190,6 +4199,7 @@
           {
             "data_type": "integer",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.language_id>",
             "is_nullable": false,
@@ -4200,6 +4210,7 @@
           {
             "data_type": "integer",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.original_language_id>",
             "is_nullable": true,
@@ -4210,6 +4221,7 @@
           {
             "data_type": "mpaa_rating",
             "description": "MPAA rating; an enum.",
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.rating>",
             "is_nullable": true,
@@ -4220,6 +4232,7 @@
           {
             "data_type": "numeric",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.rental_rate>",
             "is_nullable": false,
@@ -4230,6 +4243,7 @@
           {
             "data_type": "numeric",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.replacement_cost>",
             "is_nullable": false,
@@ -4240,6 +4254,7 @@
           {
             "data_type": "smallint",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.length>",
             "is_nullable": true,
@@ -4250,6 +4265,7 @@
           {
             "data_type": "smallint",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.rental_duration>",
             "is_nullable": false,
@@ -4260,6 +4276,7 @@
           {
             "data_type": "text",
             "description": "The film's title.",
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.title>",
             "is_nullable": false,
@@ -4270,6 +4287,7 @@
           {
             "data_type": "text",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.description>",
             "is_nullable": true,
@@ -4280,6 +4298,7 @@
           {
             "data_type": "text[]",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.special_features>",
             "is_nullable": true,
@@ -4290,6 +4309,7 @@
           {
             "data_type": "timestamp with time zone",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.last_update>",
             "is_nullable": false,
@@ -4300,6 +4320,7 @@
           {
             "data_type": "tsvector",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.fulltext>",
             "is_nullable": false,
@@ -4310,6 +4331,7 @@
           {
             "data_type": "year",
             "description": null,
+            "description_certified": false,
             "format": null,
             "id": "<col:pagila.public.film.release_year>",
             "is_nullable": true,
@@ -4320,6 +4342,7 @@
         ],
         "database_name": "pagila",
         "description": "A motion picture available for rental.",
+        "description_certified": true,
         "id": "<table:pagila.public.film>",
         "label": "Table",
         "name": "film",

@@ -585,11 +585,11 @@ def test_react_join_uses_the_selected_schema_for_same_named_tables(
             database_name=f"{world.prefix}-shopdb",
             seen_tables={world.tables["locations"]: tables[world.tables["locations"]]},
         )
-        lines = react_catalog._join_lines(ctx, [tables[device_id]])
+        routes = react_catalog._join_lines(ctx, [tables[device_id]], [device_id])
         if device_id == archived_devices:
-            assert lines == []
+            assert routes == []
         else:
-            assert [line for line, _ in lines] == [
+            assert [route.line for route in routes] == [
                 "JOIN public.devices ↔ public.locations: "
                 "public.devices.location_id = public.locations.id"
             ]
