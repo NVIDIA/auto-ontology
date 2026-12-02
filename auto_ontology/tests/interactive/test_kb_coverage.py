@@ -5,7 +5,7 @@
 from auto_ontology.retrieval.interactive.kb_coverage import expand_kb_with_children
 
 
-def test_expand_kb_with_children_includes_grandchildren():
+def test_expand_kb_with_children_includes_grandchildren() -> None:
     formatted_kb = "- PAR\n  Parent entry text\n"
     children_map = {
         "PAR": ["- CGPI\n  Child entry text"],
@@ -18,7 +18,7 @@ def test_expand_kb_with_children_includes_grandchildren():
     assert "SPR" in expanded
 
 
-def test_expand_kb_with_children_order_independent():
+def test_expand_kb_with_children_order_independent() -> None:
     """A grandchild must surface regardless of children_map's key order.
 
     A single pass over children_map.items() only reaches a grandchild when the
@@ -39,7 +39,7 @@ def test_expand_kb_with_children_order_independent():
     assert "SPR" in expanded
 
 
-def test_expand_kb_with_children_three_levels_deep():
+def test_expand_kb_with_children_three_levels_deep() -> None:
     formatted_kb = "- PAR\n  Parent entry text\n"
     children_map = {
         "GGC": ["- GGGC\n  Great-great-grandchild entry text"],
