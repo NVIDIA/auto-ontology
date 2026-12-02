@@ -81,6 +81,14 @@ def _serialized_model_import() -> Iterator[None]:
             ).fetchone()
             if not acquired or not acquired[0]:
                 raise ModelImportBusyError("Another model import is still in progress")
+            # Keep the lock across the embedding flush as well as the catalog
+            # transaction so a later import cannot publish its vectors first.
+            #
+            # This is a session lock, not a lease. If this dedicated connection
+            # drops while the body is running, PostgreSQL releases the lock and
+            # the local import cannot detect that until the connection is used
+            # again. The process lock still protects this worker, but another
+            # worker could then start an import; that rare failure mode is accepted.
             # Closing this dedicated connection releases its session lock without
             # risking a cleanup query masking the committed import result.
             yield
