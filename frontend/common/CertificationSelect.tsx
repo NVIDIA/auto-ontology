@@ -63,8 +63,14 @@ export const CertificationSelect = ({
 			trigger={({ toggle }) => (
 				<button
 					type="button"
-					onClick={toggle}
-					disabled={saving}
+					// `aria-disabled` rather than `disabled`: the menu hands focus back to this
+					// button as a choice is made, and a disabled button would drop it while the
+					// save is pending. Activation is blocked here instead.
+					onClick={(event) => {
+						if (saving) return;
+						toggle(event);
+					}}
+					aria-disabled={saving}
 					// The badge inside is decorative, so the trigger has to name the
 					// status it is about to change as well as the action.
 					title={
