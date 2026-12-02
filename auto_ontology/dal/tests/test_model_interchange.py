@@ -21,7 +21,10 @@ the schema expects, and `True` is a plausible one.
 from __future__ import annotations
 
 import os
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -31,7 +34,7 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 from auto_ontology.server.model_interchange.schemas import AutoOntologyModelDocument  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
@@ -669,6 +672,188 @@ def test_a_failed_import_leaves_nothing_behind(world) -> None:
 # --------------------------------------------------------------------------
 # replace
 # --------------------------------------------------------------------------
+
+
+def _add_semantic_fk_target(world: World) -> str:
+    attribute = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-customer-id",
+        description="the customer identifier",
+        source_column="id",
+        term_name=f"{world.prefix}-Order",
+        table_id=world.customers,
+    )
+    _link(s.column__has_attribute, column_id=world.customer_id, attribute_id=attribute)
+    _link(s.column_attribute__term, attribute_id=attribute, term_id=world.term)
+    return attribute
+
+
+def _semantic_fk_pairs(column_id: str) -> set[tuple[str, bool]]:
+    fk = s.column__semantic_fk.c
+    return {
+        (row["attribute_id"], row["use_in_join_paths"])
+        for row in store().query_read(
+            select(fk.attribute_id, fk.use_in_join_paths).where(
+                fk.column_id == column_id
+            )
+        )
+    }
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_reimport_repoints_only_authoritative_semantic_fks(
+    world: World, replace: bool
+) -> None:
+    target = _add_semantic_fk_target(world)
+    outside = World(f"{world.prefix}-outside")
+    _link(
+        s.column__semantic_fk,
+        column_id=world.customer_ref,
+        attribute_id=outside.attribute,
+    )
+    _link(
+        s.column__semantic_fk,
+        column_id=outside.customer_ref,
+        attribute_id=world.attribute,
+    )
+
+    document = _document(world)
+    document.semantic_layer.semantic_fks = [
+        mi.ModelSemanticFk(
+            column_id=world.customer_ref,
+            column_attribute_id=target,
+            use_in_join_paths=False,
+        )
+    ]
+    expected = {(target, False), (outside.attribute, True)}
+    if not replace:
+        expected.add((world.attribute, True))
+
+    for _ in range(2):
+        mi.apply_import_model(document, replace=replace)
+        assert _semantic_fk_pairs(world.customer_ref) == expected
+
+    assert _semantic_fk_pairs(outside.customer_ref) == {
+        (outside.attribute, True),
+        (world.attribute, True),
+    }
+    assert {
+        (fk.column_attribute_id, fk.use_in_join_paths)
+        for fk in _document(world).semantic_layer.semantic_fks
+    } == expected - {(outside.attribute, True)}
+
+
+def test_replace_with_empty_semantic_fk_list_removes_in_scope_edge(
+    world: World,
+) -> None:
+    document = _document(world)
+    document.semantic_layer.semantic_fks.clear()
+
+    mi.apply_import_model(document, replace=True)
+
+    assert _semantic_fk_pairs(world.customer_ref) == set()
+
+
+def test_replace_keeps_existing_links_if_the_new_target_cannot_be_resolved(
+    world: World,
+) -> None:
+    document = _document(world)
+    document.semantic_layer.semantic_fks[0].column_attribute_id = "outside-the-document"
+
+    mi.apply_import_model(document, replace=True)
+
+    assert _semantic_fk_pairs(world.customer_ref) == {(world.attribute, True)}
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_import_rejects_semantic_fk_sources_outside_the_database_scope(
+    world: World, replace: bool
+) -> None:
+    outside = World(f"{world.prefix}-outside")
+    target = _add_semantic_fk_target(world)
+    document = _document(world)
+    document.data_layer.databases[0].id = outside.database
+    document.semantic_layer.semantic_fks[0].column_attribute_id = target
+
+    before = _semantic_fk_pairs(world.customer_ref)
+    with pytest.raises(
+        mi.ModelImportValidationError,
+        match="source columns resolve outside the imported database scope",
+    ):
+        mi.apply_import_model(document, replace=replace)
+
+    assert _semantic_fk_pairs(world.customer_ref) == before
+    assert _semantic_fk_pairs(outside.customer_ref) == {(outside.attribute, True)}
+
+
+def test_replace_rolls_back_semantic_fk_changes_when_a_later_write_fails(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _add_semantic_fk_target(world)
+    document = _document(world)
+    document.semantic_layer.semantic_fks[0].column_attribute_id = target
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        assert _semantic_fk_pairs(world.customer_ref) == {(target, True)}
+        raise RuntimeError("SQL attribute import failed")
+
+    monkeypatch.setattr(mi, "_import_sql_attributes", fail)
+    with pytest.raises(RuntimeError, match="SQL attribute import failed"):
+        mi.apply_import_model(document, replace=True)
+
+    assert _semantic_fk_pairs(world.customer_ref) == {(world.attribute, True)}
+
+
+def test_concurrent_replacements_do_not_merge_their_semantic_fks(world: World) -> None:
+    target = _add_semantic_fk_target(world)
+    first = _document(world)
+    second = first.model_copy(deep=True)
+    second.semantic_layer.semantic_fks[0].column_attribute_id = target
+    # Prime imported IDs so incidental locks from stamping them cannot make
+    # this test pass. Start with no edge for either DELETE to lock.
+    mi.apply_import_model(first, replace=False)
+    edge = s.column__semantic_fk
+    store().query_write(edge.delete().where(edge.c.column_id == world.customer_ref))
+
+    first_applied, release_first, second_started = Event(), Event(), Event()
+    second_pid: int | None = None
+
+    def apply_first() -> None:
+        with write_transaction():
+            mi.apply_import_model(first, replace=True)
+            first_applied.set()
+            assert release_first.wait(10)
+
+    def apply_second() -> None:
+        nonlocal second_pid
+        with write_transaction():
+            second_pid = store().query_read("SELECT pg_backend_pid() AS pid")[0]["pid"]
+            second_started.set()
+            mi.apply_import_model(second, replace=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_future = pool.submit(apply_first)
+        try:
+            assert first_applied.wait(5)
+            second_future = pool.submit(apply_second)
+            assert second_started.wait(5)
+            deadline = time.monotonic() + 5
+            while not second_future.done() and time.monotonic() < deadline:
+                blocked = store().query_read(
+                    "SELECT cardinality(pg_blocking_pids(:pid)) > 0 AS blocked",
+                    {"pid": second_pid},
+                )[0]["blocked"]
+                if blocked:
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("the second import did not wait for the first transaction")
+        finally:
+            release_first.set()
+        first_future.result(timeout=5)
+        second_future.result(timeout=5)
+
+    assert _semantic_fk_pairs(world.customer_ref) == {(target, True)}
 
 
 def test_replace_drops_a_term_the_payload_omits(world) -> None:
