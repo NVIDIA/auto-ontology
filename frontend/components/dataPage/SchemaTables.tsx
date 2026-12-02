@@ -30,6 +30,7 @@ import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { searchTables } from '@/lib/data/table-list';
+import { mergeSaved, partialTableEdit, shownTables } from '@/lib/data/table-save';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import type {
@@ -449,10 +450,7 @@ export const SchemaTables = ({
 	// Tables from the tree already carry what was saved, partial tag results included, since a
 	// save patches the tree; the saved overlay only stands in for tables read outside it.
 	const tables = useMemo(
-		() =>
-			schema.tables.length > 0
-				? schema.tables
-				: (settled?.tables ?? []).map((table): Table => ({ ...table, ...saved[table.id] })),
+		() => shownTables(schema.tables, settled?.tables ?? [], saved),
 		[schema.tables, settled, saved],
 	);
 	useEffect(() => {
@@ -490,24 +488,15 @@ export const SchemaTables = ({
 			const result = await onSaveTable(table, drafts[id]);
 			if (result.error) {
 				failure = result.message ?? 'Failed to save changes';
-				if (result.tags != null || result.applied != null) {
-					partial[id] = {
-						...result.applied,
-						...(result.tags != null ? { tags: result.tags } : {}),
-					};
-				}
+				const left = partialTableEdit(result);
+				if (left != null) partial[id] = left;
 				break;
 			}
 			done[id] = drafts[id];
 		}
 		setSaving(false);
 		// Whatever landed is shown; the rest stays as a draft to try again.
-		setSaved((current) => {
-			const next = { ...current };
-			for (const id of Object.keys(done)) next[id] = { ...next[id], ...done[id] };
-			for (const id of Object.keys(partial)) next[id] = { ...next[id], ...partial[id] };
-			return next;
-		});
+		setSaved((current) => mergeSaved(current, done, partial));
 		setDrafts((current) => {
 			const next = { ...current };
 			for (const id of Object.keys(done)) delete next[id];
