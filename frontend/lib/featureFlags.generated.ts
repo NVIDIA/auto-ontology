@@ -133,7 +133,7 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		description: "Predictive questions via KumoRFM.",
 	},
 	conversation_verify_enabled: {
-		name: "Conversation Memory",
+		name: "Verify Conversation Memory",
 		group: "Retrieval",
 		category: "Conversations - population",
 		description: "Double-checks memory built from past conversations against the original turns. Slower builds.",

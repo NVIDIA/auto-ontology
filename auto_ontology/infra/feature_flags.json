@@ -130,7 +130,7 @@
     },
     {
       "key": "conversation_verify_enabled",
-      "name": "Conversation Memory",
+      "name": "Verify Conversation Memory",
       "group": "Retrieval",
       "category": "Conversations - population",
       "default": false,
