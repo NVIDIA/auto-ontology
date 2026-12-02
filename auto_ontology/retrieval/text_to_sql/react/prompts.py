@@ -683,14 +683,20 @@ SUBMIT_WITH_OPTIONAL_SQL_TOOL = _submit_with_optional_sql_tool()
 #: A list of strings rather than of objects: models get a list of two-field
 #: records wrong far more often than they mistype a separator, and the two
 #: fields here are the two ``read_turn`` already takes.
+#:
+#: Written with an example because the first run without one cited
+#: "conversation#29": the two attributes were read off the tag by name rather
+#: than by value, and a citation naming no transcript counts as a citation of
+#: nothing -- which is the very thing being measured.
 _CITED_PARAMETER = {
     "type": "array",
     "items": {"type": "string"},
     "description": (
-        "What this answer rests on: a turn as conversation#n, copied from "
-        "its tag, or note for the conversation note. Name only what you "
-        "were shown the words of. Leave it out when the answer rests on "
-        "neither."
+        "What this answer rests on: a turn, written as the value of its "
+        "conversation attribute, then #, then its n -- a turn tagged "
+        '<turn n="29" conversation="7"> is cited as 7#29. Or note, for the '
+        "conversation note. Name only what you were shown the words of, and "
+        "leave it out when the answer rests on neither."
     ),
 }
 
