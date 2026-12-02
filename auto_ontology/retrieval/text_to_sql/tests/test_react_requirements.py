@@ -251,6 +251,51 @@ def test_each_kind_is_met_by_what_can_express_it(
     assert (_unmet(requirement, sql) is None) is met
 
 
+@pytest.mark.parametrize(
+    ("requirement", "sql", "met"),
+    [
+        (Requirement(kind="order", phrase="sorted by revenue"), "SELECT c, SUM(r) FROM o GROUP BY c ORDER BY 2 DESC", True),
+        (Requirement(kind="order", phrase="sorted by revenue"), "SELECT c, SUM(r) FROM o GROUP BY c", False),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o WHERE d >= DATE('now', '-3 months')", True),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o WHERE d >= CURRENT_DATE - INTERVAL '3' MONTH", True),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o WHERE d >= '2026-09-01'", True),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o", False),
+        (Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]), "SELECT name, email, city FROM c", True),
+        (Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]), "SELECT * FROM c", True),
+        (Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]), "SELECT name, COUNT(*) FROM c GROUP BY name", False),
+        (Requirement(kind="ratio", phrase="what share of orders"), "SELECT SUM(x) * 1.0 / COUNT(*) FROM o", True),
+        (Requirement(kind="ratio", phrase="what share of orders"), "SELECT AVG(CASE WHEN s = 'late' THEN 1 ELSE 0 END) FROM o", True),
+        (Requirement(kind="ratio", phrase="what share of orders"), "SELECT COUNT(*) FROM o WHERE s = 'late'", False),
+        (Requirement(kind="scale", phrase="in thousands", value="thousand"), "SELECT SUM(r) / 1000 FROM o", True),
+        (Requirement(kind="scale", phrase="in thousands", value="thousand"), "SELECT SUM(r) FROM o", False),
+    ],
+)  # fmt: skip
+def test_each_newer_kind_is_met_by_what_can_express_it(
+    requirement: Requirement, sql: str, met: bool
+) -> None:
+    assert (_unmet(requirement, sql) is None) is met
+
+
+def test_named_outputs_and_scales_must_be_in_the_question(
+    extracted: list[list[Requirement]],
+) -> None:
+    question = "List the name, email and city of customers, revenue in thousands."
+    extracted[0] = [
+        Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]),
+        Requirement(kind="columns", phrase="name, email and city", items=["name", "phone"]),
+        Requirement(kind="columns", phrase="name, email and city", items=["name"]),
+        Requirement(kind="scale", phrase="in thousands", value="thousand"),
+        Requirement(kind="scale", phrase="in thousands", value="million"),
+    ]  # fmt: skip
+
+    kept = extract_requirements(_Model(), question)
+
+    assert [(r.kind, r.value, r.items) for r in kept] == [
+        ("columns", None, ["name", "email", "city"]),
+        ("scale", "thousand", []),
+    ]
+
+
 def test_a_count_and_a_quantifier_are_both_named() -> None:
     line = _unmet(
         Requirement(

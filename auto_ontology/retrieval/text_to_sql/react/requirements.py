@@ -6,22 +6,27 @@
 
 A query can parse, run and return rows while leaving out a condition the
 question set: a filter dropped on an empty slice, a precondition such as "every
-item measured three times" never checked, a top-N without its cutoff.
+item measured three times" never checked, a top-N without its cutoff, a count
+where a share was asked for.
 
 The question's explicit requirements are read once per episode, by one
 structured-output call to the episode's model on the first SQL submission:
-values to filter by, absolute years and dates, a top-N, distinctness, and
-quantified population conditions ("every", "none", "at least N"). A
-requirement is kept only when its phrase is in the question and its value in
-its phrase, so the call cannot add one the question does not state. Relative
-windows, definitions and output columns are not read.
+values to filter by, absolute years and dates, relative windows, a
+top-N, distinctness, ordering, the outputs the question names, a share or
+ratio, a scale such as "in thousands", and quantified population conditions
+("every", "none", "at least N"). A requirement is kept only when its phrase is
+in the question and its value in its phrase, so the call cannot add one the
+question does not state. Which source a value comes from and how a term is
+defined are #253's.
 
 The check of each against the SQL is deterministic and lenient, because a false
-alarm costs a turn: a value or a year has to appear in some literal, a top-N
-its number, distinctness a DISTINCT or a GROUP BY, an "every" or "none" a
-construct that can express it (EXISTS, HAVING, NOT IN, EXCEPT, IS NULL), and a
-count its number. Showing a requirement is not meeting it; this catches a query
-that cannot meet it.
+alarm costs a turn: a value or a year has to appear in some literal, a relative
+window a date function, an interval or a date literal, a top-N its number,
+distinctness a DISTINCT or a GROUP BY, ordering an ORDER BY, named outputs as
+many output columns, a share a division or an average, a scale its factor, an
+"every" or "none" a construct that can express it (EXISTS, HAVING, NOT IN,
+EXCEPT, IS NULL), and a count its number. Showing a requirement is not meeting
+it; this catches a query that cannot meet it.
 
 A query missing one is held back once, before it runs, with the requirements it
 misses. The model may know better — a stored code for a named value, a date
@@ -52,19 +57,38 @@ logger = logging.getLogger(__name__)
 
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_DATE_TEXT = re.compile(r"\d{4}-\d{2}")
 _NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
     "twenty": 20, "fifty": 50, "hundred": 100,
 }  # fmt: skip
+_SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
 _MIN_PATTERN_CHARS = 3
 _QUANTIFIED = (exp.Exists, exp.Having, exp.Except, exp.Intersect, exp.All, exp.Any)
+# Node classes whose name says they compute with dates: DateAdd, DateTrunc,
+# CurrentDate, CurrentTimestamp, Interval, TsOrDsAdd, StrToTime, ...
+_DATE_NODE = re.compile(r"Date|Time|Interval|Current|Now", re.IGNORECASE)
+_DATE_FUNCTIONS = {"now", "date", "datetime", "julianday", "strftime", "getdate"}
+
+Kind = Literal[
+    "value",
+    "time",
+    "relative_time",
+    "top_n",
+    "distinct",
+    "order",
+    "columns",
+    "ratio",
+    "scale",
+    "population",
+]
 
 
 class Requirement(StrictLLMOutputModel):
     """One thing the question states the answer must respect."""
 
-    kind: Literal["value", "time", "top_n", "distinct", "population"]
+    kind: Kind
     phrase: str = Field(
         description="The words of the question that state it, copied exactly."
     )
@@ -72,12 +96,17 @@ class Requirement(StrictLLMOutputModel):
         default=None,
         description=(
             "value: the value as the question writes it. time: the year or date "
-            "as YYYY, YYYY-MM or YYYY-MM-DD. top_n: N as digits. population: the "
-            "number in the condition as digits, if it has one. distinct: null."
+            "as YYYY, YYYY-MM or YYYY-MM-DD. top_n: N as digits. scale: "
+            "thousand, million or billion. population: the number in the "
+            "condition as digits, if it has one. Otherwise null."
         ),
     )
     quantifier: Literal["every", "none", "at_least", "at_most", "exactly"] | None = (
         Field(default=None, description="population only: how the condition counts.")
+    )
+    items: list[str] = Field(
+        default_factory=list,
+        description="columns only: each output the question names, in its words.",
     )
 
 
@@ -96,12 +125,22 @@ when it states none.
 Kinds:
 - value: a specific value the answer is restricted to: a name, code, status, \
 category or identifier ("site S0001", "status 'open'", "in Germany"). Not a \
-measure, not a threshold.
+measure, not a threshold, and not a condition worked out from the data, such \
+as "late", "overdue" or "repeat customers".
 - time: an absolute year or date the answer is restricted to ("in 2016", \
-"January 2016", "on 2024-03-01"). Not relative windows such as "last month".
+"January 2016", "on 2024-03-01").
+- relative_time: a window relative to now ("in the last 3 months", "this \
+year", "since last week").
 - top_n: the question asks for the top, bottom, first or last N; N is 1 for \
 "the highest" or "the most".
 - distinct: the question asks to count or list distinct or unique things.
+- order: the question asks for the result sorted or ranked ("sorted by \
+revenue", "in descending order"). Not a top-N alone.
+- columns: the question names two or more outputs to return ("list the name, \
+email and city of ..."); items lists them.
+- ratio: the question asks for a share, proportion, percentage, rate or ratio \
+rather than a quantity.
+- scale: the question asks for the figure in thousands, millions or billions.
 - population: a quantified condition on which entities count: every or all \
 ("customers whose every order shipped"), none or without ("groups with no \
 orders"), at least, at most or exactly N ("items measured at least 3 times").
@@ -117,9 +156,7 @@ def requirements_rejection(
         return None
     if statement is None:
         return None
-    if ctx.requirements is None:
-        ctx.requirements = extract_requirements(ctx.prediction_llm, ctx.question)
-    missed = [m for r in ctx.requirements if (m := unmet(r, statement))]
+    missed = [m for r in question_requirements(ctx) if (m := unmet(r, statement))]
     if not missed:
         return None
     query = statement.sql()
@@ -131,6 +168,13 @@ def requirements_rejection(
         "show:\n- " + "\n- ".join(missed) + "\nFix the query if it misses one. "
         f"If it meets them in another way, {resubmit} again."
     )
+
+
+def question_requirements(ctx: ToolContext) -> list[Requirement]:
+    """The episode's requirements, read on first use."""
+    if ctx.requirements is None:
+        ctx.requirements = extract_requirements(ctx.prediction_llm, ctx.question)
+    return ctx.requirements
 
 
 def extract_requirements(llm: Any, question: str) -> list[Requirement]:
@@ -169,15 +213,23 @@ def _grounded(requirement: Requirement, question: str) -> bool:
     if not phrase or phrase not in _normalized(question):
         return False
     value = _normalized(requirement.value or "")
-    if requirement.kind == "value":
+    kind = requirement.kind
+    if kind == "value":
         return bool(value) and value.strip("'\"") in phrase
-    if requirement.kind == "time":
+    if kind == "time":
         year = _YEAR.search(value)
         return year is not None and year[0] in phrase
-    if requirement.kind == "top_n":
+    if kind == "top_n":
         number = _int(value)
         return number is not None and (number == 1 or _says_number(phrase, number))
-    if requirement.kind == "population":
+    if kind == "scale":
+        return value in _SCALES and value in phrase
+    if kind == "columns":
+        items = [_normalized(item) for item in requirement.items]
+        return len(items) >= 2 and all(
+            item and all(word in phrase for word in item.split()) for item in items
+        )
+    if kind == "population":
         if requirement.quantifier is None:
             return False
         if value:
@@ -197,17 +249,24 @@ def _int(text: str) -> int | None:
     return int(text) if re.fullmatch(r"\d+", text or "") else None
 
 
+def _decimal(text: str) -> Decimal | None:
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
 def unmet(requirement: Requirement, statement: exp.Expression) -> str | None:
     """A line on why *statement* cannot meet *requirement*, or ``None``."""
     phrase = requirement.phrase.strip()
     strings, numbers = _literals(statement)
     value = (requirement.value or "").strip()
-    if requirement.kind == "value":
-        wanted = value.strip("'\"").lower()
-        if _holds_value(wanted, strings, numbers):
+    kind = requirement.kind
+    if kind == "value":
+        if _holds_value(value.strip("'\"").lower(), strings, numbers):
             return None
         return f'"{phrase}": no literal in the query holds {value!r}.'
-    if requirement.kind == "time":
+    if kind == "time":
         year = _YEAR.search(value)
         if (
             year is None
@@ -216,27 +275,66 @@ def unmet(requirement: Requirement, statement: exp.Expression) -> str | None:
         ):
             return None
         return f'"{phrase}": no literal in the query holds the year {year[0]}.'
-    if requirement.kind == "top_n":
+    if kind == "relative_time":
+        if _computes_dates(statement, strings):
+            return None
+        return (
+            f'"{phrase}": the query has no date function, interval, current date '
+            "or date literal to bound the window."
+        )
+    if kind == "top_n":
         n = _int(value)
         if n is None or n in numbers:
             return None
         if n == 1 and statement.find(exp.Max, exp.Min) is not None:
             return None
         return f'"{phrase}": the query has no {n}, as a LIMIT or a rank cutoff.'
-    if requirement.kind == "distinct":
+    if kind == "distinct":
         if statement.find(exp.Distinct, exp.Group) is not None:
             return None
         return f'"{phrase}": the query has no DISTINCT and no GROUP BY.'
-    lines = []
-    n = _int(value)
-    if n is not None and not {n - 1, n, n + 1} & set(numbers):
-        lines.append(f"the query has no {n}")
+    if kind == "order":
+        if statement.find(exp.Order) is not None:
+            return None
+        return f'"{phrase}": the query has no ORDER BY.'
+    if kind == "columns":
+        outputs = _outputs(statement)
+        if outputs is None or len(outputs) >= len(requirement.items):
+            return None
+        return (
+            f'"{phrase}": the question names {len(requirement.items)} outputs '
+            f"({', '.join(requirement.items)}) and the query returns {len(outputs)}."
+        )
+    if kind == "ratio":
+        if statement.find(exp.Div, exp.Avg) is not None:
+            return None
+        return (
+            f'"{phrase}": the query divides nothing and averages nothing, so it '
+            "returns a quantity, not a share."
+        )
+    if kind == "scale":
+        factor = _SCALES.get(value.lower())
+        if factor is None or factor in numbers or statement.find(exp.Pow) is not None:
+            return None
+        return f'"{phrase}": the query has no {factor:,} to scale the figure by.'
+    lines = _count_missing(value, numbers)
     if requirement.quantifier in ("every", "none") and not _quantifies(statement):
         lines.append(
             "nothing in it checks the condition across each entity's rows "
             "(NOT EXISTS, HAVING, NOT IN, EXCEPT, or LEFT JOIN ... IS NULL)"
         )
     return f'"{phrase}": {"; ".join(lines)}.' if lines else None
+
+
+def _count_missing(value: str, numbers: list[Decimal]) -> list[str]:
+    """``["the query has no N"]`` when the condition's N is missing, else ``[]``.
+
+    "At least 3" is as often written ``> 2`` as ``>= 3``, so N ± 1 counts.
+    """
+    n = _int(value)
+    if n is not None and not {n - 1, n, n + 1} & set(numbers):
+        return [f"the query has no {n}"]
+    return []
 
 
 def _literals(statement: exp.Expression) -> tuple[list[str], list[Decimal]]:
@@ -246,11 +344,8 @@ def _literals(statement: exp.Expression) -> tuple[list[str], list[Decimal]]:
         text = str(literal.this)
         if literal.is_string:
             strings.append(text.lower())
-            continue
-        try:
-            numbers.append(Decimal(text))
-        except InvalidOperation:
-            continue
+        elif (number := _decimal(text)) is not None:
+            numbers.append(number)
     return strings, numbers
 
 
@@ -278,3 +373,32 @@ def _quantifies(statement: exp.Expression) -> bool:
     return any(
         isinstance(node.expression, exp.Null) for node in statement.find_all(exp.Is)
     )
+
+
+def _computes_dates(statement: exp.Expression, strings: list[str]) -> bool:
+    """Whether *statement* can bound a window: a date function, interval or literal."""
+    if any(_DATE_TEXT.search(text) for text in strings):
+        return True
+    for node in statement.walk():
+        if isinstance(node, exp.Anonymous):
+            if str(node.name).lower() in _DATE_FUNCTIONS:
+                return True
+        elif isinstance(node, exp.Func) and _DATE_NODE.search(type(node).__name__):
+            return True
+    return False
+
+
+def _outputs(statement: exp.Expression) -> list[exp.Expression] | None:
+    """The outputs of *statement*'s first SELECT, or ``None`` for a ``*``."""
+    select = (
+        statement if isinstance(statement, exp.Select) else statement.find(exp.Select)
+    )
+    if select is None:
+        return None
+    if any(
+        isinstance(e, exp.Star)
+        or (isinstance(e, exp.Column) and isinstance(e.this, exp.Star))
+        for e in select.expressions
+    ):
+        return None
+    return list(select.expressions)
