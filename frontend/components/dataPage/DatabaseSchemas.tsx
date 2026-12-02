@@ -329,6 +329,19 @@ export const DatabaseSchemas = ({
 			'text/csv;charset=utf-8',
 		);
 
+	// Shown whatever the schema list holds, so the database's own editor is never
+	// out of reach: an empty database, a search with no match and a failed load
+	// all still show it.
+	const detailsLink = onOpenDetails ? (
+		<button
+			type="button"
+			onClick={onOpenDetails}
+			className="self-end text-sm text-[#3172c6] hover:underline dark:text-[#589bf2]"
+		>
+			Database details
+		</button>
+	) : null;
+
 	return (
 		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
 			<CatalogToolbar
@@ -365,9 +378,12 @@ export const DatabaseSchemas = ({
 				</p>
 			) : null}
 			{loading ? (
-				<div role="status" aria-label="Loading schemas">
-					<SkeletonCard rows={3} />
-				</div>
+				<>
+					<div role="status" aria-label="Loading schemas">
+						<SkeletonCard rows={3} />
+					</div>
+					<div className="mt-auto flex flex-col">{detailsLink}</div>
+				</>
 			) : failed ? (
 				<div
 					role="alert"
@@ -381,9 +397,13 @@ export const DatabaseSchemas = ({
 					>
 						Retry
 					</button>
+					{detailsLink}
 				</div>
 			) : visible.length === 0 ? (
-				<NoResults className="flex-1" />
+				<>
+					<NoResults className="flex-1" />
+					{detailsLink}
+				</>
 			) : (
 				<div className="flex flex-1 flex-col justify-between gap-5">
 					{editing ? (
@@ -429,15 +449,7 @@ export const DatabaseSchemas = ({
 					)}
 					<div className="flex items-center justify-between gap-4">
 						<RangeFooter count={visible.length} />
-						{onOpenDetails ? (
-							<button
-								type="button"
-								onClick={onOpenDetails}
-								className="text-sm text-[#3172c6] hover:underline dark:text-[#589bf2]"
-							>
-								Database details
-							</button>
-						) : null}
+						{detailsLink}
 					</div>
 				</div>
 			)}
