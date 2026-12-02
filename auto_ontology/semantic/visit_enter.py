@@ -503,11 +503,11 @@ def calculate_columns_profiling(
     columns: list[dict[str, Any]],
     connector: "SQLDatabase",
     *,
-    probe_distinct_values: bool = False,
+    probe_distinct_values: bool = True,
     pii_columns: set[str] | None = None,
-    profile_uniqueness: bool = False,
-    capture_sample_values: bool = False,
-    detect_date_formats: bool = False,
+    profile_uniqueness: bool = True,
+    capture_sample_values: bool = True,
+    detect_date_formats: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Profile a table's columns from a live sample of up to 1000 rows.
 
@@ -539,10 +539,10 @@ def calculate_columns_profiling(
     values that the row prefix may have missed.
 
     ``probe_distinct_values`` gates only that second step. The bounded
-    ``SELECT * ... LIMIT 1000`` always runs; the DISTINCT probe is the
-    unbounded one (a full-column scan per column on warehouses where
+    ``SELECT * ... LIMIT 1000`` runs whenever one of the three switches above is
+    on; the DISTINCT probe is the unbounded one (a full-column scan per column on warehouses where
     ``DISTINCT`` + ``LIMIT`` does not early-stop), so it is what the
-    "Distinct Value Scanning" setting turns off. With it off, a column keeps
+    "Distinct Column Sample Values" setting turns off. With it off, a column keeps
     the top-N values from the row sample rather than gaining nothing.
 
     Sample values keep the type the warehouse returned (see
@@ -913,21 +913,21 @@ def process_table(
     domain_summary: DomainSummary | None,
     embedder: SemanticEmbedder | None = None,
     database_name: str | None = None,
-    probe_distinct_values: bool = False,
-    probe_key_values: bool = False,
+    probe_distinct_values: bool = True,
+    probe_key_values: bool = True,
     extract_table_sql_attributes: bool = False,
-    mark_junction_tables: bool = False,
-    generate_descriptions: bool = False,
-    profile_uniqueness: bool = False,
-    capture_sample_values: bool = False,
-    detect_date_formats: bool = False,
+    mark_junction_tables: bool = True,
+    generate_descriptions: bool = True,
+    profile_uniqueness: bool = True,
+    capture_sample_values: bool = True,
+    detect_date_formats: bool = True,
     commit_slot: AbstractContextManager[None] | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
-    ``probe_distinct_values`` mirrors the "Distinct Value Scanning" setting,
+    ``probe_distinct_values`` mirrors the "Distinct Column Sample Values" setting,
     read once per run by the caller. It gates only the per-column ``SELECT
-    DISTINCT`` probes; the bounded row sample always runs.
+    DISTINCT`` probes, not the bounded row sample.
 
     ``probe_key_values`` mirrors the ``semantic_fk_validation_enabled`` flag:
     whether the suspected FK and PK columns get their ascending distinct values
@@ -949,8 +949,9 @@ def process_table(
     :func:`calculate_columns_profiling` for what each controls. The sample is
     skipped when all three are off.
 
-    Every one of these defaults to False, like the flag behind it: a step runs
-    only when the caller asks for it. ``pipeline.py`` passes the flag values.
+    Each defaults to its flag's registry default, so a caller that passes
+    nothing does what a deployment that never touched the toggles would do.
+    ``pipeline.py`` passes the values it read for the run.
 
     ``commit_slot`` lets the parallel pipeline impose canonical table ordering
     only on persistence. Direct callers fall back to the process-local lock.

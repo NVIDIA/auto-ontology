@@ -119,7 +119,7 @@ Green: model call. Gray: deterministic (SQL or rules). Dashed: off by default or
 
 Catalog ingest runs in the ingestion service at startup, every 24 hours, and
 whenever a connection is added. Semantic compilation is off until an admin
-turns it on in **Settings → Semantic Compilation**; then it runs at startup,
+turns it on in **Settings → Management**; then it runs at startup,
 every 24 hours, and on demand. Each compilation processes only tables that don't have a term
 yet, so terms you've edited are kept.
 
@@ -139,7 +139,7 @@ yet, so terms you've edited are kept.
 | Step | Kind | Default | Controlled by |
 | --- | --- | --- | --- |
 | Extract tables, columns, keys, views, and query history | SQL | On | Connections (**Settings → Connections** or `CONNECTION_STRINGS`) |
-| Detect PII and tag columns | Rules first, then `REASONING` LLM for columns the rules can't decide | Off | **Settings → PII Settings** |
+| Detect PII and tag columns | Rules first, then `REASONING` LLM for columns the rules can't decide | Off | **Settings → Management** (PII Detection) |
 | Embed tables and columns into pgvector | `EMBED` | On | `EMBED_*` |
 | Replay tagging rules (only when compilation is off) | Rules | On when rules exist | **Settings → Rules** |
 
@@ -363,11 +363,9 @@ user to clarify.
 | Where | Setting | Affects |
 | --- | --- | --- |
 | **Settings → Connections** or `CONNECTION_STRINGS` | Source databases and connection tests | Ingest, answering |
-| **Settings → Semantic Compilation** | Enable compilation, Distinct Value Scanning, Reset Semantic Layer | Generate |
-| **Settings → PII Settings** | PII detection | Catalog ingest |
+| **Settings → Management** | Every feature flag (catalog ingest, PII detection, semantic layer stages, Semantic Compilation, agent features), Reset Semantic Layer, SQL query timeout | Ingest, generate, answering |
 | **Settings → Tags**, **Rules** | Tagging rules replayed after each pass | Catalog and ontology labels |
 | **Settings → Semantic Input** | Glossary definitions and custom prompts | Answering |
-| **Settings → Agent Settings** | SQL query timeout, Visualize SQL Results | Answering |
 | **Settings → Import / Export** | Ossie YAML import and export, Regenerate Embeddings | Ontology |
 | **Settings → Single Sign-On** | SSO | Access |
 | Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `DEFAULT_MODELS_*` | Every model call |

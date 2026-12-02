@@ -1776,8 +1776,8 @@
     "/api/configurations/visualization": {
       "get": {
         "tags": ["configurations"],
-        "summary": "Report whether the instance-wide \"Visualize SQL Results\" setting is on.",
-        "description": "Report whether the instance-wide \"Visualize SQL Results\" setting is on.\n\nThe flag lives under Settings > Agent Settings, stored in the\n`configurations` key/value table. The chat proxy route resolves the value per\nrequest, so a client cannot override it.",
+        "summary": "Report whether the instance-wide \"Visualize Query Results\" setting is on.",
+        "description": "Report whether the instance-wide \"Visualize Query Results\" setting is on.\n\nThe flag lives under Settings > Management, stored in the\n`configurations` key/value table. The chat proxy route resolves the value per\nrequest, so a client cannot override it.",
         "operationId": "get_api_configurations_visualization",
         "responses": {
           "200": {
@@ -1817,8 +1817,8 @@
       },
       "put": {
         "tags": ["configurations"],
-        "summary": "Turn the instance-wide \"Visualize SQL Results\" setting on or off (admin-only).",
-        "description": "Turn the instance-wide \"Visualize SQL Results\" setting on or off (admin-only).\n\nChat resolves the value per request, so the change takes effect on the next\nquestion without a client reload. It gates chart *generation* only — the\nresult table still renders when it is off.",
+        "summary": "Turn the instance-wide \"Visualize Query Results\" setting on or off (admin-only).",
+        "description": "Turn the instance-wide \"Visualize Query Results\" setting on or off (admin-only).\n\nChat resolves the value per request, so the change takes effect on the next\nquestion without a client reload. It gates chart *generation* only — the\nresult table still renders when it is off.",
         "operationId": "put_api_configurations_visualization",
         "requestBody": {
           "required": true,

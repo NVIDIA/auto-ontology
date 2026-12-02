@@ -56,6 +56,13 @@ through compilation, ingest, or model import.
 | PUT | `/api/configurations/semantic-compilation` | `semanticCompilation:manage` | Set `enabled`; enabling triggers a run best-effort. |
 | POST | `/api/semantic-compilation/reset` | `semanticCompilation:manage` | **Destructive and asynchronous.** Accepts a delete-and-rebuild of every database's compiled layer. 202 is not completion; poll and verify. Not cleanup after a small edit. |
 
+## Feature flags
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/api/configurations/feature-flags` | `featureFlag:read` | Every registered flag with its current value, as shown on Settings → Management. |
+| PUT | `/api/configurations/feature-flags` | `featureFlag:manage` | Set `{key, enabled}` for one registered flag; an unknown key is a 400. The stored value beats the flag's env var and default from the next read. Enabling `semantic_compilation_enabled` also triggers a run best-effort. |
+
 ## Model interchange
 
 | Method | Path | Permission | Notes |

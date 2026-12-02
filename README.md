@@ -159,7 +159,7 @@ The ontology answers six questions, each with its own element:
 
 **Generate:** the ingestion service builds a first draft from the source
 databases, and people refine it. Semantic compilation starts once you turn it
-on in **Settings → Semantic Compilation**.
+on in **Settings → Management**.
 
 - **Catalog ingest:** read tables, columns, keys, views, and query history; tag
   PII if you turn on PII detection; embed tables and columns in pgvector.

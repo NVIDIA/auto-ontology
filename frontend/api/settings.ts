@@ -110,7 +110,7 @@ export const piiDetectionApi = {
 		}),
 };
 
-// Instance-wide "Visualize SQL Results" toggle (Settings > Agent Settings).
+// Instance-wide "Visualize Query Results" toggle (Settings > Management).
 export const visualizationApi = {
 	get: (): Promise<ResponseWithError<{ enabled: boolean }>> =>
 		requests.get('configurations/visualization'),
@@ -128,7 +128,7 @@ export const featureFlagsApi = {
 		requests.put('configurations/feature-flags', { key, enabled }),
 };
 
-// Instance-wide timeout for SQL the text-to-SQL agent runs (Settings > Agent Settings).
+// Instance-wide timeout for SQL the text-to-SQL agent runs (Settings > Management).
 export const sqlQueryTimeoutApi = {
 	get: (): Promise<ResponseWithError<{ seconds: number }>> =>
 		requests.get('configurations/sql-query-timeout'),

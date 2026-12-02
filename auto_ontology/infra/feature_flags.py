@@ -140,7 +140,7 @@ def _read_env_flag(name: str) -> bool | None:
     return None
 
 
-# Written by the PII Settings tab. Opt-in: ingest does not classify columns
+# Written by the PII Detection toggle on Settings > Management. Opt-in: ingest does not classify columns
 # until an admin turns the toggle on.
 PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 
@@ -150,7 +150,7 @@ PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 # not ask for.
 CONVERSATION_VERIFY_ENABLED_KEY = "conversation_verify_enabled"
 
-# Written by the SQL Query Timeout field on Settings > Agent Settings: how long
+# Written by the SQL Query Timeout field on Settings > Management: how long
 # a statement the text-to-SQL agent issues may run before it is cancelled. An
 # instance without the frontend never writes the row and gets the default.
 SQL_QUERY_TIMEOUT_SECONDS_KEY = "sql_query_timeout_seconds"
@@ -244,7 +244,7 @@ def read_configuration_int(
 def get_sql_query_timeout_seconds() -> int:
     """How long one agent-issued SQL statement may run, in seconds.
 
-    Read per statement, so a change on Settings > Agent Settings applies to the
+    Read per statement, so a change on Settings > Management applies to the
     next query without a restart. Defaults to
     :data:`DEFAULT_SQL_QUERY_TIMEOUT_SECONDS` when the frontend has never
     written the setting, including deployments that run without it.

@@ -86,13 +86,13 @@ def _timeout_message(timeout_s: float, elapsed_s: float | None) -> str:
     if elapsed_s is not None and elapsed_s < timeout_s * _OWN_CAP_FRACTION:
         return (
             f"Query cancelled by the database's own statement timeout after "
-            f"{elapsed_s:.0f}s, before the {timeout_s:g}s limit in Agent "
-            "Settings. Simplify the query, or raise the limit configured on the "
-            "database or warehouse; raising it in Agent Settings will not help."
+            f"{elapsed_s:.0f}s, before the {timeout_s:g}s limit in Settings > "
+            "Management. Simplify the query, or raise the limit configured on the "
+            "database or warehouse; raising it in Settings > Management will not help."
         )
     return (
         f"Query cancelled: it ran longer than the {timeout_s:g}s statement "
-        "timeout. Simplify the query or raise the timeout in Agent Settings."
+        "timeout. Simplify the query or raise the timeout in Settings > Management."
     )
 
 

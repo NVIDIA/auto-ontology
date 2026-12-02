@@ -77,7 +77,7 @@ async def lifespan(app: FastAPI):
     else:
         logger.info(
             "semantic: compilation disabled; scheduler idle "
-            "(enable it in Settings → Semantic Compilation)"
+            "(enable it in Settings → Management)"
         )
     try:
         yield

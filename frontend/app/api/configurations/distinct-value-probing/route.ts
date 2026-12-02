@@ -11,7 +11,8 @@ import { distinctValueProbingBody } from './openapi';
 // Key/value stored in the `configurations` table. The Python ingestion service
 // reads this same key (see auto_ontology/infra/feature_flags.py) once per compilation run
 // to decide whether to run the per-column SELECT DISTINCT probes. It does NOT
-// gate the bounded row sample, which always runs.
+// gate the bounded row sample, which runs unless all three profiling flags are
+// off.
 //
 // The default for an instance that has never touched the toggle comes from the
 // feature-flag registry. `isFlagEnabled` keeps this end in step with the Python

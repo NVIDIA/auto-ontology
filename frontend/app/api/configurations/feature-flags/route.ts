@@ -49,8 +49,8 @@ export const PUT = withPermission({ featureFlag: ['manage'] })(async (req) => {
 		update: { value },
 	});
 
-	// Same side effect as Settings > Semantic Compilation, so either toggle
-	// behaves the same.
+	// Same side effect as PUT /api/configurations/semantic-compilation, so either
+	// route behaves the same.
 	if (key === 'semantic_compilation_enabled' && enabled) await triggerSemanticCompilation();
 
 	return NextResponse.json({ key, enabled });

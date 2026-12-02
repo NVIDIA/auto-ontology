@@ -54,6 +54,7 @@ _PROFILE_ALL = {
     "capture_sample_values": True,
     "detect_date_formats": True,
 }
+_PROFILE_NONE = {key: False for key in _PROFILE_ALL}
 
 
 def _profile(table: Any, columns: Any, connector: Any, **kwargs: Any) -> Any:
@@ -1563,7 +1564,12 @@ def _profile_with(**switches: bool) -> tuple[Any, dict[str, MagicMock], MagicMoc
             )
             for name in _PROFILE_STORES
         }
-        result = calculate_columns_profiling(table, columns, connector, **switches)
+        result = calculate_columns_profiling(
+            table,
+            columns,
+            connector,
+            **{"probe_distinct_values": False, **_PROFILE_NONE, **switches},
+        )
     return result, stores, connector
 
 
@@ -1655,7 +1661,9 @@ def test_process_table_skips_the_sample_when_every_sampling_flag_is_off(
     ctx = {"columns": [{"name": "amount", "data_type": "numeric"}], "fks": []}
 
     with caplog.at_level(logging.INFO, logger="auto_ontology.semantic.visit_enter"):
-        process_table(table, ctx, domain_summary=None, database_name="db")
+        process_table(
+            table, ctx, domain_summary=None, database_name="db", **_PROFILE_NONE
+        )
 
     mock_profiling.assert_not_called()
     assert "Skipping value sampling — data_profiling" in caplog.text
@@ -1687,7 +1695,13 @@ def test_any_one_sampling_flag_is_enough_to_run_the_sample(
     table = {"id": "t1", "name": "orders", "description": "", "schema_name": "public"}
     ctx = {"columns": [{"name": "amount", "data_type": "numeric"}], "fks": []}
 
-    process_table(table, ctx, domain_summary=None, database_name="db", **{switch: True})
+    process_table(
+        table,
+        ctx,
+        domain_summary=None,
+        database_name="db",
+        **{**_PROFILE_NONE, switch: True},
+    )
 
     kwargs = mock_profiling.call_args.kwargs
     assert kwargs[switch] is True
