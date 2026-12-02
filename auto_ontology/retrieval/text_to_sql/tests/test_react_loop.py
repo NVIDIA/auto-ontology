@@ -1150,6 +1150,81 @@ def test_a_conversation_only_episode_answers_without_a_warehouse(
     assert result.submission.response == "The cap was raised to 4,800."
 
 
+@pytest.fixture
+def citations_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "true")
+
+
+def _cited(tool: dict) -> dict | None:
+    return tool["function"]["parameters"]["properties"].get("cited")
+
+
+def test_an_answer_is_asked_what_it_rests_on_only_where_the_record_is_kept(
+    citations_on: None,
+) -> None:
+    """And only where there are transcripts, since nothing else is citable."""
+    with_transcripts = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)
+
+    assert _cited(with_transcripts[-1]) is not None
+    assert _cited(prompts.tools_for(EpisodeMode.SQL)[-1]) is None
+
+
+def test_the_record_is_off_until_a_run_asks_for_it() -> None:
+    submit = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)[-1]
+
+    assert _cited(submit) is None
+
+
+@pytest.mark.usefixtures("citations_on")
+def test_naming_what_was_never_read_is_recorded_and_not_refused(
+    conversation_ctx: ToolContext,
+) -> None:
+    """The whole of this arm, in one episode.
+
+    An answer that rests on a turn it was never shown the words of is the
+    failure worth knowing the rate of; refusing it would also refuse the
+    answers that legitimately cite nothing, so it is counted instead.
+    """
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
+            _reply(
+                call(
+                    "submit",
+                    "2",
+                    response="The cap is 4,800.",
+                    cited=["c1#14", "note"],
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, conversation_ctx, "what cap did we agree?")
+
+    assert result.reason == "submitted"
+    assert conversation_ctx.citations is not None
+    assert conversation_ctx.citations.unseen == ("c1#14", "note")
+
+
+@pytest.mark.usefixtures("citations_on")
+def test_an_answer_that_cites_nothing_is_accepted_as_it_always_was(
+    conversation_ctx: ToolContext,
+) -> None:
+    """A day count or a summary is in no single turn. The gate is unchanged:
+    the rule is still that something was looked up."""
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
+            _reply(call("submit", "2", response="Eleven days passed.")),
+        ]
+    )
+
+    result = loop.run_episode(model, conversation_ctx, "how long between them?")
+
+    assert result.reason == "submitted"
+    assert conversation_ctx.citations is None
+
+
 def _asker(answers: list[str], asked: list[str]) -> Callable[[str], str]:
     def ask_user(question: str) -> str:
         asked.append(question)

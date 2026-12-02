@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.retrieval.evidence import Reference
+from auto_ontology.retrieval.evidence import Citations, Reference
 
 
 @dataclass
@@ -101,6 +101,10 @@ class ToolContext:
     different questions: whether a thing may be opened, and whether an answer
     may rest on it. ``conversation_retrieved`` is the one bit they refine, and
     it cannot tell a title from a body.
+
+    ``citations`` is what the submission said it rests on, read against those
+    two sets. Set only where ``submit`` was given any, and nothing is refused
+    on it: it is the record a run is measured from.
     """
 
     connectors: list[SQLDatabase]
@@ -140,6 +144,7 @@ class ToolContext:
     requirements_checked: set[str] = field(default_factory=set)
     shown: set[Reference] = field(default_factory=set)
     received: set[Reference] = field(default_factory=set)
+    citations: Citations | None = None
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

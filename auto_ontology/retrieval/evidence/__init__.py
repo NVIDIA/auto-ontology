@@ -11,10 +11,11 @@ from __future__ import annotations
 
 from auto_ontology.retrieval.evidence.reference import (
     READERS,
+    Citations,
     Excerpt,
     Reader,
     Reference,
     resolve,
 )
 
-__all__ = ["READERS", "Excerpt", "Reader", "Reference", "resolve"]
+__all__ = ["READERS", "Citations", "Excerpt", "Reader", "Reference", "resolve"]

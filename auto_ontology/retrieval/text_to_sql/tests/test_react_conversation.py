@@ -10,9 +10,10 @@ import pytest
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.evidence import Reference, resolve
+from auto_ontology.retrieval.evidence import Citations, Reference, resolve
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
     TURNS,
+    citations,
     conversation,
     read_turn,
 )
@@ -624,3 +625,100 @@ def test_no_database_means_nothing_to_search(
     assert "No database selected" in answer
     assert calls == []
     assert unselected.conversation_retrieved is False
+
+
+def test_a_citation_of_a_turn_the_search_read_out_is_support(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits(turns=_turns(6), by_relevance=[("c1", 5)]))
+    conversation(ctx, "rate limit")
+
+    assert citations(ctx, ["c1#5"]) == Citations(("c1#5",), read=("c1#5",))
+
+
+def test_a_citation_of_a_turn_shown_by_its_question_alone_is_not_support(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case the record exists for.
+
+    Turn 3 was printed, so the model knows it is there and roughly what it
+    was about; its answer was never shown. An answer resting on it is resting
+    on a heading.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(6), by_relevance=[("c1", 5)]))
+    conversation(ctx, "rate limit")
+
+    assert citations(ctx, ["c1#3"]) == Citations(("c1#3",), unread=("c1#3",))
+
+
+def test_a_citation_of_the_note_is_support_though_it_names_no_turn(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which is why nothing here demands a turn.
+
+    The note is what says a number was revised or which statement came later,
+    and an answer that rests on it cites no turn because none of them holds
+    the answer on its own.
+    """
+    _found(monkeypatch, FakeHits(note="The cap was raised to 4,800.", turns=_turns(2)))
+    conversation(ctx, "rate limit")
+
+    assert citations(ctx, ["note"]) == Citations(("note",), read=("note",))
+
+
+def test_a_note_is_cited_only_where_one_was_shown(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits(turns=_turns(2)))
+    conversation(ctx, "rate limit")
+
+    assert citations(ctx, ["note"]) == Citations(("note",), unseen=("note",))
+
+
+def test_a_citation_of_a_turn_no_search_mentioned_is_unseen(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits(turns=_turns(2)))
+    conversation(ctx, "rate limit")
+
+    assert citations(ctx, ["c1#404"]) == Citations(("c1#404",), unseen=("c1#404",))
+
+
+def test_a_citation_that_names_nothing_is_counted_with_the_unseen(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prose where an identifier belongs leans on nothing, exactly as a
+    hallucinated transcript does, and the two are not worth telling apart."""
+    _found(monkeypatch, FakeHits(turns=_turns(2)))
+    conversation(ctx, "rate limit")
+
+    record = citations(ctx, ["the third message", "c1#"])
+
+    assert record.unseen == ("the third message", "c1#")
+    assert record.read == () and record.unread == ()
+
+
+def test_a_turn_read_by_name_can_be_cited(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The point of the tool, said in the record: a turn the search showed by
+    its question alone becomes support once it has been read."""
+    _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
+    read_turn(ctx, "h2h", 3)
+
+    assert citations(ctx, ["h2h#3"]).read == ("h2h#3",)
+
+
+def test_every_citation_lands_in_exactly_one_group(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So that a reader of the record does not have to repeat the sorting."""
+    _found(
+        monkeypatch,
+        FakeHits(note="The cap was raised.", turns=_turns(6), by_relevance=[("c1", 5)]),
+    )
+    conversation(ctx, "rate limit")
+
+    record = citations(ctx, ["note", "c1#5", "c1#3", "c1#404", "nonsense"])
+
+    assert record.read + record.unread + record.unseen == record.cited

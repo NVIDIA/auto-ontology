@@ -37,6 +37,7 @@ from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    citations,
     conversation,
     read_turn,
 )
@@ -107,6 +108,7 @@ def submit(
     sql: str = "",
     response: str = "",
     assumptions: str = "",
+    cited: list[str] | None = None,
     resubmit: str = "submit this version",
 ) -> tuple[str, Submission | None]:
     """Check and run a final query; the submission when it ran cleanly.
@@ -118,7 +120,18 @@ def submit(
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
     before it runs (:mod:`.requirements`).
+
+    *cited* is what the answer rests on, offered only when
+    :func:`config.citations_recorded` is on. It is read against what the
+    episode was shown and written down, and nothing about it can fail a
+    submission -- including naming a turn that was never read. The gate below
+    is unchanged: the rule is still that something was looked up.
     """
+    # Before the checks, so that a submission recorded at any of the exits
+    # below carries what it claimed; a later attempt overwrites it, which is
+    # right, since the submission that stands is the last one made.
+    if cited:
+        ctx.citations = citations(ctx, cited)
     sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(

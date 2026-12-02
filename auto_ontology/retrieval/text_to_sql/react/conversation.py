@@ -23,10 +23,17 @@ follow as the evidence behind it.
 from __future__ import annotations
 
 import html
+from collections.abc import Sequence
 
 from auto_ontology.conversations.store import fetch_turns
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
-from auto_ontology.retrieval.evidence import READERS, Excerpt, Reference, resolve
+from auto_ontology.retrieval.evidence import (
+    READERS,
+    Citations,
+    Excerpt,
+    Reference,
+    resolve,
+)
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _fit
@@ -237,7 +244,18 @@ def _remember(
     was read, and is something an answer may rest on. A turn cut halfway is
     the first and not the second: what is missing from it is exactly the part
     that was not shown.
+
+    The note is recorded too, as its own kind, so that an answer taken from
+    it has something true to cite.
     """
+    if "<conversation_note>" in rendered:
+        # Both sets, unlike a turn: the note has no title tier to be named by
+        # without being read. A note the room cut short still counts as read,
+        # because what the model has of it is the opening of real prose and
+        # not a heading that stands for prose it was never given.
+        note = Reference(NOTE, ctx.database_name, "")
+        ctx.shown.add(note)
+        ctx.received.add(note)
     for hit in hits.turns:
         if f"<turn{_turn_attributes(hit)}>" not in rendered:
             continue
@@ -250,6 +268,17 @@ def _remember(
 
 #: The kind of source a conversation turn is, in an evidence reference.
 TURNS = "conversation"
+
+#: The kind of source the semantic layer's note is.
+#:
+#: Evidence in its own right, and the reason a citation check cannot simply
+#: demand a turn: the note is what says a number was revised or which of two
+#: statements came later, and an answer resting on it names no turn at all.
+#: It has no reader, so it cannot be reopened -- it is written per search
+#: from the graph rather than stored -- and the empty locator says as much.
+#: What a citation of it claims is that a note was put in front of the model
+#: this episode, which is the whole of what can be checked about it.
+NOTE = "conversation_note"
 
 
 def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
@@ -340,3 +369,55 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     ctx.conversation_retrieved = True
     ctx.received.add(reference)
     return excerpt.text
+
+
+#: What the model writes to cite the conversation note.
+NOTE_CITATION = "note"
+
+#: What separates a transcript from a turn number in a cited turn.
+#:
+#: The same two things ``read_turn`` takes, written as one string because a
+#: citation is a list of them and a list of pairs is a shape models get wrong
+#: far more often than they mistype a separator.
+_CITATION_SEPARATOR = "#"
+
+
+def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
+    """The reference a citation names, or ``None`` when it names nothing.
+
+    Unparsable and unknown are deliberately one answer. A citation that is
+    not a turn and not the note cites something this episode cannot have
+    shown, whether it is a typo, a hallucinated transcript or prose where an
+    identifier belongs, and in every case the answer leans on nothing.
+    """
+    text = (text or "").strip()
+    if text.lower() == NOTE_CITATION:
+        return Reference(NOTE, ctx.database_name, "")
+    source, separator, number = text.rpartition(_CITATION_SEPARATOR)
+    if not separator or not source:
+        return None
+    try:
+        return Reference(TURNS, source, str(int(number)))
+    except ValueError:
+        return None
+
+
+def citations(ctx: ToolContext, cited: Sequence[str] | None) -> Citations:
+    """A submission's citations, sorted by what the episode actually showed.
+
+    Checked, not enforced: see :func:`config.citations_recorded`. Every entry
+    lands in exactly one group, so the record reads back against the answer
+    without the reader having to repeat this work.
+    """
+    read: list[str] = []
+    unread: list[str] = []
+    unseen: list[str] = []
+    for text in cited or ():
+        reference = _cited_reference(ctx, text)
+        if reference is not None and reference in ctx.received:
+            read.append(text)
+        elif reference is not None and reference in ctx.shown:
+            unread.append(text)
+        else:
+            unseen.append(text)
+    return Citations(tuple(cited or ()), tuple(read), tuple(unread), tuple(unseen))

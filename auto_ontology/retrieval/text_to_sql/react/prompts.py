@@ -678,6 +678,48 @@ def _submit_with_optional_sql_tool() -> dict:
 
 SUBMIT_WITH_OPTIONAL_SQL_TOOL = _submit_with_optional_sql_tool()
 
+#: What an answer rests on, named the way the observation named it.
+#:
+#: A list of strings rather than of objects: models get a list of two-field
+#: records wrong far more often than they mistype a separator, and the two
+#: fields here are the two ``read_turn`` already takes.
+_CITED_PARAMETER = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "What this answer rests on: a turn as conversation#n, copied from "
+        "its tag, or note for the conversation note. Name only what you "
+        "were shown the words of. Leave it out when the answer rests on "
+        "neither."
+    ),
+}
+
+
+def _submit_with_citations(tool: dict) -> dict:
+    """*tool* with ``cited`` added, and still not required.
+
+    Optional because an answer that names nothing is not thereby wrong: a
+    day count or a summary is in no single turn, and refusing one would cost
+    a correct answer to catch a claim that may not be there. What the
+    argument buys is the chance to see, afterwards, how often an answer
+    names a turn it was only ever shown the question of.
+    """
+    function = tool["function"]
+    parameters = function["parameters"]
+    return {
+        **tool,
+        "function": {
+            **function,
+            "parameters": {
+                **parameters,
+                "properties": {
+                    **parameters["properties"],
+                    "cited": _CITED_PARAMETER,
+                },
+            },
+        },
+    }
+
 
 #: What each ``purpose`` is for. A value is offered only when its source is
 #: switched on, so the model is never shown a view it would be refused.
@@ -800,6 +842,12 @@ def _mode_tools(
     if config.submit_tool_enabled():
         prose = prose_answers_offered(information_answers, conversation_answers)
         submit = SUBMIT_WITH_OPTIONAL_SQL_TOOL if prose else SUBMIT_TOOL
+        # Asked for only where there is something to cite, and on the last
+        # turn as much as any other: the last turn is where submit is called.
+        if conversation_answers_offered(conversation_answers) and (
+            config.citations_recorded()
+        ):
+            submit = _submit_with_citations(submit)
         retrieve = (
             _retrieve_with_purpose_tool(
                 purposes_for(

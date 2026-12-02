@@ -78,6 +78,29 @@ class Excerpt:
     truncated: bool = False
 
 
+@dataclass(frozen=True)
+class Citations:
+    """What an answer said it rests on, against what the episode was shown.
+
+    Kept as the strings the answer wrote rather than as references, because
+    the point of the record is to be read back against the answer: a citation
+    that parsed into nothing has no reference to name it by, and is exactly
+    the case worth seeing.
+
+    The three groups are disjoint and cover *cited*. A citation is *read*
+    when the words behind it reached the model, *unread* when the source was
+    named to the model but its words were not -- a turn shown by its question
+    alone -- and *unseen* when this episode never mentioned it, which is also
+    where an entry that means nothing at all lands. Only the first is support;
+    the second is the failure this record exists to count.
+    """
+
+    cited: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()
+    unread: tuple[str, ...] = ()
+    unseen: tuple[str, ...] = ()
+
+
 #: Reads one reference, within *scope*, or returns ``None``.
 #:
 #: *scope* is the caller's authorization, not a hint: a reader is given it so
