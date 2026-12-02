@@ -289,6 +289,22 @@ def test_duplicate_payload_catalog_objects_are_rejected(
     )
 
 
+def test_new_parents_keep_distinct_preflight_identities(catalog: Catalog) -> None:
+    doc = document("new-")
+    database = doc.data_layer.databases[0]
+    first_schema = database.schemas[0]
+    first_schema.name = "one"
+    first_schema.database_name = "new-shop"
+    second_schema = first_schema.model_copy(deep=True)
+    second_schema.id = "new-second-schema"
+    second_schema.name = "two"
+    second_schema.tables[0].id = "new-second-table"
+    second_schema.tables[0].columns[0].id = "new-second-column"
+    database.schemas.append(second_schema)
+
+    dal._preflight_import(doc, replace=False)
+
+
 def test_unique_integrity_error_rolls_back_and_is_redacted(
     catalog: Catalog, caplog: pytest.LogCaptureFixture
 ) -> None:

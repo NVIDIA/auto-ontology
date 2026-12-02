@@ -827,7 +827,8 @@ def make_cached_sql_column_resolver() -> Callable[[str, str | None], list[str]]:
 # ---------------------------------------------------------------------------
 
 
-_UNBOUND = object()
+class _Unbound:
+    """A distinct placeholder for one imported identity not bound to a live row."""
 
 
 def _effective_term_name(
@@ -883,7 +884,7 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
             key_values = [
                 tuple(props[key] for key in keys)
                 for _, props, _ in batch
-                if all(props[key] is not _UNBOUND for key in keys)
+                if all(not isinstance(props[key], _Unbound) for key in keys)
             ]
             if not key_values:
                 natural_match = literal(False)
@@ -983,7 +984,7 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
                 proposed_keys[effective_key] = identity
             candidates = identities or same_key
             bindings[identity] = (
-                candidates[0]["id"] if len(candidates) == 1 else _UNBOUND
+                candidates[0]["id"] if len(candidates) == 1 else _Unbound()
             )
 
     databases = document.data_layer.databases
@@ -1041,7 +1042,9 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
     deleted: dict[str, set[str]] = {}
     if replace:
         live_db_ids = [
-            bindings[db.id] for db in databases if bindings[db.id] is not _UNBOUND
+            bindings[db.id]
+            for db in databases
+            if not isinstance(bindings[db.id], _Unbound)
         ]
         for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
             deleted[table.name] = {
