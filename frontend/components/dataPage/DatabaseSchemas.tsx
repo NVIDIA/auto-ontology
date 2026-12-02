@@ -113,11 +113,14 @@ const SchemaEditCard = ({
 	owners,
 	draft,
 	onChange,
+	disabled,
 }: {
 	schema: Schema;
 	owners: Owner[];
 	draft: SchemaEdit;
 	onChange: (patch: SchemaEdit) => void;
+	/** True while a save is pending, so a change cannot slip in behind it. */
+	disabled: boolean;
 }) => {
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : schema.owner_id;
 	const description = draft.description ?? schema.description ?? '';
@@ -141,6 +144,7 @@ const SchemaEditCard = ({
 						owners={ownerChoices(owners, OwnerPermission.catalog, schema.owner_id)}
 						value={ownerId ?? ''}
 						onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
+						disabled={disabled}
 					/>
 				</div>
 			</div>
@@ -148,6 +152,7 @@ const SchemaEditCard = ({
 			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
 				<textarea
 					value={description}
+					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
@@ -214,7 +219,12 @@ const SchemaList = ({
 );
 
 /** A database's page: its schemas as cards or a list, with a toolbar. */
-export const DatabaseSchemas = ({ database, owners, onSaveSchema }: DatabaseSchemasProps) => {
+export const DatabaseSchemas = ({
+	database,
+	owners,
+	onSaveSchema,
+	canEditSchema,
+}: DatabaseSchemasProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
 	// The tree loads a database's schemas lazily; read them here when it has not.
@@ -329,7 +339,8 @@ export const DatabaseSchemas = ({ database, owners, onSaveSchema }: DatabaseSche
 				onDownload={handleDownload}
 				downloadDisabled={visible.length === 0}
 				onEdit={
-					onSaveSchema != null
+					onSaveSchema != null &&
+					schemas.some((schema) => canEditSchema?.(schema) ?? false)
 						? () => {
 								setView(ConnectorView.Card);
 								setEditing(true);
@@ -376,20 +387,30 @@ export const DatabaseSchemas = ({ database, owners, onSaveSchema }: DatabaseSche
 				<div className="flex flex-1 flex-col justify-between gap-5">
 					{editing ? (
 						<div className="flex flex-col gap-4">
-							{visible.map((schema) => (
-								<SchemaEditCard
-									key={schema.id}
-									schema={schema}
-									owners={owners}
-									draft={drafts[schema.id] ?? {}}
-									onChange={(patch) =>
-										setDrafts((current) => ({
-											...current,
-											[schema.id]: { ...current[schema.id], ...patch },
-										}))
-									}
-								/>
-							))}
+							{visible.map((schema) =>
+								canEditSchema?.(schema) ? (
+									<SchemaEditCard
+										key={schema.id}
+										schema={schema}
+										owners={owners}
+										draft={drafts[schema.id] ?? {}}
+										disabled={saving}
+										onChange={(patch) =>
+											setDrafts((current) => ({
+												...current,
+												[schema.id]: { ...current[schema.id], ...patch },
+											}))
+										}
+									/>
+								) : (
+									<SchemaCard
+										key={schema.id}
+										databaseId={database.id}
+										schema={schema}
+										owners={owners}
+									/>
+								),
+							)}
 						</div>
 					) : view === ConnectorView.List ? (
 						<SchemaList databaseId={database.id} schemas={visible} owners={owners} />

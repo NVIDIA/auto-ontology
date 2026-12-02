@@ -5,7 +5,7 @@
 import type { MouseEvent, ReactNode } from 'react';
 import type { IconName } from '@/common/icons';
 import type { ConnectorView } from '@/enums/connectorList';
-import type { Database } from './datasources';
+import type { Database, Schema } from './datasources';
 import type { Owner } from './owners';
 
 export type DataConnectorCardsProps = {
@@ -48,7 +48,11 @@ export type DatabaseSchemasProps = {
 		schemaId: string,
 		patch: SchemaEdit,
 	) => Promise<{ error?: boolean; message?: string }>;
+	canEditSchema?: CanEditSchema;
 };
+
+/** Whether the signed-in user may edit this schema; edit mode leaves the others read-only. */
+export type CanEditSchema = (schema: Schema) => boolean;
 
 /** What edit mode can change on a schema. */
 export type SchemaEdit = { description?: string; owner_id?: string | null };

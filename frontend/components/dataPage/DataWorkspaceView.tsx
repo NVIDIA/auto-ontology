@@ -430,6 +430,15 @@ export function DataWorkspaceView() {
 		owners,
 	});
 
+	// Each schema is checked against its own owner, as focusing it would.
+	const canEditSchema = (schema: Schema): boolean =>
+		canEditEntity({
+			user: catalogActor,
+			permission: { catalog: ['edit'] },
+			ownerId: schema.owner_id,
+			owners,
+		});
+
 	if (loadError) {
 		return (
 			<div className="mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-4 py-16 text-center">
@@ -501,7 +510,8 @@ export function DataWorkspaceView() {
 						key={focusedDatabase.id}
 						database={focusedDatabase}
 						owners={owners}
-						onSaveSchema={canEditFocusedCatalog ? handleSaveSchema : undefined}
+						onSaveSchema={handleSaveSchema}
+						canEditSchema={canEditSchema}
 					/>
 				) : (
 					<SinglePageView
