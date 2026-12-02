@@ -407,6 +407,8 @@ export function DataWorkspaceView() {
 		const resolved = resolveTreeNode(treeFocusId, treeDatabases);
 		return resolved.type === DataModels.DB ? resolved.database : null;
 	}, [treeFocusId, treeDatabases]);
+	// A database opens on its schemas; Edit switches to its detail page.
+	const [editingDatabaseId, setEditingDatabaseId] = useState<string | null>(null);
 	const canEditFocusedCatalog = canEditEntity({
 		user: catalogActor,
 		permission: { catalog: ['edit'] },
@@ -480,11 +482,16 @@ export function DataWorkspaceView() {
 			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
 				{treeFocusId == null ? (
 					<DataConnectorCards databases={treeDatabases} owners={owners} />
-				) : focusedDatabase != null ? (
+				) : focusedDatabase != null && editingDatabaseId !== focusedDatabase.id ? (
 					<DatabaseSchemas
 						key={focusedDatabase.id}
 						database={focusedDatabase}
 						owners={owners}
+						onEdit={
+							canEditFocusedCatalog
+								? () => setEditingDatabaseId(focusedDatabase.id)
+								: undefined
+						}
 					/>
 				) : (
 					<SinglePageView
@@ -505,6 +512,17 @@ export function DataWorkspaceView() {
 							})
 						}
 						hideEditToolbar={!canEditFocusedCatalog}
+						headerActions={
+							focusedDatabase != null ? (
+								<button
+									type="button"
+									onClick={() => setEditingDatabaseId(null)}
+									className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+								>
+									Back to schemas
+								</button>
+							) : undefined
+						}
 					/>
 				)}
 			</main>

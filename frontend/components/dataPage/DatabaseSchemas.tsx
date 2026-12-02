@@ -131,7 +131,7 @@ const SchemaList = ({
 );
 
 /** A database's page: its schemas as cards or a list, with a toolbar. */
-export const DatabaseSchemas = ({ database, owners }: DatabaseSchemasProps) => {
+export const DatabaseSchemas = ({ database, owners, onEdit }: DatabaseSchemasProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
 	// The tree loads a database's schemas lazily; read them here when it has not.
@@ -196,6 +196,7 @@ export const DatabaseSchemas = ({ database, owners }: DatabaseSchemasProps) => {
 				onViewChange={setView}
 				onDownload={handleDownload}
 				downloadDisabled={visible.length === 0}
+				onEdit={onEdit}
 			/>
 			{loading ? (
 				<div role="status" aria-label="Loading schemas">

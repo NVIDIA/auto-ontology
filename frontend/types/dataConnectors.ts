@@ -33,6 +33,13 @@ export type CatalogToolbarProps = {
 	onViewChange: (view: ConnectorView) => void;
 	onDownload: () => void;
 	downloadDisabled: boolean;
+	/** Shows the Edit button when given. */
+	onEdit?: () => void;
 };
 
-export type DatabaseSchemasProps = { database: Database; owners: Owner[] };
+export type DatabaseSchemasProps = {
+	database: Database;
+	owners: Owner[];
+	/** Opens the database's detail editor; the Edit button shows only when given. */
+	onEdit?: () => void;
+};

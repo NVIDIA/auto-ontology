@@ -46,6 +46,7 @@ export const CatalogToolbar = ({
 	onViewChange,
 	onDownload,
 	downloadDisabled,
+	onEdit,
 }: CatalogToolbarProps) => (
 	<div className="flex flex-wrap items-start justify-between gap-3">
 		<InputsSearch
@@ -75,6 +76,16 @@ export const CatalogToolbar = ({
 				<Icon name={IconName.Excel} className="h-6 w-6" />
 				Download
 			</button>
+			{onEdit ? (
+				<button
+					type="button"
+					onClick={onEdit}
+					className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] pr-4 pl-2 text-sm text-white transition-colors dark:bg-[#8ad21a] dark:text-[#18181b]"
+				>
+					<Icon name={IconName.Pencil} className="h-6 w-6" />
+					Edit
+				</button>
+			) : null}
 		</div>
 	</div>
 );
