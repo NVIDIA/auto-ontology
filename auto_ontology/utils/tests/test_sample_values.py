@@ -106,3 +106,10 @@ def test_decimal_sample_round_trip_keeps_scale_without_extra_quotes() -> None:
     sample = Decimal("12.50")
     assert parse_sample_values(dump_sample_values([sample])) == ["12.50"]
     assert stringify_sample_values([sample]) == ["12.50"]
+
+
+def test_stringify_sample_values_strips_nul_bytes() -> None:
+    """NUL bytes must never reach Postgres text (issue #804)."""
+    assert stringify_sample_values(["hello\x00world"]) == ["helloworld"]
+    assert stringify_sample_values(["\x00"]) == [""]
+    assert "\x00" not in stringify_sample_values(["a\x00b", "c"])[0]

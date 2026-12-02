@@ -87,7 +87,21 @@ _UNIQUE_RATIO = 0.95
 # String sample values longer than this are not persisted.
 _MAX_SAMPLE_VALUE_LEN = 30
 # Declared data-type substrings whose sample values are not persisted.
-_EXCLUDED_SAMPLE_TYPES = ("date", "time", "timestamp", "datetime", "uuid")
+# Binary and spatial types (geometry, blob, bytea, …) are excluded
+# because their raw bytes contain NUL (0x00), which Postgres rejects
+# in text — see issue #804.
+_EXCLUDED_SAMPLE_TYPES = (
+    "date",
+    "time",
+    "timestamp",
+    "datetime",
+    "uuid",
+    "geometry",
+    "blob",
+    "binary",
+    "bytea",
+    "wkb_blob",
+)
 # A text column with at most this many distinct values is treated as
 # categorical: we capture its full distinct value set (via a DISTINCT probe)
 # instead of only the most-common values from the first-N-row sample. This
@@ -339,13 +353,16 @@ def _json_ready_sample(value: Any) -> Any:
             pass
 
     if value is None or isinstance(value, (bool, int, float, str)):
-        return value
+        # Strip NUL bytes from strings: Postgres rejects 0x00 in text (issue #804).
+        return value.replace("\x00", "") if isinstance(value, str) else value
     if isinstance(value, Decimal):
         return int(value) if value == value.to_integral_value() else float(value)
     if isinstance(value, (datetime, date, dt_time)):
         return value.isoformat()
     if isinstance(value, (bytes, bytearray)):
-        return value.decode("utf-8", errors="replace")
+        # NUL bytes (0x00) are valid UTF-8 but Postgres rejects them in text
+        # (issue #804). WKB geometry data always contains them.
+        return value.decode("utf-8", errors="replace").replace("\x00", "")
     if isinstance(value, dict):
         return {str(k): _json_ready_sample(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):

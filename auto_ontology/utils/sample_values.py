@@ -92,9 +92,10 @@ def render_sample_value(value: Any) -> str:
 
     Non-scalars go through ``json.dumps`` rather than ``str()`` so a JSONB
     sample reads as ``{"a": 1}`` instead of Python's ``{'a': 1}``.
+    NUL bytes are stripped so they never reach Postgres text (issue #804).
     """
     if isinstance(value, str):
-        return value
+        return value.replace("\x00", "")
     if value is not None and not isinstance(value, (dict, list, tuple)):
         return str(value)
     try:
