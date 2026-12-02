@@ -21,7 +21,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	semantic_fk_validation_enabled: true,
 	custom_analysis_enabled: true,
 	semantic_compilation_enabled: false,
-	visualization_enabled: false,
+	visualization_enabled: true,
 	kumo_prediction_enabled: false,
 	conversation_verify_enabled: false,
 };

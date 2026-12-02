@@ -117,7 +117,7 @@
       "name": "Visualize Query Results",
       "group": "Retrieval",
       "category": "Structured - Retrieval",
-      "default": false,
+      "default": true,
       "description": "Graph, indicator and table views of the sql result."
     },
     {
