@@ -183,22 +183,30 @@ export const OwnersSelect = ({
 	value,
 	onChange,
 	disabled = false,
+	variant = 'field',
 }: {
 	owners: OwnerOption[];
 	/** Empty when the object is unassigned. */
 	value: string;
 	onChange: (ownerId: string) => void;
 	disabled?: boolean;
+	/**
+	 * `cell` is for a table cell: no border, and the trigger bleeds out to the
+	 * cell's edges so the menu, which takes the trigger's width, is as wide as
+	 * the column.
+	 */
+	variant?: 'field' | 'cell';
 }) => {
+	const cell = variant === 'cell';
 	const selected = owners.find((owner) => owner.id === value) ?? null;
 	return (
 		<Popover
 			className="w-full"
-			align={PopoverAlign.Right}
+			align={cell ? PopoverAlign.Stretch : PopoverAlign.Right}
 			// The panel's default surface is a bordered card with a large shadow;
 			// the design's menu has neither, only "Shadow - Menus" on the default
 			// background, hence the importants. Its right edge meets the trigger's.
-			panelClassName="w-60 overflow-hidden border-0! bg-surface-default! shadow-menu! dark:border-0! dark:bg-surface-default!"
+			panelClassName={`${cell ? '' : 'w-60 '}overflow-hidden border-0! bg-surface-default! shadow-menu! dark:border-0! dark:bg-surface-default!`}
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
@@ -209,7 +217,11 @@ export const OwnersSelect = ({
 					aria-expanded={open}
 					// "AO-IL Inputs and Dropdowns": 36px, 8px radius, divider border; the
 					// text is secondary on hover, primary while open, disabled when off.
-					className={`flex h-9 w-full items-center justify-between rounded-lg border border-zinc-200 bg-surface-default py-1.5 pr-1 pl-3 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none dark:border-zinc-800 ${
+					className={`flex h-9 items-center justify-between py-1.5 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+						cell
+							? '-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
+							: 'w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
+					} ${
 						disabled
 							? 'cursor-default text-disabled'
 							: open

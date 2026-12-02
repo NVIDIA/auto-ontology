@@ -189,6 +189,7 @@ const TableList = ({
 										})
 									}
 									disabled={edit.disabled}
+									variant="cell"
 								/>
 							) : (
 								<OwnerLabel
