@@ -10,7 +10,9 @@ import pytest
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.evidence import Reference, resolve
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    TURNS,
     conversation,
     read_turn,
 )
@@ -357,6 +359,117 @@ def test_a_turn_shown_by_question_alone_can_be_read_in_full(
     assert "ANSWERED: Weekday pickup runs 09:00-15:00." in text
     # As good as a search for answering from: better, it is the whole turn.
     assert ctx.conversation_retrieved is True
+
+
+def test_a_search_remembers_which_turns_it_named_and_which_it_read_out(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sets, because they answer two questions.
+
+    Every turn printed can be asked for by name; only the ones printed with
+    their answers were actually put in front of the model. One flag saying a
+    search happened cannot tell a title from a body, and an answer resting on
+    a title is the thing worth catching.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(6), by_relevance=[("c1", 5)]))
+
+    conversation(ctx, "rate limit")
+
+    assert {reference.locator for reference in ctx.shown} == {
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+    }
+    assert {reference.locator for reference in ctx.received} == {"0", "1", "5"}
+    assert all(reference.kind == TURNS for reference in ctx.shown)
+
+
+def test_a_turn_dropped_for_want_of_room_is_not_remembered(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the observation could not hold, the model never saw.
+
+    Recording the decision rather than the rendering would have an answer
+    rest on turns that were cut before they reached it.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(300, size=5_000)))
+
+    text = conversation(ctx, "rate limit")
+
+    assert 0 < len(ctx.shown) < 300
+    assert all(f'<turn n="{reference.locator}"' in text for reference in ctx.shown)
+
+
+def test_reading_a_turn_makes_it_something_an_answer_can_rest_on(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The point of the tool, in the one set that will be checked."""
+    _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
+
+    read_turn(ctx, "h2h", 3)
+
+    assert ctx.received == {Reference(TURNS, "h2h", "3")}
+
+
+def test_a_turn_that_was_not_there_joins_neither_set(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored(monkeypatch, [_row("h2h", 3, "a")])
+
+    read_turn(ctx, "h2h", 99)
+
+    assert ctx.received == set()
+    assert ctx.shown == set()
+
+
+def test_a_turn_is_reachable_by_an_evidence_reference(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool and the shared path open the same turn the same way.
+
+    ``read_turn`` takes a transcript and a number because that is what a model
+    copies off a tag reliably; underneath it is one reference, which is also
+    what a citation of that turn will carry.
+    """
+    _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
+
+    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop")
+
+    assert excerpt is not None
+    assert excerpt.text == read_turn(ctx, "h2h", 3)
+    assert excerpt.label == "turn 3 of h2h, said 2025-02-21"
+    assert excerpt.truncated is False
+
+
+def test_a_reference_to_a_revision_of_a_turn_is_not_answered_with_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transcript turn is written once, so it has no revisions to name.
+
+    A reference that names one came from somewhere this is not, and the only
+    turn there is is not the content it asked for.
+    """
+    _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
+
+    assert resolve(Reference(TURNS, "h2h", "3", revision="2025-02-21"), "shop") is None
+
+
+def test_an_excerpt_says_when_the_turn_did_not_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What is missing from a clipped excerpt is not missing from the source,
+    and an agent reading one has to be able to tell the two apart."""
+    _stored(
+        monkeypatch,
+        [_row("h2h", 3, "x" * (config.max_conversation_observation_chars() * 2))],
+    )
+
+    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop")
+
+    assert excerpt is not None and excerpt.truncated is True
 
 
 def test_a_long_answer_is_read_past_where_the_preview_would_have_stopped(

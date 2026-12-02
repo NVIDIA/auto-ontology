@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.retrieval.evidence import Reference
 
 
 @dataclass
@@ -91,6 +92,15 @@ class ToolContext:
     ``requirements`` is what the question states, read once on the first SQL
     submission (``None`` until then); ``requirements_checked`` holds the queries
     ``submit`` held back once for missing one of them.
+
+    ``shown`` and ``received`` are what the episode has been given to read, as
+    evidence references. ``shown`` is everything a search printed, the turns
+    named by their question alone included; ``received`` is the narrower set
+    whose text was actually in front of the model -- the turns printed in full
+    and the ones ``read_turn`` returned. Two sets, because they answer
+    different questions: whether a thing may be opened, and whether an answer
+    may rest on it. ``conversation_retrieved`` is the one bit they refine, and
+    it cannot tell a title from a body.
     """
 
     connectors: list[SQLDatabase]
@@ -128,6 +138,8 @@ class ToolContext:
     fanout_refused: set[str] = field(default_factory=set)
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    shown: set[Reference] = field(default_factory=set)
+    received: set[Reference] = field(default_factory=set)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

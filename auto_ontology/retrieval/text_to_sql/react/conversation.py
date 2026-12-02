@@ -26,6 +26,7 @@ import html
 
 from auto_ontology.conversations.store import fetch_turns
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
+from auto_ontology.retrieval.evidence import READERS, Excerpt, Reference, resolve
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _fit
@@ -80,7 +81,7 @@ def _turn_block(hit: TurnHit) -> str:
     )
 
 
-def _turn_read(hit: TurnHit, room: int) -> str:
+def _turn_read(hit: TurnHit, room: int | None) -> str:
     """One turn as it was stored, for a reader that asked for this one turn.
 
     Not :func:`_turn_block`, which is written for a search result: that clips
@@ -213,11 +214,92 @@ def conversation(ctx: ToolContext, query: str) -> str:
             "of their tags, reads that turn's answer."
         )
     for hit in hits.turns:
-        shown = (
-            _turn_block if (hit.conversation_id, hit.turn_index) in full else _turn_line
-        )
-        blocks.append(shown(hit))
-    return _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
+        whole = (hit.conversation_id, hit.turn_index) in full
+        blocks.append(_turn_block(hit) if whole else _turn_line(hit))
+    rendered = _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
+    _remember(ctx, hits, full, rendered)
+    return rendered
+
+
+def _remember(
+    ctx: ToolContext, hits: SemanticHits, full: set[tuple[str, int]], rendered: str
+) -> None:
+    """Record what this search put in front of the model, and how much of it.
+
+    Read back off the rendered text rather than off the decisions above it,
+    because the two disagree: ``_fit`` drops the turns that would not fit the
+    observation and cuts the last one it keeps. A turn counted here that the
+    model never saw is a turn an answer could rest on with the words for it
+    never having been shown, which is the thing this is recorded against.
+
+    Hence two memberships. A turn whose opening tag survived was named, and
+    is something the model may ask to read. A turn whose whole block survived
+    was read, and is something an answer may rest on. A turn cut halfway is
+    the first and not the second: what is missing from it is exactly the part
+    that was not shown.
+    """
+    for hit in hits.turns:
+        if f"<turn{_turn_attributes(hit)}>" not in rendered:
+            continue
+        reference = Reference(TURNS, hit.conversation_id, str(hit.turn_index))
+        ctx.shown.add(reference)
+        whole = (hit.conversation_id, hit.turn_index) in full
+        if whole and _turn_block(hit) in rendered:
+            ctx.received.add(reference)
+
+
+#: The kind of source a conversation turn is, in an evidence reference.
+TURNS = "conversation"
+
+
+def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
+    """Read one stored turn for the shared evidence path.
+
+    Registered under :data:`TURNS`, so that opening a turn and opening a
+    passage of a document are the same call with a different *kind*. The
+    locator is the turn number as text, which only this function knows how to
+    read: :func:`~auto_ontology.retrieval.evidence.resolve` passes it through.
+
+    A reference that names a *revision* is refused. Transcript turns are
+    written once and have none, so a revision here is a reference from
+    somewhere this is not -- and answering it with the only turn there is
+    would be citing content the reference did not name.
+    """
+    if reference.revision is not None:
+        return None
+    try:
+        index = int(reference.locator)
+    except (TypeError, ValueError):
+        return None
+
+    # Scoped to the episode's memory by *scope* and to one transcript by the
+    # source id. Turn numbers restart in every transcript, so without the
+    # second a number alone would reach into any of them.
+    rows = fetch_turns(scope, spans=[(reference.source_id, index, index)])
+    if not rows:
+        return None
+
+    row = rows[0]
+    hit = TurnHit(
+        conversation_id=str(row["conversation_id"]),
+        turn_index=int(row["turn_index"]),
+        session_index=row["session_index"],
+        time_anchor=row["time_anchor"],
+        question=row["question"] or "",
+        answer=row["answer"] or "",
+        distance=None,
+    )
+    room = config.max_conversation_observation_chars()
+    whole = _turn_read(hit, None)
+    said_on = f", said {hit.time_anchor}" if hit.time_anchor else ""
+    return Excerpt(
+        label=f"turn {hit.turn_index} of {hit.conversation_id}{said_on}",
+        text=_turn_read(hit, room),
+        truncated=len(whole) > room,
+    )
+
+
+READERS[TURNS] = _stored_turn
 
 
 def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
@@ -234,7 +316,10 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     form of it: see :func:`_turn_read`.
 
     Sets ``ctx.conversation_retrieved``, as the search does, but only when a
-    turn came back. A read that found nothing is not evidence of anything.
+    turn came back, and adds the turn to ``ctx.received``: this is the one
+    place a turn the search showed by its question alone becomes something an
+    answer may rest on. A read that found nothing is not evidence of
+    anything, and joins neither.
     """
     if not ctx.database_name:
         return "No database selected, so there are no conversations to read."
@@ -243,11 +328,9 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     except (TypeError, ValueError):
         return f"Error: turn is a turn number, and {turn!r} is not one."
 
-    # Scoped to this episode's memory by *database_name* and to one transcript
-    # by *conversation*. Turn numbers restart in every transcript, so without
-    # the second a number alone would reach into any of them.
-    rows = fetch_turns(ctx.database_name, spans=[(str(conversation), index, index)])
-    if not rows:
+    reference = Reference(TURNS, str(conversation), str(index))
+    excerpt = resolve(reference, ctx.database_name)
+    if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
             "conversation and n attributes of a turn a search returned name "
@@ -255,16 +338,5 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
         )
 
     ctx.conversation_retrieved = True
-    row = rows[0]
-    return _turn_read(
-        TurnHit(
-            conversation_id=str(row["conversation_id"]),
-            turn_index=int(row["turn_index"]),
-            session_index=row["session_index"],
-            time_anchor=row["time_anchor"],
-            question=row["question"] or "",
-            answer=row["answer"] or "",
-            distance=None,
-        ),
-        config.max_conversation_observation_chars(),
-    )
+    ctx.received.add(reference)
+    return excerpt.text
