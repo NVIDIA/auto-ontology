@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pytest
@@ -279,7 +280,9 @@ def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[dict]:
     """Install *rows* as the stored turns; returns the reads made."""
     reads: list[dict] = []
 
-    def fetch(database_name: str, *, spans=None) -> list[dict]:
+    def fetch(
+        database_name: str, *, spans: Sequence[tuple[str, int, int]] | None = None
+    ) -> list[dict]:
         reads.append({"database_name": database_name, "spans": spans})
         return [
             row
