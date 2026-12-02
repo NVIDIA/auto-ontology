@@ -266,8 +266,11 @@ def find_side_effects(statement: exp.Expression) -> list[str]:
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
-def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResult:
-    """Parse *sql*, refuse anything but one side-effect-free read, find unknown names."""
+def check_read_query(sql: str, dialect: str | None) -> CheckResult:
+    """Parse *sql* and refuse anything but one side-effect-free read.
+
+    The gate for every model-written statement, wherever it is run from.
+    """
     try:
         statements = [s for s in sqlglot.parse(sql, read=dialect or None) if s]
     except sqlglot.errors.ParseError as error:
@@ -277,10 +280,15 @@ def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResu
     statement = statements[0]
     if not isinstance(statement, exp.Query):
         return CheckResult(["Only read queries (SELECT or WITH … SELECT) can run."])
-    side_effects = find_side_effects(statement)
-    if side_effects:
-        return CheckResult(side_effects)
-    return CheckResult(find_unknown_names(statement, catalog), statement)
+    return CheckResult(find_side_effects(statement), statement)
+
+
+def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResult:
+    """Parse *sql*, refuse anything but one side-effect-free read, find unknown names."""
+    check = check_read_query(sql, dialect)
+    if check.problems:
+        return CheckResult(check.problems)
+    return CheckResult(find_unknown_names(check.statement, catalog), check.statement)
 
 
 def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
