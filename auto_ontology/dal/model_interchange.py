@@ -21,7 +21,7 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, and_, any_, func, literal, or_, select, tuple_, update
+from sqlalchemy import Table, any_, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -880,12 +880,19 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
         for start in range(0, len(nodes), batch_size):
             batch = nodes[start : start + batch_size]
             ids = [identity for identity, _, _ in batch]
-            key_matches = [
-                and_(*(table.c[key] == props[key] for key in keys))
+            key_values = [
+                tuple(props[key] for key in keys)
                 for _, props, _ in batch
                 if all(props[key] is not _UNBOUND for key in keys)
             ]
-            natural_match = or_(*key_matches) if key_matches else literal(False)
+            if not key_values:
+                natural_match = literal(False)
+            elif len(keys) == 1:
+                natural_match = table.c[keys[0]].in_(
+                    [values[0] for values in key_values]
+                )
+            else:
+                natural_match = tuple_(*(table.c[key] for key in keys)).in_(key_values)
             collect(table.c.id.in_(ids) | table.c.imported_id.in_(ids) | natural_match)
 
         if table is s.column_attribute:
