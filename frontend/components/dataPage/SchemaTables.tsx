@@ -4,7 +4,16 @@
 
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+	createContext,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type ReactNode,
+} from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { datasources } from '@/api/datasources';
@@ -81,6 +90,12 @@ const TableTags = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) =>
 		</div>
 	) : null;
 
+/**
+ * How a tags editor tells the page that a tag is being made: `+1` when it starts and `-1` when it
+ * ends. Save waits for none to be pending, so a tag cannot land on a draft a save is about to clear.
+ */
+const TagCreationContext = createContext<(delta: number) => void>(() => {});
+
 /** The pencil beside a table's tags: opens the tag picker, which edits the card's draft. */
 const TableTagsEditor = ({
 	tags,
@@ -92,6 +107,7 @@ const TableTagsEditor = ({
 	disabled: boolean;
 }) => {
 	const queryClient = useQueryClient();
+	const trackCreation = useContext(TagCreationContext);
 	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
 	// Read after `create` has awaited the API: the picker stays usable meanwhile.
 	const latest = useRef(tags);
@@ -101,12 +117,6 @@ const TableTagsEditor = ({
 	// Whether this editor is still on screen: a tag can finish being made after Discard, and the
 	// draft it would write belongs to an edit session that is over.
 	const mounted = useRef(true);
-	// Whether a save is running: it takes a snapshot of the draft and clears it when done, so a tag
-	// put on the draft meanwhile would be dropped without a word.
-	const savingRef = useRef(disabled);
-	useEffect(() => {
-		savingRef.current = disabled;
-	}, [disabled]);
 	useEffect(() => {
 		mounted.current = true;
 		return () => {
@@ -117,7 +127,7 @@ const TableTagsEditor = ({
 		latest.current = next;
 		onChange(next);
 	};
-	const create = async (name: string): Promise<{ error?: string }> => {
+	const createTag = async (name: string): Promise<{ error?: string }> => {
 		const response = await tagsApi.create({ name });
 		if (response.error) return { error: response.message ?? 'Failed to create the tag.' };
 		const tag = response.data;
@@ -126,13 +136,17 @@ const TableTagsEditor = ({
 		await addTagToVocabulary(queryClient, chip);
 		// The tag exists either way; it is only put on the table in a session still open.
 		if (!mounted.current) return {};
-		if (savingRef.current) {
-			return {
-				error: 'The tag was created, but the table was saving. Add it once the save is done.',
-			};
-		}
 		apply([...latest.current, chip]);
 		return {};
+	};
+	// Save is held back while this runs, so the draft the tag lands on is not one a save clears.
+	const create = async (name: string): Promise<{ error?: string }> => {
+		trackCreation(1);
+		try {
+			return await createTag(name);
+		} finally {
+			trackCreation(-1);
+		}
 	};
 	return (
 		<div className={disabled ? 'pointer-events-none opacity-60' : undefined}>
@@ -376,6 +390,9 @@ export const SchemaTables = ({
 	const [saved, setSaved] = useState<Record<string, TableEdit>>({});
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
+	// Tags being made by the editors on the page; Save waits for them.
+	const [creatingTags, setCreatingTags] = useState(0);
+	const trackCreation = useCallback((delta: number) => setCreatingTags((n) => n + delta), []);
 
 	const needsFetch = schema.tables.length === 0 && (schema.tables_count ?? 0) > 0;
 	useEffect(() => {
@@ -463,104 +480,109 @@ export const SchemaTables = ({
 	};
 
 	return (
-		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
-			<CatalogToolbar
-				query={query}
-				onQueryChange={setQuery}
-				searchLabel={`Search tables in ${schema.schema_name}`}
-				view={view}
-				onViewChange={setView}
-				onEdit={onSaveTable != null && tables.some(canEdit) ? startEditing : undefined}
-				editing={
-					editing
-						? {
-								onDiscard: discard,
-								onSave: () => void save(),
-								saving,
-								canSave: dirtyIds.length > 0,
-							}
-						: undefined
-				}
-			/>
-			{saveError != null ? (
-				<p role="alert" className="text-sm text-[#d92b48] dark:text-[#f12c2c]">
-					{saveError}
-				</p>
-			) : null}
-			{loading ? (
-				<div role="status" aria-label="Loading tables">
-					<SkeletonCard rows={3} />
-				</div>
-			) : failed ? (
-				<div
-					role="alert"
-					className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
-				>
-					<p>Couldn&apos;t load tables.</p>
-					<button
-						type="button"
-						onClick={retry}
-						className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+		<TagCreationContext.Provider value={trackCreation}>
+			<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
+				<CatalogToolbar
+					query={query}
+					onQueryChange={setQuery}
+					searchLabel={`Search tables in ${schema.schema_name}`}
+					view={view}
+					onViewChange={setView}
+					onEdit={onSaveTable != null && tables.some(canEdit) ? startEditing : undefined}
+					editing={
+						editing
+							? {
+									onDiscard: discard,
+									onSave: () => void save(),
+									saving,
+									canSave: dirtyIds.length > 0 && creatingTags === 0,
+								}
+							: undefined
+					}
+				/>
+				{saveError != null ? (
+					<p role="alert" className="text-sm text-[#d92b48] dark:text-[#f12c2c]">
+						{saveError}
+					</p>
+				) : null}
+				{loading ? (
+					<div role="status" aria-label="Loading tables">
+						<SkeletonCard rows={3} />
+					</div>
+				) : failed ? (
+					<div
+						role="alert"
+						className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
 					>
-						Retry
-					</button>
-				</div>
-			) : visible.length === 0 ? (
-				<NoResults className="flex-1" />
-			) : (
-				<div className="flex flex-1 flex-col justify-between gap-5">
-					{view === ConnectorView.List ? (
-						<TableList
-							databaseId={database.id}
-							schemaId={schema.id}
-							tables={visible}
-							owners={owners}
-							edit={
-								editing
-									? {
-											drafts,
-											canEdit,
-											disabled: saving,
-											onChange: (table, patch) =>
+						<p>Couldn&apos;t load tables.</p>
+						<button
+							type="button"
+							onClick={retry}
+							className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+						>
+							Retry
+						</button>
+					</div>
+				) : visible.length === 0 ? (
+					<NoResults className="flex-1" />
+				) : (
+					<div className="flex flex-1 flex-col justify-between gap-5">
+						{view === ConnectorView.List ? (
+							<TableList
+								databaseId={database.id}
+								schemaId={schema.id}
+								tables={visible}
+								owners={owners}
+								edit={
+									editing
+										? {
+												drafts,
+												canEdit,
+												disabled: saving,
+												onChange: (table, patch) =>
+													setDrafts((current) => ({
+														...current,
+														[table.id]: {
+															...current[table.id],
+															...patch,
+														},
+													})),
+											}
+										: undefined
+								}
+							/>
+						) : (
+							<div className="flex flex-col gap-4">
+								{visible.map((table) =>
+									editing && canEdit(table) ? (
+										<TableEditCard
+											key={table.id}
+											table={table}
+											owners={owners}
+											draft={drafts[table.id] ?? {}}
+											disabled={saving}
+											onChange={(patch) =>
 												setDrafts((current) => ({
 													...current,
 													[table.id]: { ...current[table.id], ...patch },
-												})),
-										}
-									: undefined
-							}
-						/>
-					) : (
-						<div className="flex flex-col gap-4">
-							{visible.map((table) =>
-								editing && canEdit(table) ? (
-									<TableEditCard
-										key={table.id}
-										table={table}
-										owners={owners}
-										draft={drafts[table.id] ?? {}}
-										disabled={saving}
-										onChange={(patch) =>
-											setDrafts((current) => ({
-												...current,
-												[table.id]: { ...current[table.id], ...patch },
-											}))
-										}
-									/>
-								) : (
-									<TableCard
-										key={table.id}
-										href={tablePath(database.id, schema.id, table)}
-										table={table}
-										owners={owners}
-									/>
-								),
-							)}
-						</div>
-					)}
-					<RangeFooter count={visible.length} />
-				</div>
-			)}
-		</div>
+												}))
+											}
+										/>
+									) : (
+										<TableCard
+											key={table.id}
+											href={tablePath(database.id, schema.id, table)}
+											table={table}
+											owners={owners}
+										/>
+									),
+								)}
+							</div>
+						)}
+						<RangeFooter count={visible.length} />
+					</div>
+				)}
+			</div>
+		</TagCreationContext.Provider>
 	);
 };
