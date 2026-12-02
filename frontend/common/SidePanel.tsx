@@ -4,8 +4,14 @@
 
 'use client';
 
-import { createContext, useContext, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { tagPath } from '@/app/settings/tags/tags-path';
+import { tagsApi } from '@/api/tags';
+import { TagPicker } from '@/common/TagPicker';
+import { addTagToVocabulary } from '@/lib/queries/tags';
+import { isProtectedTag } from '@/lib/tags';
 
 import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
@@ -103,26 +109,39 @@ const useLiveOwnerOptions = (section: ComposerOwnerSection): ComposerOwnerOption
 	return source.map(ownerOption);
 };
 
+/** "AO-IL Tags": the design's pill, in the action's green tint; a protected tag is semibold. */
+const AO_TAG_PILL =
+	'inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[#ddedbf] px-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:bg-[#8ad21a]/20 dark:text-[#8ad21a]';
+
 /** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
 export const CatalogPanelContext = createContext(false);
 
 const PanelBlock = ({
 	title,
 	editing = false,
+	action,
+	bodyClassName = 'p-4',
 	children,
 }: {
 	title: string;
 	editing?: boolean;
+	/** Padding of the body on a catalog page. */
+	bodyClassName?: string;
+	/** A control at the right of the title row, on a catalog page. */
+	action?: ReactNode;
 	children: ReactNode;
 }) => {
 	const catalog = useContext(CatalogPanelContext);
 	if (catalog) {
 		return (
 			<section className="min-w-0 overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
-				<h2 className="flex h-9 items-center border-b border-[#e9eaea] px-3 py-0.5 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
-					{title}
-				</h2>
-				<div className="min-w-0 p-4">{children}</div>
+				<div className="flex h-9 items-center justify-between gap-2 border-b border-[#e9eaea] px-3 py-0.5 dark:border-[#2e2e33]">
+					<h2 className="text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
+						{title}
+					</h2>
+					{action}
+				</div>
+				<div className={`min-w-0 ${bodyClassName}`}>{children}</div>
 			</section>
 		);
 	}
@@ -304,18 +323,126 @@ const TagEditor = ({
 	);
 };
 
-const TagList = ({ tags }: { tags: ComposerTagChip[] }) =>
-	tags.length === 0 ? (
-		<p className="text-sm text-secondary dark:text-zinc-400">No Tags Added</p>
-	) : (
-		<ul className="flex w-full min-w-0 flex-wrap gap-1.5">
+const TagList = ({ tags }: { tags: ComposerTagChip[] }) => {
+	const catalog = useContext(CatalogPanelContext);
+	if (tags.length === 0) {
+		return <p className="text-sm text-secondary dark:text-zinc-400">No Tags Added</p>;
+	}
+	return (
+		<ul className={`flex w-full min-w-0 flex-wrap ${catalog ? 'gap-2' : 'gap-1.5'}`}>
 			{[...tags].sort(byName).map((tag) => (
 				<li key={tag.id} className="flex max-w-full min-w-0">
-					<Label label={tag.name} />
+					{catalog ? (
+						// A tag opens its page in the tag settings; filled on hover, as the AO
+						// outline buttons are.
+						<Link
+							href={tagPath(tag.id)}
+							className={`${AO_TAG_PILL} transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b] ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+						>
+							<span className="truncate">{tag.name}</span>
+						</Link>
+					) : (
+						<Label label={tag.name} />
+					)}
 				</li>
 			))}
 		</ul>
 	);
+};
+
+/** The catalog page's tags card in edit mode: the picked tags in a text-edit field, the picker behind the plus. */
+const CatalogTagsEditor = ({
+	section,
+	onChange,
+}: {
+	section: ComposerEntityTagsSection;
+	onChange: (id: string, value: string[]) => void;
+}) => {
+	const queryClient = useQueryClient();
+	// The field opens the picker too, by pressing the plus button the picker hangs from.
+	const plusRef = useRef<HTMLButtonElement>(null);
+	const fieldRef = useRef<HTMLDivElement>(null);
+	const [tags, setTags] = useState<ComposerTagChip[]>(() => [...section.tags].sort(byName));
+	// Tags made from the picker, which `section.options` was built before.
+	const [created, setCreated] = useState<ComposerTagChip[]>([]);
+	const options = [
+		...section.options,
+		...created.filter((tag) => !section.options.some((option) => option.id === tag.id)),
+	].sort(byName);
+
+	// A tag added goes to the end, so the card reads in the order they were picked.
+	const apply = (next: ComposerTagChip[]) => {
+		setTags(next);
+		onChange(
+			section.id,
+			next.map((tag) => tag.id),
+		);
+	};
+
+	const create = async (name: string): Promise<{ error?: string }> => {
+		const response = await tagsApi.create({ name });
+		if (response.error) return { error: response.message ?? 'Failed to create the tag.' };
+		const tag = response.data;
+		if (tag == null) return { error: 'Failed to create the tag.' };
+		const chip = { id: tag.id, name: tag.name, created: tag.created };
+		// Into the shared vocabulary, so every other picker and the tag settings know of it.
+		await addTagToVocabulary(queryClient, chip);
+		setCreated((current) => [...current, chip]);
+		apply([...tags, chip]);
+		return {};
+	};
+
+	return (
+		<PanelBlock
+			title={section.title}
+			editing
+			bodyClassName="p-0"
+			action={
+				<TagPicker
+					triggerRef={plusRef}
+					ignorePress={(target) => fieldRef.current?.contains(target) ?? false}
+					selected={tags}
+					options={options}
+					onAdd={(tag) => apply([...tags, tag])}
+					onRemove={(tag) => apply(tags.filter((item) => item.id !== tag.id))}
+					onCreate={create}
+				/>
+			}
+		>
+			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
+			<div
+				ref={fieldRef}
+				role="button"
+				tabIndex={0}
+				aria-label="Add tags"
+				onClick={() => plusRef.current?.click()}
+				onKeyDown={(event) => {
+					if (event.key === 'Enter' || event.key === ' ') {
+						event.preventDefault();
+						plusRef.current?.click();
+					}
+				}}
+				className="cursor-pointer rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-5"
+			>
+				{tags.length === 0 ? (
+					<p className="text-sm text-[#5a5e64] dark:text-[#b8b8c1]">Add Tags</p>
+				) : (
+					<ul className="flex w-full min-w-0 flex-wrap gap-2">
+						{tags.map((tag) => (
+							<li key={tag.id} className="flex max-w-full min-w-0">
+								<span
+									className={`${AO_TAG_PILL} ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+								>
+									<span className="truncate">{tag.name}</span>
+								</span>
+							</li>
+						))}
+					</ul>
+				)}
+			</div>
+		</PanelBlock>
+	);
+};
 
 const TagBulk = ({
 	section,
@@ -327,8 +454,10 @@ const TagBulk = ({
 	onChange: (id: string, value: string[]) => void;
 }) => {
 	const canEdit = editing && section.editable !== false;
+	const catalog = useContext(CatalogPanelContext);
+	if (catalog && canEdit) return <CatalogTagsEditor section={section} onChange={onChange} />;
 	return (
-		<PanelBlock title={section.title} editing={canEdit}>
+		<PanelBlock title={section.title} editing={canEdit} bodyClassName="p-5">
 			{canEdit ? (
 				<TagEditor section={section} onChange={onChange} />
 			) : (

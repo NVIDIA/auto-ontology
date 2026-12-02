@@ -57,6 +57,11 @@ import TypeSemiStructuredSvg from './svg/type-semi-structured.svg';
 import TypeOtherSvg from './svg/type-other.svg';
 import DescriptionSvg from './svg/description.svg';
 import SortSvg from './svg/sort.svg';
+import CloseXSmallSvg from './svg/close-x-small.svg';
+import TagAoSvg from './svg/tag-ao.svg';
+import AddPlusSvg from './svg/add-plus.svg';
+import AddPlusSmallSvg from './svg/add-plus-small.svg';
+import GoToLinkSvg from './svg/go-to-link.svg';
 import ArrowDownFullSvg from './svg/arrow-down-full.svg';
 import SortDescendingSvg from './svg/sort-descending.svg';
 import CheckedSvg from './svg/checked.svg';
@@ -123,6 +128,13 @@ export enum IconName {
 	/** The design system's "Sort Ascending" and "Checked Vi" (a menu's selected mark). */
 	/** The design system's filled "Arrows / Down Full", the mark on a select. */
 	ArrowDownFull = 'arrow-down-full',
+	/** The design system's "Tag", "Plus +" and "Go To, Link". */
+	TagAo = 'tag-ao',
+	AddPlus = 'add-plus',
+	AddPlusSmall = 'add-plus-small',
+	GoToLink = 'go-to-link',
+	/** The design system's "Close X small", the mark on a removable tag. */
+	CloseXSmall = 'close-x-small',
 	Sort = 'sort',
 	SortDescending = 'sort-descending',
 	Checked = 'checked',
@@ -189,6 +201,11 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.TypeSemiStructured]: TypeSemiStructuredSvg,
 	[IconName.TypeOther]: TypeOtherSvg,
 	[IconName.ArrowDownFull]: ArrowDownFullSvg,
+	[IconName.TagAo]: TagAoSvg,
+	[IconName.AddPlus]: AddPlusSvg,
+	[IconName.AddPlusSmall]: AddPlusSmallSvg,
+	[IconName.GoToLink]: GoToLinkSvg,
+	[IconName.CloseXSmall]: CloseXSmallSvg,
 	[IconName.Sort]: SortSvg,
 	[IconName.SortDescending]: SortDescendingSvg,
 	[IconName.Checked]: CheckedSvg,

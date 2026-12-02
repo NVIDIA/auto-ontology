@@ -4,6 +4,7 @@
 
 'use client';
 
+import type { KeyboardEvent } from 'react';
 import { Icon, IconName } from '@/common/icons';
 
 export type InputsSearchProps = {
@@ -12,6 +13,8 @@ export type InputsSearchProps = {
 	placeholder?: string;
 	disabled?: boolean;
 	autoFocus?: boolean;
+	/** Key presses in the field, for a caller that acts on Enter. */
+	onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
 	className?: string;
 	'aria-label'?: string;
 };
@@ -31,6 +34,7 @@ export const InputsSearch = ({
 	placeholder = 'Search',
 	disabled = false,
 	autoFocus = false,
+	onKeyDown,
 	className = '',
 	'aria-label': ariaLabel,
 }: InputsSearchProps) => (
@@ -49,6 +53,7 @@ export const InputsSearch = ({
 				disabled={disabled}
 				autoFocus={autoFocus}
 				onChange={(event) => onChange(event.target.value)}
+				onKeyDown={onKeyDown}
 				placeholder={placeholder}
 				aria-label={ariaLabel ?? placeholder}
 				className={`min-w-0 flex-1 bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] disabled:text-[#8d9096] disabled:placeholder:text-[#8d9096] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1] dark:disabled:text-[#8a8a94] dark:disabled:placeholder:text-[#8a8a94] ${

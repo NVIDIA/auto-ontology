@@ -11,7 +11,13 @@ import { PopoverAlign } from '@/enums/popover';
 /** Distance between the trigger and the panel, in pixels. */
 const GAP = 4;
 
-type PanelPosition = { top: number; left?: number; right?: number; width?: number };
+type PanelPosition = {
+	top?: number;
+	bottom?: number;
+	left?: number;
+	right?: number;
+	width?: number;
+};
 
 type PopoverProps = {
 	trigger: (props: { open: boolean; toggle: (e: React.MouseEvent) => void }) => ReactNode;
@@ -29,6 +35,14 @@ type PopoverProps = {
 	 * controls of its own, such as a search field.
 	 */
 	menu?: boolean;
+	/** Where the panel opens relative to its trigger. Defaults to below it. */
+	placement?: 'below' | 'above';
+	/**
+	 * Whether a press on *target* is on something that manages the panel itself —
+	 * a second surface that opens it on click — and so should not count as a press
+	 * outside, which would close the panel just before that click opened it again.
+	 */
+	ignorePress?: (target: Node) => boolean;
 	/**
 	 * Told whether the panel is showing, for a caller that has to react to it —
 	 * dimming what the panel covers, say. Reported for every way the panel
@@ -56,6 +70,8 @@ export const Popover = ({
 	panelClassName = '',
 	className = '',
 	menu = false,
+	placement = 'below',
+	ignorePress,
 	onOpenChange,
 }: PopoverProps) => {
 	// Coordinates are captured together with the open state so the panel never
@@ -64,6 +80,12 @@ export const Popover = ({
 	const anchorRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const open = position != null;
+
+	// Held in a ref so an inline callback does not re-subscribe the listeners on every render.
+	const ignorePressRef = useRef(ignorePress);
+	useEffect(() => {
+		ignorePressRef.current = ignorePress;
+	}, [ignorePress]);
 
 	// Held in a ref so an inline callback does not re-report on every render.
 	const onOpenChangeRef = useRef(onOpenChange);
@@ -118,6 +140,7 @@ export const Popover = ({
 			const target = e.target as Node;
 			if (anchorRef.current?.contains(target)) return;
 			if (panelRef.current?.contains(target)) return;
+			if (ignorePressRef.current?.(target)) return;
 			close();
 		};
 		// Escape is taken on the way down and stopped there, so a panel opened
@@ -179,10 +202,14 @@ export const Popover = ({
 		const rect = e.currentTarget.getBoundingClientRect();
 		setPosition((prev) => {
 			if (prev != null) return null;
-			const top = rect.bottom + GAP;
+			// Above the trigger the panel hangs from its bottom edge, so it grows upward.
+			const vertical =
+				placement === 'above'
+					? { bottom: window.innerHeight - rect.top + GAP }
+					: { top: rect.bottom + GAP };
 			return align === PopoverAlign.Stretch
-				? { top, left: rect.left, width: rect.width }
-				: { top, right: window.innerWidth - rect.right };
+				? { ...vertical, left: rect.left, width: rect.width }
+				: { ...vertical, right: window.innerWidth - rect.right };
 		});
 	};
 

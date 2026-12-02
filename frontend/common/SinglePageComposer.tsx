@@ -1093,6 +1093,21 @@ function renderComposerSection(
 											</span>
 										);
 									}
+									if (catalog) {
+										// "AO-IL Tags" in one line: the first tag, and "..." for the rest, so
+										// the row keeps its height.
+										const [first, ...rest] = tagValues;
+										return (
+											<span className="inline-flex items-center gap-1 whitespace-nowrap">
+												<span className="inline-flex h-6 items-center rounded-lg border border-[#76b900] bg-[#ddedbf] px-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:bg-[#8ad21a]/20 dark:text-[#8ad21a]">
+													{first}
+												</span>
+												{rest.length > 0 ? (
+													<span title={tagValues.join(', ')}>...</span>
+												) : null}
+											</span>
+										);
+									}
 									return <LabelList values={tagValues} />;
 								}
 								if (col.type === ComposerColumnType.DATA_TYPE) {

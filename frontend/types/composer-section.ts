@@ -147,6 +147,8 @@ export type ComposerEntitiesSection = {
 export type ComposerTagChip = {
 	id: string;
 	name: string;
+	/** ISO 8601 creation time, for the picker's order. */
+	created?: string;
 };
 
 export type ComposerEntityTagsSection = {
