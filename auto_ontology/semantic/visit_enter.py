@@ -960,8 +960,10 @@ def process_table(
     table_name = table["name"]
 
     # Columns profiling — requires a live connector; skipped only when one is
-    # unavailable. The bounded SELECT * ... LIMIT sample runs unconditionally;
-    # the setting gates the unbounded DISTINCT probes inside. It persists
+    # unavailable. The bounded SELECT * ... LIMIT sample runs unless
+    # profile_uniqueness, capture_sample_values, and detect_date_formats are
+    # all off; probe_distinct_values gates the unbounded DISTINCT probes
+    # inside. It persists
     # sample_values, is_unique, and format onto Column nodes, and maps those
     # values for FK detection below.
     connector = _resolve_connector(database_name)
