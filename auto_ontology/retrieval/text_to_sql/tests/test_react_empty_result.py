@@ -25,10 +25,14 @@ CREATE TABLE sales_orders (order_id INTEGER, site_id, status TEXT, amount REAL);
 INSERT INTO sites VALUES (1, 'S0001'), (2, 'S0002');
 INSERT INTO sales_orders VALUES
   (10, 1, 'OPEN', 20), (11, 1, 'SHIPPED', 50), (12, 2, 'OPEN', 100);
+CREATE TABLE quotes (variable TEXT, price REAL);
+INSERT INTO quotes VALUES
+  ('post-market_close', 1), ('pre-market_open', 2), ('usd_inr', 3), ('usdx_inr', 4);
 """
 CATALOG = {
     "sites": ["site_id", "code"],
     "sales_orders": ["order_id", "site_id", "status", "amount"],
+    "quotes": ["variable", "price"],
 }
 TYPE_MISMATCH = "SELECT order_id FROM sales_orders WHERE site_id = '1'"
 
@@ -105,6 +109,28 @@ def test_a_value_in_the_wrong_case_shows_the_stored_one(ctx: ToolContext) -> Non
     )
 
     assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
+
+
+def test_a_value_named_in_words_shows_the_stored_code_holding_them(
+    ctx: ToolContext,
+) -> None:
+    observation, _ = loop.submit(
+        ctx, "SELECT price FROM quotes WHERE variable = 'Close'"
+    )
+
+    assert (
+        "No stored value equals it, but these hold all its words: "
+        "'post-market_close'." in observation
+    )
+
+
+def test_a_word_only_inside_a_longer_word_does_not_count(ctx: ToolContext) -> None:
+    observation, _ = loop.submit(
+        ctx, "SELECT price FROM quotes WHERE variable = 'USD/INR'"
+    )
+
+    assert "these hold all its words: 'usd_inr'." in observation
+    assert "usdx_inr" not in observation
 
 
 def test_a_missing_value_shows_a_sample_of_the_stored_ones(ctx: ToolContext) -> None:
