@@ -80,6 +80,30 @@ def _turn_block(hit: TurnHit) -> str:
     )
 
 
+def _turn_read(hit: TurnHit, room: int) -> str:
+    """One turn as it was stored, for a reader that asked for this one turn.
+
+    Not :func:`_turn_block`, which is written for a search result: that clips
+    each field to :data:`_TURN_CHARS` and folds the whitespace, because it is
+    one of several turns sharing an observation and a pasted code block would
+    take the whole of it. A named read is the opposite situation -- one turn,
+    asked for by a reader that has already seen its question and wants the
+    rest -- and clipping it to 700 characters would hide a sentence said late
+    in a long answer, which is the failure the read exists to repair.
+
+    Still bounded, by the same ceiling a conversation search has, since an
+    observation that does not fit is not read either. ``_fence`` cuts at a
+    line end when it has to, so what comes back is the start of the turn
+    rather than its middle.
+    """
+    return _fence(
+        "turn",
+        _turn_attributes(hit),
+        f"ASKED: {hit.question}\n\nANSWERED: {hit.answer}",
+        room,
+    )
+
+
 def _turn_line(hit: TurnHit) -> str:
     """One turn as a single line: enough to ask for it, not enough to answer."""
     return _fence(
@@ -188,6 +212,9 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     identity from the tag it was shown, so this is a lookup, with no embedding
     and no second search to return something other than what was asked for.
 
+    What comes back is the turn as it was stored, not the search's clipped
+    form of it: see :func:`_turn_read`.
+
     Sets ``ctx.conversation_retrieved``, as the search does, but only when a
     turn came back. A read that found nothing is not evidence of anything.
     """
@@ -211,7 +238,7 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
 
     ctx.conversation_retrieved = True
     row = rows[0]
-    return _turn_block(
+    return _turn_read(
         TurnHit(
             conversation_id=str(row["conversation_id"]),
             turn_index=int(row["turn_index"]),
@@ -220,5 +247,6 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
             question=row["question"] or "",
             answer=row["answer"] or "",
             distance=None,
-        )
+        ),
+        config.max_conversation_observation_chars(),
     )

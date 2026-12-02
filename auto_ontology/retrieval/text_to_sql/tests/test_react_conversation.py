@@ -323,6 +323,49 @@ def test_a_turn_shown_by_question_alone_can_be_read_in_full(
     assert ctx.conversation_retrieved is True
 
 
+def test_a_long_answer_is_read_past_where_the_preview_would_have_stopped(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search clips each field at 700 characters; a named read must not.
+
+    The sentence a reader called the tool for is as likely to be said late in
+    a long answer as early, and a read that stopped at the preview's limit
+    would repeat the failure it exists to repair one level further down.
+    """
+    buried = "Weekday pickup runs 09:00-15:00."
+    _stored(monkeypatch, [_row("h2h", 3, "filler. " * 200 + buried)])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert buried in text
+    assert text.index(buried) > 700
+
+
+def test_a_read_turn_keeps_the_line_breaks_it_was_stored_with(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pasted block is unreadable folded onto one line, and most of what is
+    worth reading a whole turn for is pasted."""
+    _stored(monkeypatch, [_row("h2h", 3, "def pickup():\n    return '15:00'")])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert "def pickup():\n    return '15:00'" in text
+
+
+def test_a_read_turn_still_fits_the_observation(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unclipped is not unbounded: an observation too long to send is not read
+    either, so the read has the same ceiling a conversation search has."""
+    limit = config.max_conversation_observation_chars()
+    _stored(monkeypatch, [_row("h2h", 3, "x" * (limit * 2))])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert len(text) <= limit
+
+
 def test_reading_a_turn_is_a_lookup_and_not_a_search(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
