@@ -22,6 +22,8 @@ type TagPickerProps = {
 	 * not (the name is taken, say); on success the caller has added the tag.
 	 */
 	onCreate: (name: string) => Promise<{ error?: string }>;
+	/** The button that opens the menu: the plus (default), or the pencil of an edit-mode card. */
+	trigger?: 'plus' | 'edit';
 	/** The plus button, for a caller that has another surface open the menu by clicking it. */
 	triggerRef?: Ref<HTMLButtonElement>;
 	/** Presses on a surface that opens the menu itself, which must not close it first. */
@@ -47,6 +49,7 @@ export const TagPicker = ({
 	onAdd,
 	onRemove,
 	onCreate,
+	trigger: triggerKind = 'plus',
 	triggerRef,
 	ignorePress,
 }: TagPickerProps) => {
@@ -82,18 +85,22 @@ export const TagPicker = ({
 		<Popover
 			className="flex items-center"
 			restoreFocus
+			placement="auto"
 			ignorePress={ignorePress}
 			trigger={({ open, toggle }) => (
 				<button
 					ref={triggerRef}
 					type="button"
 					onClick={toggle}
-					aria-label="Add tags"
+					aria-label={triggerKind === 'edit' ? 'Edit tags' : 'Add tags'}
 					aria-haspopup="dialog"
 					aria-expanded={open}
 					className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
 				>
-					<Icon name={IconName.AddPlusSmall} className="h-6 w-6" />
+					<Icon
+						name={triggerKind === 'edit' ? IconName.Edit : IconName.AddPlusSmall}
+						className="h-6 w-6"
+					/>
 				</button>
 			)}
 			panelClassName="w-[406px] max-w-[calc(100vw-32px)] overflow-hidden !border-0 !shadow-menu"

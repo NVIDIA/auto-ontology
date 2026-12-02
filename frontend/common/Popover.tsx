@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { PopoverAlign } from '@/enums/popover';
 
@@ -40,8 +40,11 @@ type PopoverProps = {
 	 * keyboard, without the arrow-key navigation of `menu`. Defaults to `menu`.
 	 */
 	restoreFocus?: boolean;
-	/** Where the panel opens relative to its trigger. Defaults to below it. */
-	placement?: 'below' | 'above';
+	/**
+	 * Where the panel opens relative to its trigger. Defaults to below it; `auto`
+	 * opens below unless the panel does not fit there and there is more room above.
+	 */
+	placement?: 'below' | 'above' | 'auto';
 	/**
 	 * Whether a press on *target* is on something that manages the panel itself —
 	 * a second surface that opens it on click — and so should not count as a press
@@ -202,10 +205,29 @@ export const Popover = ({
 		items[next].focus({ preventScroll: true });
 	};
 
+	// For `auto`: once the panel is on screen and its height is known, hang it above
+	// the trigger when it would run off the bottom and the top has more room.
+	const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+	useLayoutEffect(() => {
+		const rect = triggerRect;
+		const panel = panelRef.current;
+		if (placement !== 'auto' || position?.top == null || rect == null || panel == null) return;
+		const below = window.innerHeight - rect.bottom - GAP;
+		const above = rect.top - GAP;
+		if (panel.offsetHeight > below && above > below) {
+			setPosition({
+				...position,
+				top: undefined,
+				bottom: window.innerHeight - rect.top + GAP,
+			});
+		}
+	}, [placement, position, triggerRect]);
+
 	const toggle = (e: React.MouseEvent) => {
 		e.stopPropagation();
 		setTrigger(e.currentTarget as HTMLElement);
 		const rect = e.currentTarget.getBoundingClientRect();
+		setTriggerRect(rect);
 		setPosition((prev) => {
 			if (prev != null) return null;
 			// Above the trigger the panel hangs from its bottom edge, so it grows upward.

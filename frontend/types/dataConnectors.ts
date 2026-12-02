@@ -7,6 +7,7 @@ import type { IconName } from '@/common/icons';
 import type { ConnectorView } from '@/enums/connectorList';
 import type { Database, Schema, Table } from './datasources';
 import type { Owner } from './owners';
+import type { TagChip } from './tags';
 
 export type DataConnectorCardsProps = {
 	databases: Database[];
@@ -59,7 +60,12 @@ export type CanEditSchema = (schema: Schema) => boolean;
 export type SchemaEdit = { description?: string; owner_id?: string | null };
 
 /** What edit mode can change on a table: its owner, and (in the card view) its description. */
-export type TableEdit = { owner_id?: string | null; description?: string };
+export type TableEdit = {
+	owner_id?: string | null;
+	description?: string;
+	/** The tags the table is to end up with. */
+	tags?: TagChip[];
+};
 
 export type SchemaTablesProps = {
 	database: Database;

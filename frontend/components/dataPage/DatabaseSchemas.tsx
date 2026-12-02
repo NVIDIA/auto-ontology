@@ -148,10 +148,18 @@ const SchemaList = ({
 	databaseId,
 	schemas,
 	owners,
+	edit,
 }: {
 	databaseId: string;
 	schemas: Schema[];
 	owners: Owner[];
+	/** Set in edit mode: the drafts and how to change one; the list stays a list. */
+	edit?: {
+		drafts: Record<string, SchemaEdit>;
+		canEdit: (schema: Schema) => boolean;
+		onChange: (schema: Schema, patch: SchemaEdit) => void;
+		disabled: boolean;
+	};
 }) => (
 	<div className={TABLE_FRAME}>
 		<table className="w-full border-collapse text-sm">
@@ -166,18 +174,54 @@ const SchemaList = ({
 			</thead>
 			<tbody>
 				{schemas.map((schema) => (
-					<LinkRow key={schema.id} href={schemaPath(databaseId, schema)}>
+					<LinkRow
+						key={schema.id}
+						href={schemaPath(databaseId, schema)}
+						disabled={edit != null}
+					>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							<Icon name={IconName.Schema} className="mx-auto h-6 w-6" aria-hidden />
 							<span className="sr-only">Schema</span>
 						</td>
 						<td className={TABLE_CELL}>
-							<Link href={schemaPath(databaseId, schema)} className="block truncate">
-								{schema.schema_name}
-							</Link>
+							{edit != null ? (
+								<span className="block truncate">{schema.schema_name}</span>
+							) : (
+								<Link
+									href={schemaPath(databaseId, schema)}
+									className="block truncate"
+								>
+									{schema.schema_name}
+								</Link>
+							)}
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
+							{edit?.canEdit(schema) ? (
+								<OwnersSelect
+									owners={ownerChoices(
+										owners,
+										OwnerPermission.catalog,
+										schema.owner_id,
+									)}
+									value={
+										(edit.drafts[schema.id]?.owner_id !== undefined
+											? edit.drafts[schema.id]?.owner_id
+											: schema.owner_id) ?? ''
+									}
+									onChange={(next) =>
+										edit.onChange(schema, {
+											owner_id: next === '' ? null : next,
+										})
+									}
+									disabled={edit.disabled}
+									variant="cell"
+								/>
+							) : (
+								<OwnerLabel
+									owner={findOwner(owners, schema.owner_id)}
+									inheritColor
+								/>
+							)}
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							{schema.tables_count ?? 0}
@@ -347,10 +391,33 @@ export const DatabaseSchemas = ({
 				<NoResults className="flex-1" />
 			) : (
 				<div className="flex flex-1 flex-col justify-between gap-5">
-					{editing ? (
+					{view === ConnectorView.List ? (
+						<SchemaList
+							databaseId={database.id}
+							schemas={visible}
+							owners={owners}
+							edit={
+								editing
+									? {
+											drafts,
+											canEdit: (schema) => canEditSchema?.(schema) ?? false,
+											disabled: saving,
+											onChange: (schema, patch) =>
+												setDrafts((current) => ({
+													...current,
+													[schema.id]: {
+														...current[schema.id],
+														...patch,
+													},
+												})),
+										}
+									: undefined
+							}
+						/>
+					) : (
 						<div className="flex flex-col gap-4">
 							{visible.map((schema) =>
-								canEditSchema?.(schema) ? (
+								editing && canEditSchema?.(schema) ? (
 									<SchemaEditCard
 										key={schema.id}
 										schema={schema}
@@ -373,19 +440,6 @@ export const DatabaseSchemas = ({
 									/>
 								),
 							)}
-						</div>
-					) : view === ConnectorView.List ? (
-						<SchemaList databaseId={database.id} schemas={visible} owners={owners} />
-					) : (
-						<div className="flex flex-col gap-4">
-							{visible.map((schema) => (
-								<SchemaCard
-									key={schema.id}
-									databaseId={database.id}
-									schema={schema}
-									owners={owners}
-								/>
-							))}
 						</div>
 					)}
 					<RangeFooter count={visible.length} />

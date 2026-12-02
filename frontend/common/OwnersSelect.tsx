@@ -222,16 +222,13 @@ export const OwnersSelect = ({
 					className={`flex h-9 items-center justify-between py-1.5 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 						cell
 							? '-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
-							: variant === 'plain'
-								? 'w-full rounded-lg bg-transparent pr-1 pl-3'
-								: 'w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
+							: 'w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
 					} ${
 						disabled
 							? 'cursor-default text-disabled'
 							: open
 								? 'text-body'
-								: 'text-body hover:text-action' +
-									(cell ? '' : ' hover:bg-[#f1f8e5] dark:hover:bg-[#8ad21a]/12')
+								: 'text-body hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[#8ad21a]/12'
 					}`}
 				>
 					<span className="flex min-w-0 items-center gap-1">

@@ -4,14 +4,18 @@
 
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { datasources } from '@/api/datasources';
+import { tagsApi } from '@/api/tags';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import { NoResults } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { SkeletonCard } from '@/common/Skeleton';
+import { TagPicker } from '@/common/TagPicker';
+import { addTagToVocabulary, tagQueries } from '@/lib/queries/tags';
 import { CertificationStatus } from '@/enums/certification';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
@@ -46,13 +50,81 @@ const certificationOf = (table: Table): CertificationStatus =>
 
 /** "AO-IL Tags": a tag as a pill, in the design system's action colours. */
 const TagPill = ({ tag }: { tag: TagChip }) => (
-	<span className="inline-flex h-6 items-center rounded-lg bg-[var(--color-action-light-hover)] px-2 text-sm text-[var(--color-action)]">
-		{tag.name}
+	<span className="inline-flex h-6 max-w-full min-w-0 shrink items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[var(--color-action)]">
+		<span className="truncate">{tag.name}</span>
 	</span>
 );
 
 const tablePath = (databaseId: string, schemaId: string, table: Table): string =>
 	catalogPathFromFocusId(`${databaseId}|${schemaId}|${table.id}`);
+
+/**
+ * "Tags in Cards": the tag icon, the "Tags" label, then one pill each. Read-only
+ * it is left out when there are none; in edit mode `editor` (the pencil that
+ * opens the tag picker) follows the pills and the row always shows.
+ */
+const TableTags = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) =>
+	tags.length > 0 || editor != null ? (
+		<div className="flex items-center gap-2">
+			<div className="flex items-center gap-1">
+				<Icon name={IconName.Tag} className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]" />
+				<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">
+					Tags
+				</span>
+			</div>
+			<div className="flex items-start gap-1">
+				{tags.map((tag) => (
+					<TagPill key={tag.id} tag={tag} />
+				))}
+				{editor}
+			</div>
+		</div>
+	) : null;
+
+/** The pencil beside a table's tags: opens the tag picker, which edits the card's draft. */
+const TableTagsEditor = ({
+	tags,
+	onChange,
+	disabled,
+}: {
+	tags: TagChip[];
+	onChange: (tags: TagChip[]) => void;
+	disabled: boolean;
+}) => {
+	const queryClient = useQueryClient();
+	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
+	// Read after `create` has awaited the API: the picker stays usable meanwhile.
+	const latest = useRef(tags);
+	useEffect(() => {
+		latest.current = tags;
+	}, [tags]);
+	const apply = (next: TagChip[]) => {
+		latest.current = next;
+		onChange(next);
+	};
+	const create = async (name: string): Promise<{ error?: string }> => {
+		const response = await tagsApi.create({ name });
+		if (response.error) return { error: response.message ?? 'Failed to create the tag.' };
+		const tag = response.data;
+		if (tag == null) return { error: 'Failed to create the tag.' };
+		const chip = { id: tag.id, name: tag.name, created: tag.created };
+		await addTagToVocabulary(queryClient, chip);
+		apply([...latest.current, chip]);
+		return {};
+	};
+	return (
+		<div className={disabled ? 'pointer-events-none opacity-60' : undefined}>
+			<TagPicker
+				trigger="edit"
+				selected={tags}
+				options={vocabulary}
+				onAdd={(tag) => apply([...latest.current, tag])}
+				onRemove={(tag) => apply(latest.current.filter((item) => item.id !== tag.id))}
+				onCreate={create}
+			/>
+		</div>
+	);
+};
 
 /** One table as a card: name, certification, tags and owner, then its columns and terms. */
 const TableCard = ({ href, table, owners }: TableCardProps) => (
@@ -76,22 +148,7 @@ const TableCard = ({ href, table, owners }: TableCardProps) => (
 				</span>
 			</div>
 			<div className="flex shrink-0 items-center gap-3">
-				{(table.tags ?? []).length > 0 ? (
-					<div className="flex items-center gap-2">
-						<Icon
-							name={IconName.Tag}
-							className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]"
-						/>
-						<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">
-							Tags
-						</span>
-						<div className="flex items-center gap-1">
-							{(table.tags ?? []).map((tag) => (
-								<TagPill key={tag.id} tag={tag} />
-							))}
-						</div>
-					</div>
-				) : null}
+				<TableTags tags={table.tags ?? []} />
 				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
 					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
 				</span>
@@ -115,6 +172,7 @@ const TableCard = ({ href, table, owners }: TableCardProps) => (
 const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCardProps) => {
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : table.owner_id;
 	const description = draft.description ?? table.description ?? '';
+	const tags = draft.tags ?? table.tags ?? [];
 	return (
 		<div
 			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
@@ -131,13 +189,25 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 					</span>
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
 				</div>
-				<div className="w-56 shrink-0">
-					<OwnersSelect
-						owners={ownerChoices(owners, OwnerPermission.catalog, table.owner_id)}
-						value={ownerId ?? ''}
-						onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
-						disabled={disabled}
+				<div className="flex shrink-0 items-center gap-3">
+					<TableTags
+						tags={tags}
+						editor={
+							<TableTagsEditor
+								tags={tags}
+								onChange={(next) => onChange({ tags: next })}
+								disabled={disabled}
+							/>
+						}
 					/>
+					<div className="w-56 shrink-0">
+						<OwnersSelect
+							owners={ownerChoices(owners, OwnerPermission.catalog, table.owner_id)}
+							value={ownerId ?? ''}
+							onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
+							disabled={disabled}
+						/>
+					</div>
 				</div>
 			</div>
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
@@ -171,7 +241,8 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 			<thead>
 				<tr>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
-					<th className={TABLE_HEADER_CELL}>Name</th>
+					{/* Name takes what the other columns leave; every other column hugs its content. */}
+					<th className={`${TABLE_HEADER_CELL} w-full`}>Name</th>
 					<th className={`${TABLE_HEADER_CELL} w-px`}>Tags</th>
 					<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Certification</th>
@@ -189,30 +260,21 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 							<Icon name={IconName.Table} className="mx-auto h-6 w-6" aria-hidden />
 							<span className="sr-only">Table</span>
 						</td>
-						<td className={TABLE_CELL}>
+						{/* The name is always shown in full. */}
+						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							{edit != null ? (
-								<span className="block truncate">{table.name}</span>
+								<span>{table.name}</span>
 							) : (
-								<Link
-									href={tablePath(databaseId, schemaId, table)}
-									className="block truncate"
-								>
+								<Link href={tablePath(databaseId, schemaId, table)}>
 									{table.name}
 								</Link>
 							)}
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							<div className="flex items-center gap-1">
-								{(table.tags ?? []).slice(0, 1).map((tag) => (
+								{(table.tags ?? []).map((tag) => (
 									<TagPill key={tag.id} tag={tag} />
 								))}
-								{(table.tags ?? []).length > 1 ? (
-									<span
-										title={(table.tags ?? []).map((tag) => tag.name).join(', ')}
-									>
-										...
-									</span>
-								) : null}
 							</div>
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>

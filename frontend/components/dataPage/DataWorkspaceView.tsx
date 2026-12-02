@@ -380,13 +380,26 @@ export function DataWorkspaceView() {
 	// the tree so the node reads the same everywhere.
 	const handleSaveTable = useCallback(
 		async (table: Table, edit: TableEdit) => {
-			const patch = { ...edit } as NodePatch;
-			if (Object.keys(patch).length === 0) return { error: false };
-			const res = await datasources.updateNode(table.id, patch);
-			if (res.error) {
-				return { error: true, message: res.message ?? 'Failed to save changes' };
+			const { tags: nextTags, ...nodeEdit } = edit;
+			const patch = { ...nodeEdit } as NodePatch;
+			if (Object.keys(patch).length > 0) {
+				const res = await datasources.updateNode(table.id, patch);
+				if (res.error) {
+					return { error: true, message: res.message ?? 'Failed to save changes' };
+				}
+				applyNodePatch(table.id, patch as CatalogNodePatch);
 			}
-			applyNodePatch(table.id, patch as CatalogNodePatch);
+			if (nextTags != null) {
+				// Tags are their own writes, against a different endpoint.
+				const { error, tags } = await syncTags({
+					type: TagItemType.Table,
+					itemId: table.id,
+					current: table.tags ?? [],
+					nextIds: nextTags.map((tag) => tag.id),
+				});
+				applyNodePatch(table.id, { tags });
+				if (error != null) return { error: true, message: error };
+			}
 			return { error: false };
 		},
 		[applyNodePatch],
