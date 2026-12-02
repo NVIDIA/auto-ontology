@@ -23,6 +23,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	semantic_compilation_enabled: false,
 	visualization_enabled: false,
 	kumo_prediction_enabled: false,
+	conversation_verify_enabled: false,
 };
 
 export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;
@@ -130,5 +131,11 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Retrieval",
 		category: "Structured - Retrieval",
 		description: "Predictive questions via KumoRFM.",
+	},
+	conversation_verify_enabled: {
+		name: "Verify Conversation Graph Edges",
+		group: "Conversation Memory",
+		category: "Conversations - population",
+		description: "Checks each relation extracted from a past conversation against the turns it cites, and drops the ones those turns contradict.",
 	},
 };

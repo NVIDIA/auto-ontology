@@ -52,6 +52,7 @@ from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
 from auto_ontology.semantic.compile import run_semantic_compilation
+from auto_ontology.semantic.pipeline import TableCompilationError
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +216,12 @@ class SemanticScheduler(IntervalScheduler):
                         tables_processed,
                         time.monotonic() - database_started,
                     )
-                except Exception:
+                except Exception as exc:
+                    # A table-level failure still leaves successfully compiled
+                    # tables behind. Include them in the pass summary even
+                    # though the database itself correctly counts as failed.
+                    if isinstance(exc, TableCompilationError):
+                        total_tables += exc.compiled
                     failed += 1
                     outcome = RUN_FAILED
                     logger.exception("semantic: failed for database %s", database_name)

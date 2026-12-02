@@ -1111,7 +1111,7 @@ def _judge_by_meaning(
     )
     try:
         result = invoke_with_structured_output(
-            get_llm_client(max_tokens=1024),
+            get_llm_client(max_tokens=4096),
             [
                 SystemMessage(content=_MEANING_SYSTEM_PROMPT),
                 HumanMessage(content=human_text),

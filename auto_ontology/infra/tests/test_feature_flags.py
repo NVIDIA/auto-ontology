@@ -16,6 +16,7 @@ import pytest
 from auto_ontology.infra import feature_flags
 from auto_ontology.infra.feature_flags import (
     get_sql_query_timeout_seconds,
+    is_conversation_verify_enabled,
     is_flag_enabled,
     is_pii_detection_enabled,
     read_configuration_flag,
@@ -181,6 +182,24 @@ def test_pii_detection_survives_a_junk_row(monkeypatch: pytest.MonkeyPatch) -> N
             is_pii_detection_enabled()
             is feature_flags.get_flag("pii_detection_enabled").default
         )
+
+
+def test_conversation_verify_defaults_to_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opt-in: it drops edges, so an instance that has not chosen keeps them."""
+    monkeypatch.delenv("CONVERSATION_VERIFY_ENABLED", raising=False)
+    with _patched(monkeypatch, None) as cursor:
+        assert is_conversation_verify_enabled() is False
+    assert feature_flags.get_flag("conversation_verify_enabled").default is False
+    assert cursor.executed[0][1] == ("conversation_verify_enabled",)
+
+
+def test_conversation_verify_honours_an_explicit_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _patched(monkeypatch, ("true",)):
+        assert is_conversation_verify_enabled() is True
 
 
 @pytest.mark.parametrize(

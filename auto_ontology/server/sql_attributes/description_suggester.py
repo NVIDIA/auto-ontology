@@ -98,7 +98,7 @@ def suggest_sql_attribute_description(attr_id: str) -> str | None:
         f"the term that contains the attribute: '{row.get('term_name', '')}'."
     )
 
-    llm = get_llm_client(temperature=0.0, max_tokens=400)
+    llm = get_llm_client(temperature=0.0, max_tokens=4096)
     response = invoke_with_structured_output(
         llm,
         [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=prompt)],

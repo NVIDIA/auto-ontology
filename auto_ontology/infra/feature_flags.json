@@ -127,6 +127,14 @@
       "category": "Structured - Retrieval",
       "default": false,
       "description": "Predictive questions via KumoRFM."
+    },
+    {
+      "key": "conversation_verify_enabled",
+      "name": "Verify Conversation Graph Edges",
+      "group": "Conversation Memory",
+      "category": "Conversations - population",
+      "default": false,
+      "description": "Checks each relation extracted from a past conversation against the turns it cites, and drops the ones those turns contradict."
     }
   ]
 }
