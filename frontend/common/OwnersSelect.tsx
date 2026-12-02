@@ -219,7 +219,7 @@ export const OwnersSelect = ({
 					aria-expanded={open}
 					// "AO-IL Inputs and Dropdowns": 36px, 8px radius, divider border; the
 					// text is secondary on hover, primary while open, disabled when off.
-					className={`group flex h-9 items-center justify-between py-1.5 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+					className={`flex h-9 items-center justify-between py-1.5 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 						cell
 							? '-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
 							: variant === 'plain'
@@ -230,18 +230,16 @@ export const OwnersSelect = ({
 							? 'cursor-default text-disabled'
 							: open
 								? 'text-body'
-								: 'text-body hover:text-secondary'
+								: 'text-body hover:text-action' +
+									(cell ? '' : ' hover:bg-[#f1f8e5] dark:hover:bg-[#8ad21a]/12')
 					}`}
 				>
 					<span className="flex min-w-0 items-center gap-1">
 						<Avatar owner={selected} />
 						<span className="truncate">{selected?.name ?? UNASSIGNED_LABEL}</span>
 					</span>
-					{/* The full down arrow, which takes the hover colour with the trigger. */}
-					<Icon
-						name={IconName.ArrowDownFull}
-						className={`h-6 w-6 shrink-0 transition-colors ${disabled ? '' : 'group-hover:text-action'}`}
-					/>
+					{/* The full down arrow; it takes the trigger's text colour. */}
+					<Icon name={IconName.ArrowDownFull} className="h-6 w-6 shrink-0" />
 				</button>
 			)}
 		>
