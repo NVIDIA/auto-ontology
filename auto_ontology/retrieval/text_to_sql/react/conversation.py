@@ -25,6 +25,10 @@ from __future__ import annotations
 import html
 
 from auto_ontology.retrieval.conversation import TurnHit, search_semantic
+from auto_ontology.retrieval.conversation.cutoff import (
+    filter_turns_by_cutoff,
+    parse_recorded_cutoff,
+)
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _fit
@@ -129,7 +133,30 @@ def conversation(ctx: ToolContext, query: str) -> str:
 
     hits = search_semantic(query, database_name=ctx.database_name)
     ctx.conversation_retrieved = True
-    if not hits.note and not hits.turns:
+
+    # An explicit recorded-time cutoff ("using only entries recorded through
+    # May 19") filters turns whose recording date is after the cutoff, so a
+    # correction entered later cannot appear in an answer scoped to earlier
+    # evidence. See issue #786.
+    cutoff = parse_recorded_cutoff(query)
+    turns = hits.turns
+    cutoff_note = ""
+    if cutoff.found and turns:
+        assert cutoff.cutoff is not None
+        turns, dropped, undated = filter_turns_by_cutoff(turns, cutoff.cutoff)
+        parts = [f"Evidence cutoff: recorded on or before {cutoff.cutoff.isoformat()}."]
+        if dropped:
+            parts.append(f"{dropped} later turn(s) excluded.")
+        if undated:
+            parts.append(f"{undated} turn(s) have no recording date and were kept.")
+        cutoff_note = " ".join(parts)
+    elif cutoff.ambiguous:
+        cutoff_note = (
+            f"An evidence cutoff was requested ({cutoff.phrase!r}) but the "
+            "date could not be parsed; all recorded turns are shown."
+        )
+
+    if not hits.note and not turns:
         return (
             f"Nothing was said about {query!r} in this database's past "
             "conversations. They may hold nothing on it, or none may be "
@@ -138,12 +165,14 @@ def conversation(ctx: ToolContext, query: str) -> str:
 
     limit = config.max_conversation_observation_chars()
     blocks = []
+    if cutoff_note:
+        blocks.append(_fence("cutoff_note", "", cutoff_note, max(limit - 200, 1)))
     if hits.note:
         # Clear of the 120 _fit holds back for its own trailer, so the note is
         # never cut a second time -- once _fence has wrapped it, a cut there
         # takes the closing fence with it.
         room = max(limit - 200, 1)
         blocks.append(_fence("conversation_note", "", hits.note, room))
-    for position, hit in enumerate(hits.turns):
+    for position, hit in enumerate(turns):
         blocks.append(_turn_block(hit) if position < _FULL_TURNS else _turn_line(hit))
     return _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
