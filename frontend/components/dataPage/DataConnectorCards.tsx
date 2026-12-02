@@ -181,7 +181,8 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 				/>
 				<div className="flex items-center gap-2">
 					<ToolbarIconButton
-						icon={view === ConnectorView.Card ? IconName.ViewCard : IconName.ViewList}
+						// The button shows the view it switches to, not the one on screen.
+						icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
 						label={
 							view === ConnectorView.Card
 								? 'Switch to list view'
