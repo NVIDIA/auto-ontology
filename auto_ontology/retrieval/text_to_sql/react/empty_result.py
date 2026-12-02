@@ -103,9 +103,18 @@ def is_aggregate_over_nothing(
     values = list(rows[0].values())
     return len(values) == len(outputs) and all(
         value is None
-        or (isinstance(output, exp.Count) and _is_number(value) and value == 0)
+        or (
+            isinstance(_unfiltered(output), exp.Count)
+            and _is_number(value)
+            and value == 0
+        )
         for output, value in zip(outputs, values)
     )
+
+
+def _unfiltered(output: exp.Expression) -> exp.Expression:
+    """The aggregate of ``AGG(...) FILTER (WHERE ...)``, else *output*."""
+    return output.this if isinstance(output, exp.Filter) else output
 
 
 def _aggregates_only(output: exp.Expression) -> bool:
@@ -113,7 +122,8 @@ def _aggregates_only(output: exp.Expression) -> bool:
     if output.find(exp.Window, exp.Subquery, exp.Select):
         return False
     return output.find(exp.AggFunc) is not None and all(
-        column.find_ancestor(exp.AggFunc) is not None
+        # An aggregate's FILTER (WHERE ...) sits beside it, under exp.Filter.
+        column.find_ancestor(exp.AggFunc, exp.Filter) is not None
         for column in output.find_all(exp.Column)
     )
 

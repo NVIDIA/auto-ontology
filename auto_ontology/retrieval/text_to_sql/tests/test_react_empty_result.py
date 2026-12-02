@@ -254,6 +254,17 @@ def test_a_null_sum_over_no_rows_is_held_back(ctx: ToolContext) -> None:
     assert "Stored values: 'OPEN', 'SHIPPED'." in observation
 
 
+def test_a_filtered_count_over_no_rows_is_held_back(ctx: ToolContext) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) FILTER (WHERE status = 'OPEN') AS n FROM sales_orders "
+        "WHERE site_id = '1'",
+    )
+
+    assert submission is None
+    assert "They are stored as numbers: compare without quotes." in observation
+
+
 @pytest.mark.parametrize(
     "sql",
     [
