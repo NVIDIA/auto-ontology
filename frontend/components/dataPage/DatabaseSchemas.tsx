@@ -15,8 +15,7 @@ import { SkeletonCard } from '@/common/Skeleton';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
-import { downloadTextFile } from '@/lib/data/connector-list';
-import { schemasToCsv, searchSchemas } from '@/lib/data/schema-list';
+import { searchSchemas } from '@/lib/data/schema-list';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import type { DatabaseSchemasProps, SchemaEdit } from '@/types/dataConnectors';
@@ -297,13 +296,6 @@ export const DatabaseSchemas = ({
 		setEditing(false);
 	};
 
-	const handleDownload = () =>
-		downloadTextFile(
-			`${database.name}-schemas.csv`,
-			schemasToCsv(visible, owners),
-			'text/csv;charset=utf-8',
-		);
-
 	return (
 		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
 			<CatalogToolbar
@@ -312,8 +304,6 @@ export const DatabaseSchemas = ({
 				searchLabel={`Search schemas in ${database.name}`}
 				view={view}
 				onViewChange={setView}
-				onDownload={handleDownload}
-				downloadDisabled={visible.length === 0}
 				onEdit={
 					onSaveSchema != null &&
 					schemas.some((schema) => canEditSchema?.(schema) ?? false)

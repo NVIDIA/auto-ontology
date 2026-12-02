@@ -78,16 +78,18 @@ export const CatalogToolbar = ({
 					)
 				}
 			/>
-			{/* "Green Outline" from the design system's Buttons page. */}
-			<button
-				type="button"
-				disabled={downloadDisabled}
-				onClick={onDownload}
-				className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#76b900] bg-transparent pr-4 pl-2 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white disabled:cursor-default disabled:border-[#e9eaea] disabled:bg-transparent disabled:text-[#8d9096] dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:border-transparent dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b] dark:disabled:border-[#2e2e33] dark:disabled:bg-transparent dark:disabled:text-[#8a8a94]"
-			>
-				<Icon name={IconName.Excel} className="h-6 w-6" />
-				Download
-			</button>
+			{onDownload ? (
+				/* "Green Outline" from the design system's Buttons page. */
+				<button
+					type="button"
+					disabled={downloadDisabled}
+					onClick={onDownload}
+					className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#76b900] bg-transparent pr-4 pl-2 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white disabled:cursor-default disabled:border-[#e9eaea] disabled:bg-transparent disabled:text-[#8d9096] dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:border-transparent dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b] dark:disabled:border-[#2e2e33] dark:disabled:bg-transparent dark:disabled:text-[#8a8a94]"
+				>
+					<Icon name={IconName.Excel} className="h-6 w-6" />
+					Download
+				</button>
+			) : null}
 			{editing ? (
 				<>
 					{/* "Discard" and "Save" from the design's edit mode. */}

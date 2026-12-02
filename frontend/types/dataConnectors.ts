@@ -32,8 +32,9 @@ export type CatalogToolbarProps = {
 	searchLabel: string;
 	view: ConnectorView;
 	onViewChange: (view: ConnectorView) => void;
-	onDownload: () => void;
-	downloadDisabled: boolean;
+	/** Shows the Download button when given. */
+	onDownload?: () => void;
+	downloadDisabled?: boolean;
 	/** Shows the Edit button when given. */
 	onEdit?: () => void;
 	/** Edit mode: Discard and Save replace Edit, and the view switch is off. */
