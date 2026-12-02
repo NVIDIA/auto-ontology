@@ -5,11 +5,18 @@
 'use client';
 
 import { NoResults } from '@/common/EmptyState';
+import {
+	CatalogToolbar,
+	RangeFooter,
+	TABLE_CELL,
+	TABLE_FRAME,
+	TABLE_HEADER_CELL,
+	TABLE_ROW,
+} from './CatalogListParts';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
-import { InputsSearch } from '@/common/InputsSearch';
 import { formatDate } from '@/common/date';
 import { ConnectionType } from '@/enums/connection';
 import { ConnectorView } from '@/enums/connectorList';
@@ -19,7 +26,6 @@ import { findOwner } from '@/lib/owners';
 import type {
 	ConnectorCardProps,
 	ConnectorListProps,
-	ToolbarIconButtonProps,
 	CardRowProps,
 	DataConnectorCardsProps,
 } from '@/types/dataConnectors';
@@ -81,45 +87,24 @@ const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 	);
 };
 
-/** "System Button Wrap" from the design system: a 36px bordered icon button. */
-const ToolbarIconButton = ({ icon, label, onClick }: ToolbarIconButtonProps) => (
-	<button
-		type="button"
-		aria-label={label}
-		title={label}
-		onClick={onClick}
-		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] disabled:text-[#8d9096] dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a] dark:disabled:text-[#8a8a94]"
-	>
-		<Icon name={icon} className="h-6 w-6" />
-	</button>
-);
-
 /** The list layout: one row per connector, same fields as the card. */
 const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
-	// "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right.
-	const headerCell =
-		'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semibold whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white';
-	// "AO-IL Table Cells": 36px, 20px side padding, a 1px divider underneath.
-	const cell = 'h-9 px-5 py-1.5';
 	return (
-		<div className="overflow-x-auto rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
+		<div className={TABLE_FRAME}>
 			<table className="w-full border-collapse text-sm">
 				<thead>
 					<tr>
-						<th className={`${headerCell} w-[88px] text-center`}>Type</th>
-						<th className={headerCell}>Name</th>
-						<th className={headerCell}>Owner</th>
-						<th className={headerCell}>Created At</th>
-						<th className={headerCell}>Last Pulled</th>
+						<th className={`${TABLE_HEADER_CELL} w-[88px] text-center`}>Type</th>
+						<th className={TABLE_HEADER_CELL}>Name</th>
+						<th className={TABLE_HEADER_CELL}>Owner</th>
+						<th className={TABLE_HEADER_CELL}>Created At</th>
+						<th className={TABLE_HEADER_CELL}>Last Pulled</th>
 					</tr>
 				</thead>
 				<tbody>
 					{databases.map((database) => (
-						<tr
-							key={database.id}
-							className="border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
-						>
-							<td className={cell}>
+						<tr key={database.id} className={TABLE_ROW}>
+							<td className={TABLE_CELL}>
 								<Icon
 									name={connectorIcon(database)}
 									className="mx-auto h-6 w-6"
@@ -127,7 +112,7 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 								/>
 								<span className="sr-only">{connectorTypeLabel(database)}</span>
 							</td>
-							<td className={cell}>
+							<td className={TABLE_CELL}>
 								<Link
 									href={catalogPathFromFocusId(database.id)}
 									className="block truncate"
@@ -135,17 +120,17 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 									{database.name}
 								</Link>
 							</td>
-							<td className={cell}>
+							<td className={TABLE_CELL}>
 								<OwnerLabel
 									owner={findOwner(owners, database.owner_id)}
 									brandUnassigned
 									inheritColor
 								/>
 							</td>
-							<td className={`${cell} whitespace-nowrap`}>
+							<td className={`${TABLE_CELL} whitespace-nowrap`}>
 								{dateOrDash(database.created)}
 							</td>
-							<td className={`${cell} whitespace-nowrap`}>
+							<td className={`${TABLE_CELL} whitespace-nowrap`}>
 								{dateOrDash(database.pulled)}
 							</td>
 						</tr>
@@ -172,42 +157,15 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 
 	return (
 		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<InputsSearch
-					value={query}
-					onChange={setQuery}
-					aria-label="Search data connectors"
-					className="w-[382px] max-w-full"
-				/>
-				<div className="flex items-center gap-2">
-					<ToolbarIconButton
-						// The button shows the view it switches to, not the one on screen.
-						icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
-						label={
-							view === ConnectorView.Card
-								? 'Switch to list view'
-								: 'Switch to card view'
-						}
-						onClick={() =>
-							setView(
-								view === ConnectorView.Card
-									? ConnectorView.List
-									: ConnectorView.Card,
-							)
-						}
-					/>
-					{/* "Green Outline" from the design system's Buttons page. */}
-					<button
-						type="button"
-						disabled={visible.length === 0}
-						onClick={handleDownload}
-						className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#76b900] bg-transparent pr-4 pl-2 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white disabled:cursor-default disabled:border-[#e9eaea] disabled:bg-transparent disabled:text-[#8d9096] dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:border-transparent dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b] dark:disabled:border-[#2e2e33] dark:disabled:bg-transparent dark:disabled:text-[#8a8a94]"
-					>
-						<Icon name={IconName.Excel} className="h-6 w-6" />
-						Download
-					</button>
-				</div>
-			</div>
+			<CatalogToolbar
+				query={query}
+				onQueryChange={setQuery}
+				searchLabel="Search data connectors"
+				view={view}
+				onViewChange={setView}
+				onDownload={handleDownload}
+				downloadDisabled={visible.length === 0}
+			/>
 			{visible.length === 0 ? (
 				<NoResults className="flex-1" />
 			) : (
@@ -225,14 +183,7 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 							))}
 						</div>
 					)}
-					{/* "AO-IL Pagination": the range text, pinned to the bottom of the page. */}
-					<p
-						className="text-sm text-[#2b3036] dark:text-[#f0f0f3]"
-						data-testid="connector-range"
-					>
-						<span className="font-semibold">1-{visible.length}</span> out of{' '}
-						<span className="font-semibold">{visible.length}</span>
-					</p>
+					<RangeFooter count={visible.length} />
 				</div>
 			)}
 		</div>

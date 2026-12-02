@@ -4,6 +4,7 @@
 
 import type { MouseEvent, ReactNode } from 'react';
 import type { IconName } from '@/common/icons';
+import type { ConnectorView } from '@/enums/connectorList';
 import type { Database } from './datasources';
 import type { Owner } from './owners';
 
@@ -23,3 +24,15 @@ export type ToolbarIconButtonProps = {
 	label: string;
 	onClick?: (event: MouseEvent) => void;
 };
+
+export type CatalogToolbarProps = {
+	query: string;
+	onQueryChange: (query: string) => void;
+	searchLabel: string;
+	view: ConnectorView;
+	onViewChange: (view: ConnectorView) => void;
+	onDownload: () => void;
+	downloadDisabled: boolean;
+};
+
+export type DatabaseSchemasProps = { database: Database; owners: Owner[] };

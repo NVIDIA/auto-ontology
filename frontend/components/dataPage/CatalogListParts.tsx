@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+'use client';
+
+import { Icon, IconName } from '@/common/icons';
+import { InputsSearch } from '@/common/InputsSearch';
+import { ConnectorView } from '@/enums/connectorList';
+import type { CatalogToolbarProps, ToolbarIconButtonProps } from '@/types/dataConnectors';
+
+/** "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right. */
+export const TABLE_HEADER_CELL =
+	'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semibold whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white';
+
+/** "AO-IL Table Cells": 36px, 20px side padding, a 1px divider underneath. */
+export const TABLE_CELL = 'h-9 px-5 py-1.5';
+
+/** The rounded frame around a table. */
+export const TABLE_FRAME =
+	'overflow-x-auto rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]';
+
+/** A table row, with the design system's hover colours. */
+export const TABLE_ROW =
+	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]';
+
+/** "System Button Wrap" from the design system: a 36px bordered icon button. */
+export const ToolbarIconButton = ({ icon, label, onClick }: ToolbarIconButtonProps) => (
+	<button
+		type="button"
+		aria-label={label}
+		title={label}
+		onClick={onClick}
+		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] disabled:text-[#8d9096] dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a] dark:disabled:text-[#8a8a94]"
+	>
+		<Icon name={icon} className="h-6 w-6" />
+	</button>
+);
+
+/** Search, the card/list switch and Download: the toolbar of every catalog list page. */
+export const CatalogToolbar = ({
+	query,
+	onQueryChange,
+	searchLabel,
+	view,
+	onViewChange,
+	onDownload,
+	downloadDisabled,
+}: CatalogToolbarProps) => (
+	<div className="flex flex-wrap items-start justify-between gap-3">
+		<InputsSearch
+			value={query}
+			onChange={onQueryChange}
+			aria-label={searchLabel}
+			className="w-[382px] max-w-full"
+		/>
+		<div className="flex items-center gap-2">
+			{/* The button shows the view it switches to, not the one on screen. */}
+			<ToolbarIconButton
+				icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
+				label={view === ConnectorView.Card ? 'Switch to list view' : 'Switch to card view'}
+				onClick={() =>
+					onViewChange(
+						view === ConnectorView.Card ? ConnectorView.List : ConnectorView.Card,
+					)
+				}
+			/>
+			{/* "Green Outline" from the design system's Buttons page. */}
+			<button
+				type="button"
+				disabled={downloadDisabled}
+				onClick={onDownload}
+				className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#76b900] bg-transparent pr-4 pl-2 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white disabled:cursor-default disabled:border-[#e9eaea] disabled:bg-transparent disabled:text-[#8d9096] dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:border-transparent dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b] dark:disabled:border-[#2e2e33] dark:disabled:bg-transparent dark:disabled:text-[#8a8a94]"
+			>
+				<Icon name={IconName.Excel} className="h-6 w-6" />
+				Download
+			</button>
+		</div>
+	</div>
+);
+
+/** "AO-IL Pagination": the range text, pinned to the bottom of the page. */
+export const RangeFooter = ({ count }: { count: number }) => (
+	<p className="text-sm text-[#2b3036] dark:text-[#f0f0f3]" data-testid="range-footer">
+		<span className="font-semibold">1-{count}</span> out of{' '}
+		<span className="font-semibold">{count}</span>
+	</p>
+);

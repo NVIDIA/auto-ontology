@@ -31,6 +31,10 @@ const csvCell = (value: string): string => {
 	return `"${safe.replaceAll('"', '""')}"`;
 };
 
+/** `header` and `rows` as CSV text, every cell quoted and formula-guarded. */
+export const toCsv = (header: string[], rows: string[][]): string =>
+	[header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
+
 /** The given connectors as CSV text: name, connector, owner, created, last pulled. */
 export const connectorsToCsv = (databases: Database[], owners: Owner[]): string => {
 	const header = ['Name', 'Connector', 'Owner', 'Created', 'Last Pulled'];
@@ -41,7 +45,7 @@ export const connectorsToCsv = (databases: Database[], owners: Owner[]): string 
 		database.created ?? '',
 		database.pulled ?? '',
 	]);
-	return [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
+	return toCsv(header, rows);
 };
 
 /** Hands the browser `text` as a file to save. */

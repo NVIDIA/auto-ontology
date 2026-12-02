@@ -20,6 +20,7 @@ import { TagItemType } from '@/enums/tags';
 import { ToastVariant } from '@/enums/toast';
 import { DataTree } from './DataTree';
 import { DataConnectorCards } from './DataConnectorCards';
+import { DatabaseSchemas } from './DatabaseSchemas';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import type { ComposerEditValue } from '@/common/SinglePageComposer';
 import { Toast } from '@/common/Toast';
@@ -402,6 +403,10 @@ export function DataWorkspaceView() {
 		if (resolved.type === DataModels.TABLE) return resolved.table.owner_id;
 		return undefined;
 	}, [treeFocusId, treeDatabases]);
+	const focusedDatabase = useMemo(() => {
+		const resolved = resolveTreeNode(treeFocusId, treeDatabases);
+		return resolved.type === DataModels.DB ? resolved.database : null;
+	}, [treeFocusId, treeDatabases]);
 	const canEditFocusedCatalog = canEditEntity({
 		user: catalogActor,
 		permission: { catalog: ['edit'] },
@@ -475,6 +480,12 @@ export function DataWorkspaceView() {
 			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
 				{treeFocusId == null ? (
 					<DataConnectorCards databases={treeDatabases} owners={owners} />
+				) : focusedDatabase != null ? (
+					<DatabaseSchemas
+						key={focusedDatabase.id}
+						database={focusedDatabase}
+						owners={owners}
+					/>
 				) : (
 					<SinglePageView
 						dataId={workspaceDataId}
