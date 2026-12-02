@@ -5,13 +5,18 @@
 'use client';
 
 import { useState } from 'react';
+import { Tooltip } from '@nvidia/foundations-react-core';
 import { featureFlagsApi } from '@/api/settings';
+import { Icon, IconName } from '@/common/icons';
 import { Toast } from '@/common/Toast';
 import { Toggle } from '@/common/Toggle';
 import { ToastVariant } from '@/enums/toast';
 import { FEATURE_FLAG_DETAILS, type FeatureFlagKey } from '@/lib/featureFlags';
 import { SemanticCompilationPanel } from './SemanticCompilationPanel';
 import { SqlQueryTimeoutCard } from './SqlQueryTimeoutCard';
+
+const PAGE_HINT =
+	"Turn features on or off for the whole instance. A change is saved immediately and overrides the deployment's environment and defaults.";
 
 const SEMANTIC_COMPILATION_KEY = 'semantic_compilation_enabled' satisfies FeatureFlagKey;
 
@@ -109,82 +114,91 @@ export const ManagementForm = ({
 	};
 
 	const renderFlagGroup = (group: { name: string; keys: FeatureFlagKey[] }) => (
-		<section key={group.name} className="mb-6">
-			<h2 className="mb-2 text-sm font-semibold text-heading dark:text-zinc-100">
+		<section key={group.name}>
+			<h2 className="mb-2 text-base font-semibold text-heading dark:text-zinc-100">
 				{group.name}
 			</h2>
-			<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-				{group.keys.map(renderFlagCard)}
-			</div>
+			<div className="flex flex-col gap-3">{group.keys.map(renderFlagCard)}</div>
 		</section>
 	);
 
 	return (
-		<div className="h-full overflow-auto p-6">
+		<div className="h-full overflow-auto p-6 pt-10">
 			<div className="mx-auto max-w-4xl">
-				<h1 className="mb-1 text-lg font-semibold text-heading dark:text-zinc-100">
-					Management
-				</h1>
-				<p className="mb-4 text-xs text-secondary">
-					Turn features on or off for the whole instance. A change is saved immediately
-					and overrides the deployment&apos;s environment and defaults.
-				</p>
-
-				{GROUPS_BEFORE_COMPILATION.map(renderFlagGroup)}
-
-				<section className="mb-6">
-					<h2 className="mb-1 text-sm font-semibold text-heading dark:text-zinc-100">
-						Semantic Compilation
-					</h2>
-					<p className="mb-3 text-xs text-secondary">
-						When enabled, the ingestion service compiles the semantic layer for every
-						connected database on startup and once every 24 hours. Enabling it also
-						triggers a compilation run immediately.
-					</p>
-					<SemanticCompilationPanel
-						enabled={flags[SEMANTIC_COMPILATION_KEY]}
-						hasDatabases={hasDatabases}
-						onMessage={setMessage}
-						onError={setError}
+				<div className="mb-12 flex items-center gap-2">
+					<h1 className="text-xl font-semibold text-heading dark:text-zinc-100">
+						Management
+					</h1>
+					<Tooltip
+						slotContent={PAGE_HINT}
+						side="bottom"
+						align="start"
+						className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-zinc-200 bg-white p-2 text-xs leading-5 text-body shadow-xl dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
 					>
-						<div className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
-							<div className="flex flex-col pr-4">
-								<span className="text-sm font-medium text-heading dark:text-zinc-100">
-									Enable Semantic Compilation
-								</span>
-								<span className="text-xs text-secondary">
-									{flags[SEMANTIC_COMPILATION_KEY]
-										? 'Running on the 24h schedule.'
-										: 'Currently off.'}
-								</span>
+						<button
+							type="button"
+							aria-label={PAGE_HINT}
+							className="flex cursor-pointer items-center text-secondary transition-colors hover:text-heading dark:hover:text-zinc-100"
+						>
+							<Icon name={IconName.Info} className="h-4 w-4" />
+						</button>
+					</Tooltip>
+				</div>
+
+				<div className="flex flex-col gap-12">
+					{GROUPS_BEFORE_COMPILATION.map(renderFlagGroup)}
+
+					<section>
+						<h2 className="mb-1 text-base font-semibold text-heading dark:text-zinc-100">
+							Semantic Compilation
+						</h2>
+						<p className="mb-3 text-xs text-secondary">
+							When enabled, the ingestion service compiles the semantic layer for
+							every connected database on startup and once every 24 hours. Enabling it
+							also triggers a compilation run immediately.
+						</p>
+						<SemanticCompilationPanel
+							enabled={flags[SEMANTIC_COMPILATION_KEY]}
+							hasDatabases={hasDatabases}
+							onMessage={setMessage}
+							onError={setError}
+						>
+							<div className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
+								<div className="flex flex-col pr-4">
+									<span className="text-sm font-medium text-heading dark:text-zinc-100">
+										Enable Semantic Compilation
+									</span>
+									<span className="text-xs text-secondary">
+										{flags[SEMANTIC_COMPILATION_KEY]
+											? 'Running on the 24h schedule.'
+											: 'Currently off.'}
+									</span>
+								</div>
+								<Toggle
+									checked={flags[SEMANTIC_COMPILATION_KEY]}
+									aria-label="Enable Semantic Compilation"
+									disabled={saving.has(SEMANTIC_COMPILATION_KEY)}
+									onChange={() => handleToggle(SEMANTIC_COMPILATION_KEY)}
+								/>
 							</div>
-							<Toggle
-								checked={flags[SEMANTIC_COMPILATION_KEY]}
-								aria-label="Enable Semantic Compilation"
-								disabled={saving.has(SEMANTIC_COMPILATION_KEY)}
-								onChange={() => handleToggle(SEMANTIC_COMPILATION_KEY)}
-							/>
-						</div>
-					</SemanticCompilationPanel>
-				</section>
+						</SemanticCompilationPanel>
+					</section>
 
-				{GROUPS_AFTER_COMPILATION.map(renderFlagGroup)}
+					{GROUPS_AFTER_COMPILATION.map(renderFlagGroup)}
 
-				<section className="mb-6">
-					<h2 className="mb-2 text-sm font-semibold text-heading dark:text-zinc-100">
-						Agent
-					</h2>
-					<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-						{AGENT_FLAGS.map(renderFlagCard)}
-						{/* Not a flag, and its input and Save button need the full width. */}
-						<div className="md:col-span-2">
+					<section>
+						<h2 className="mb-2 text-base font-semibold text-heading dark:text-zinc-100">
+							Agent
+						</h2>
+						<div className="flex flex-col gap-3">
+							{AGENT_FLAGS.map(renderFlagCard)}
 							<SqlQueryTimeoutCard
 								initialSeconds={initialTimeoutSeconds}
 								onError={setError}
 							/>
 						</div>
-					</div>
-				</section>
+					</section>
+				</div>
 			</div>
 
 			<Toast
