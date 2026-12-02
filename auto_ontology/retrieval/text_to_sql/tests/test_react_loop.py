@@ -1169,10 +1169,16 @@ def test_an_answer_is_asked_what_it_rests_on_only_where_the_record_is_kept(
     assert _cited(prompts.tools_for(EpisodeMode.SQL)[-1]) is None
 
 
-def test_the_record_is_off_until_a_run_asks_for_it() -> None:
-    submit = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)[-1]
+def test_the_record_is_kept_unless_a_run_turns_it_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_CITATIONS", raising=False)
+    kept = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)[-1]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
+    dropped = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)[-1]
 
-    assert _cited(submit) is None
+    assert _cited(kept) is not None
+    assert _cited(dropped) is None
 
 
 @pytest.mark.usefixtures("citations_on")

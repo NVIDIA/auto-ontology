@@ -135,16 +135,17 @@ def submit_tool_enabled() -> bool:
 def citations_recorded() -> bool:
     """Whether ``submit`` asks what the answer rests on, and records the reply.
 
-    Off by default; ``TEXT_TO_SQL_REACT_CITATIONS=true`` adds ``cited`` to
-    ``submit`` and writes what it named beside the submission. Nothing is
-    refused either way. An answer may rest on a turn, on the conversation
+    On by default; ``TEXT_TO_SQL_REACT_CITATIONS=false`` drops ``cited``
+    from ``submit``. With it on, what the answer named is written beside the
+    submission, so every answer says where it came from. Nothing is refused
+    either way. An answer may rest on a turn, on the conversation
     note, or on neither -- a day count or a summary is in no single turn --
     so a rule that demanded a turn would refuse correct answers. What is
     worth knowing first is how often an answer names a turn it was never
     shown the words of, and that is a count, not a refusal.
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS", "").strip().lower()
-    return value in _TRUTHY
+    return value in _TRUTHY or not value
 
 
 def fanout_check_enabled() -> bool:
