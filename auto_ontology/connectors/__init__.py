@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from auto_ontology.connectors.athena import AthenaDatabase
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
@@ -23,6 +24,7 @@ from auto_ontology.connectors.trino import TrinoDatabase
 
 __all__ = [
     "SQLDatabase",
+    "AthenaDatabase",
     "BigQueryDatabase",
     "ClickHouseDatabase",
     "DatabricksDatabase",

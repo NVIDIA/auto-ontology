@@ -41,9 +41,14 @@ SECRET_FIELDS = frozenset(
         "password_env",
         "private_key",
         "private_key_passphrase",
+        "session_token",
         "truststore_password",
     }
 )
+
+# Types whose ``user`` and ``password`` are an access key pair: the ID is issued
+# with its secret and authenticates with no other.
+KEY_PAIR_TYPES = frozenset({"athena"})
 
 
 def _database_already_connected(database_name: str) -> bool:
@@ -74,12 +79,49 @@ def _with_stored_secrets(
     The UI never gets credentials back, so it cannot send them back either.
     Taking blank literally would mean re-typing an access token just to correct
     a hostname, and would silently wipe the credential of anyone who didn't.
+
+    A session token is the exception once the secret it came with is replaced.
+    It is issued with one key pair and rejected with any other, so a new secret
+    and a blank token mean long-lived keys are taking over from temporary ones.
+
+    Raises:
+        ValueError: the update names a different access key ID and no secret,
+            which would save the new ID alongside the old key's secret.
     """
     merged = dict(connection)
-    for field in SECRET_FIELDS:
+    new_secret = bool(str(connection.get("password") or "").strip())
+    # Lower-cased as ``build_connection_string`` reads it: "Athena" is stored
+    # as typed and connects all the same.
+    stored_type = str(stored.get("type") or "").strip().lower()
+    if not new_secret and stored_type in KEY_PAIR_TYPES:
+        user = str(connection.get("user") or "").strip()
+        if user and user != str(stored.get("user") or "").strip():
+            raise ValueError("A new access key ID needs its secret access key")
+    restorable = SECRET_FIELDS - {"session_token"} if new_secret else SECRET_FIELDS
+    for field in restorable:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged
+
+
+def _require_buildable(connection: dict[str, Any]) -> None:
+    """Refuse an Athena connection that its connector could not be built from.
+
+    Saving does not go through :func:`test_connection`, so without this a
+    record the connector rejects is stored, and then fails every time the saved
+    connections are loaded. The connection string is built and handed to the
+    connector, because the connector's own parser refuses settings the builder
+    accepts: a region that is not one, a result location that is not ``s3://``.
+    Constructing the connector makes no AWS call.
+
+    Limited to the key-pair types so that saving any other type behaves as it
+    did.
+
+    Raises:
+        ValueError: a required field is missing or a setting is invalid.
+    """
+    if str(connection.get("type") or "").strip().lower() in KEY_PAIR_TYPES:
+        create_connector(build_connection_string(connection)).close()
 
 
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:
@@ -157,6 +199,13 @@ def test_connection(
             raise LookupError(f"No connection found for database {replacing!r}")
         if database_name != replacing:
             raise ValueError("A connection's database name cannot be changed")
+        # Checked before the stored secrets are filled in, as on update: with
+        # another type the stored secret would be handed to that type's driver
+        # and sent to whatever host the request names.
+        stored_type = str(stored.get("type") or "").strip()
+        incoming_type = str(connection.get("type") or "").strip()
+        if incoming_type and stored_type and incoming_type != stored_type:
+            raise ValueError("A connection's type cannot be changed")
         connection = _with_stored_secrets(connection, stored)
 
     requested_schema = str(connection.get("schema") or "").strip()
@@ -207,6 +256,7 @@ def create_connection(
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
     from_connection(connection)
+    _require_buildable(connection)
 
     if _database_already_connected(database_name):
         raise ValueError(f"A connection for database {database_name!r} already exists")
@@ -269,6 +319,7 @@ def update_connection(
         },
         stored,
     )
+    _require_buildable(updated)
 
     if is_vault_configured():
         write_secret(database_name, updated)

@@ -9,12 +9,13 @@ from __future__ import annotations
 import logging
 import os
 import re
-from urllib.parse import urlparse
+from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.athena import AthenaDatabase
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
 from auto_ontology.connectors.databricks import DatabricksDatabase
@@ -55,6 +56,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "sqlite": SQLiteDatabase,
     "trino": TrinoDatabase,
     "bigquery": BigQueryDatabase,
+    "athena": AthenaDatabase,
 }
 
 _connectors: list[SQLDatabase] | None = None
@@ -78,18 +80,35 @@ def _redact(connection_string: str) -> str:
     An uploaded Kyuubi truststore is also collapsed: it is base64 keystore bytes
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
     on every connector failure. A BigQuery service-account key travels in the
-    query string rather than the password slot, so it is masked separately.
+    query string rather than the password slot, so it is masked separately, as
+    is an Athena session token.
     """
     connection_string = re.sub(
         r"(truststore_data=)[^&]+", r"\1<keystore>", connection_string
     )
     connection_string = re.sub(r"(credentials=)[^&]+", r"\1***", connection_string)
+    connection_string = _SESSION_TOKEN_PAIR.sub(_mask_session_token, connection_string)
     parsed = urlparse(connection_string)
     if not parsed.password:
         return connection_string
     userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
     username = userinfo.split(":", 1)[0]
     return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
+
+
+# One ``name=value`` pair of a query string. The name is matched the way the
+# connector's own parser reads it: ``urlparse`` drops literal tabs and line
+# breaks, then ``parse_qs`` decodes. So ``session%5Ftoken=`` is masked, and so
+# is a name with a stray tab in it.
+_SESSION_TOKEN_PAIR = re.compile(r"(?<=[?&])([^=&#]+)=([^&#]*)")
+_DROPPED_BY_URLPARSE = str.maketrans("", "", "\t\r\n")
+
+
+def _mask_session_token(pair: re.Match[str]) -> str:
+    name = unquote_plus(pair.group(1).translate(_DROPPED_BY_URLPARSE))
+    if name != "session_token":
+        return pair.group(0)
+    return f"{pair.group(1)}=***"
 
 
 def _schema_filter(connection: dict) -> list[str] | None:
@@ -144,8 +163,8 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, and BigQuery); for others it is ignored so their behaviour is
-    unchanged.
+    Kyuubi, Trino, BigQuery, and Athena); for others it is ignored so their
+    behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
     it applies to every connector, because it is enforced centrally in
@@ -174,6 +193,7 @@ def create_connector(
             KyuubiDatabase,
             TrinoDatabase,
             BigQueryDatabase,
+            AthenaDatabase,
         ):
             connector = connector_class(connection_string, schemas=schemas)
         else:
@@ -277,21 +297,32 @@ def get_connectors() -> list[SQLDatabase]:
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, and BigQuery); it is inert for retrieval,
+        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, and Athena); it is inert for retrieval,
         # which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
+        specs: list[tuple[str, list[str] | None, TableFilter]] = []
         try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
-                (
-                    build_connection_string(conn),
-                    _schema_filter(conn),
-                    _table_filter(conn),
-                )
-                for conn in list_connections()
-            ]
+            saved = list_connections()
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")
-            specs = []
+            saved = []
+        # One at a time: a saved connection that cannot be built (a required
+        # field missing, say) is skipped, not allowed to take the others with it.
+        for conn in saved:
+            try:
+                specs.append(
+                    (
+                        build_connection_string(conn),
+                        _schema_filter(conn),
+                        _table_filter(conn),
+                    )
+                )
+            except Exception:
+                logger.exception(
+                    "Skipping saved connection %r: its connection string "
+                    "cannot be built",
+                    conn.get("database"),
+                )
         if not specs:
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter.

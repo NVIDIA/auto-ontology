@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
@@ -236,6 +236,194 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["truststore_password"] == "secret"
     assert updated["host"] == "hive2.example.com"
+
+
+def _athena_connection(**extra: object) -> dict[str, object]:
+    return {
+        "type": "athena",
+        "database": "database",
+        "region": "us-east-1",
+        "user": "ASIATEMPORARY",
+        "password": "secret",
+        "session_token": "token",
+        **extra,
+    }
+
+
+def _updated_athena_connection(
+    stored_type: str = "athena", **changes: object
+) -> dict[str, object]:
+    stored = _athena_connection(type=stored_type)
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="database",
+            connection=_athena_connection(
+                **{
+                    "type": stored_type,
+                    "password": "",
+                    "session_token": "",
+                    **changes,
+                }
+            ),
+        )
+    return json.loads(insert_connection.call_args.kwargs["connection"])
+
+
+def test_update_connection_keeps_the_stored_session_token() -> None:
+    """Correcting another field must not cost the operator their credentials."""
+    updated = _updated_athena_connection(workgroup="analytics")
+
+    assert updated["password"] == "secret"
+    assert updated["session_token"] == "token"
+
+
+def test_update_connection_drops_a_session_token_its_keys_have_outlived() -> None:
+    """A token is rejected with any key pair but its own, so new long-lived keys
+    with no token must not be saved alongside the old one."""
+    updated = _updated_athena_connection(user="AKIALONGLIVED", password="long-lived")
+
+    assert updated["user"] == "AKIALONGLIVED"
+    assert updated["password"] == "long-lived"
+    assert not updated.get("session_token")
+
+
+def test_update_connection_refuses_a_new_access_key_id_without_its_secret() -> None:
+    """An access key ID works only with the secret it was issued with; saving
+    it beside the old one would store credentials that can never authenticate."""
+    # The type is stored as it was typed, and any casing of it connects.
+    for stored_type in ("athena", "Athena"):
+        try:
+            _updated_athena_connection(stored_type, user="AKIALONGLIVED")
+        except ValueError as exc:
+            assert "secret access key" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the unpaired key ID")
+
+
+def test_an_athena_connection_that_cannot_be_built_is_not_saved() -> None:
+    """Saving skips the connection test, so a record without its key pair
+    would be stored and then fail every time the saved connections load."""
+    for missing in ("user", "password"):
+        with (
+            patch.object(service, "_database_already_connected", return_value=False),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "insert_connection") as insert_connection,
+        ):
+            try:
+                service.create_connection(
+                    connection=_athena_connection(**{missing: ""})
+                )
+            except ValueError as exc:
+                assert missing in str(exc)
+            else:
+                raise AssertionError(f"expected a ValueError for the missing {missing}")
+        insert_connection.assert_not_called()
+
+
+def _create_athena_connection(**extra: object) -> MagicMock:
+    """Create an Athena connection with every side effect stubbed; returns the
+    ``insert_connection`` mock."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(connection=_athena_connection(**extra))
+    return insert_connection
+
+
+def test_athena_settings_the_connector_rejects_are_not_saved() -> None:
+    """The URL builder accepts these; the connector's parser does not. Saved,
+    they would fail whenever the saved connections are loaded."""
+    for field, value, said in (
+        ("output_location", "https://bucket/results", "s3://"),
+        ("region", "not a region", "region"),
+    ):
+        try:
+            _create_athena_connection(**{field: value})
+        except ValueError as exc:
+            assert said in str(exc)
+        else:
+            raise AssertionError(f"expected a ValueError for {field}={value!r}")
+        try:
+            _updated_athena_connection(**{field: value})
+        except ValueError as exc:
+            assert said in str(exc)
+        else:
+            raise AssertionError(f"expected a ValueError on update, {field}")
+
+
+def test_an_athena_connection_without_a_result_location_is_saved() -> None:
+    """A workgroup with Athena-managed query results needs none."""
+    insert_connection = _create_athena_connection(workgroup="analytics")
+
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert "output_location" not in stored
+    assert stored["workgroup"] == "analytics"
+
+
+def test_update_connection_refuses_to_blank_the_access_key_id() -> None:
+    """A blank secret means "unchanged", but the access key ID is not a secret
+    and is sent back by the form: blank there would be saved as blank."""
+    try:
+        _updated_athena_connection(user="")
+    except ValueError as exc:
+        assert "user" in str(exc)
+    else:
+        raise AssertionError("expected a ValueError for the blank access key ID")
+
+
+def test_testing_an_edit_does_not_hand_the_stored_secret_to_another_driver() -> None:
+    """A test that names another type would otherwise fill in the stored AWS
+    secret and send it, as a password, to the host in the request."""
+    stored = _athena_connection()
+    request = {
+        "type": "postgres",
+        "database": "database",
+        "host": "elsewhere.example.com",
+        "port": "5432",
+        "user": stored["user"],
+        "password": "",
+    }
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        try:
+            service.test_connection(request, replacing="database")
+        except ValueError as exc:
+            assert "type cannot be changed" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the changed type")
+
+    create_connector.assert_not_called()
+
+
+def test_testing_an_edit_refuses_a_new_access_key_id_without_its_secret() -> None:
+    """The test runs on what the update would save, so it stops at the same point."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_athena_connection()),
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        try:
+            service.test_connection(
+                _athena_connection(user="AKIALONGLIVED", password="", session_token=""),
+                replacing="database",
+            )
+        except ValueError as exc:
+            assert "secret access key" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the unpaired access key ID")
+
+    create_connector.assert_not_called()
 
 
 def test_update_connection_reingests_even_when_a_cache_refresh_fails() -> None:

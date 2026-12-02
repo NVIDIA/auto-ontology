@@ -217,6 +217,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "apache-ossie-nvidia-auto-ontology" },
+    { name = "boto3" },
     { name = "cryptography" },
     { name = "databricks-sql-connector", extra = ["pyarrow"] },
     { name = "duckdb" },
@@ -274,6 +275,7 @@ release = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.19.1" },
     { name = "apache-ossie-nvidia-auto-ontology", git = "https://github.com/apache/ossie-converters.git?subdirectory=nvidia&rev=cb4b46b97bcdb9f2685ef2f7023b9134a4426da2" },
+    { name = "boto3", specifier = ">=1.35.0" },
     { name = "cryptography", specifier = ">=50.0.1" },
     { name = "databricks-sql-connector", extras = ["pyarrow"], specifier = ">=4.4.0" },
     { name = "duckdb", specifier = ">=1.5.5" },
