@@ -228,6 +228,53 @@ def test_a_filtered_result_with_rows_is_accepted_without_probes(
     assert not ctx.empty_result_checked
 
 
+def test_a_count_over_no_rows_shows_the_stored_values(ctx: ToolContext) -> None:
+    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert observation.startswith(
+        "Not accepted yet. The query's aggregates returned only NULL or a zero "
+        "count, as they do over 0 rows."
+    )
+    assert "They are stored as numbers: compare without quotes." in observation
+    assert "If that is the right answer, submit this version again." in observation
+    assert loop.submit(ctx, sql)[0] == "Accepted."
+
+
+def test_a_null_sum_over_no_rows_is_held_back(ctx: ToolContext) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT SUM(amount) AS total, COUNT(order_id) AS n FROM sales_orders "
+        "WHERE status = 'CANCELLED'",
+    )
+
+    assert submission is None
+    assert "Stored values: 'OPEN', 'SHIPPED'." in observation
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM sales_orders WHERE site_id = 1",
+        "SELECT SUM(amount) - SUM(amount) FROM sales_orders WHERE site_id = 1",
+        "SELECT site_id, COUNT(*) FROM sales_orders WHERE status = 'OPEN' "
+        "GROUP BY site_id",
+        "SELECT MAX(NULL) FROM sales_orders",
+    ],
+    ids=["nonzero-count", "zero-sum", "grouped", "no-filter"],
+)
+def test_an_aggregate_that_may_have_read_rows_is_accepted(
+    ctx: ToolContext, sql: str
+) -> None:
+    observation, _ = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert len(_executed(ctx)) == 1
+    assert not ctx.empty_result_checked
+
+
 def test_without_evidence_the_rejection_says_the_filters_were_not_checked(
     ctx: ToolContext,
 ) -> None:
