@@ -224,7 +224,7 @@ const RuleTagForm = ({
 					<p className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading dark:text-zinc-100">
 						<Icon
 							name={IconName.Tag}
-							className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-400"
+							className="h-6 w-6 shrink-0 text-secondary dark:text-zinc-400"
 						/>
 						Add Tag/s…
 					</p>
@@ -324,7 +324,7 @@ const RuleTagForm = ({
 					onClick={onNavigate}
 					className="inline-flex items-center gap-1.5 text-xs text-secondary no-underline transition-colors hover:text-[#4d7a00] dark:text-zinc-400 dark:hover:text-[#a3d63a]"
 				>
-					<Icon name={IconName.Tag} className="h-3.5 w-3.5 shrink-0" />
+					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 					Manage Rule Based Tags
 					<Icon name={IconName.Link} className="h-3.5 w-3.5 shrink-0" />
 				</Link>

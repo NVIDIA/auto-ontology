@@ -1073,8 +1073,13 @@ function renderComposerSection(
 						return {
 							key: col.key,
 							header: col.label,
-							width: hugs ? 'w-px' : col.width,
-							nowrap: hugs ? true : undefined,
+							// Name takes the width the others leave and is always shown in full.
+							width: hugs
+								? 'w-px'
+								: catalog && col.key === 'name'
+									? 'w-full'
+									: col.width,
+							nowrap: catalog ? true : undefined,
 							headerClassName: alignClass,
 							className: alignClass,
 							truncate: textColumn?.truncate,
@@ -1094,17 +1099,18 @@ function renderComposerSection(
 										);
 									}
 									if (catalog) {
-										// "AO-IL Tags" in one line: the first tag, and "..." for the rest, so
-										// the row keeps its height.
-										const [first, ...rest] = tagValues;
+										// "AO-IL Tags" in one line, every tag: the column is as wide as they are.
 										return (
 											<span className="inline-flex items-center gap-1 whitespace-nowrap">
-												<span className="inline-flex h-6 items-center rounded-lg border border-[#76b900] bg-[#ddedbf] px-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:bg-[#8ad21a]/20 dark:text-[#8ad21a]">
-													{first}
-												</span>
-												{rest.length > 0 ? (
-													<span title={tagValues.join(', ')}>...</span>
-												) : null}
+												{/* Plain pills: no outline, and not links. */}
+												{tagValues.map((tag) => (
+													<span
+														key={tag}
+														className="inline-flex h-6 items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[#76b900] dark:text-[#8ad21a]"
+													>
+														{tag}
+													</span>
+												))}
 											</span>
 										);
 									}

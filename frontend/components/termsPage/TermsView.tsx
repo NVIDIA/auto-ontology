@@ -156,7 +156,7 @@ const TermCard = ({
 				</div>
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
 					<span className="inline-flex items-center gap-1 text-sm font-semibold text-heading dark:text-zinc-100">
-						<Icon name={IconName.Tag} className="h-4 w-4" />
+						<Icon name={IconName.Tag} className="h-6 w-6" />
 						Tags
 					</span>
 					{shownTags.length === 0 ? (

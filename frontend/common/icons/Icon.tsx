@@ -58,7 +58,6 @@ import TypeOtherSvg from './svg/type-other.svg';
 import DescriptionSvg from './svg/description.svg';
 import SortSvg from './svg/sort.svg';
 import CloseXSmallSvg from './svg/close-x-small.svg';
-import TagAoSvg from './svg/tag-ao.svg';
 import AddPlusSvg from './svg/add-plus.svg';
 import AddPlusSmallSvg from './svg/add-plus-small.svg';
 import GoToLinkSvg from './svg/go-to-link.svg';
@@ -128,8 +127,7 @@ export enum IconName {
 	/** The design system's "Sort Ascending" and "Checked Vi" (a menu's selected mark). */
 	/** The design system's filled "Arrows / Down Full", the mark on a select. */
 	ArrowDownFull = 'arrow-down-full',
-	/** The design system's "Tag", "Plus +" and "Go To, Link". */
-	TagAo = 'tag-ao',
+	/** The design system's "Plus +" and "Go To, Link". */
 	AddPlus = 'add-plus',
 	AddPlusSmall = 'add-plus-small',
 	GoToLink = 'go-to-link',
@@ -201,7 +199,6 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.TypeSemiStructured]: TypeSemiStructuredSvg,
 	[IconName.TypeOther]: TypeOtherSvg,
 	[IconName.ArrowDownFull]: ArrowDownFullSvg,
-	[IconName.TagAo]: TagAoSvg,
 	[IconName.AddPlus]: AddPlusSvg,
 	[IconName.AddPlusSmall]: AddPlusSmallSvg,
 	[IconName.GoToLink]: GoToLinkSvg,

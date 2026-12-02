@@ -251,7 +251,7 @@ const TagsList = () => {
 				>
 					<Icon
 						name={IconName.Tag}
-						className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-500"
+						className="h-6 w-6 shrink-0 text-secondary dark:text-zinc-500"
 					/>
 					<Text text={tag.name} />
 				</Link>
@@ -454,7 +454,7 @@ const TagsList = () => {
 					>
 						<Icon
 							name={IconName.Tag}
-							className="h-4 w-4 text-secondary dark:text-zinc-400"
+							className="h-6 w-6 text-secondary dark:text-zinc-400"
 						/>
 						Tag Name
 						<span className="font-normal text-secondary dark:text-zinc-500">
