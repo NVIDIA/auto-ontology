@@ -392,18 +392,6 @@ QUESTION
 
 NUDGE = "Call a tool: retrieve, run_sql, or submit your final query."
 
-RECAP_AFTER_RETRIEVE = (
-    "Before you write the final query, check it answers the question below."
-)
-
-
-def question_recap(question: str, evidence: str | None) -> str:
-    """The question and its evidence again, for once retrieval is done."""
-    evidence = (evidence or "").strip()
-    evidence_block = f"\nEVIDENCE\n{evidence}" if evidence else ""
-    return f"QUESTION\n{question.strip()}{evidence_block}"
-
-
 INFORMATION_NUDGE = (
     "Call a tool: retrieve, run_sql, or submit your final query. If this is an "
     "information question, submit with sql empty and the answer in response."

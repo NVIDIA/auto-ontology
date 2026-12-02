@@ -191,10 +191,6 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _joined(*parts: str) -> str:
-    return "\n\n".join(p for p in parts if p)
-
-
 def _call_key(name: str, args: dict) -> str:
     return f"{name}:{json.dumps(args, sort_keys=True, default=str)}"
 
@@ -370,8 +366,6 @@ def run_episode(
         value_anchors=value_anchors if writes_sql else None,
         sql_examples=sql_examples if writes_sql else None,
     )
-    # After many retrieves the question sits far back; it is repeated once they end.
-    recap = prompts.question_recap(question, evidence) if writes_sql else ""
     messages: list[BaseMessage] = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=_with_cost_status(ctx, user_message)),
@@ -420,9 +414,6 @@ def run_episode(
                 information_answers=ctx.information_answers,
                 conversation_answers=ctx.conversation_answers,
             )
-            if recap:
-                last_call = _joined(recap, last_call)
-                recap = ""
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
             tools = prompts.tools_for(
@@ -517,14 +508,6 @@ def run_episode(
                 return EpisodeResult(
                     None, "predicted", calls, trajectory, prediction=answer
                 )
-
-        if recap and not any(
-            (c.get("name") or "") == ToolName.RETRIEVE for c in tool_calls
-        ):
-            delivered = _joined(prompts.RECAP_AFTER_RETRIEVE, recap)
-            recap = ""
-            messages.append(HumanMessage(content=delivered))
-            trajectory.append({"role": "human", "content": delivered})
 
         if last_turn:
             if out_of_queries:

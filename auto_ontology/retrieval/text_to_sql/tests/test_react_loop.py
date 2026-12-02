@@ -380,33 +380,6 @@ def test_value_anchors_and_sql_examples_follow_the_evidence(
     assert "No SQL here" not in user
 
 
-def test_the_question_is_recalled_once_retrieval_ends(
-    ctx: ToolContext,
-) -> None:
-    model = ScriptedModel(
-        [
-            _reply(call("retrieve", "1", query="revenue")),
-            _reply(call("run_sql", "2", sql="SELECT DISTINCT status FROM customers")),
-            _reply(call("submit", "3", sql=FINAL_SQL, response="x")),
-        ]
-    )
-
-    result = loop.run_episode(model, ctx, "q", "churned means state = 'C'")
-
-    assert result.reason == "submitted"
-    assert result.tool_calls == 3
-    recalled = [
-        m
-        for m in model.seen[-1]
-        if m.type == "human" and str(m.content).startswith(prompts.RECAP_AFTER_RETRIEVE)
-    ]
-    assert len(recalled) == 1
-    assert "QUESTION\nq\nEVIDENCE\nchurned means state = 'C'" in recalled[0].content
-    assert not any(
-        str(m.content).startswith(prompts.RECAP_AFTER_RETRIEVE) for m in model.seen[1]
-    )
-
-
 def test_without_anchors_or_examples_the_user_message_is_unchanged(
     ctx: ToolContext,
 ) -> None:
