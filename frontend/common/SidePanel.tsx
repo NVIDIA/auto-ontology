@@ -111,7 +111,7 @@ const useLiveOwnerOptions = (section: ComposerOwnerSection): ComposerOwnerOption
 
 /** "AO-IL Tags": the design's pill, in the action's green tint; a protected tag is semibold. */
 const AO_TAG_PILL =
-	'inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[#ddedbf] px-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:bg-[#8ad21a]/20 dark:text-[#8ad21a]';
+	'inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[var(--color-action-selected)] px-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:text-[#8ad21a]';
 
 /** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
 export const CatalogPanelContext = createContext(false);
@@ -363,6 +363,9 @@ const CatalogTagsEditor = ({
 	const plusRef = useRef<HTMLButtonElement>(null);
 	const fieldRef = useRef<HTMLDivElement>(null);
 	const [tags, setTags] = useState<ComposerTagChip[]>(() => [...section.tags].sort(byName));
+	// The latest selection, read after `create` has awaited the API: the picker stays usable
+	// while a tag is being made, and what was picked in the meantime must survive it.
+	const tagsRef = useRef(tags);
 	// Tags made from the picker, which `section.options` was built before.
 	const [created, setCreated] = useState<ComposerTagChip[]>([]);
 	const options = [
@@ -372,6 +375,7 @@ const CatalogTagsEditor = ({
 
 	// A tag added goes to the end, so the card reads in the order they were picked.
 	const apply = (next: ComposerTagChip[]) => {
+		tagsRef.current = next;
 		setTags(next);
 		onChange(
 			section.id,
@@ -388,7 +392,7 @@ const CatalogTagsEditor = ({
 		// Into the shared vocabulary, so every other picker and the tag settings know of it.
 		await addTagToVocabulary(queryClient, chip);
 		setCreated((current) => [...current, chip]);
-		apply([...tags, chip]);
+		apply([...tagsRef.current, chip]);
 		return {};
 	};
 

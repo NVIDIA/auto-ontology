@@ -35,6 +35,11 @@ type PopoverProps = {
 	 * controls of its own, such as a search field.
 	 */
 	menu?: boolean;
+	/**
+	 * Puts focus back on the control that opened the panel when it is dismissed from the
+	 * keyboard, without the arrow-key navigation of `menu`. Defaults to `menu`.
+	 */
+	restoreFocus?: boolean;
 	/** Where the panel opens relative to its trigger. Defaults to below it. */
 	placement?: 'below' | 'above';
 	/**
@@ -70,6 +75,7 @@ export const Popover = ({
 	panelClassName = '',
 	className = '',
 	menu = false,
+	restoreFocus = menu,
 	placement = 'below',
 	ignorePress,
 	onOpenChange,
@@ -113,7 +119,7 @@ export const Popover = ({
 	const [openedBy, setTrigger] = useState<HTMLElement | null>(null);
 	const closeToTrigger = () => {
 		setPosition(null);
-		if (menu) openedBy?.focus();
+		if (restoreFocus) openedBy?.focus();
 	};
 	const closeToTriggerRef = useRef(closeToTrigger);
 	useEffect(() => {

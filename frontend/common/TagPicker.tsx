@@ -30,7 +30,7 @@ type TagPickerProps = {
 
 /** "AO-IL Tags" as a menu item: a "+ name" pill in the action's selected colours. */
 const PILL =
-	'inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[#ddedbf] px-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:bg-[#8ad21a]/20 dark:text-[#8ad21a]';
+	'inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[var(--color-action-selected)] px-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:text-[#8ad21a]';
 
 /**
  * The design's "Add Tags" dropdown, behind a plus button.
@@ -81,6 +81,7 @@ export const TagPicker = ({
 	return (
 		<Popover
 			className="flex items-center"
+			restoreFocus
 			ignorePress={ignorePress}
 			trigger={({ open, toggle }) => (
 				<button
@@ -102,7 +103,7 @@ export const TagPicker = ({
 					{/* The picked tags: two rows and the padding above and below them, scrolling inside
 					    when there are more, with the scroll bar always showing. Just the label while empty. */}
 					<div
-						className={`flex shrink-0 flex-wrap border-b border-[#e9eaea] bg-[#f1f8e5] text-sm text-[#76b900] dark:border-[#2e2e33] dark:bg-[#8ad21a]/12 dark:text-[#8ad21a] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d3d4d6] dark:[&::-webkit-scrollbar-thumb]:bg-[#52525c] ${
+						className={`flex shrink-0 flex-wrap border-b border-[#e9eaea] bg-[var(--color-action-selected)] text-sm text-[#76b900] dark:border-[#2e2e33] dark:text-[#8ad21a] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d3d4d6] dark:[&::-webkit-scrollbar-thumb]:bg-[#52525c] ${
 							selected.length === 0
 								? 'h-11 items-center px-3 py-1'
 								: 'h-[72px] content-start gap-1 overflow-y-auto px-4 py-2.5'
@@ -143,7 +144,8 @@ export const TagPicker = ({
 							placeholder="Select or Search to Add a Tag..."
 							onKeyDown={(event) => {
 								// Enter does what the create row below does, when it is offered.
-								if (event.key !== 'Enter') return;
+								// Enter that confirms an IME candidate is not a request to create.
+								if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
 								event.preventDefault();
 								if (offerCreate) void create();
 							}}
