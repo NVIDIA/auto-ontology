@@ -224,6 +224,7 @@ export const DatabaseSchemas = ({
 	owners,
 	onSaveSchema,
 	canEditSchema,
+	onOpenDetails,
 }: DatabaseSchemasProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
@@ -426,7 +427,18 @@ export const DatabaseSchemas = ({
 							))}
 						</div>
 					)}
-					<RangeFooter count={visible.length} />
+					<div className="flex items-center justify-between gap-4">
+						<RangeFooter count={visible.length} />
+						{onOpenDetails ? (
+							<button
+								type="button"
+								onClick={onOpenDetails}
+								className="text-sm text-[#3172c6] hover:underline dark:text-[#589bf2]"
+							>
+								Database details
+							</button>
+						) : null}
+					</div>
 				</div>
 			)}
 		</div>

@@ -49,6 +49,8 @@ export type DatabaseSchemasProps = {
 		patch: SchemaEdit,
 	) => Promise<{ error?: boolean; message?: string }>;
 	canEditSchema?: CanEditSchema;
+	/** Opens the database's own detail editor; the link shows only when this is given. */
+	onOpenDetails?: () => void;
 };
 
 /** Whether the signed-in user may edit this schema; edit mode leaves the others read-only. */
