@@ -87,7 +87,11 @@ const TableCard = ({ href, table, owners }: { href: string; table: Table; owners
 					</div>
 				) : null}
 				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
+					<OwnerLabel
+						owner={findOwner(owners, table.owner_id)}
+						brandUnassigned
+						inheritColor
+					/>
 				</span>
 			</div>
 		</div>
@@ -189,6 +193,7 @@ const TableList = ({
 							) : (
 								<OwnerLabel
 									owner={findOwner(owners, table.owner_id)}
+									brandUnassigned
 									inheritColor
 								/>
 							)}
