@@ -56,6 +56,18 @@ class _Connection:
         return None
 
 
+@pytest.fixture(autouse=True)
+def _isolate_flag_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop every flag's env var before each test.
+
+    A developer shell often exports these. A missing row must still resolve to
+    the registry default, and an explicit ``setenv`` in a test still wins
+    because it runs after this fixture.
+    """
+    for flag in feature_flags.FEATURE_FLAGS.values():
+        monkeypatch.delenv(flag.env, raising=False)
+
+
 @contextmanager
 def _patched(
     monkeypatch: pytest.MonkeyPatch, row: tuple[Any, ...] | None

@@ -5,6 +5,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { featureFlagsApi } from '@/api/settings';
 import { Icon, IconName } from '@/common/icons';
@@ -57,10 +58,24 @@ export const ManagementForm = ({
 }) => {
 	// Seeded from the server (see page.tsx) so the correct state renders on first
 	// paint; updated optimistically and rolled back if the save fails.
+	const router = useRouter();
 	const [flags, setFlags] = useState(initialFlags);
 	const [saving, setSaving] = useState<Set<FeatureFlagKey>>(() => new Set());
 	const [error, setError] = useState<string | null>(null);
 	const [message, setMessage] = useState<string | null>(null);
+	// Bumped only after an enable save returns, so the status panel refetches
+	// once the compilation trigger has been accepted. Watching `enabled` would
+	// fetch on the optimistic flip, before that trigger exists.
+	const [compilationStatusNonce, setCompilationStatusNonce] = useState(0);
+
+	const showMessage = (text: string) => {
+		setError(null);
+		setMessage(text);
+	};
+	const showError = (text: string) => {
+		setMessage(null);
+		setError(text);
+	};
 
 	const setSavingKey = (key: FeatureFlagKey, isSaving: boolean) =>
 		setSaving((current) => {
@@ -84,10 +99,15 @@ export const ManagementForm = ({
 
 		if (res.error) {
 			setFlags((current) => ({ ...current, [key]: !next })); // roll back
-			setError(res.message ?? `Failed to update ${name}. Please try again.`);
+			showError(res.message ?? `Failed to update ${name}. Please try again.`);
 			return;
 		}
-		setMessage(`${name} ${res.enabled ? 'enabled' : 'disabled'}.`);
+		if (key === SEMANTIC_COMPILATION_KEY && res.enabled) {
+			setCompilationStatusNonce((nonce) => nonce + 1);
+		}
+		showMessage(`${name} ${res.enabled ? 'enabled' : 'disabled'}.`);
+		// The nav and Discovery filters are server-rendered from these flags.
+		router.refresh();
 	};
 
 	const renderFlagCard = (key: FeatureFlagKey) => {
@@ -159,9 +179,10 @@ export const ManagementForm = ({
 						</p>
 						<SemanticCompilationPanel
 							enabled={flags[SEMANTIC_COMPILATION_KEY]}
+							statusNonce={compilationStatusNonce}
 							hasDatabases={hasDatabases}
-							onMessage={setMessage}
-							onError={setError}
+							onMessage={showMessage}
+							onError={showError}
 						>
 							<div className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
 								<div className="flex flex-col pr-4">
@@ -194,7 +215,7 @@ export const ManagementForm = ({
 							{AGENT_FLAGS.map(renderFlagCard)}
 							<SqlQueryTimeoutCard
 								initialSeconds={initialTimeoutSeconds}
-								onError={setError}
+								onError={showError}
 							/>
 						</div>
 					</section>

@@ -82,7 +82,10 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 		setFocusSeen(focusId);
 		setTabOverride(null);
 	}
-	const mode: AnalysisMode = tabOverride ?? urlMode;
+	// A remembered tab only applies while both kinds are on. Otherwise the
+	// override can keep loading PQL after that flag was turned off.
+	const bothEnabled = customAnalysisEnabled && pqlAnalysisEnabled;
+	const mode: AnalysisMode = bothEnabled ? (tabOverride ?? urlMode) : urlMode;
 	const setMode = (next: AnalysisMode) => setTabOverride(next);
 	const [searchQuery, setSearchQuery] = useState('');
 	const debouncedSearchQuery = useDebouncedValue(searchQuery.trim(), 1000);

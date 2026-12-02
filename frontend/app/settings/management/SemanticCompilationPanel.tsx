@@ -19,12 +19,15 @@ import { Spinner } from '@/common/Spinner';
  */
 export const SemanticCompilationPanel = ({
 	enabled,
+	statusNonce,
 	hasDatabases,
 	onMessage,
 	onError,
 	children,
 }: {
 	enabled: boolean;
+	/** Incremented after an enable save completes, which is when status is current. */
+	statusNonce: number;
 	hasDatabases: boolean;
 	onMessage: (message: string) => void;
 	onError: (message: string) => void;
@@ -35,19 +38,24 @@ export const SemanticCompilationPanel = ({
 	const [lastSuccessAt, setLastSuccessAt] = useState<string | null>(null);
 	const [lastFailureAt, setLastFailureAt] = useState<string | null>(null);
 
-	// Refetched whenever the flag flips on: enabling triggers a run right away,
-	// so by then the ingestion service has already inserted a history row and
-	// the status shows now instead of only on the next page load.
+	// Fetched on mount, then again after an enable save returns. The form bumps
+	// `statusNonce` only then: the toggle itself flips earlier, and a fetch at
+	// that moment would run before the compilation trigger exists.
 	useEffect(() => {
+		let current = true;
 		semanticCompilationApi
 			.getStatus()
 			.then((result) => {
+				if (!current) return;
 				setRunning(result.running);
 				setLastSuccessAt(result.last_success_at);
 				setLastFailureAt(result.last_failure_at);
 			})
 			.catch(() => {});
-	}, [enabled]);
+		return () => {
+			current = false;
+		};
+	}, [statusNonce]);
 
 	// Only set when it's more recent than the last success (see history.py),
 	// so a stale failure never outlives the run that fixed it.

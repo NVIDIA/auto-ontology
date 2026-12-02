@@ -6,7 +6,7 @@
       "group": "Catalog Ingest",
       "category": "Structured - population",
       "default": true,
-      "description": "Samples rows per table: sample values, uniqueness, nullability."
+      "description": "Records whether each column is unique, and its distinct ratio."
     },
     {
       "key": "columns_sample_values_enabled",

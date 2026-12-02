@@ -40,7 +40,7 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		name: "Data Profiling",
 		group: "Catalog Ingest",
 		category: "Structured - population",
-		description: "Samples rows per table: sample values, uniqueness, nullability.",
+		description: "Records whether each column is unique, and its distinct ratio.",
 	},
 	columns_sample_values_enabled: {
 		name: "Columns Sample Values",
