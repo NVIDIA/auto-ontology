@@ -5,7 +5,7 @@
 'use client';
 
 import type { ChangeEvent } from 'react';
-import { ProductSpinner } from '@/common/Spinner';
+import { Spinner } from '@nvidia/foundations-react-core';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import {
@@ -48,7 +48,7 @@ export const ConnectionConnectStep = ({
 	if (loading) {
 		return (
 			<div className="flex flex-1 items-center justify-center">
-				<ProductSpinner aria-label="Loading connection" />
+				<Spinner aria-label="Loading connection" className="h-10 w-10" />
 			</div>
 		);
 	}
