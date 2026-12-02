@@ -5,16 +5,7 @@
 // Relative imports keep this module loadable by the plain vitest run, which
 // has no `@/` alias.
 import type { Table } from '../../types/datasources';
-import type { TableEdit } from '../../types/dataConnectors';
-import type { TagChip } from '../../types/tags';
-
-/** What a table save reports back: the error, and what it did write before failing. */
-export type TableSaveResult = {
-	error?: boolean;
-	message?: string;
-	tags?: TagChip[];
-	applied?: Omit<TableEdit, 'tags'>;
-};
+import type { TableEdit, TableSaveResult } from '../../types/dataConnectors';
 
 /**
  * What a failed save left on its table: the fields that were written before it failed, and the

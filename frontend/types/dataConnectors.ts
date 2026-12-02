@@ -72,17 +72,7 @@ export type SchemaTablesProps = {
 	schema: Schema;
 	owners: Owner[];
 	/** Saves one table's edits; the Edit button shows only when this is given. */
-	onSaveTable?: (
-		table: Table,
-		edit: TableEdit,
-	) => Promise<{
-		error?: boolean;
-		message?: string;
-		/** The tags the table carries after the save, which a failed one may have left half applied. */
-		tags?: TagChip[];
-		/** The other fields a failed save did write (its description or owner), which the server keeps. */
-		applied?: Omit<TableEdit, 'tags'>;
-	}>;
+	onSaveTable?: (table: Table, edit: TableEdit) => Promise<TableSaveResult>;
 	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
 	canEditTable?: (table: Table) => boolean;
 };
@@ -90,6 +80,16 @@ export type SchemaTablesProps = {
 export type StatBoxProps = { icon: IconName; label: string; children: ReactNode };
 
 export type LinkRowProps = { href: string; disabled?: boolean; children: ReactNode };
+
+/** What saving one table reports back: the error, and what it did write before failing. */
+export type TableSaveResult = {
+	error?: boolean;
+	message?: string;
+	/** The tags the table carries after the save, which a failed one may have left half applied. */
+	tags?: TagChip[];
+	/** The other fields a failed save did write (its description or owner), which the server keeps. */
+	applied?: Omit<TableEdit, 'tags'>;
+};
 
 export type TableCardProps = {
 	href: string;
