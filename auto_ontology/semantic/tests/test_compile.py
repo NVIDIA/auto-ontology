@@ -127,6 +127,7 @@ def _run_with_flags(
         patch.object(semantic_compile, "compile_semantic_layer", return_value=1),
         patch.object(semantic_compile, "is_cancelled", return_value=False),
         patch.object(semantic_compile, "resolve_term_families", stages["families"]),
+        patch.object(semantic_compile, "resolve_extension_tables", return_value=0),
         patch.object(
             semantic_compile, "resolve_semantic_fks", MagicMock(return_value=0)
         ),
