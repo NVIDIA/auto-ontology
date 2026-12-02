@@ -193,20 +193,22 @@ export const OwnersSelect = ({
 	/**
 	 * `cell` is for a table cell: no border, and the trigger bleeds out to the
 	 * cell's edges so the menu, which takes the trigger's width, is as wide as
-	 * the column.
+	 * the column. `plain` is borderless too but stays the width it is given, and
+	 * the menu takes that width.
 	 */
-	variant?: 'field' | 'cell';
+	variant?: 'field' | 'cell' | 'plain';
 }) => {
 	const cell = variant === 'cell';
+	const stretch = variant !== 'field';
 	const selected = owners.find((owner) => owner.id === value) ?? null;
 	return (
 		<Popover
 			className="w-full"
-			align={cell ? PopoverAlign.Stretch : PopoverAlign.Right}
+			align={stretch ? PopoverAlign.Stretch : PopoverAlign.Right}
 			// The panel's default surface is a bordered card with a large shadow;
 			// the design's menu has neither, only "Shadow - Menus" on the default
 			// background, hence the importants. Its right edge meets the trigger's.
-			panelClassName={`${cell ? '' : 'w-60 '}overflow-hidden border-0! bg-surface-default! shadow-menu! dark:border-0! dark:bg-surface-default!`}
+			panelClassName={`${stretch ? '' : 'w-60 '}overflow-hidden border-0! bg-surface-default! shadow-menu! dark:border-0! dark:bg-surface-default!`}
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
@@ -220,7 +222,9 @@ export const OwnersSelect = ({
 					className={`flex h-9 items-center justify-between py-1.5 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 						cell
 							? '-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
-							: 'w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
+							: variant === 'plain'
+								? 'w-full rounded-lg bg-transparent pr-1 pl-3'
+								: 'w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
 					} ${
 						disabled
 							? 'cursor-default text-disabled'
