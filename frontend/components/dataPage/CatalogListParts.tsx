@@ -32,7 +32,7 @@ export const TABLE_FRAME =
 
 /** A table row, with the design system's hover colours. */
 export const TABLE_ROW =
-	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]';
+	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#27272e] dark:hover:text-[#8ad21a]';
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
 export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
@@ -55,7 +55,7 @@ const SaveButton = ({ editing }: { editing: NonNullable<CatalogToolbarProps['edi
 			type="button"
 			onClick={editing.onSave}
 			disabled={editing.saving || !editing.canSave}
-			className={`inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[#437c00] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:enabled:hover:bg-[#a3e33a] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94] ${editing.saving ? 'pr-4 pl-2' : 'px-4'}`}
+			className={`inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[var(--color-action-fill-hover)] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#202026] dark:enabled:hover:bg-[var(--color-action-fill-hover)] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94] ${editing.saving ? 'pr-4 pl-2' : 'px-4'}`}
 		>
 			{editing.saving ? <Spinner aria-label="Saving" className="h-6 w-6" /> : null}
 			{editing.saving ? 'Saving…' : 'Save'}
@@ -100,7 +100,7 @@ export const CatalogToolbar = ({
 					type="button"
 					disabled={downloadDisabled}
 					onClick={onDownload}
-					className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#76b900] bg-transparent pr-4 pl-2 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white disabled:cursor-default disabled:border-[#e9eaea] disabled:bg-transparent disabled:text-[#8d9096] dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:border-transparent dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b] dark:disabled:border-[#2e2e33] dark:disabled:bg-transparent dark:disabled:text-[#8a8a94]"
+					className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#76b900] bg-transparent pr-4 pl-2 text-sm text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white disabled:cursor-default disabled:border-[#e9eaea] disabled:bg-transparent disabled:text-[#8d9096] dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:border-transparent dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026] dark:disabled:border-[#2e2e33] dark:disabled:bg-transparent dark:disabled:text-[#8a8a94]"
 				>
 					<Icon name={IconName.Excel} className="h-6 w-6" />
 					Download
@@ -123,7 +123,7 @@ export const CatalogToolbar = ({
 				<button
 					type="button"
 					onClick={onEdit}
-					className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] pr-4 pl-2 text-sm text-white transition-colors hover:bg-[#437c00] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:hover:bg-[#a3e33a]"
+					className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] pr-4 pl-2 text-sm text-white transition-colors hover:bg-[var(--color-action-fill-hover)] dark:bg-[#8ad21a] dark:text-[#202026] dark:hover:bg-[var(--color-action-fill-hover)]"
 				>
 					<Icon name={IconName.Edit} className="h-6 w-6" />
 					Edit
@@ -143,7 +143,7 @@ export const RangeFooter = ({ count }: { count: number }) => (
 
 /** A labelled value box, as in the design's data card ("Tables", "Added", "Columns"). */
 export const StatBox = ({ icon, label, children }: StatBoxProps) => (
-	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
+	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] dark:group-hover:bg-[#27272e] dark:group-focus-visible:bg-[#27272e]">
 		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
 			<Icon name={icon} className="h-6 w-6" />
 			{label}

@@ -61,7 +61,7 @@ const SchemaCard = ({
 }) => (
 	<Link
 		href={schemaPath(databaseId, schema)}
-		className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
+		className="group flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[#27272e] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[#27272e]"
 		data-testid={`schema-card-${schema.schema_name}`}
 	>
 		<div className="flex items-center gap-5">
@@ -382,7 +382,7 @@ export const DatabaseSchemas = ({
 					<button
 						type="button"
 						onClick={retry}
-						className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+						className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026]"
 					>
 						Retry
 					</button>

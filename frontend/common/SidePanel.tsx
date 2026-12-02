@@ -14,6 +14,7 @@ import { addTagToVocabulary } from '@/lib/queries/tags';
 import { isProtectedTag } from '@/lib/tags';
 
 import { Button } from '@/common/Button';
+import { Text } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
 import { Label } from '@/common/Label';
 import { OwnerLabel } from '@/common/OwnerLabel';
@@ -339,7 +340,7 @@ const TagList = ({ tags }: { tags: ComposerTagChip[] }) => {
 							href={tagPath(tag.id)}
 							className={`${AO_TAG_PILL} transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b] ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 						>
-							<span className="truncate">{tag.name}</span>
+							<Text text={tag.name} />
 						</Link>
 					) : (
 						<Label label={tag.name} />
@@ -448,7 +449,7 @@ const CatalogTagsEditor = ({
 								<span
 									className={`${AO_TAG_PILL} ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 								>
-									<span className="truncate">{tag.name}</span>
+									<Text text={tag.name} />
 								</span>
 							</li>
 						))}

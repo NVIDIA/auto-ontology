@@ -59,7 +59,7 @@ const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 	return (
 		<Link
 			href={catalogPathFromFocusId(database.id)}
-			className="flex flex-col gap-3 rounded-lg border border-[#e9eaea] bg-white pt-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
+			className="group flex flex-col gap-3 rounded-lg border border-[#e9eaea] bg-white pt-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[#27272e] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[#27272e]"
 			data-testid={`connector-card-${database.name}`}
 		>
 			<div className="flex items-center pr-3 pl-4">

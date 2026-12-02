@@ -20,6 +20,8 @@ import { datasources } from '@/api/datasources';
 import { tagsApi } from '@/api/tags';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import { NoResults } from '@/common/EmptyState';
+import { TagOverflow } from '@/common/TagOverflow';
+import { Text } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { SkeletonCard } from '@/common/Skeleton';
@@ -61,7 +63,7 @@ const certificationOf = (table: Table): CertificationStatus =>
 /** "AO-IL Tags": a tag as a pill, in the design system's action colours. */
 const TagPill = ({ tag }: { tag: TagChip }) => (
 	<span className="inline-flex h-6 max-w-full min-w-0 shrink items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[var(--color-action)]">
-		<span className="truncate">{tag.name}</span>
+		<Text text={tag.name} />
 	</span>
 );
 
@@ -175,7 +177,7 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 		href={href}
 		onClick={blockNavigation ? (event) => event.preventDefault() : undefined}
 		aria-disabled={blockNavigation || undefined}
-		className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
+		className="group flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[#27272e] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[#27272e]"
 		data-testid={`table-card-${table.name}`}
 	>
 		<div className="flex items-center gap-5">
@@ -287,9 +289,9 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 			<thead>
 				<tr>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
-					{/* Name takes what the other columns leave; every other column hugs its content. */}
-					<th className={`${TABLE_HEADER_CELL} w-full`}>Name</th>
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Tags</th>
+					{/* Tags take what the other columns leave, and give way with "…"; Name is always in full. */}
+					<th className={`${TABLE_HEADER_CELL} w-px`}>Name</th>
+					<th className={`${TABLE_HEADER_CELL} w-full`}>Tags</th>
 					<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Certification</th>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Columns</th>
@@ -316,12 +318,8 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 								</Link>
 							)}
 						</td>
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							<div className="flex items-center gap-1">
-								{(table.tags ?? []).map((tag) => (
-									<TagPill key={tag.id} tag={tag} />
-								))}
-							</div>
+						<td className={`${TABLE_CELL} max-w-0 whitespace-nowrap`}>
+							<TagOverflow tags={(table.tags ?? []).map((tag) => tag.name)} />
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							{edit?.canEdit(table) ? (
@@ -548,7 +546,7 @@ export const SchemaTables = ({
 						<button
 							type="button"
 							onClick={retry}
-							className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+							className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026]"
 						>
 							Retry
 						</button>

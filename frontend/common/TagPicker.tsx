@@ -8,6 +8,7 @@ import { useState, type Ref } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
 import { Popover } from '@/common/Popover';
+import { Text } from '@/common/Text';
 import type { TagChip } from '@/types/tags';
 
 type TagPickerProps = {
@@ -137,7 +138,7 @@ export const TagPicker = ({
 									onClick={() => onRemove(tag)}
 									className={`${PILL} cursor-pointer gap-0 pr-0 transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]`}
 								>
-									<span className="truncate">{tag.name}</span>
+									<Text text={tag.name} />
 									<Icon
 										name={IconName.CloseXSmall}
 										className="h-6 w-6 shrink-0"
@@ -173,7 +174,7 @@ export const TagPicker = ({
 									onClick={() => onAdd(tag)}
 									className={`${PILL} cursor-pointer transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]`}
 								>
-									<span className="truncate">+ {tag.name}</span>
+									<Text text={`+ ${tag.name}`} />
 								</button>
 							</div>
 						))}

@@ -28,6 +28,7 @@ import { CertificationSelect } from '@/common/CertificationSelect';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { TagInput } from '@/common/TagInput';
+import { TagOverflow } from '@/common/TagOverflow';
 import { Table } from '@/common/Table';
 import { Text, TOOLTIP_CLASS } from '@/common/Text';
 import { Tooltip } from '@nvidia/foundations-react-core';
@@ -165,7 +166,7 @@ export type SinglePageComposerProps = {
 
 /** The design's filled green button, as the catalog toolbar draws Edit and Save. */
 const CATALOG_PRIMARY_BUTTON =
-	'inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[#437c00] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:enabled:hover:bg-[#a3e33a] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]';
+	'inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[var(--color-action-fill-hover)] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#202026] dark:enabled:hover:bg-[var(--color-action-fill-hover)] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]';
 
 /** The design's catalog card: a 32px title row over a 1px rule, then the body. */
 const CatalogCard = ({
@@ -400,7 +401,7 @@ const DescriptionSuggestion = ({
 								<button
 									type="button"
 									onClick={() => onApply(suggestion)}
-									className="inline-flex items-center rounded-lg border border-[#76b900] px-2 py-1 text-xs text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+									className="inline-flex items-center rounded-lg border border-[#76b900] px-2 py-1 text-xs text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026]"
 								>
 									Apply as Description
 								</button>
@@ -968,9 +969,9 @@ function renderComposerSection(
 									{values.map((v, i) => (
 										<li
 											key={`${v}-${i}`}
-											className="rounded-lg bg-[#f1f8e5] px-2 py-0.5 text-[#76b900] dark:bg-[#8ad21a]/12 dark:text-[#8ad21a]"
+											className="max-w-full min-w-0 rounded-lg bg-[#f1f8e5] px-2 py-0.5 text-[#76b900] dark:bg-[#8ad21a]/12 dark:text-[#8ad21a]"
 										>
-											{v}
+											<Text text={v} />
 										</li>
 									))}
 								</ul>
@@ -1062,7 +1063,7 @@ function renderComposerSection(
 					}
 					rowClassName={
 						catalog
-							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]'
+							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:hover:bg-[#27272e] dark:hover:text-[#8ad21a]'
 							: 'border-b border-zinc-100 transition-colors hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50'
 					}
 					columns={section.columns.map((col) => {
@@ -1078,19 +1079,24 @@ function renderComposerSection(
 								: undefined;
 						// On a catalog page every column but Name hugs its content, and Name
 						// takes the rest.
-						const hugs = catalog && col.key !== 'name';
+						// A table with tags gives the rest to them, so the tags are the ones that
+						// give way; any other table gives it to Name.
+						const tagsTakeRest = section.columns.some(
+							(c) => c.type === ComposerColumnType.TAGS,
+						);
+						const takesRest = tagsTakeRest
+							? col.type === ComposerColumnType.TAGS
+							: col.key === 'name';
+						const hugs = catalog && !takesRest;
 						return {
 							key: col.key,
 							header: col.label,
 							// Name takes the width the others leave and is always shown in full.
-							width: hugs
-								? 'w-px'
-								: catalog && col.key === 'name'
-									? 'w-full'
-									: col.width,
+							width: hugs ? 'w-px' : catalog && takesRest ? 'w-full' : col.width,
 							nowrap: catalog ? true : undefined,
 							headerClassName: alignClass,
-							className: alignClass,
+							className:
+								catalog && takesRest && tagsTakeRest ? 'max-w-0' : alignClass,
 							truncate: textColumn?.truncate,
 							maxWidthClass: textColumn?.maxWidthClass,
 							cell: (row: Record<string, string | string[]>) => {
@@ -1108,20 +1114,8 @@ function renderComposerSection(
 										);
 									}
 									if (catalog) {
-										// "AO-IL Tags" in one line, every tag: the column is as wide as they are.
-										return (
-											<span className="inline-flex items-center gap-1 whitespace-nowrap">
-												{/* Plain pills: no outline, and not links. */}
-												{tagValues.map((tag) => (
-													<span
-														key={tag}
-														className="inline-flex h-6 items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[#76b900] dark:text-[#8ad21a]"
-													>
-														{tag}
-													</span>
-												))}
-											</span>
-										);
+										// One line: the tags that fit, then "…" with the rest in a tooltip.
+										return <TagOverflow tags={tagValues} />;
 									}
 									return <LabelList values={tagValues} />;
 								}

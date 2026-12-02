@@ -194,7 +194,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 						key={`${tag}-${idx}`}
 						className="inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[var(--color-action-selected)] pl-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:text-[#8ad21a] transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
 					>
-						<span className="truncate">{tag}</span>
+						<Text text={tag} />
 						<button
 							type="button"
 							disabled={disabled}
