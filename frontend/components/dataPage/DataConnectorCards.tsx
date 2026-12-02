@@ -209,13 +209,29 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 			</div>
 			{visible.length === 0 ? (
 				<NoResults className="flex-1" />
-			) : view === ConnectorView.List ? (
-				<ConnectorList databases={visible} owners={owners} />
 			) : (
-				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-					{visible.map((database) => (
-						<ConnectorCard key={database.id} database={database} owners={owners} />
-					))}
+				<div className="flex flex-1 flex-col justify-between gap-5">
+					{view === ConnectorView.List ? (
+						<ConnectorList databases={visible} owners={owners} />
+					) : (
+						<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+							{visible.map((database) => (
+								<ConnectorCard
+									key={database.id}
+									database={database}
+									owners={owners}
+								/>
+							))}
+						</div>
+					)}
+					{/* "AO-IL Pagination": the range text, pinned to the bottom of the page. */}
+					<p
+						className="text-sm text-[#2b3036] dark:text-[#f0f0f3]"
+						data-testid="connector-range"
+					>
+						<span className="font-semibold">1-{visible.length}</span> out of{' '}
+						<span className="font-semibold">{visible.length}</span>
+					</p>
 				</div>
 			)}
 		</div>
