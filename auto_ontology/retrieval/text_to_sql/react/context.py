@@ -131,6 +131,10 @@ class ToolContext:
     is measured from. ``unread_refused`` holds the citations ``submit`` refused
     for naming turns that were not read -- empty until it does, which is at
     most once an episode, and only under :func:`config.citations_read_first`.
+
+    ``shown_values`` holds each stored value a STORED VALUES line already
+    named, as ``(table id, column, value)``, so a later ``retrieve`` showing
+    the same table does not repeat it.
     """
 
     connectors: list[SQLDatabase]
@@ -178,6 +182,7 @@ class ToolContext:
     noted: set[Reference] = field(default_factory=set)
     citations: Citations | None = None
     unread_refused: tuple[str, ...] = ()
+    shown_values: set[tuple[str, str, str]] = field(default_factory=set)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

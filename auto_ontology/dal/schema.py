@@ -319,6 +319,32 @@ catalog_column = Table(
     UniqueConstraint("table_id", "name", name="uq_catalog_column_table_name"),
 )
 
+# The distinct values a column stores, for the columns profiling could read in
+# full. `catalog_column.sample_values` keeps a handful per column because it is
+# embedded and printed into every prompt; this keeps all of them and is only
+# ever searched, so a question naming 'France' finds the stored 'FRANCE' before
+# any SQL is written (see `auto_ontology.dal.column_values`).
+#
+# These are column values like `sample_values`, so the PII rules apply to
+# them too: a PII-tagged column never gets rows here, and tagging a column
+# deletes what it had (`auto_ontology.dal.pii.clear_values_of_pii_columns`).
+#
+# The primary key leads with `column_id` because every read is scoped to the
+# columns of the tables in play. No trigram index: nothing searches the values
+# of the whole catalog at once, and one would be the largest index in the
+# schema for no reader.
+catalog_column_value = Table(
+    "catalog_column_value",
+    METADATA,
+    Column(
+        "column_id",
+        Text,
+        ForeignKey(catalog_column.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("value", Text, primary_key=True),
+)
+
 # FOREIGN_KEY: Column -> Column.
 column__foreign_key = Table(
     "column__foreign_key",
