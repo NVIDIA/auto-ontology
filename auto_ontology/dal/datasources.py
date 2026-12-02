@@ -170,6 +170,7 @@ def fetch_schemas_for_database(
             s.catalog_schema.c.name.label("schema_name"),
             s.catalog_schema.c.owner_id,
             s.catalog_schema.c.description,
+            s.catalog_schema.c.created,
             func.count(s.catalog_table.c.id).label("tables_count"),
         )
         .select_from(
@@ -183,6 +184,7 @@ def fetch_schemas_for_database(
             s.catalog_schema.c.name,
             s.catalog_schema.c.owner_id,
             s.catalog_schema.c.description,
+            s.catalog_schema.c.created,
         )
         .order_by(s.catalog_schema.c.name)
     )
@@ -205,6 +207,7 @@ def fetch_schemas_for_database(
                 "schema_name": r["schema_name"],
                 "description": r["description"],
                 "owner_id": r["owner_id"],
+                "created": r["created"],
                 "tables_count": int(r["tables_count"]),
             }
             for r in rows

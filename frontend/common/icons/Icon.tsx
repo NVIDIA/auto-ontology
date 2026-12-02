@@ -46,6 +46,7 @@ import FilterSvg from './svg/filter.svg';
 import SnowflakeSvg from './svg/snowflake.svg';
 import ViewCardSvg from './svg/view-card.svg';
 import ViewListSvg from './svg/view-list.svg';
+import DateSvg from './svg/date.svg';
 import EditSvg from './svg/edit.svg';
 import ExcelSvg from './svg/excel.svg';
 import SearchSvg from './svg/search.svg';
@@ -94,6 +95,7 @@ export enum IconName {
 	Snowflake = 'snowflake',
 	ViewCard = 'view-card',
 	ViewList = 'view-list',
+	Date = 'date',
 	Edit = 'edit',
 	Excel = 'excel',
 	Search = 'search',
@@ -143,6 +145,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Snowflake]: SnowflakeSvg,
 	[IconName.ViewCard]: ViewCardSvg,
 	[IconName.ViewList]: ViewListSvg,
+	[IconName.Date]: DateSvg,
 	[IconName.Edit]: EditSvg,
 	[IconName.Excel]: ExcelSvg,
 	[IconName.Search]: SearchSvg,

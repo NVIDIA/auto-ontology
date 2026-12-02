@@ -4,12 +4,13 @@
 
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { datasources } from '@/api/datasources';
 import { NoResults } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
+import { formatDate } from '@/common/date';
 import { SkeletonCard } from '@/common/Skeleton';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
@@ -29,8 +30,42 @@ import {
 	TABLE_ROW,
 } from './CatalogListParts';
 
+/** The design's date format for a schema's Added. */
+const addedOrDash = (value: string | null | undefined): string =>
+	value ? formatDate(value, 'DD/MM/YYYY') : '—';
+
 const schemaPath = (databaseId: string, schema: Schema): string =>
 	catalogPathFromFocusId(`${databaseId}|${schema.id}`);
+
+/** "Tables" and "Added" boxes, as in the design's data card. */
+const StatBox = ({
+	icon,
+	label,
+	children,
+}: {
+	icon: IconName;
+	label: string;
+	children: ReactNode;
+}) => (
+	<div className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
+		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
+			<Icon name={icon} className="h-6 w-6" />
+			{label}
+		</div>
+		<div className="px-4 py-2.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{children}</div>
+	</div>
+);
+
+const SchemaStats = ({ schema }: { schema: Schema }) => (
+	<div className="grid grid-cols-2 gap-3">
+		<StatBox icon={IconName.Table} label="Tables">
+			{schema.tables_count ?? 0}
+		</StatBox>
+		<StatBox icon={IconName.Date} label="Added">
+			{addedOrDash(schema.created)}
+		</StatBox>
+	</div>
+);
 
 /** One schema as a card: its name and owner, then how many tables it holds. */
 const SchemaCard = ({
@@ -68,17 +103,7 @@ const SchemaCard = ({
 		{schema.description ? (
 			<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{schema.description}</p>
 		) : null}
-		<div className="grid grid-cols-2 gap-3">
-			<div className="flex flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
-				<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
-					<Icon name={IconName.Table} className="h-6 w-6" />
-					Tables
-				</div>
-				<div className="px-4 py-2.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-					{schema.tables_count ?? 0}
-				</div>
-			</div>
-		</div>
+		<SchemaStats schema={schema} />
 	</Link>
 );
 
@@ -130,17 +155,7 @@ const SchemaEditCard = ({
 					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 				/>
 			</div>
-			<div className="grid grid-cols-2 gap-3">
-				<div className="flex flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
-					<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
-						<Icon name={IconName.Table} className="h-6 w-6" />
-						Tables
-					</div>
-					<div className="px-4 py-2.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-						{schema.tables_count ?? 0}
-					</div>
-				</div>
-			</div>
+			<SchemaStats schema={schema} />
 		</div>
 	);
 };
@@ -163,6 +178,7 @@ const SchemaList = ({
 					<th className={TABLE_HEADER_CELL}>Name</th>
 					<th className={TABLE_HEADER_CELL}>Owner</th>
 					<th className={TABLE_HEADER_CELL}>Tables</th>
+					<th className={TABLE_HEADER_CELL}>Added</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -186,6 +202,9 @@ const SchemaList = ({
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							{schema.tables_count ?? 0}
+						</td>
+						<td className={`${TABLE_CELL} whitespace-nowrap`}>
+							{addedOrDash(schema.created)}
 						</td>
 					</tr>
 				))}

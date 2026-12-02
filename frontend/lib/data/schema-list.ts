@@ -19,10 +19,11 @@ export const searchSchemas = (schemas: Schema[], query: string): Schema[] => {
 /** The given schemas as CSV text: name, owner, tables. */
 export const schemasToCsv = (schemas: Schema[], owners: Owner[]): string =>
 	toCsv(
-		['Name', 'Owner', 'Tables'],
+		['Name', 'Owner', 'Tables', 'Added'],
 		schemas.map((schema) => [
 			schema.schema_name,
 			owners.find((owner) => owner.id === schema.owner_id)?.name ?? 'Unassigned',
 			String(schema.tables_count ?? 0),
+			schema.created ?? '',
 		]),
 	);

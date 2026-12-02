@@ -29,13 +29,13 @@ describe('searchSchemas', () => {
 describe('schemasToCsv', () => {
 	it('writes name, owner and table count, guarding formula-like names', () => {
 		const csv = schemasToCsv(
-			[schema('Sales', { owner_id: 'u1' }), schema('=cmd')],
+			[schema('Sales', { owner_id: 'u1', created: '2021-11-26T00:00:00Z' }), schema('=cmd')],
 			[{ id: 'u1', name: 'Ada' } as never],
 		);
 		expect(csv.split('\r\n')).toEqual([
-			'"Name","Owner","Tables"',
-			'"Sales","Ada","2"',
-			'"\'=cmd","Unassigned","2"',
+			'"Name","Owner","Tables","Added"',
+			'"Sales","Ada","2","2021-11-26T00:00:00Z"',
+			'"\'=cmd","Unassigned","2",""',
 		]);
 	});
 });

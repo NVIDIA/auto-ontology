@@ -292,6 +292,8 @@ class SchemaSummary(ApiModel):
     description: str | None = None
     tables_count: int | None = None
     owner_id: str | None = None
+    # When the schema was added to the catalog; None for schemas that predate it.
+    created: datetime | None = None
 
 
 class DatabaseSummary(ApiModel):

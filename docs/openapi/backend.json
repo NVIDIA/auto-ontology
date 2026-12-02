@@ -3545,6 +3545,18 @@
         "additionalProperties": true,
         "description": "One schema of a database, with how many tables it holds.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
           "description": {
             "anyOf": [
               {

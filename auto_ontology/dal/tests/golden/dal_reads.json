@@ -3380,6 +3380,7 @@
     "datasources.fetch_schemas_for_database": {
       "schemas": [
         {
+          "created": "<redacted>",
           "description": null,
           "id": "<schema:pagila.analytics>",
           "owner_id": null,
@@ -3387,6 +3388,7 @@
           "tables_count": 3
         },
         {
+          "created": "<redacted>",
           "description": null,
           "id": "<schema:pagila.public>",
           "owner_id": null,

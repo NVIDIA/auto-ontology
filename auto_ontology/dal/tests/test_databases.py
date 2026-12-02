@@ -115,3 +115,24 @@ def test_zone_scoped_read_returns_the_same_fields(databases: Databases) -> None:
     assert rows[databases.full_name]["dialect"] == "snowflake"
     assert rows[databases.full_name]["pulled"] == PULLED
     assert isinstance(rows[databases.full_name]["created"], datetime)
+
+
+def test_schemas_return_created_and_null_for_one_that_predates_it(
+    databases: Databases,
+) -> None:
+    # A schema read through its database's tables; the row of a schema added
+    # before the column existed has no `created`.
+    bare_schema = _add(s.catalog_schema, database_id=databases.full, name="legacy")
+    _add(s.catalog_table, schema_id=bare_schema, name="t")
+    store().query_write(
+        s.catalog_schema.update()
+        .where(s.catalog_schema.c.id == bare_schema)
+        .values(created=None)
+    )
+
+    result = ds.fetch_schemas_for_database(databases.full)
+
+    assert result is not None
+    by_name = {row["schema_name"]: row for row in result["schemas"]}
+    assert isinstance(by_name["public"]["created"], datetime)
+    assert by_name["legacy"]["created"] is None
