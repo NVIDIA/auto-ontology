@@ -4,7 +4,7 @@
 
 'use client';
 
-import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { tagPath } from '@/app/settings/tags/tags-path';
@@ -366,6 +366,15 @@ const CatalogTagsEditor = ({
 	// The latest selection, read after `create` has awaited the API: the picker stays usable
 	// while a tag is being made, and what was picked in the meantime must survive it.
 	const tagsRef = useRef(tags);
+	// Whether this editor is still on screen: a tag can finish being made after Discard, and the
+	// selection it would stage belongs to an edit that is over.
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 	// Tags made from the picker, which `section.options` was built before.
 	const [created, setCreated] = useState<ComposerTagChip[]>([]);
 	const options = [
@@ -391,6 +400,8 @@ const CatalogTagsEditor = ({
 		const chip = { id: tag.id, name: tag.name, created: tag.created };
 		// Into the shared vocabulary, so every other picker and the tag settings know of it.
 		await addTagToVocabulary(queryClient, chip);
+		// The tag exists either way; staging it is only for an edit still open.
+		if (!mountedRef.current) return {};
 		setCreated((current) => [...current, chip]);
 		apply([...tagsRef.current, chip]);
 		return {};
