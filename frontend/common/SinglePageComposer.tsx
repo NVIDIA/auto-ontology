@@ -175,9 +175,10 @@ const CatalogCard = ({
 }) => (
 	<section
 		id={id}
-		className="overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+		className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
 	>
-		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] px-2 dark:border-[#2e2e33]">
+		{/* Not clipped by the card: a certification badge in the title shows its tooltip above it. */}
+		<div className="flex h-8 items-center gap-1 rounded-t-lg border-b border-[#e9eaea] px-2 dark:border-[#2e2e33]">
 			{icon ? (
 				<Icon name={icon} className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]" />
 			) : null}
