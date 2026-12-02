@@ -40,6 +40,8 @@ type PopoverProps = {
 	 * keyboard, without the arrow-key navigation of `menu`. Defaults to `menu`.
 	 */
 	restoreFocus?: boolean;
+	/** Keeps the panel closed, and closes it if it is open. */
+	disabled?: boolean;
 	/**
 	 * Where the panel opens relative to its trigger. Defaults to below it; `auto`
 	 * opens below unless the panel does not fit there and there is more room above.
@@ -79,6 +81,7 @@ export const Popover = ({
 	className = '',
 	menu = false,
 	restoreFocus = menu,
+	disabled = false,
 	placement = 'below',
 	ignorePress,
 	onOpenChange,
@@ -223,8 +226,16 @@ export const Popover = ({
 		}
 	}, [placement, position, triggerRect]);
 
+	// A panel that is open when the popover is disabled closes.
+	const [wasDisabled, setWasDisabled] = useState(disabled);
+	if (disabled !== wasDisabled) {
+		setWasDisabled(disabled);
+		if (disabled && position != null) setPosition(null);
+	}
+
 	const toggle = (e: React.MouseEvent) => {
 		e.stopPropagation();
+		if (disabled) return;
 		setTrigger(e.currentTarget as HTMLElement);
 		const rect = e.currentTarget.getBoundingClientRect();
 		setTriggerRect(rect);

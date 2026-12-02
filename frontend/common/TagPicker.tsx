@@ -26,6 +26,8 @@ type TagPickerProps = {
 	trigger?: 'plus' | 'edit';
 	/** The plus button, for a caller that has another surface open the menu by clicking it. */
 	triggerRef?: Ref<HTMLButtonElement>;
+	/** Blocks the trigger, and closes the menu if it is open. */
+	disabled?: boolean;
 	/** Presses on a surface that opens the menu itself, which must not close it first. */
 	ignorePress?: (target: Node) => boolean;
 };
@@ -52,6 +54,7 @@ export const TagPicker = ({
 	trigger: triggerKind = 'plus',
 	triggerRef,
 	ignorePress,
+	disabled = false,
 }: TagPickerProps) => {
 	const [query, setQuery] = useState('');
 	const [error, setError] = useState<string | null>(null);
@@ -84,6 +87,7 @@ export const TagPicker = ({
 	return (
 		<Popover
 			className="flex items-center"
+			disabled={disabled}
 			restoreFocus
 			placement="auto"
 			ignorePress={ignorePress}
@@ -91,6 +95,7 @@ export const TagPicker = ({
 				<button
 					ref={triggerRef}
 					type="button"
+					disabled={disabled}
 					onClick={toggle}
 					aria-label={triggerKind === 'edit' ? 'Edit tags' : 'Add tags'}
 					aria-haspopup="dialog"
@@ -110,7 +115,7 @@ export const TagPicker = ({
 					{/* The picked tags: two rows and the padding above and below them, scrolling inside
 					    when there are more, with the scroll bar always showing. Just the label while empty. */}
 					<div
-						className={`flex shrink-0 flex-wrap border-b border-[#e9eaea] bg-[var(--color-action-selected)] text-sm text-[#76b900] dark:border-[#2e2e33] dark:text-[#8ad21a] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d3d4d6] dark:[&::-webkit-scrollbar-thumb]:bg-[#52525c] ${
+						className={`flex shrink-0 flex-wrap border-b border-[#e9eaea] bg-[var(--color-action-light-hover)] text-sm text-[#76b900] dark:border-[#2e2e33] dark:text-[#8ad21a] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d3d4d6] dark:[&::-webkit-scrollbar-thumb]:bg-[#52525c] ${
 							selected.length === 0
 								? 'h-11 items-center px-3 py-1'
 								: 'h-[72px] content-start gap-1 overflow-y-auto px-4 py-2.5'
@@ -118,7 +123,7 @@ export const TagPicker = ({
 					>
 						{selected.length === 0 ? (
 							<span className="flex items-center gap-1">
-								<Icon name={IconName.TagAo} className="h-6 w-6 shrink-0" />
+								<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 								Add Tag/s...
 							</span>
 						) : (
@@ -166,7 +171,7 @@ export const TagPicker = ({
 									type="button"
 									role="menuitem"
 									onClick={() => onAdd(tag)}
-									className={PILL}
+									className={`${PILL} cursor-pointer transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]`}
 								>
 									<span className="truncate">+ {tag.name}</span>
 								</button>
@@ -233,7 +238,7 @@ export const TagPicker = ({
 						rel="noopener noreferrer"
 						className="flex items-center gap-1 border-t border-[#e9eaea] px-3 py-2 text-sm text-[#3172c6] transition-colors hover:bg-[var(--color-surface-text-edit)] hover:text-[#0a95ff] dark:border-[#2e2e33] dark:text-[#589bf2] dark:hover:text-[#80bfff]"
 					>
-						<Icon name={IconName.TagAo} className="h-6 w-6 shrink-0" />
+						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 						Manage Tags
 						<Icon name={IconName.GoToLink} className="h-6 w-6 shrink-0" />
 					</a>

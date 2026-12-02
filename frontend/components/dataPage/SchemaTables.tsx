@@ -98,6 +98,15 @@ const TableTagsEditor = ({
 	useEffect(() => {
 		latest.current = tags;
 	}, [tags]);
+	// Whether this editor is still on screen: a tag can finish being made after Discard, and the
+	// draft it would write belongs to an edit session that is over.
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
 	const apply = (next: TagChip[]) => {
 		latest.current = next;
 		onChange(next);
@@ -109,12 +118,15 @@ const TableTagsEditor = ({
 		if (tag == null) return { error: 'Failed to create the tag.' };
 		const chip = { id: tag.id, name: tag.name, created: tag.created };
 		await addTagToVocabulary(queryClient, chip);
+		// The tag exists either way; it is only put on the table in a session still open.
+		if (!mounted.current) return {};
 		apply([...latest.current, chip]);
 		return {};
 	};
 	return (
 		<div className={disabled ? 'pointer-events-none opacity-60' : undefined}>
 			<TagPicker
+				disabled={disabled}
 				trigger="edit"
 				selected={tags}
 				options={vocabulary}
@@ -377,11 +389,13 @@ export const SchemaTables = ({
 	}, [schema.id, database.name, needsFetch, attempt]);
 
 	const settled = fetched?.id === schema.id ? fetched : null;
+	// Tables from the tree already carry what was saved, partial tag results included, since a
+	// save patches the tree; the saved overlay only stands in for tables read outside it.
 	const tables = useMemo(
 		() =>
-			(schema.tables.length > 0 ? schema.tables : (settled?.tables ?? [])).map(
-				(table): Table => ({ ...table, ...saved[table.id] }),
-			),
+			schema.tables.length > 0
+				? schema.tables
+				: (settled?.tables ?? []).map((table): Table => ({ ...table, ...saved[table.id] })),
 		[schema.tables, settled, saved],
 	);
 	const loading = needsFetch && settled == null;
