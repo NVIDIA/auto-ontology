@@ -20,10 +20,16 @@ import { downloadTextFile } from '@/lib/data/connector-list';
 import { searchTables, tablesToCsv } from '@/lib/data/table-list';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
-import type { SchemaTablesProps, TableEdit } from '@/types/dataConnectors';
+import type {
+	SchemaTablesProps,
+	TableCardProps,
+	TableEdit,
+	TableEditCardProps,
+	TableListProps,
+} from '@/types/dataConnectors';
 import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
-import { OwnerPermission, type Owner } from '@/types/owners';
+import { OwnerPermission } from '@/types/owners';
 import {
 	CatalogToolbar,
 	RangeFooter,
@@ -50,7 +56,7 @@ const tablePath = (databaseId: string, schemaId: string, table: Table): string =
 	catalogPathFromFocusId(`${databaseId}|${schemaId}|${table.id}`);
 
 /** One table as a card: name, certification, tags and owner, then its columns and terms. */
-const TableCard = ({ href, table, owners }: { href: string; table: Table; owners: Owner[] }) => (
+const TableCard = ({ href, table, owners }: TableCardProps) => (
 	<Link
 		href={href}
 		className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
@@ -111,20 +117,7 @@ const TableCard = ({ href, table, owners }: { href: string; table: Table; owners
 );
 
 /** One table in edit mode: the description and owner can change. */
-const TableEditCard = ({
-	table,
-	owners,
-	draft,
-	onChange,
-	disabled,
-}: {
-	table: Table;
-	owners: Owner[];
-	draft: TableEdit;
-	onChange: (patch: TableEdit) => void;
-	/** True while a save is pending, so a change cannot slip in behind it. */
-	disabled: boolean;
-}) => {
+const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCardProps) => {
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : table.owner_id;
 	const description = draft.description ?? table.description ?? '';
 	return (
@@ -178,25 +171,7 @@ const TableEditCard = ({
 };
 
 /** The list layout: one row per table. */
-const TableList = ({
-	databaseId,
-	schemaId,
-	tables,
-	owners,
-	edit,
-}: {
-	databaseId: string;
-	schemaId: string;
-	tables: Table[];
-	owners: Owner[];
-	/** Set in edit mode: the drafts, the tag options and how to change a draft. */
-	edit?: {
-		drafts: Record<string, TableEdit>;
-		canEdit: (table: Table) => boolean;
-		onChange: (table: Table, patch: TableEdit) => void;
-		disabled: boolean;
-	};
-}) => (
+const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProps) => (
 	<div className={TABLE_FRAME}>
 		<table className="w-full border-collapse text-sm">
 			<thead>
@@ -221,12 +196,16 @@ const TableList = ({
 							<span className="sr-only">Table</span>
 						</td>
 						<td className={TABLE_CELL}>
-							<Link
-								href={tablePath(databaseId, schemaId, table)}
-								className="block truncate"
-							>
-								{table.name}
-							</Link>
+							{edit != null ? (
+								<span className="block truncate">{table.name}</span>
+							) : (
+								<Link
+									href={tablePath(databaseId, schemaId, table)}
+									className="block truncate"
+								>
+									{table.name}
+								</Link>
+							)}
 						</td>
 						<td className={TABLE_CELL}>
 							<div className="flex items-center gap-1">

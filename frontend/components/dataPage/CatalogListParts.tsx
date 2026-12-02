@@ -4,12 +4,17 @@
 
 'use client';
 
-import type { MouseEvent, ReactNode } from 'react';
+import type { MouseEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
 import { ConnectorView } from '@/enums/connectorList';
-import type { CatalogToolbarProps, ToolbarIconButtonProps } from '@/types/dataConnectors';
+import type {
+	CatalogToolbarProps,
+	LinkRowProps,
+	StatBoxProps,
+	ToolbarIconButtonProps,
+} from '@/types/dataConnectors';
 
 /** "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right. */
 export const TABLE_HEADER_CELL =
@@ -124,15 +129,7 @@ export const RangeFooter = ({ count }: { count: number }) => (
 );
 
 /** A labelled value box, as in the design's data card ("Tables", "Added", "Columns"). */
-export const StatBox = ({
-	icon,
-	label,
-	children,
-}: {
-	icon: IconName;
-	label: string;
-	children: ReactNode;
-}) => (
+export const StatBox = ({ icon, label, children }: StatBoxProps) => (
 	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
 		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
 			<Icon name={icon} className="h-6 w-6" />
@@ -148,15 +145,7 @@ export const StatBox = ({
  * a new tab, as it would on a link. `disabled` makes it a plain row, for edit
  * mode where the cells hold controls.
  */
-export const LinkRow = ({
-	href,
-	disabled = false,
-	children,
-}: {
-	href: string;
-	disabled?: boolean;
-	children: ReactNode;
-}) => {
+export const LinkRow = ({ href, disabled = false, children }: LinkRowProps) => {
 	const router = useRouter();
 	const open = (event: MouseEvent<HTMLTableRowElement>) => {
 		if (disabled || event.defaultPrevented || event.button !== 0) return;

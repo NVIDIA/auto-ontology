@@ -69,3 +69,32 @@ export type SchemaTablesProps = {
 	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
 	canEditTable?: (table: Table) => boolean;
 };
+
+export type StatBoxProps = { icon: IconName; label: string; children: ReactNode };
+
+export type LinkRowProps = { href: string; disabled?: boolean; children: ReactNode };
+
+export type TableCardProps = { href: string; table: Table; owners: Owner[] };
+
+export type TableEditCardProps = {
+	table: Table;
+	owners: Owner[];
+	draft: TableEdit;
+	onChange: (patch: TableEdit) => void;
+	/** True while a save is pending, so a change cannot slip in behind it. */
+	disabled: boolean;
+};
+
+export type TableListProps = {
+	databaseId: string;
+	schemaId: string;
+	tables: Table[];
+	owners: Owner[];
+	/** Set in edit mode: the drafts and how to change one. */
+	edit?: {
+		drafts: Record<string, TableEdit>;
+		canEdit: (table: Table) => boolean;
+		onChange: (table: Table, patch: TableEdit) => void;
+		disabled: boolean;
+	};
+};
