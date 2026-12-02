@@ -63,12 +63,16 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    PGADMIN_PASSWORD=<a new password>
    ```
 
-   Compose publishes every service on the host: the web app (3000), backend
-   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
-   trusted machine, and replace each default password before you start it.
-   `.env.example` also sets an API key per model role: replace each
-   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
-   back to `DEFAULT_MODELS_API_KEY`.
+   Compose binds the web app (3000), backend (3001), ingestion service (3002),
+   pgAdmin (5050), and Postgres (`POSTGRES_PORT`) to `127.0.0.1` by default.
+   Run it on a trusted machine and replace each default password before you
+   start it. Replace each `nvapi-your-api-key-here` in `.env.example` with your
+   key, or delete those lines so each model role falls back to
+   `DEFAULT_MODELS_API_KEY`.
+
+   For remote browser access on a trusted network, set
+   `AUTO_ONTOLOGY_FRONTEND_BIND_ADDRESS` to the host IP for the web app and set
+   `APP_URL` to the URL you will open in the browser.
 
 2. Start Postgres and load the sample database. The seed script lives in
    auto-ontology-eval; pass it the Postgres password you set:
