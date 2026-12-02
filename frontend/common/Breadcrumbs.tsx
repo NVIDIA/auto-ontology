@@ -77,7 +77,7 @@ const CrumbIcon = ({ icon }: { icon: CrumbIconName | undefined }) =>
 const CRUMB_PRIMARY = 'text-body';
 const CRUMB_SECONDARY = 'text-secondary';
 const CRUMB_HOVER =
-	'hover:rounded-lg hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[rgba(138,210,26,0.12)]';
+	'hover:rounded-lg hover:bg-action-light-hover hover:text-action dark:hover:bg-action-light-hover';
 
 export const Breadcrumbs = ({ items }: BreadcrumbsProps) => {
 	return (

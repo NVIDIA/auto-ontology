@@ -2155,10 +2155,10 @@ export const ExplorationView = () => {
 									? 'Search terms in exploration'
 									: 'Search data objects in exploration'
 							}
-							className="h-10 bg-white shadow-md dark:bg-zinc-900"
+							className="h-10 bg-surface-default shadow-md dark:bg-zinc-900"
 						/>
 						{filteredNodes.length > 0 && (
-							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-zinc-200 bg-white py-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-zinc-200 bg-surface-default py-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
 								{filteredNodes.map((node) => (
 									<li key={node.id}>
 										<SelectButton
@@ -2202,7 +2202,7 @@ export const ExplorationView = () => {
 
 			{!loading && error != null && (
 				<div className="flex h-full items-center justify-center px-6 text-center">
-					<div className="rounded-xl border border-red-200 bg-white px-8 py-6 text-sm text-error shadow-lg dark:border-error-bg dark:bg-zinc-900">
+					<div className="rounded-xl border border-error-bg bg-surface-default px-8 py-6 text-sm text-error shadow-lg dark:border-error-bg dark:bg-zinc-900">
 						Couldn&apos;t load exploration: {error}
 					</div>
 				</div>
@@ -2306,7 +2306,7 @@ export const ExplorationView = () => {
 					/>
 				)}
 
-			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
+			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
 				<p className="text-xs text-secondary">
 					Viewing:{' '}
 					{layer === ExplorationLayer.Semantic ? 'Semantic Objects' : 'Data Objects'}

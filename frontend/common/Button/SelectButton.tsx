@@ -22,13 +22,13 @@ const listItemSelected = 'bg-zinc-100 font-semibold text-heading dark:bg-zinc-80
 
 const themeClasses: Record<SelectButtonTheme, ThemeClasses> = {
 	[SelectButtonTheme.Avatar]: {
-		base: 'flex size-7 items-center justify-center rounded-full bg-[#76b900] text-xs font-semibold text-light transition-colors hover:bg-[#5e9400]',
+		base: 'flex size-7 items-center justify-center rounded-full bg-action text-xs font-semibold text-light transition-colors hover:bg-action-dark-hover',
 	},
 	[SelectButtonTheme.ListItem]: {
 		base: `${listItemBase} items-center gap-2 rounded-md px-3 py-2`,
 		selected: listItemSelected,
 		unselected: 'text-body hover:bg-zinc-100 dark:hover:bg-zinc-800',
-		danger: 'text-error hover:bg-red-50 dark:hover:bg-error-bg',
+		danger: 'text-error hover:bg-error-bg dark:hover:bg-error-bg',
 	},
 	[SelectButtonTheme.ListItemLink]: {
 		base: `${listItemBase} items-center justify-between gap-2 rounded-md px-4 py-3`,
@@ -47,11 +47,11 @@ const themeClasses: Record<SelectButtonTheme, ThemeClasses> = {
 		unselected: 'text-body hover:bg-zinc-100 hover:text-heading dark:hover:bg-zinc-800',
 	},
 	[SelectButtonTheme.SelectField]: {
-		base: 'flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-left text-sm text-body transition-colors hover:border-zinc-400 focus:border-[#76b900] focus:outline-none focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900',
+		base: 'flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-left text-sm text-body transition-colors hover:border-secondary focus:border-action focus:outline-none focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900',
 	},
 	[SelectButtonTheme.Switcher]: {
 		base: 'cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold transition-colors',
-		selected: 'bg-white text-heading shadow-sm dark:bg-zinc-700',
+		selected: 'bg-surface-default text-heading shadow-sm dark:bg-zinc-700',
 		unselected: 'text-secondary hover:text-heading',
 	},
 };

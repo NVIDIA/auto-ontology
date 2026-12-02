@@ -45,7 +45,7 @@ const PromptEditor = ({
 
 	return (
 		<div className="space-y-3 p-4">
-			<div className="rounded-lg border border-zinc-200/90 bg-white p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
+			<div className="rounded-lg border border-zinc-200/90 bg-surface-default p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
 				<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
 					Prompt
 				</span>
@@ -56,7 +56,7 @@ const PromptEditor = ({
 						onChange={(e) => setValue(e.target.value)}
 						rows={3}
 						placeholder="Enter Your Custom Prompt Prefix…"
-						className="w-full resize-y rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900 dark:placeholder:text-disabled"
+						className="w-full resize-y rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900 dark:placeholder:text-disabled"
 					/>
 					<div className="flex justify-end gap-2">
 						<Button
@@ -243,7 +243,7 @@ const AcronymsSection = () => {
 	const hasAcronyms = acronyms.length > 0;
 
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-white/90 p-5 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]">
+		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
 			<div className="flex items-center justify-between">
 				<div className="flex items-baseline gap-2">
 					<h2 className="text-sm font-semibold text-heading">Glossary</h2>
@@ -300,7 +300,7 @@ const AcronymsSection = () => {
 						icon: IconName.ChatBubble,
 						onClick: openAddModal,
 					}}
-					className="mt-4 rounded-lg border border-dashed border-zinc-300/90 bg-white/70 dark:border-zinc-700 dark:bg-zinc-900/30"
+					className="mt-4 rounded-lg border border-dashed border-zinc-200 bg-surface-default/70 dark:border-zinc-700 dark:bg-zinc-900/30"
 				/>
 			)}
 
@@ -319,7 +319,7 @@ const AcronymsSection = () => {
 						value={name}
 						onChange={(e) => setName(e.target.value)}
 						placeholder="Name"
-						className={`w-full rounded-lg border bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${nameExists ? 'border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-500/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30' : 'border-zinc-300 focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:focus:border-action dark:focus:ring-action/30'}`}
+						className={`w-full rounded-lg border bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${nameExists ? 'border-error focus:border-error focus:ring-2 focus:ring-error/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30' : 'border-zinc-200 focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:focus:border-action dark:focus:ring-action/30'}`}
 					/>
 					{nameExists && (
 						<p className="mt-1 text-xs text-error">
@@ -339,7 +339,7 @@ const AcronymsSection = () => {
 						onChange={(e) => setDescription(e.target.value)}
 						placeholder="Add Short Description"
 						rows={4}
-						className="w-full resize-y rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-action dark:focus:ring-action/30"
+						className="w-full resize-y rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-action dark:focus:ring-action/30"
 					/>
 				</div>
 			</ModalCreateNewItem>
@@ -390,7 +390,7 @@ const SettingsSection = ({
 	};
 
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-white/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]">
+		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
 			<div className="flex items-center justify-between border-b border-zinc-200/90 px-5 py-3.5 dark:border-zinc-700/90">
 				<div className="flex items-baseline gap-2">
 					<h2 className="text-sm font-semibold text-heading">{title}</h2>
@@ -416,7 +416,7 @@ const SettingsSection = ({
 				/>
 			) : hasPrompts ? (
 				<div className="space-y-3 p-4">
-					<div className="rounded-lg border border-zinc-200/90 bg-white p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
+					<div className="rounded-lg border border-zinc-200/90 bg-surface-default p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
 						<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
 							Prompt
 						</span>
@@ -504,7 +504,7 @@ export default function SemanticInputSettingsPage() {
 	return (
 		<>
 			{error ? (
-				<div className="shrink-0 border-b border-red-200/90 bg-red-50 px-7 py-3 text-sm text-error sm:px-10 dark:border-error-bg dark:bg-error-bg">
+				<div className="shrink-0 border-b border-error-bg bg-error-bg px-7 py-3 text-sm text-error sm:px-10 dark:border-error-bg dark:bg-error-bg">
 					{error}
 				</div>
 			) : null}

@@ -80,7 +80,7 @@ const TaggedByCell = ({ item }: { item: TagItem }) => {
 		<span className="flex min-w-0 items-center gap-2" title={label}>
 			<span
 				aria-hidden="true"
-				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${known ? 'bg-[#76b900] text-light' : 'bg-zinc-200 text-secondary dark:bg-zinc-700 dark:text-secondary'}`}
+				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${known ? 'bg-action text-light' : 'bg-zinc-200 text-secondary dark:bg-zinc-700 dark:text-secondary'}`}
 			>
 				{label.charAt(0).toUpperCase()}
 			</span>
@@ -269,7 +269,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 				</div>
 
 				{!itemsLoading && itemsError != null && items.length === 0 ? (
-					<div className="rounded-lg border border-red-200/90 bg-red-50 px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
 						{itemsError}
 					</div>
 				) : null}
@@ -286,7 +286,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						rows={items}
 						rowKey={(item) => `${item.type}:${item.id}`}
 						onRowClick={handleRowClick}
-						containerClassName="rounded-lg border border-zinc-200/90 bg-white/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]"
+						containerClassName="rounded-lg border border-zinc-200/90 bg-surface-default/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]"
 					/>
 				) : null}
 
@@ -296,7 +296,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						icon={IconName.Tag}
 						title="Nothing is tagged with this tag"
 						description="Terms, tables, columns, column attributes and SQL attributes carrying this tag will be listed here."
-						className="rounded-lg border border-dashed border-zinc-300/90 bg-white/70 dark:border-zinc-700 dark:bg-zinc-900/30"
+						className="rounded-lg border border-dashed border-zinc-200 bg-surface-default/70 dark:border-zinc-700 dark:bg-zinc-900/30"
 					/>
 				) : null}
 			</div>

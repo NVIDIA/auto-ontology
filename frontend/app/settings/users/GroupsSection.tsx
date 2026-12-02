@@ -34,7 +34,7 @@ const GROUP_COLORS: readonly ColorOption[] = [
 const DEFAULT_GROUP_COLOR = GROUP_COLORS[0].value;
 
 const inputClassName =
-	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-heading outline-none focus:border-[#76b900] focus:ring-1 focus:ring-[#76b900] dark:border-zinc-700 dark:bg-zinc-900';
+	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-heading outline-none focus:border-action focus:ring-1 focus:ring-action dark:border-zinc-700 dark:bg-zinc-900';
 
 const labelClassName = 'mb-1.5 block text-sm font-semibold text-heading';
 
@@ -57,7 +57,7 @@ const emptyDraft = (): Draft => ({
 });
 
 const colorClassFor = (value: string): string =>
-	GROUP_COLORS.find((color) => color.value === value)?.colorClass ?? 'bg-zinc-400';
+	GROUP_COLORS.find((color) => color.value === value)?.colorClass ?? 'bg-disabled';
 
 const asRole = (role: string): Role => (role === Role.Admin ? Role.Admin : Role.Viewer);
 
@@ -442,7 +442,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 						</div>
 						{submitError ? (
 							<div
-								className="rounded-lg border border-red-200/90 bg-red-50 px-3 py-2 text-xs text-error dark:border-error-bg dark:bg-error-bg"
+								className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error dark:border-error-bg dark:bg-error-bg"
 								role="alert"
 							>
 								{submitError}

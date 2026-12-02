@@ -87,7 +87,7 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 							<span className="truncate">{summary}</span>
 							{selected !== null && (
 								<span
-									className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500"
+									className="h-1.5 w-1.5 shrink-0 rounded-full bg-error"
 									aria-hidden
 								/>
 							)}
@@ -133,7 +133,7 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 										onChange(null);
 										close();
 									}}
-									className="h-4 w-4 cursor-pointer border-zinc-300 text-action focus:ring-[#76b900]/40 dark:border-zinc-700"
+									className="h-4 w-4 cursor-pointer border-zinc-200 text-action focus:ring-action/40 dark:border-zinc-700"
 								/>
 								<span className="inline-flex shrink-0" aria-hidden>
 									<Icon

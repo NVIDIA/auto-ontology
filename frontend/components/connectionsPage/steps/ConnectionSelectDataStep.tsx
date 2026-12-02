@@ -56,7 +56,7 @@ export const ConnectionSelectDataStep = ({
 								type="checkbox"
 								checked={selectedDatabases.includes(name)}
 								onChange={toggle(name)}
-								className="h-4 w-4 rounded border-zinc-300 text-action focus:ring-[#76b900]/30"
+								className="h-4 w-4 rounded border-zinc-200 text-action focus:ring-action/30"
 							/>
 							<span className="text-sm text-heading">{name}</span>
 						</label>

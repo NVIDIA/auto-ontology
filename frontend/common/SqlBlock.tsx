@@ -44,7 +44,7 @@ export const SqlEditor = ({
 	className,
 }: SqlEditorProps) => (
 	<div
-		className={`overflow-hidden rounded-lg bg-zinc-900 transition-colors focus-within:ring-2 focus-within:ring-[#76b900]/30 dark:bg-zinc-950 ${className ?? ''}`}
+		className={`overflow-hidden rounded-lg bg-zinc-900 transition-colors focus-within:ring-2 focus-within:ring-action/30 dark:bg-zinc-950 ${className ?? ''}`}
 	>
 		<div className="flex items-center justify-between border-b border-zinc-700 px-3 py-1.5">
 			<span className="text-xs font-semibold text-disabled">{label}</span>

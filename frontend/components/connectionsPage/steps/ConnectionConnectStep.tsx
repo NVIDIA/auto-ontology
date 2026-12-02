@@ -70,7 +70,7 @@ export const ConnectionConnectStep = ({
 					}: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
 						onFieldChange(field.key, target.value);
 					const inputClassName =
-						'rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-heading outline-none focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900';
+						'rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 font-mono text-sm text-heading outline-none focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
 					if (field.options != null) {
 						return (
@@ -93,9 +93,7 @@ export const ConnectionConnectStep = ({
 									))}
 								</select>
 								{field.hint != null && (
-									<span className="text-xs text-secondary dark:text-zinc-400">
-										{field.hint}
-									</span>
+									<span className="text-xs text-secondary">{field.hint}</span>
 								)}
 							</label>
 						);
@@ -114,7 +112,7 @@ export const ConnectionConnectStep = ({
 											onFieldChange(field.key, target.checked ? 'true' : '')
 										}
 										data-testid={`connection-field-${field.key}`}
-										className="h-4 w-4 rounded border-zinc-300 accent-[#76b900] dark:border-zinc-700"
+										className="h-4 w-4 rounded border-zinc-200 accent-action dark:border-zinc-700"
 									/>
 									{field.label}
 								</span>
@@ -234,7 +232,9 @@ export const ConnectionConnectStep = ({
 					</Button>
 				)}
 				{testSuccessMessage != null && (
-					<p className="text-sm text-[#5e9400] dark:text-action">{testSuccessMessage}</p>
+					<p className="text-sm text-action-fill dark:text-action">
+						{testSuccessMessage}
+					</p>
 				)}
 			</div>
 		</div>

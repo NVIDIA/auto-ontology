@@ -32,7 +32,7 @@ import { RuleAuthor } from './RuleAuthor';
 const SEARCH_DEBOUNCE_MS = 1000;
 
 /** The radio the export form draws, which these are the only others of. */
-const RADIO_CLASSNAME = 'mt-0.5 h-4 w-4 border-zinc-300 text-action focus:ring-[#76b900]/30';
+const RADIO_CLASSNAME = 'mt-0.5 h-4 w-4 border-zinc-200 text-action focus:ring-action/30';
 
 // What a delete does about the labels the rule applied. Two answers, both
 // defensible, which is why it is asked rather than decided here: the labels are
@@ -230,7 +230,7 @@ export default function RulesSettingsPage() {
 					) : null}
 
 					{!loading && error != null && rules.length === 0 ? (
-						<div className="rounded-lg border border-red-200/90 bg-red-50 px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
 							{error}
 						</div>
 					) : null}
@@ -271,7 +271,7 @@ export default function RulesSettingsPage() {
 							{rules.map((rule) => (
 								<li
 									key={rule.id}
-									className="rounded-lg border border-zinc-200/90 bg-white/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]"
+									className="rounded-lg border border-zinc-200/90 bg-surface-default/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]"
 								>
 									<div className="flex items-center gap-2 px-4 py-3">
 										<Icon
@@ -390,7 +390,7 @@ export default function RulesSettingsPage() {
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 						placeholder="Type Rule Name"
-						className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900"
+						className="w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 					/>
 					{/* The tags and the search are on the information card, and are not
 					    editable — worth saying inside the dialog that changes the one
@@ -401,7 +401,7 @@ export default function RulesSettingsPage() {
 				</div>
 
 				{renameError ? (
-					<div className="rounded-lg border border-red-200/90 bg-red-50 px-3 py-2 text-xs text-error dark:border-error-bg dark:bg-error-bg">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error dark:border-error-bg dark:bg-error-bg">
 						{renameError}
 					</div>
 				) : null}

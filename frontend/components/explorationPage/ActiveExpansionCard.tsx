@@ -128,7 +128,7 @@ const PathChain = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
 					</div>
 					{index < hops.length && (
 						<div className="ml-2 flex items-center gap-1.5 py-1 pl-[7px]">
-							<div className="h-4 w-px bg-zinc-300 dark:bg-zinc-700" />
+							<div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
 							<span className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs font-semibold text-secondary dark:bg-zinc-800">
 								{hops[index].relationship}
 							</span>
@@ -199,7 +199,7 @@ type ActiveExpansionCardProps = {
  * button entirely since it doesn't name a single entity to view.
  */
 export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCardProps) => (
-	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
 		<header className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
 			<p className="text-xs font-semibold text-body">
 				Showing info on this {TYPE_LABEL[node.kind]}

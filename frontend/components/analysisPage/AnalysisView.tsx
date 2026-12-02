@@ -38,7 +38,7 @@ type AnalysisItem = {
 };
 
 const FIELD_INPUT_CLASSNAME =
-	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900';
+	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
 
@@ -344,7 +344,7 @@ export const AnalysisView = () => {
 	};
 
 	return (
-		<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
 				<Icon name={IconName.ChartBar} className="h-5 w-5 text-body" />
 				<h1 className="text-xl font-semibold text-heading">
@@ -410,11 +410,11 @@ export const AnalysisView = () => {
 				)}
 
 				{!loading && error != null && items.length === 0 && (
-					<div className="mx-auto max-w-lg rounded-2xl border border-red-200/80 bg-white/90 px-8 py-10 text-center shadow-xl shadow-red-100/50 dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
+					<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
 						<h2 className="text-xl font-semibold text-error">
 							Couldn&apos;t load {MODE_LABEL[mode]} analyses
 						</h2>
-						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-red-100 bg-red-50/80 p-3 text-left text-xs text-error/80 dark:border-error-bg dark:bg-error-bg">
+						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error/80 dark:border-error-bg dark:bg-error-bg">
 							{error}
 						</pre>
 						{/* `reload`, not `loadMore`: a failed first page leaves
@@ -450,9 +450,9 @@ export const AnalysisView = () => {
 							<li
 								key={a.id}
 								id={`analysis-${a.id}`}
-								className={`rounded-2xl border bg-white p-5 shadow-sm dark:bg-zinc-900 ${
+								className={`rounded-2xl border bg-surface-default p-5 shadow-sm dark:bg-zinc-900 ${
 									a.id === focusId
-										? 'border-[#76b900] ring-2 ring-[#76b900]/30 dark:border-action'
+										? 'border-action ring-2 ring-action/30 dark:border-action'
 										: 'border-zinc-200 dark:border-zinc-800'
 								}`}
 							>
@@ -593,7 +593,7 @@ export const AnalysisView = () => {
 				)}
 
 				{submitError != null && (
-					<p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+					<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error dark:border-error-bg dark:bg-error-bg">
 						{submitError}
 					</p>
 				)}

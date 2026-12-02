@@ -59,7 +59,7 @@ const QueryResultsSection = ({
 		</div>
 		{!sqlResponse && <p className="text-xs italic text-secondary">null</p>}
 		{sqlResponse && singleCell && (
-			<div className="rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+			<div className="rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
 				<span className="text-xs text-secondary">{singleCell.column}: </span>
 				<span className="text-sm font-semibold text-heading">{singleCell.value}</span>
 			</div>
@@ -115,7 +115,7 @@ export const MessageBubble = ({ message }: MessageBubbleProps) => {
 		<div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
 			<div
 				className={`max-w-[80%] rounded-2xl px-4 py-3 ${wideAssistant ? 'w-full' : ''} ${
-					isUser ? 'bg-[#76b900] text-light' : 'bg-zinc-100 text-heading dark:bg-zinc-800'
+					isUser ? 'bg-action text-light' : 'bg-zinc-100 text-heading dark:bg-zinc-800'
 				}`}
 			>
 				{showText && <FormattedContent content={message.content} className="text-sm" />}

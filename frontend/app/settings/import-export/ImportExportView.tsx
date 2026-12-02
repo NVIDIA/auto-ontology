@@ -61,9 +61,9 @@ const downloadBlob = (blob: Blob, filename: string) => {
 const createdCountEntries = (counts: ImportEntityCounts): [string, number][] =>
 	Object.entries(counts).filter(([, value]) => value > 0);
 
-const checkboxClassName = 'h-4 w-4 rounded border-zinc-300 text-action focus:ring-[#76b900]/30';
+const checkboxClassName = 'h-4 w-4 rounded border-zinc-200 text-action focus:ring-action/30';
 
-const radioClassName = 'mt-0.5 h-4 w-4 border-zinc-300 text-action focus:ring-[#76b900]/30';
+const radioClassName = 'mt-0.5 h-4 w-4 border-zinc-200 text-action focus:ring-action/30';
 
 const isYamlFile = (file: File): boolean => /\.ya?ml$/i.test(file.name);
 
@@ -391,7 +391,7 @@ export const ImportExportView = () => {
 				</div>
 
 				{importSummary ? (
-					<div className="mt-3 rounded-lg border border-[#76b900]/30 bg-[#76b900]/5 p-3 text-xs text-body">
+					<div className="mt-3 rounded-lg border border-action/30 bg-action-light-hover p-3 text-xs text-body">
 						<p className="font-semibold text-heading">Import Summary</p>
 						<ul className="mt-1.5 space-y-0.5">
 							<li>Read as {FORMAT_LABEL[importSummary.format]}</li>

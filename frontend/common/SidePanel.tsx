@@ -115,9 +115,9 @@ const PanelBlock = ({
 	<section className="min-w-0">
 		<h2 className="mb-2 text-sm font-semibold text-heading">{title}</h2>
 		<div
-			className={`min-w-0 rounded-lg border bg-white p-3.5 dark:bg-zinc-950 ${
+			className={`min-w-0 rounded-lg border bg-surface-default p-3.5 dark:bg-zinc-950 ${
 				editing
-					? 'border-[#76b900]/60 ring-1 ring-[#76b900]/10'
+					? 'border-action/60 ring-1 ring-action/10'
 					: 'border-zinc-200/90 dark:border-zinc-700/90'
 			}`}
 		>
@@ -158,7 +158,7 @@ const ActivityBody = ({ bulk }: { bulk: SidePanelActivity }) => {
 					className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
 						name === ''
 							? 'bg-zinc-200 text-secondary dark:bg-zinc-700'
-							: 'bg-[#76b900] text-light'
+							: 'bg-action text-light'
 					}`}
 				>
 					{label.charAt(0).toUpperCase()}

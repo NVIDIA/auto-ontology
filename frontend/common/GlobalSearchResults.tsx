@@ -116,7 +116,7 @@ const HighlightedText = ({ text, query }: { text: string; query: string }) => {
 				needle.has(part.toLowerCase()) ? (
 					<mark
 						key={`${part}-${index}`}
-						className="rounded-sm bg-[#76b900]/25 text-inherit"
+						className="rounded-sm bg-action-selected text-inherit"
 					>
 						{part}
 					</mark>
@@ -144,7 +144,10 @@ const HighlightedWholeWords = ({ text, query }: { text: string; query: string })
 			nodes.push(text.slice(cursor, wordStart));
 		}
 		nodes.push(
-			<mark key={`${word}-${wordStart}`} className="rounded-sm bg-[#76b900]/25 text-inherit">
+			<mark
+				key={`${word}-${wordStart}`}
+				className="rounded-sm bg-action-selected text-inherit"
+			>
 				{word}
 			</mark>,
 		);
@@ -185,7 +188,7 @@ export const GlobalSearchResultsSkeleton = () => (
 	<ul className="flex flex-col gap-2 p-3" aria-hidden>
 		{RESULT_SKELETON_TITLE_WIDTHS.map((titleWidth, index) => (
 			<li key={index}>
-				<div className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-white px-3 py-2.5 dark:border-zinc-700 dark:bg-zinc-900">
+				<div className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-surface-default px-3 py-2.5 dark:border-zinc-700 dark:bg-zinc-900">
 					<div className="flex min-w-0 items-center gap-2">
 						<SkeletonBlock
 							variant={SkeletonVariant.CIRCLE}
@@ -230,7 +233,7 @@ export const GlobalSearchResults = ({
 					<Link
 						href={href}
 						onClick={onNavigate}
-						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-white px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-[#76b900]/50 hover:bg-[#76b900]/5 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-action/40 dark:hover:bg-action-light-hover"
+						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-surface-default px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-action/50 hover:bg-action-light-hover dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-action/40 dark:hover:bg-action-light-hover"
 					>
 						<div className="flex min-w-0 items-center gap-2 overflow-hidden">
 							<Icon name={typeIcon} className="h-4 w-4 shrink-0 text-secondary" />

@@ -137,7 +137,7 @@ const CANVAS_BACKGROUND_LIGHT = '#fafafa';
 const CANVAS_BACKGROUND_DARK = '#09090b';
 
 // Matches the light/dark surface colors used by HoverNodeCard and other
-// panels (`bg-white` / `dark:bg-zinc-900`), so Sigma's own hover label
+// panels (`bg-surface-default` / `dark:bg-zinc-900`), so Sigma's own hover label
 // background reads as an intentional themed surface instead of the
 // library's hardcoded white pill (which swallowed the light label text
 // used in dark mode above).
