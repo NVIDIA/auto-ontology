@@ -174,7 +174,8 @@ def _aggregates_only(output: exp.Expression) -> bool:
     if output.find(exp.Window, exp.Subquery, exp.Select):
         return False
     return output.find(exp.AggFunc) is not None and all(
-        column.find_ancestor(exp.AggFunc) is not None
+        # An aggregate's FILTER (WHERE ...) sits beside it, under exp.Filter.
+        column.find_ancestor(exp.AggFunc, exp.Filter) is not None
         for column in output.find_all(exp.Column)
     )
 
