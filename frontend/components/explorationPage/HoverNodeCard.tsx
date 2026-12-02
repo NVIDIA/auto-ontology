@@ -36,7 +36,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 							: catalogNodeInfo[node.nodeType].icon
 					}
 					className={`mt-0.5 h-5 w-5 shrink-0 ${
-						isSemantic ? 'text-obj-term' : 'text-[#31b9c5]'
+						isSemantic ? 'text-obj-term' : 'text-obj-term'
 					}`}
 				/>
 				<div className="min-w-0 flex-1">

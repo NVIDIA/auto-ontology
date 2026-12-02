@@ -2177,7 +2177,7 @@ export const ExplorationView = () => {
 												className={`h-4 w-4 shrink-0 ${
 													node.layer === ExplorationLayer.Semantic
 														? 'text-action'
-														: 'text-[#3b82b6]'
+														: 'text-obj-table'
 												}`}
 											/>
 											<Text text={node.name} />

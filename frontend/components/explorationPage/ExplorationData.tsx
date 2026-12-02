@@ -108,7 +108,7 @@ export const ActiveDataCard = ({
 			<div className="flex items-start gap-2">
 				<Icon
 					name={catalogNodeInfo[node.nodeType].icon}
-					className="mt-0.5 h-5 w-5 shrink-0 text-[#3b82b6]"
+					className="mt-0.5 h-5 w-5 shrink-0 text-obj-table"
 				/>
 				<div className="min-w-0 flex-1 space-y-1">
 					<Text as="h2" text={node.name} variant={TextVariant.Heading} />

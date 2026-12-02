@@ -44,14 +44,14 @@ const TYPE_LABEL: Record<ExpansionEntityKind, string> = {
 };
 
 const TYPE_ICON_COLOR: Record<ExpansionEntityKind, string> = {
-	schema: 'text-[#8b7fd6]',
-	column: 'text-[#8a94a6]',
+	schema: 'text-obj-schema',
+	column: 'text-obj-column',
 	term: 'text-action',
-	table: 'text-[#3b82b6]',
-	columnAttribute: 'text-[#c99a2e]',
-	sqlAttribute: 'text-[#c2577a]',
-	sql: 'text-[#4f83cc]',
-	customAnalysis: 'text-[#d17a3f]',
+	table: 'text-obj-table',
+	columnAttribute: 'text-obj-attribute',
+	sqlAttribute: 'text-obj-metric',
+	sql: 'text-obj-query',
+	customAnalysis: 'text-obj-analysis',
 	connection: 'text-action',
 };
 
@@ -103,9 +103,9 @@ const PATH_NODE_ICON: Record<string, IconName> = {
 
 const PATH_NODE_ICON_COLOR: Record<string, string> = {
 	term: 'text-action',
-	table: 'text-[#3b82b6]',
-	column: 'text-[#8a94a6]',
-	columnAttribute: 'text-[#c99a2e]',
+	table: 'text-obj-table',
+	column: 'text-obj-column',
+	columnAttribute: 'text-obj-attribute',
 };
 
 /** One Term/Table/Column/ColumnAttribute stop, connected to the next by its own relationship type. */

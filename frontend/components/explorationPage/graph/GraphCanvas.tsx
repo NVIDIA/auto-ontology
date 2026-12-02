@@ -142,7 +142,7 @@ const CANVAS_BACKGROUND_DARK = '#09090b';
 // library's hardcoded white pill (which swallowed the light label text
 // used in dark mode above).
 const HOVER_LABEL_BACKGROUND_LIGHT = '#ffffff';
-const HOVER_LABEL_BACKGROUND_DARK = '#18181b';
+const HOVER_LABEL_BACKGROUND_DARK = '#222226';
 
 const prefersDarkMode = () =>
 	typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
