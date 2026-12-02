@@ -219,16 +219,20 @@ export const OwnersSelect = ({
 					aria-expanded={open}
 					// "AO-IL Inputs and Dropdowns": 36px, 8px radius, divider border; the
 					// text is secondary on hover, primary while open, disabled when off.
-					className={`flex h-9 items-center justify-between py-1.5 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+					className={`flex h-9 items-center justify-between py-1.5 text-sm leading-5 focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 						cell
-							? '-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
-							: 'w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
+							? // No fade: it changes with the row's hover, which is instant.
+								'-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
+							: 'transition-colors w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
 					} ${
 						disabled
 							? 'cursor-default text-disabled'
-							: open
-								? 'text-body'
-								: 'text-body hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[#8ad21a]/12'
+							: cell
+								? // The row's hover tints the name and the arrow with it.
+									'text-inherit'
+								: open
+									? 'text-body'
+									: 'text-body hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[#8ad21a]/12'
 					}`}
 				>
 					<span className="flex min-w-0 items-center gap-1">
