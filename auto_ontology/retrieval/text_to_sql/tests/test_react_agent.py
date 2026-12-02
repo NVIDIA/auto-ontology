@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from auto_ontology.retrieval.evidence import Citations
 from auto_ontology.retrieval.text_to_sql import pipeline
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
 from auto_ontology.retrieval.text_to_sql.react import agent as agent_module
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.loop import EpisodeResult, Submission
 
 
@@ -266,6 +268,40 @@ def test_examples_anchors_and_short_answers_reach_the_episode(
     assert calls[0]["sql_examples"] == examples
     assert calls[0]["value_anchors"] == anchors
     assert calls[0]["shorten_answer"] is True
+
+
+def test_what_the_answer_said_it_rests_on_leaves_with_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller measuring an arm cannot reach the episode's context, so the
+    record travels where the trajectory does."""
+
+    def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
+        ctx.citations = Citations(("c1#14",), unread=("c1#14",))
+        return _episode(None, "budget_exhausted")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["path_state"]["react_citations"] == {
+        "cited": ("c1#14",),
+        "read": (),
+        "unread": ("c1#14",),
+        "unseen": (),
+    }
+
+
+def test_a_run_that_kept_no_record_leaves_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "budget_exhausted")
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert "react_citations" not in result["path_state"]
 
 
 def test_no_answer_is_reported_as_unconstructable(
