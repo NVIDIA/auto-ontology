@@ -32,7 +32,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_col_table_contexts
-from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
@@ -521,6 +521,9 @@ def find_unlinked_fk_columns(
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
+    A column flagged ``is_not_useful`` never has an attribute by design, so it
+    is left out rather than offered as an FK source or attached later.
+
     The work list for FK resolution. Scoped to one database when asked, for the
     same reason as ``fetch_all_tables_without_term``: several databases share a
     store, and a compile pass tags its output with one database's name.
@@ -562,6 +565,7 @@ def find_unlinked_fk_columns(
             )
         )
         .where(
+            ~s.catalog_column.c.is_not_useful,
             ~select(s.column__semantic_fk.c.attribute_id)
             .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
             .exists(),
@@ -580,6 +584,21 @@ def find_unlinked_fk_columns(
         )
 
     return [dict(r) for r in store().query_read(statement)]
+
+
+def not_useful_column_ids(column_ids: list[str]) -> set[str]:
+    """The subset of *column_ids* flagged ``is_not_useful``."""
+    ids = sorted({column_id for column_id in column_ids if column_id})
+    flagged: set[str] = set()
+    for offset in range(0, len(ids), IN_QUERY_BATCH):
+        rows = store().query_read(
+            select(s.catalog_column.c.id).where(
+                s.catalog_column.c.id.in_(ids[offset : offset + IN_QUERY_BATCH]),
+                s.catalog_column.c.is_not_useful,
+            )
+        )
+        flagged.update(row["id"] for row in rows)
+    return flagged
 
 
 def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
@@ -624,6 +643,7 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
         .where(
             s.catalog_database.c.name == database_name,
             s.catalog_column.c.is_unique.is_(True),
+            ~s.catalog_column.c.is_not_useful,
             ~_is_pii_tagged_column(),
         )
         .group_by(
@@ -943,6 +963,26 @@ def _same_database(src_column_id: str, tgt_attr_id: str) -> bool:
     return bool(col_db) and col_db == attr_db
 
 
+def _involves_not_useful_column(src_column_id: str, tgt_attr_id: str) -> bool:
+    """Whether the source column or a column of the target attribute is not useful."""
+    target_columns = select(s.column__has_attribute.c.column_id).where(
+        s.column__has_attribute.c.attribute_id == tgt_attr_id
+    )
+    statement = (
+        select(literal(1))
+        .select_from(s.catalog_column)
+        .where(
+            s.catalog_column.c.is_not_useful,
+            or_(
+                s.catalog_column.c.id == src_column_id,
+                s.catalog_column.c.id.in_(target_columns),
+            ),
+        )
+        .limit(1)
+    )
+    return bool(store().query_read(statement))
+
+
 def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
@@ -954,10 +994,19 @@ def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
     it here, rather than in each caller, means every writer — compilation,
     test fixtures, dev tooling — gets the guarantee for free instead of having
     to remember to check first.
+
+    Refuses as well when either end is a column flagged ``is_not_useful``.
     """
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
             "merge_semantic_fk: refusing cross-database edge %s -> %s",
+            src_column_id,
+            tgt_attr_id,
+        )
+        return False
+    if _involves_not_useful_column(src_column_id, tgt_attr_id):
+        logger.info(
+            "merge_semantic_fk: refusing edge %s -> %s on a not-useful column",
             src_column_id,
             tgt_attr_id,
         )

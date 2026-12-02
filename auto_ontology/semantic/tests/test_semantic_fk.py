@@ -22,8 +22,15 @@ from auto_ontology.semantic.models import SemanticFkJoinDefaultSelection
 
 @pytest.fixture(autouse=True)
 def _no_pii_tags() -> Iterator[None]:
-    with patch(
-        "auto_ontology.semantic.semantic_fk.pii_tagged_column_ids", return_value=set()
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.pii_tagged_column_ids",
+            return_value=set(),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.not_useful_column_ids",
+            return_value=set(),
+        ),
     ):
         yield
 
@@ -1538,4 +1545,40 @@ def test_declared_fk_onto_the_column_itself_is_rejected() -> None:
     ):
         assert semantic_fk.resolve_semantic_fks("database") == 0
 
+    merge.assert_not_called()
+
+
+def test_declared_fk_into_a_not_useful_column_is_not_inferred_elsewhere() -> None:
+    candidates = [
+        {
+            "id": "orders-customer-id",
+            "name": "customer_id",
+            "table_name": "orders",
+            "table_id": "orders-table",
+            "fk_target_col_id": "customers-id",
+        }
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=candidates,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.not_useful_column_ids",
+            return_value={"customers-id"},
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_column_attribute_by_column_id"
+        ) as find_attr,
+        patch("auto_ontology.semantic.semantic_fk._build_retriever") as retriever,
+        patch("auto_ontology.semantic.semantic_fk.merge_semantic_fk") as merge,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=[],
+        ),
+    ):
+        assert semantic_fk.resolve_semantic_fks("database") == 0
+
+    find_attr.assert_not_called()
+    retriever.assert_not_called()
     merge.assert_not_called()

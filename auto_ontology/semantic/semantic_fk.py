@@ -74,6 +74,7 @@ from auto_ontology.dal.attributes import (
     find_column_attribute_by_column_id,
     find_unlinked_fk_columns,
     merge_semantic_fk,
+    not_useful_column_ids,
     set_semantic_fk_join_default,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
@@ -220,6 +221,30 @@ def _resolve_semantic_fks(database_name: str) -> int:
     pii = pii_tagged_column_ids([col["id"] for col in candidates])
     for col in candidates:
         col["is_pii"] = col["id"] in pii
+    # A declared FK into a not-useful column is not re-pointed at a guessed
+    # target; the column stays unlinked and is attached as a plain attribute.
+    not_useful_targets = not_useful_column_ids(
+        [col["fk_target_col_id"] for col in candidates if col.get("fk_target_col_id")]
+    )
+    if not_useful_targets:
+        skipped = [
+            col
+            for col in candidates
+            if col.get("fk_target_col_id") in not_useful_targets
+        ]
+        logger.info(
+            "resolve_semantic_fks: %d declared FK(s) point at a not-useful "
+            "column — no semantic FK: %s",
+            len(skipped),
+            [f"{col.get('table_name')}.{col.get('name')}" for col in skipped],
+        )
+        candidates = [
+            col
+            for col in candidates
+            if col.get("fk_target_col_id") not in not_useful_targets
+        ]
+        if not candidates:
+            return 0
 
     logger.info(
         "resolve_semantic_fks: %d candidate column(s) to process", len(candidates)

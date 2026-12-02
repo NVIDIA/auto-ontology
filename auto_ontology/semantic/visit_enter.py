@@ -25,6 +25,7 @@ from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
     clear_column_values,
     mark_table_as_junction,
+    set_not_useful_columns,
     store_column_date_formats,
     store_column_distinct_ratios,
     store_column_distinct_values,
@@ -985,6 +986,17 @@ def process_table(
     }
     all_fk_names = declared_fk_names | suggested_fk_names
 
+    # None means the model gave no answer: keep whatever an earlier pass stored.
+    not_useful_names = set(fk_suggestions.not_useful_column_names or ())
+    if fk_suggestions.not_useful_column_names is not None:
+        set_not_useful_columns(table_id, not_useful_names)
+    if not_useful_names:
+        logger.info(
+            "[%s] not useful column(s), no attributes or semantic FKs: %s",
+            table_name,
+            sorted(not_useful_names),
+        )
+
     column_names = {col.get("name") for col in ctx.get("columns", [])}
     key_names = (
         all_fk_names
@@ -992,6 +1004,7 @@ def process_table(
         | set(fk_suggestions.pk_column_names)
     ) & column_names
     key_names -= pii_columns or set()
+    key_names -= not_useful_names
     if (
         probe_key_values
         and pii_columns is not None
@@ -1017,8 +1030,11 @@ def process_table(
             fk_suggestions.junction_table_rationale or "LLM table-grain decision",
         )
 
+    useful_columns = [
+        col for col in ctx.get("columns", []) if col.get("name") not in not_useful_names
+    ]
     non_fk_columns = [
-        col for col in ctx.get("columns", []) if col.get("name") not in all_fk_names
+        col for col in useful_columns if col.get("name") not in all_fk_names
     ]
     undocumented = sum(1 for col in non_fk_columns if lacks_description(col))
     if undocumented:
@@ -1029,7 +1045,7 @@ def process_table(
 
     # --- Build attribute specs for non-FK columns ---
     specs = column_attribute_specs(
-        ctx.get("columns", []),
+        useful_columns,
         declared_fks,
         suggested_fk_columns=all_fk_names,
     )

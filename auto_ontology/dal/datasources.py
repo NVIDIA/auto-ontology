@@ -652,6 +652,15 @@ def mark_table_as_junction(table_id: str) -> None:
     )
 
 
+def set_not_useful_columns(table_id: str, names: set[str]) -> None:
+    """Flag exactly *names* among the table's columns as not useful."""
+    store().query_write(
+        update(s.catalog_column)
+        .where(s.catalog_column.c.table_id == table_id)
+        .values(is_not_useful=s.catalog_column.c.name.in_(sorted(names)))
+    )
+
+
 def apply_metadata_batch(
     database_name: str,
     table_rows: list[dict],

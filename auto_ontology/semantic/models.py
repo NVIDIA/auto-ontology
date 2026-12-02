@@ -184,6 +184,13 @@ class PotentialFkResult(BaseModel):
         default="",
         description="Brief reason for the junction-table decision.",
     )
+    not_useful_column_names: list[str] | None = Field(
+        default=None,
+        description=(
+            "Columns whose description says they carry no useful information; "
+            "None when the model gave no answer."
+        ),
+    )
 
 
 class FkAndPkResult(BaseModel):
@@ -212,6 +219,13 @@ class FkAndPkResult(BaseModel):
     junction_table_rationale: str = Field(
         default="",
         description="Brief reason for the junction-table decision.",
+    )
+    not_useful_column_names: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose provided description states they carry no useful "
+            "information. Usually empty."
+        ),
     )
 
 

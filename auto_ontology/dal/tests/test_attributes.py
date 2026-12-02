@@ -1081,6 +1081,43 @@ def test_unlinked_carries_the_columns_stored_distinct_values(world) -> None:
     assert row["schema_name"] == "public"
 
 
+def _mark_not_useful(column: str, world: World) -> None:
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns[column])
+        .values(is_not_useful=True)
+    )
+
+
+def test_unlinked_excludes_not_useful_columns(world) -> None:
+    world.table("orders")
+    world.column("orders", "customer_id", 1)
+    world.column("orders", "legacy_code", 2)
+    _mark_not_useful("orders.legacy_code", world)
+
+    names = {r["name"] for r in a.find_unlinked_fk_columns(f"{world.prefix}-shopdb")}
+    assert names == {"customer_id"}
+
+
+def test_set_not_useful_columns_flags_exactly_the_given_names(world) -> None:
+    world.table("orders")
+    world.column("orders", "a", 1)
+    world.column("orders", "b", 2)
+    _mark_not_useful("orders.a", world)
+
+    d.set_not_useful_columns(world.tables["orders"], {"b"})
+
+    flags = {
+        r["name"]: r["is_not_useful"]
+        for r in store().query_read(
+            select(s.catalog_column.c.name, s.catalog_column.c.is_not_useful).where(
+                s.catalog_column.c.table_id == world.tables["orders"]
+            )
+        )
+    }
+    assert flags == {"a": False, "b": True}
+
+
 # --------------------------------------------------------------------------
 # fetch_value_key_candidates
 # --------------------------------------------------------------------------
@@ -1130,6 +1167,21 @@ def test_value_key_candidates_exclude_pii_tagged_columns(world) -> None:
     _link(
         s.tag_target, tag_id=pii_tag["id"], column_id=world.columns["customers.email"]
     )
+
+    rows = a.fetch_value_key_candidates(f"{world.prefix}-shopdb")
+
+    assert [row["column_name"] for row in rows] == ["id"]
+
+
+def test_value_key_candidates_exclude_not_useful_columns(world) -> None:
+    world.table("customers")
+    world.column("customers", "id", 1)
+    world.column("customers", "old_id", 2)
+    world.attribute("customer-id", owner="customers.id")
+    world.attribute("customer-old-id", owner="customers.old_id")
+    _mark_unique("customers.id", world, None)
+    _mark_unique("customers.old_id", world, None)
+    _mark_not_useful("customers.old_id", world)
 
     rows = a.fetch_value_key_candidates(f"{world.prefix}-shopdb")
 
@@ -1526,6 +1578,21 @@ def test_merge_semantic_fk_refuses_a_cross_database_edge(world) -> None:
     assert rows == []
 
 
+@pytest.mark.parametrize("flagged", ["orders.customer_id", "customers.id"])
+def test_merge_semantic_fk_refuses_a_not_useful_column_on_either_end(
+    world, flagged: str
+) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    _mark_not_useful(flagged, world)
+
+    assert a.merge_semantic_fk(world.columns["orders.customer_id"], attr) is False
+    assert _semantic_fk_targets(world.columns["orders.customer_id"]) == set()
+
+
 # --------------------------------------------------------------------------
 # find_shared_hub_bridge
 # --------------------------------------------------------------------------
@@ -1858,3 +1925,15 @@ def test_kept_table_bridges_respects_the_cap(bridged) -> None:
     )
     assert (bridge_tables, bridge_paths) == ([], [])
     assert skipped == 1
+
+
+def test_not_useful_column_ids_returns_only_flagged_columns(world) -> None:
+    world.table("orders")
+    world.column("orders", "a", 1)
+    world.column("orders", "b", 2)
+    _mark_not_useful("orders.b", world)
+
+    ids = a.not_useful_column_ids(
+        [world.columns["orders.a"], world.columns["orders.b"], ""]
+    )
+    assert ids == {world.columns["orders.b"]}
