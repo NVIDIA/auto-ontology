@@ -17,11 +17,14 @@ import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { downloadTextFile } from '@/lib/data/connector-list';
 import { searchTables, tablesToCsv } from '@/lib/data/table-list';
-import { findOwner } from '@/lib/owners';
-import type { SchemaTablesProps } from '@/types/dataConnectors';
+import { findOwner, ownerChoices } from '@/lib/owners';
+import { useQueryClient } from '@tanstack/react-query';
+import { OwnersSelect } from '@/common/OwnersSelect';
+import { fetchTagOptions } from '@/lib/tags';
+import type { SchemaTablesProps, TableEdit } from '@/types/dataConnectors';
 import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
-import type { Owner } from '@/types/owners';
+import { OwnerPermission, type Owner } from '@/types/owners';
 import {
 	CatalogToolbar,
 	RangeFooter,
@@ -108,17 +111,83 @@ const TableCard = ({ href, table, owners }: { href: string; table: Table; owners
 	</Link>
 );
 
+/** A table's tags in edit mode: each can be taken off, and any other tag added. */
+const TagsEditor = ({
+	tags,
+	options,
+	onChange,
+	disabled,
+	label,
+}: {
+	tags: TagChip[];
+	options: TagChip[];
+	onChange: (next: TagChip[]) => void;
+	disabled: boolean;
+	label: string;
+}) => {
+	const unassigned = options.filter((option) => !tags.some((tag) => tag.id === option.id));
+	return (
+		<div className="flex flex-wrap items-center gap-1">
+			{tags.map((tag) => (
+				<span
+					key={tag.id}
+					className="inline-flex h-6 items-center gap-1 rounded-lg bg-[var(--color-action-light-hover)] pr-1 pl-2 text-sm text-[var(--color-action)]"
+				>
+					{tag.name}
+					<button
+						type="button"
+						disabled={disabled}
+						aria-label={`Remove tag ${tag.name} from ${label}`}
+						onClick={() => onChange(tags.filter((current) => current.id !== tag.id))}
+						className="inline-flex h-4 w-4 items-center justify-center rounded text-xs leading-none disabled:opacity-50"
+					>
+						×
+					</button>
+				</span>
+			))}
+			{unassigned.length > 0 ? (
+				<select
+					value=""
+					disabled={disabled}
+					aria-label={`Add a tag to ${label}`}
+					onChange={(event) => {
+						const added = unassigned.find((option) => option.id === event.target.value);
+						if (added) onChange([...tags, added]);
+					}}
+					className="h-6 w-12 rounded border border-[#e9eaea] bg-transparent text-sm text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]"
+				>
+					<option value="">+</option>
+					{unassigned.map((option) => (
+						<option key={option.id} value={option.id}>
+							{option.name}
+						</option>
+					))}
+				</select>
+			) : null}
+		</div>
+	);
+};
+
 /** The list layout: one row per table. */
 const TableList = ({
 	databaseId,
 	schemaId,
 	tables,
 	owners,
+	edit,
 }: {
 	databaseId: string;
 	schemaId: string;
 	tables: Table[];
 	owners: Owner[];
+	/** Set in edit mode: the drafts, the tag options and how to change a draft. */
+	edit?: {
+		drafts: Record<string, TableEdit>;
+		tagOptions: TagChip[];
+		canEdit: (table: Table) => boolean;
+		onChange: (table: Table, patch: TableEdit) => void;
+		disabled: boolean;
+	};
 }) => (
 	<div className={TABLE_FRAME}>
 		<table className="w-full border-collapse text-sm">
@@ -148,25 +217,58 @@ const TableList = ({
 							</Link>
 						</td>
 						<td className={TABLE_CELL}>
-							<div className="flex items-center gap-1">
-								{(table.tags ?? []).slice(0, 1).map((tag) => (
-									<TagPill key={tag.id} tag={tag} />
-								))}
-								{(table.tags ?? []).length > 1 ? (
-									<span
-										title={(table.tags ?? []).map((tag) => tag.name).join(', ')}
-									>
-										...
-									</span>
-								) : null}
-							</div>
+							{edit?.canEdit(table) ? (
+								<TagsEditor
+									tags={edit.drafts[table.id]?.tags ?? table.tags ?? []}
+									options={edit.tagOptions}
+									onChange={(next) => edit.onChange(table, { tags: next })}
+									disabled={edit.disabled}
+									label={table.name}
+								/>
+							) : (
+								<div className="flex items-center gap-1">
+									{(table.tags ?? []).slice(0, 1).map((tag) => (
+										<TagPill key={tag.id} tag={tag} />
+									))}
+									{(table.tags ?? []).length > 1 ? (
+										<span
+											title={(table.tags ?? [])
+												.map((tag) => tag.name)
+												.join(', ')}
+										>
+											...
+										</span>
+									) : null}
+								</div>
+							)}
 						</td>
 						<td className={TABLE_CELL}>
-							<OwnerLabel
-								owner={findOwner(owners, table.owner_id)}
-								brandUnassigned
-								inheritColor
-							/>
+							{edit?.canEdit(table) ? (
+								<OwnersSelect
+									owners={ownerChoices(
+										owners,
+										OwnerPermission.catalog,
+										table.owner_id,
+									)}
+									value={
+										(edit.drafts[table.id]?.owner_id !== undefined
+											? edit.drafts[table.id]?.owner_id
+											: table.owner_id) ?? ''
+									}
+									onChange={(next) =>
+										edit.onChange(table, {
+											owner_id: next === '' ? null : next,
+										})
+									}
+									disabled={edit.disabled}
+								/>
+							) : (
+								<OwnerLabel
+									owner={findOwner(owners, table.owner_id)}
+									brandUnassigned
+									inheritColor
+								/>
+							)}
 						</td>
 						<td className={TABLE_CELL}>
 							<div className="flex justify-center">
@@ -191,7 +293,13 @@ const TableList = ({
 );
 
 /** A schema's page: its tables as cards or a list, with a toolbar. */
-export const SchemaTables = ({ database, schema, owners }: SchemaTablesProps) => {
+export const SchemaTables = ({
+	database,
+	schema,
+	owners,
+	onSaveTable,
+	canEditTable,
+}: SchemaTablesProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
 	// The tree loads a schema's tables lazily; read them here when it has not. A
@@ -203,6 +311,15 @@ export const SchemaTables = ({ database, schema, owners }: SchemaTablesProps) =>
 		error: boolean;
 	} | null>(null);
 	const [attempt, setAttempt] = useState(0);
+	// Edit mode: the changes not yet saved, by table; the ones saved here, laid
+	// over the tables as read; and the tags a table can be given.
+	const queryClient = useQueryClient();
+	const [editing, setEditing] = useState(false);
+	const [drafts, setDrafts] = useState<Record<string, TableEdit>>({});
+	const [saved, setSaved] = useState<Record<string, TableEdit>>({});
+	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
+	const [tagOptions, setTagOptions] = useState<TagChip[]>([]);
 
 	const needsFetch = schema.tables.length === 0 && (schema.tables_count ?? 0) > 0;
 	useEffect(() => {
@@ -228,8 +345,11 @@ export const SchemaTables = ({ database, schema, owners }: SchemaTablesProps) =>
 
 	const settled = fetched?.id === schema.id ? fetched : null;
 	const tables = useMemo(
-		() => (schema.tables.length > 0 ? schema.tables : (settled?.tables ?? [])),
-		[schema.tables, settled],
+		() =>
+			(schema.tables.length > 0 ? schema.tables : (settled?.tables ?? [])).map(
+				(table): Table => ({ ...table, ...saved[table.id] }),
+			),
+		[schema.tables, settled, saved],
 	);
 	const loading = needsFetch && settled == null;
 	const failed = needsFetch && settled?.error === true;
@@ -238,6 +358,53 @@ export const SchemaTables = ({ database, schema, owners }: SchemaTablesProps) =>
 		setAttempt((n) => n + 1);
 	};
 	const visible = useMemo(() => searchTables(tables, query), [tables, query]);
+
+	const canEdit = (table: Table): boolean => canEditTable?.(table) ?? false;
+	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
+	const startEditing = () => {
+		setView(ConnectorView.List);
+		setEditing(true);
+		void fetchTagOptions(queryClient).then(setTagOptions);
+	};
+	const discard = () => {
+		setEditing(false);
+		setDrafts({});
+		setSaveError(null);
+	};
+	const save = async () => {
+		if (onSaveTable == null) return;
+		setSaving(true);
+		setSaveError(null);
+		const done: Record<string, TableEdit> = {};
+		let failure: string | null = null;
+		for (const id of dirtyIds) {
+			const table = tables.find((candidate) => candidate.id === id);
+			if (table == null) continue;
+			const result = await onSaveTable(table, drafts[id]);
+			if (result.error) {
+				failure = result.message ?? 'Failed to save changes';
+				break;
+			}
+			done[id] = drafts[id];
+		}
+		setSaving(false);
+		// Whatever landed is shown; the rest stays as a draft to try again.
+		setSaved((current) => {
+			const next = { ...current };
+			for (const id of Object.keys(done)) next[id] = { ...next[id], ...done[id] };
+			return next;
+		});
+		setDrafts((current) => {
+			const next = { ...current };
+			for (const id of Object.keys(done)) delete next[id];
+			return next;
+		});
+		if (failure != null) {
+			setSaveError(failure);
+			return;
+		}
+		setEditing(false);
+	};
 
 	const handleDownload = () =>
 		downloadTextFile(
@@ -256,7 +423,23 @@ export const SchemaTables = ({ database, schema, owners }: SchemaTablesProps) =>
 				onViewChange={setView}
 				onDownload={handleDownload}
 				downloadDisabled={visible.length === 0}
+				onEdit={onSaveTable != null && tables.some(canEdit) ? startEditing : undefined}
+				editing={
+					editing
+						? {
+								onDiscard: discard,
+								onSave: () => void save(),
+								saving,
+								canSave: dirtyIds.length > 0,
+							}
+						: undefined
+				}
 			/>
+			{saveError != null ? (
+				<p role="alert" className="text-sm text-[#d92b48] dark:text-[#f12c2c]">
+					{saveError}
+				</p>
+			) : null}
 			{loading ? (
 				<div role="status" aria-label="Loading tables">
 					<SkeletonCard rows={3} />
@@ -285,6 +468,21 @@ export const SchemaTables = ({ database, schema, owners }: SchemaTablesProps) =>
 							schemaId={schema.id}
 							tables={visible}
 							owners={owners}
+							edit={
+								editing
+									? {
+											drafts,
+											tagOptions,
+											canEdit,
+											disabled: saving,
+											onChange: (table, patch) =>
+												setDrafts((current) => ({
+													...current,
+													[table.id]: { ...current[table.id], ...patch },
+												})),
+										}
+									: undefined
+							}
 						/>
 					) : (
 						<div className="flex flex-col gap-4">

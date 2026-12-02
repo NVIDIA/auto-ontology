@@ -5,7 +5,8 @@
 import type { MouseEvent, ReactNode } from 'react';
 import type { IconName } from '@/common/icons';
 import type { ConnectorView } from '@/enums/connectorList';
-import type { Database, Schema } from './datasources';
+import type { Database, Schema, Table } from './datasources';
+import type { TagChip } from './tags';
 import type { Owner } from './owners';
 
 export type DataConnectorCardsProps = {
@@ -57,4 +58,15 @@ export type CanEditSchema = (schema: Schema) => boolean;
 /** What edit mode can change on a schema. */
 export type SchemaEdit = { description?: string; owner_id?: string | null };
 
-export type SchemaTablesProps = { database: Database; schema: Schema; owners: Owner[] };
+/** What edit mode can change on a table: its owner and its tags. */
+export type TableEdit = { owner_id?: string | null; tags?: TagChip[] };
+
+export type SchemaTablesProps = {
+	database: Database;
+	schema: Schema;
+	owners: Owner[];
+	/** Saves one table's edits; the Edit button shows only when this is given. */
+	onSaveTable?: (table: Table, edit: TableEdit) => Promise<{ error?: boolean; message?: string }>;
+	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
+	canEditTable?: (table: Table) => boolean;
+};

@@ -25,7 +25,7 @@ import { SchemaTables } from './SchemaTables';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import type { ComposerEditValue } from '@/common/SinglePageComposer';
 import { Toast } from '@/common/Toast';
-import type { SchemaEdit } from '@/types/dataConnectors';
+import type { SchemaEdit, TableEdit } from '@/types/dataConnectors';
 import type { Column, Database, Schema, Table } from '@/types/datasources';
 import { isCatalogBranchLoadedForFocus } from '@/lib/data/catalog-branch-loaded';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
@@ -376,6 +376,35 @@ export function DataWorkspaceView() {
 		[applyNodePatch],
 	);
 
+	// Saves one table from the schema page's edit mode: its owner, then its tags,
+	// then patches the tree so the node reads the same everywhere.
+	const handleSaveTable = useCallback(
+		async (table: Table, edit: TableEdit) => {
+			if (edit.owner_id !== undefined) {
+				const res = await datasources.updateNode(table.id, {
+					owner_id: edit.owner_id,
+				} as NodePatch);
+				if (res.error) {
+					return { error: true, message: res.message ?? 'Failed to save changes' };
+				}
+				applyNodePatch(table.id, { owner_id: edit.owner_id } as CatalogNodePatch);
+			}
+			if (edit.tags !== undefined) {
+				const { error, tags } = await syncTags({
+					type: TagItemType.Table,
+					itemId: table.id,
+					current: table.tags ?? [],
+					nextIds: edit.tags.map((tag) => tag.id),
+				});
+				// Whatever landed is what the node carries now.
+				applyNodePatch(table.id, { tags });
+				if (error != null) return { error: true, message: error };
+			}
+			return { error: false };
+		},
+		[applyNodePatch],
+	);
+
 	// Certification saves immediately, independent of the description Save
 	// toolbar. Only the Description card carries certification for catalog
 	// nodes, so the composer's field id is unused.
@@ -444,6 +473,15 @@ export function DataWorkspaceView() {
 			user: catalogActor,
 			permission: { catalog: ['edit'] },
 			ownerId: schema.owner_id,
+			owners,
+		});
+
+	// Each table is checked against its own owner, as focusing it would.
+	const canEditTable = (table: Table): boolean =>
+		canEditEntity({
+			user: catalogActor,
+			permission: { catalog: ['edit'] },
+			ownerId: table.owner_id,
 			owners,
 		});
 
@@ -527,6 +565,8 @@ export function DataWorkspaceView() {
 						database={focusedSchema.database}
 						schema={focusedSchema.schema}
 						owners={owners}
+						onSaveTable={handleSaveTable}
+						canEditTable={canEditTable}
 					/>
 				) : (
 					<SinglePageView
