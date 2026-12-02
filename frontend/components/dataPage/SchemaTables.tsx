@@ -87,11 +87,7 @@ const TableCard = ({ href, table, owners }: { href: string; table: Table; owners
 					</div>
 				) : null}
 				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-					<OwnerLabel
-						owner={findOwner(owners, table.owner_id)}
-						brandUnassigned
-						inheritColor
-					/>
+					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
 				</span>
 			</div>
 		</div>
@@ -133,12 +129,12 @@ const TableList = ({
 		<table className="w-full border-collapse text-sm">
 			<thead>
 				<tr>
-					<th className={`${TABLE_HEADER_CELL} w-[88px] text-center`}>Type</th>
+					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
 					<th className={TABLE_HEADER_CELL}>Name</th>
 					<th className={TABLE_HEADER_CELL}>Tags</th>
 					<th className={TABLE_HEADER_CELL}>Owner</th>
-					<th className={`${TABLE_HEADER_CELL} text-center`}>Certification</th>
-					<th className={`${TABLE_HEADER_CELL} text-center`}>Columns</th>
+					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Certification</th>
+					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Columns</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -193,7 +189,6 @@ const TableList = ({
 							) : (
 								<OwnerLabel
 									owner={findOwner(owners, table.owner_id)}
-									brandUnassigned
 									inheritColor
 								/>
 							)}
