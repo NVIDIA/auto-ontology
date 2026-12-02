@@ -16,7 +16,6 @@ from auto_ontology.retrieval import kumo
 from auto_ontology.retrieval.kumo import rag
 from auto_ontology.retrieval.text_to_sql import main, pipeline
 from auto_ontology.retrieval.text_to_sql.react import agent as agent_module
-from auto_ontology.retrieval.text_to_sql.react import config as react_config
 from auto_ontology.retrieval.text_to_sql.react import loop
 from auto_ontology.retrieval.text_to_sql.react import predict as predict_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -78,7 +77,7 @@ def _set_flag(monkeypatch: pytest.MonkeyPatch, *, flag: bool) -> list[str]:
         read.append(key)
         return flag
 
-    monkeypatch.setattr(react_config, "is_flag_enabled", is_flag_enabled)
+    monkeypatch.setattr(feature_flags, "is_flag_enabled", is_flag_enabled)
     return read
 
 
@@ -111,9 +110,9 @@ def test_the_flag_alone_decides_whatever_the_url_is(
     """``KUMO_RFM_API_URL`` is not consulted: set or unset, the flag decides."""
     monkeypatch.setenv("KUMO_RFM_API_URL", url)
     _set_flag(monkeypatch, flag=True)
-    assert react_config.prediction_enabled() is True
+    assert episode_mode(None) is EpisodeMode.AUTO
     _set_flag(monkeypatch, flag=False)
-    assert react_config.prediction_enabled() is False
+    assert episode_mode(None) is EpisodeMode.SQL
 
 
 def test_prediction_is_off_until_the_flag_is_set(
@@ -124,7 +123,7 @@ def test_prediction_is_off_until_the_flag_is_set(
     monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: None)
 
     assert feature_flags.get_flag("kumo_prediction_enabled").default is False
-    assert react_config.prediction_enabled() is False
+    assert episode_mode(None) is EpisodeMode.SQL
 
 
 @pytest.mark.parametrize("source", ["postgres", "env"])
@@ -136,7 +135,7 @@ def test_a_set_flag_turns_prediction_on(
     if source == "env":
         monkeypatch.setenv("KUMO_PREDICTION_ENABLED", "true")
 
-    assert react_config.prediction_enabled() is True
+    assert episode_mode(None) is EpisodeMode.AUTO
 
 
 def test_forcing_a_prediction_with_the_flag_off_is_refused(

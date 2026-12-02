@@ -15,10 +15,10 @@ import pytest
 
 from auto_ontology.infra import feature_flags
 from auto_ontology.infra.feature_flags import (
+    CONVERSATION_VERIFY_ENABLED_KEY,
+    PII_DETECTION_ENABLED_KEY,
     get_sql_query_timeout_seconds,
-    is_conversation_verify_enabled,
     is_flag_enabled,
-    is_pii_detection_enabled,
     read_configuration_flag,
     read_configuration_int,
 )
@@ -156,7 +156,7 @@ def test_pii_detection_uses_the_registry_default(
     """An instance that has never touched the toggle gets the registry default."""
     with _patched(monkeypatch, None) as cursor:
         assert (
-            is_pii_detection_enabled()
+            is_flag_enabled(PII_DETECTION_ENABLED_KEY)
             is feature_flags.get_flag("pii_detection_enabled").default
         )
     assert cursor.executed[0][1] == ("pii_detection_enabled",)
@@ -166,20 +166,20 @@ def test_pii_detection_honours_an_explicit_true(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _patched(monkeypatch, ("true",)):
-        assert is_pii_detection_enabled() is True
+        assert is_flag_enabled(PII_DETECTION_ENABLED_KEY) is True
 
 
 def test_pii_detection_honours_an_explicit_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _patched(monkeypatch, ("false",)):
-        assert is_pii_detection_enabled() is False
+        assert is_flag_enabled(PII_DETECTION_ENABLED_KEY) is False
 
 
 def test_pii_detection_survives_a_junk_row(monkeypatch: pytest.MonkeyPatch) -> None:
     with _patched(monkeypatch, ("",)):
         assert (
-            is_pii_detection_enabled()
+            is_flag_enabled(PII_DETECTION_ENABLED_KEY)
             is feature_flags.get_flag("pii_detection_enabled").default
         )
 
@@ -190,7 +190,7 @@ def test_conversation_verify_defaults_to_disabled(
     """Opt-in: it drops edges, so an instance that has not chosen keeps them."""
     monkeypatch.delenv("CONVERSATION_VERIFY_ENABLED", raising=False)
     with _patched(monkeypatch, None) as cursor:
-        assert is_conversation_verify_enabled() is False
+        assert is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY) is False
     assert feature_flags.get_flag("conversation_verify_enabled").default is False
     assert cursor.executed[0][1] == ("conversation_verify_enabled",)
 
@@ -199,7 +199,7 @@ def test_conversation_verify_honours_an_explicit_true(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _patched(monkeypatch, ("true",)):
-        assert is_conversation_verify_enabled() is True
+        assert is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY) is True
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,11 @@ import { SqlQueryTimeoutCard } from './SqlQueryTimeoutCard';
 const SEMANTIC_COMPILATION_KEY = 'semantic_compilation_enabled' satisfies FeatureFlagKey;
 
 // Shown in the Agent section with the SQL timeout instead of their registry group.
-const AGENT_FLAGS: FeatureFlagKey[] = ['visualization_enabled', 'kumo_prediction_enabled'];
+const AGENT_FLAGS: FeatureFlagKey[] = [
+	'visualization_enabled',
+	'kumo_prediction_enabled',
+	'conversation_verify_enabled',
+];
 
 // Groups in the order their first flag appears in the registry. Semantic
 // Compilation and the agent flags are left out: they get their own sections.

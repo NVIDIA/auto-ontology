@@ -209,38 +209,6 @@ def _read_stored_flag(key: str) -> bool | None:
     return None
 
 
-def is_pii_detection_enabled() -> bool:
-    """Whether ingest may classify catalog columns and attach the ``PII`` tag.
-
-    Opt-in by its registry default, so an instance that has never touched
-    Settings > PII Settings never classifies on its own. Read per ingest, so a
-    change applies to the next database without a restart.
-    """
-    return is_flag_enabled(PII_DETECTION_ENABLED_KEY)
-
-
-def is_conversation_verify_enabled() -> bool:
-    """Whether building a conversation graph checks its edges against its turns.
-
-    The one pass that reads an *edge* back against the text it was extracted
-    from -- every other pass compares nodes -- and the only one that can catch
-    a relation the transcript does not state. It is cheap relative to the
-    build, roughly ten calls for a hundred turns, because an edge carries the
-    turns it came from and so is checked against a few hundred characters
-    rather than the transcript.
-
-    Opt-in nonetheless, because it does not only report: edges their own turns
-    contradict are dropped before the write. An instance that has not chosen
-    gets the graph its extractor produced, which is what every build predating
-    this toggle produced.
-
-    Read per build, so a change applies to the next one without a restart.
-    Callers that pin ``verify`` explicitly bypass this entirely -- a measured
-    rebuild must not change behaviour because a row changed.
-    """
-    return is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY)
-
-
 def read_configuration_int(
     key: str, *, default: int, minimum: int, maximum: int
 ) -> int:
