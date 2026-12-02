@@ -25,9 +25,10 @@ export const TABLE_ROW =
 	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]';
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
-export const ToolbarIconButton = ({ icon, label, onClick }: ToolbarIconButtonProps) => (
+export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
 	<button
 		type="button"
+		disabled={disabled}
 		aria-label={label}
 		title={label}
 		onClick={onClick}
@@ -47,6 +48,7 @@ export const CatalogToolbar = ({
 	onDownload,
 	downloadDisabled,
 	onEdit,
+	editing,
 }: CatalogToolbarProps) => (
 	<div className="flex flex-wrap items-start justify-between gap-3">
 		<InputsSearch
@@ -58,6 +60,7 @@ export const CatalogToolbar = ({
 		<div className="flex items-center gap-2">
 			{/* The button shows the view it switches to, not the one on screen. */}
 			<ToolbarIconButton
+				disabled={editing != null}
 				icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
 				label={view === ConnectorView.Card ? 'Switch to list view' : 'Switch to card view'}
 				onClick={() =>
@@ -76,7 +79,27 @@ export const CatalogToolbar = ({
 				<Icon name={IconName.Excel} className="h-6 w-6" />
 				Download
 			</button>
-			{onEdit ? (
+			{editing ? (
+				<>
+					{/* "Discard" and "Save" from the design's edit mode. */}
+					<button
+						type="button"
+						onClick={editing.onDiscard}
+						disabled={editing.saving}
+						className="inline-flex h-9 items-center rounded-lg border border-[#ea0027] px-4 text-sm text-[#d92b48] transition-colors disabled:opacity-50 dark:border-[#f12c2c] dark:text-[#f12c2c]"
+					>
+						Discard
+					</button>
+					<button
+						type="button"
+						onClick={editing.onSave}
+						disabled={editing.saving || !editing.canSave}
+						className="inline-flex h-9 items-center rounded-lg bg-[#76b900] px-4 text-sm text-white transition-colors disabled:opacity-50 dark:bg-[#8ad21a] dark:text-[#18181b]"
+					>
+						{editing.saving ? 'Saving…' : 'Save'}
+					</button>
+				</>
+			) : onEdit ? (
 				<button
 					type="button"
 					onClick={onEdit}

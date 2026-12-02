@@ -23,6 +23,7 @@ export type ToolbarIconButtonProps = {
 	icon: IconName;
 	label: string;
 	onClick?: (event: MouseEvent) => void;
+	disabled?: boolean;
 };
 
 export type CatalogToolbarProps = {
@@ -35,11 +36,19 @@ export type CatalogToolbarProps = {
 	downloadDisabled: boolean;
 	/** Shows the Edit button when given. */
 	onEdit?: () => void;
+	/** Edit mode: Discard and Save replace Edit, and the view switch is off. */
+	editing?: { onDiscard: () => void; onSave: () => void; saving: boolean; canSave: boolean };
 };
 
 export type DatabaseSchemasProps = {
 	database: Database;
 	owners: Owner[];
-	/** Opens the database's detail editor; the Edit button shows only when given. */
-	onEdit?: () => void;
+	/** Saves one schema's edits; the Edit button shows only when this is given. */
+	onSaveSchema?: (
+		schemaId: string,
+		patch: SchemaEdit,
+	) => Promise<{ error?: boolean; message?: string }>;
 };
+
+/** What edit mode can change on a schema. */
+export type SchemaEdit = { description?: string; owner_id?: string | null };

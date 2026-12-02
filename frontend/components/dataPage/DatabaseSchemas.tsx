@@ -15,9 +15,10 @@ import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { downloadTextFile } from '@/lib/data/connector-list';
 import { schemasToCsv, searchSchemas } from '@/lib/data/schema-list';
-import { findOwner } from '@/lib/owners';
-import type { DatabaseSchemasProps } from '@/types/dataConnectors';
-import type { Owner } from '@/types/owners';
+import { findOwner, ownerChoices } from '@/lib/owners';
+import { OwnersSelect } from '@/common/OwnersSelect';
+import type { DatabaseSchemasProps, SchemaEdit } from '@/types/dataConnectors';
+import { OwnerPermission, type Owner } from '@/types/owners';
 import type { Schema } from '@/types/datasources';
 import {
 	CatalogToolbar,
@@ -81,6 +82,69 @@ const SchemaCard = ({
 	</Link>
 );
 
+/** One schema in edit mode: the description and owner can change. */
+const SchemaEditCard = ({
+	schema,
+	owners,
+	draft,
+	onChange,
+}: {
+	schema: Schema;
+	owners: Owner[];
+	draft: SchemaEdit;
+	onChange: (patch: SchemaEdit) => void;
+}) => {
+	const ownerId = draft.owner_id !== undefined ? draft.owner_id : schema.owner_id;
+	const description = draft.description ?? schema.description ?? '';
+	return (
+		<div
+			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
+			data-testid={`schema-edit-card-${schema.schema_name}`}
+		>
+			<div className="flex items-center gap-5">
+				<div className="flex min-w-0 flex-1 items-center gap-1">
+					<Icon
+						name={IconName.Schema}
+						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
+					/>
+					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+						{schema.schema_name}
+					</span>
+				</div>
+				<div className="w-56 shrink-0">
+					<OwnersSelect
+						owners={ownerChoices(owners, OwnerPermission.catalog, schema.owner_id)}
+						value={ownerId ?? ''}
+						onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
+					/>
+				</div>
+			</div>
+			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
+			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
+				<textarea
+					value={description}
+					onChange={(event) => onChange({ description: event.target.value })}
+					rows={Math.max(1, description.split('\n').length)}
+					placeholder="Add a description"
+					aria-label={`Description of ${schema.schema_name}`}
+					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
+				/>
+			</div>
+			<div className="grid grid-cols-2 gap-3">
+				<div className="flex flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
+					<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
+						<Icon name={IconName.Table} className="h-6 w-6" />
+						Tables
+					</div>
+					<div className="px-4 py-2.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+						{schema.tables_count ?? 0}
+					</div>
+				</div>
+			</div>
+		</div>
+	);
+};
+
 /** The list layout: one row per schema, same fields as the card. */
 const SchemaList = ({
 	databaseId,
@@ -131,7 +195,7 @@ const SchemaList = ({
 );
 
 /** A database's page: its schemas as cards or a list, with a toolbar. */
-export const DatabaseSchemas = ({ database, owners, onEdit }: DatabaseSchemasProps) => {
+export const DatabaseSchemas = ({ database, owners, onSaveSchema }: DatabaseSchemasProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
 	// The tree loads a database's schemas lazily; read them here when it has not.
@@ -143,6 +207,13 @@ export const DatabaseSchemas = ({ database, owners, onEdit }: DatabaseSchemasPro
 		error: boolean;
 	} | null>(null);
 	const [attempt, setAttempt] = useState(0);
+	// Edit mode: the changes not yet saved, by schema; and the ones saved here,
+	// laid over the schemas as read, so the cards show them straight away.
+	const [editing, setEditing] = useState(false);
+	const [drafts, setDrafts] = useState<Record<string, SchemaEdit>>({});
+	const [saved, setSaved] = useState<Record<string, SchemaEdit>>({});
+	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
 
 	const needsFetch = database.schemas.length === 0 && database.num_of_schemas > 0;
 	useEffect(() => {
@@ -168,8 +239,11 @@ export const DatabaseSchemas = ({ database, owners, onEdit }: DatabaseSchemasPro
 
 	const settled = fetched?.id === database.id ? fetched : null;
 	const schemas = useMemo(
-		() => (database.schemas.length > 0 ? database.schemas : (settled?.schemas ?? [])),
-		[database.schemas, settled],
+		() =>
+			(database.schemas.length > 0 ? database.schemas : (settled?.schemas ?? [])).map(
+				(schema) => ({ ...schema, ...saved[schema.id] }),
+			),
+		[database.schemas, settled, saved],
 	);
 	const loading = needsFetch && settled == null;
 	const failed = needsFetch && settled?.error === true;
@@ -178,6 +252,45 @@ export const DatabaseSchemas = ({ database, owners, onEdit }: DatabaseSchemasPro
 		setAttempt((n) => n + 1);
 	};
 	const visible = useMemo(() => searchSchemas(schemas, query), [schemas, query]);
+
+	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
+	const discard = () => {
+		setEditing(false);
+		setDrafts({});
+		setSaveError(null);
+	};
+	const save = async () => {
+		if (onSaveSchema == null) return;
+		setSaving(true);
+		setSaveError(null);
+		const done: Record<string, SchemaEdit> = {};
+		let failure: string | null = null;
+		for (const id of dirtyIds) {
+			const result = await onSaveSchema(id, drafts[id]);
+			if (result.error) {
+				failure = result.message ?? 'Failed to save changes';
+				break;
+			}
+			done[id] = drafts[id];
+		}
+		setSaving(false);
+		// Whatever landed is shown; the rest stays as a draft to try again.
+		setSaved((current) => {
+			const next = { ...current };
+			for (const id of Object.keys(done)) next[id] = { ...next[id], ...done[id] };
+			return next;
+		});
+		setDrafts((current) => {
+			const next = { ...current };
+			for (const id of Object.keys(done)) delete next[id];
+			return next;
+		});
+		if (failure != null) {
+			setSaveError(failure);
+			return;
+		}
+		setEditing(false);
+	};
 
 	const handleDownload = () =>
 		downloadTextFile(
@@ -196,8 +309,30 @@ export const DatabaseSchemas = ({ database, owners, onEdit }: DatabaseSchemasPro
 				onViewChange={setView}
 				onDownload={handleDownload}
 				downloadDisabled={visible.length === 0}
-				onEdit={onEdit}
+				onEdit={
+					onSaveSchema != null
+						? () => {
+								setView(ConnectorView.Card);
+								setEditing(true);
+							}
+						: undefined
+				}
+				editing={
+					editing
+						? {
+								onDiscard: discard,
+								onSave: () => void save(),
+								saving,
+								canSave: dirtyIds.length > 0,
+							}
+						: undefined
+				}
 			/>
+			{saveError != null ? (
+				<p role="alert" className="text-sm text-[#d92b48] dark:text-[#f12c2c]">
+					{saveError}
+				</p>
+			) : null}
 			{loading ? (
 				<div role="status" aria-label="Loading schemas">
 					<SkeletonCard rows={3} />
@@ -220,7 +355,24 @@ export const DatabaseSchemas = ({ database, owners, onEdit }: DatabaseSchemasPro
 				<NoResults className="flex-1" />
 			) : (
 				<div className="flex flex-1 flex-col justify-between gap-5">
-					{view === ConnectorView.List ? (
+					{editing ? (
+						<div className="flex flex-col gap-4">
+							{visible.map((schema) => (
+								<SchemaEditCard
+									key={schema.id}
+									schema={schema}
+									owners={owners}
+									draft={drafts[schema.id] ?? {}}
+									onChange={(patch) =>
+										setDrafts((current) => ({
+											...current,
+											[schema.id]: { ...current[schema.id], ...patch },
+										}))
+									}
+								/>
+							))}
+						</div>
+					) : view === ConnectorView.List ? (
 						<SchemaList databaseId={database.id} schemas={visible} owners={owners} />
 					) : (
 						<div className="flex flex-col gap-4">
