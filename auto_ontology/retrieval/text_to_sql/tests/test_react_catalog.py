@@ -348,6 +348,27 @@ def test_every_stored_value_of_a_low_cardinality_column_is_shown() -> None:
     assert "values: " + ", ".join(repr(s) for s in statuses) in text
 
 
+def test_a_column_flagged_not_useful_is_left_out(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flagged = {"name": "rtype", "data_type": "TEXT", "is_not_useful": True}
+    customers = {**CUSTOMERS, "columns": [*CUSTOMERS["columns"], flagged]}
+    monkeypatch.setattr(
+        tool,
+        "fetch_tables_by_ids",
+        lambda ids: [customers for i in ids if i == customers["id"]],
+    )
+    ctx = _ctx()
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "status TEXT" in text
+    assert "rtype" not in text
+    assert [c["name"] for c in ctx.seen_tables["t-customers"]["columns"]] == [
+        "customer_id",
+        "status",
+    ]
+
+
 def test_the_primary_key_column_is_marked(calls: dict) -> None:
     text = tool.retrieve(_ctx(), "how is revenue calculated")
 

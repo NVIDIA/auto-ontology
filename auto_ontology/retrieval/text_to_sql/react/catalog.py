@@ -408,6 +408,16 @@ def _in_database(ctx: ToolContext, table: dict) -> bool:
     )
 
 
+def _without_flagged_columns(table: dict) -> dict:
+    """*table* without the columns flagged not useful.
+
+    The flag says a column carries nothing a question needs; shown, it still
+    invites a filter, and the answer then drops rows the question wanted.
+    """
+    columns = table.get("columns") or []
+    return {**table, "columns": [c for c in columns if not c.get("is_not_useful")]}
+
+
 def _qualified(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
 
@@ -854,7 +864,9 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
     # Filtered before the limit, so a table from another database never takes
     # the place of one from this database.
-    fetched = {str(t["id"]): t for t in fetch_tables_by_ids(new_ids)}
+    fetched = {
+        str(t["id"]): _without_flagged_columns(t) for t in fetch_tables_by_ids(new_ids)
+    }
     found = [
         fetched[tid]
         for tid in new_ids
