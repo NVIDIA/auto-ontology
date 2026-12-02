@@ -132,7 +132,7 @@ export const StatBox = ({
 	label: string;
 	children: ReactNode;
 }) => (
-	<div className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
+	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
 		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
 			<Icon name={icon} className="h-6 w-6" />
 			{label}

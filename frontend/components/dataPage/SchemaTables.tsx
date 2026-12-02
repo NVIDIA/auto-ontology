@@ -98,7 +98,7 @@ const TableCard = ({ href, table, owners }: { href: string; table: Table; owners
 		{table.description ? (
 			<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{table.description}</p>
 		) : null}
-		<div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+		<div className="flex gap-2">
 			<StatBox icon={IconName.Column} label="Columns">
 				{table.columns_count ?? 0}
 			</StatBox>
