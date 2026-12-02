@@ -688,6 +688,15 @@ SUBMIT_WITH_OPTIONAL_SQL_TOOL = _submit_with_optional_sql_tool()
 #: "conversation#29": the two attributes were read off the tag by name rather
 #: than by value, and a citation naming no transcript counts as a citation of
 #: nothing -- which is the very thing being measured.
+#:
+#: It asks and does not instruct, for the same reason. An earlier wording
+#: ended "name only what you were shown the words of", and the three
+#: conversations run under it answered in 179 words where the arm without the
+#: argument answered in 193 and 197: the agent was being told to be careful
+#: rather than asked what it had used. That moves the score, and worse, it
+#: moves the measurement -- a model told not to lean on what it has not read
+#: reports the rate of doing so under instruction, which is not the rate
+#: anyone wants to know.
 _CITED_PARAMETER = {
     "type": "array",
     "items": {"type": "string"},
@@ -695,8 +704,7 @@ _CITED_PARAMETER = {
         "What this answer rests on: a turn, written as the value of its "
         "conversation attribute, then #, then its n -- a turn tagged "
         '<turn n="29" conversation="7"> is cited as 7#29. Or note, for the '
-        "conversation note. Name only what you were shown the words of, and "
-        "leave it out when the answer rests on neither."
+        "conversation note. Omit it when the answer rests on neither."
     ),
 }
 
