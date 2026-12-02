@@ -36,6 +36,11 @@ _SUBDIR = "conversations"
 class ChatSource(ConversationSource):
     """``<root>/conversations/<id>.json``, each holding role-tagged sessions."""
 
+    def __init__(self, root: str | Path) -> None:
+        #: Where the exported transcripts live: the one piece of
+        #: deployment-specific information a file export needs.
+        self.root = Path(root)
+
     @property
     def source(self) -> str:
         return "chat"

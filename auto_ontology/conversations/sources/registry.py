@@ -14,8 +14,9 @@ messages that says whether its speakers are roles or people.
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import Any
 
+from auto_ontology.conversations.sources.app import AppChatSource
 from auto_ontology.conversations.sources.base import ConversationSource
 from auto_ontology.conversations.sources.chat import ChatSource
 
@@ -23,14 +24,20 @@ __all__ = ["SOURCE_REGISTRY", "create_source"]
 
 #: Every transcript format that can be read, by the name callers pass.
 SOURCE_REGISTRY: dict[str, type[ConversationSource]] = {
+    "app": AppChatSource,
     "chat": ChatSource,
 }
 
 
-def create_source(source: str, root: str | Path) -> ConversationSource:
-    """Build the source named *source*, reading transcripts under *root*."""
+def create_source(source: str, *args: Any, **kwargs: Any) -> ConversationSource:
+    """Build the source named *source* from the arguments its class takes.
+
+    ``create_source("chat", root)`` reads a file export under *root*;
+    ``create_source("app", database_name)`` reads the app's chat history for
+    one database.
+    """
     source_class = SOURCE_REGISTRY.get(source.strip().lower())
     if source_class is None:
         known = ", ".join(sorted(SOURCE_REGISTRY))
         raise ValueError(f"Unknown conversation source {source!r}. Known: {known}.")
-    return source_class(root)
+    return source_class(*args, **kwargs)

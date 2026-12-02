@@ -120,8 +120,14 @@ def test_unknown_source_names_the_known_ones(tmp_path: Path) -> None:
         create_source("teams", tmp_path)
 
 
+#: One constructor argument per registered source. Construction reads nothing,
+#: so these need not point at anything real.
+_CONSTRUCTED_WITH = {"app": "sales", "chat": "."}
+
+
 def test_every_registered_source_reports_its_own_key() -> None:
     # The key and the instance must agree, or a caller logging
     # ``source.source`` reports a format it is not reading.
-    for key, source_class in SOURCE_REGISTRY.items():
-        assert source_class(".").source == key
+    assert set(_CONSTRUCTED_WITH) == set(SOURCE_REGISTRY)
+    for key, argument in _CONSTRUCTED_WITH.items():
+        assert create_source(key, argument).source == key

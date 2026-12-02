@@ -90,6 +90,7 @@ def test_no_unqualified_prisma_table_references() -> None:
         # The `configurations` reader that ingestion_service/config.py delegates
         # to; it owns the SQL, so it is the file that has to qualify.
         "auto_ontology/infra/feature_flags.py",
+        "auto_ontology/conversations/sources/app.py",
     ],
 )
 def test_known_readers_qualify_and_interpolate(module: str) -> None:
