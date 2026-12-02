@@ -15,6 +15,7 @@ import { SkeletonCard } from '@/common/Skeleton';
 import { CertificationStatus } from '@/enums/certification';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { downloadTextFile } from '@/lib/data/connector-list';
 import { searchTables, tablesToCsv } from '@/lib/data/table-list';
 import { findOwner, ownerChoices } from '@/lib/owners';
@@ -301,7 +302,7 @@ export const SchemaTables = ({
 	canEditTable,
 }: SchemaTablesProps) => {
 	const [query, setQuery] = useState('');
-	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
+	const [view, setView] = useCatalogView();
 	// The tree loads a schema's tables lazily; read them here when it has not. A
 	// request is tracked by its settled outcome, so an error or an empty answer
 	// ends the loading state and a retry can start another.

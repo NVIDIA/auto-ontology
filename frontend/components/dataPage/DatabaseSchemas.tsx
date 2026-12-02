@@ -14,6 +14,7 @@ import { formatDate } from '@/common/date';
 import { SkeletonCard } from '@/common/Skeleton';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { downloadTextFile } from '@/lib/data/connector-list';
 import { schemasToCsv, searchSchemas } from '@/lib/data/schema-list';
 import { findOwner, ownerChoices } from '@/lib/owners';
@@ -201,7 +202,7 @@ export const DatabaseSchemas = ({
 	canEditSchema,
 }: DatabaseSchemasProps) => {
 	const [query, setQuery] = useState('');
-	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
+	const [view, setView] = useCatalogView();
 	// The tree loads a database's schemas lazily; read them here when it has not.
 	// A request is tracked by its settled outcome, so an error or an empty answer
 	// ends the loading state and a retry can start another.
@@ -316,10 +317,7 @@ export const DatabaseSchemas = ({
 				onEdit={
 					onSaveSchema != null &&
 					schemas.some((schema) => canEditSchema?.(schema) ?? false)
-						? () => {
-								setView(ConnectorView.Card);
-								setEditing(true);
-							}
+						? () => setEditing(true)
 						: undefined
 				}
 				editing={

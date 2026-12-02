@@ -21,6 +21,7 @@ import { formatDate } from '@/common/date';
 import { ConnectionType } from '@/enums/connection';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { connectorsToCsv, downloadTextFile, searchConnectors } from '@/lib/data/connector-list';
 import { findOwner } from '@/lib/owners';
 import type {
@@ -139,7 +140,7 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 /** The "All Data" landing page: connectors as cards or a list, with a toolbar. */
 export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProps) => {
 	const [query, setQuery] = useState('');
-	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
+	const [view, setView] = useCatalogView();
 
 	const visible = useMemo(() => searchConnectors(databases, query), [databases, query]);
 
