@@ -80,6 +80,8 @@ export type SchemaTablesProps = {
 		message?: string;
 		/** The tags the table carries after the save, which a failed one may have left half applied. */
 		tags?: TagChip[];
+		/** The other fields a failed save did write (its description or owner), which the server keeps. */
+		applied?: Omit<TableEdit, 'tags'>;
 	}>;
 	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
 	canEditTable?: (table: Table) => boolean;

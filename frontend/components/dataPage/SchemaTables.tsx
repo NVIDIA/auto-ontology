@@ -490,7 +490,12 @@ export const SchemaTables = ({
 			const result = await onSaveTable(table, drafts[id]);
 			if (result.error) {
 				failure = result.message ?? 'Failed to save changes';
-				if (result.tags != null) partial[id] = { tags: result.tags };
+				if (result.tags != null || result.applied != null) {
+					partial[id] = {
+						...result.applied,
+						...(result.tags != null ? { tags: result.tags } : {}),
+					};
+				}
 				break;
 			}
 			done[id] = drafts[id];
