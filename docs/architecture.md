@@ -282,14 +282,20 @@ model: the reasoning model reads each tool result and decides what to do next,
 and the deterministic checks in `run_sql` and `submit` reject unknown names and
 failing queries.
 
-Two more `submit` checks are off by default.
-`TEXT_TO_SQL_REACT_FANOUT_CHECK=true` sends a query back once when a join
-repeats the rows an aggregate adds up. It flags only what profiling proves: a
-single-column join on a column whose sampled values repeat.
-`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs up to four filters of an empty
-result on their own and, once per query, sends back the stored values for
-those that match nothing. Neither runs on the last answer attempt, and the
-empty-result check doesn't probe where queries are charged.
+`TEXT_TO_SQL_REACT_FANOUT_CHECK=true` turns on a `submit` check that sends a
+query back once when a join repeats the rows an aggregate adds up. It flags
+only what profiling proves: a single-column join on a column whose sampled
+values repeat.
+
+Two more `submit` checks are on by default. The empty-result check
+(`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` turns it off) runs up to four
+filters of an empty result, or of an aggregate over no rows, on their own and,
+once per query, sends back the stored values for those that match nothing. The
+requirements check (`TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK=false` turns it off)
+extracts, with one model call per question, what the question explicitly asks
+for (values, dates, top N, distinct, order, columns, ratios) and sends a query
+back once when it leaves one out. None of these runs on the last answer
+attempt, and the empty-result check doesn't probe where queries are charged.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:

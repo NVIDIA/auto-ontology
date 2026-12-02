@@ -145,21 +145,21 @@ def fanout_check_enabled() -> bool:
 def empty_result_check_enabled() -> bool:
     """Whether empty-result filter probes and their retry are enabled.
 
-    Off by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true`` turns on
-    probing and may consume another model turn.
+    On by default, and may consume another model turn;
+    ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false`` turns it off.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "").strip().lower()
-    return value in _TRUTHY
+    value = os.environ.get("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    return value.strip().lower() in _TRUTHY
 
 
 def requirements_check_enabled() -> bool:
     """Whether ``submit`` checks the SQL against what the question states.
 
-    Off by default; ``TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK=true`` turns on one
-    extraction call per question and may consume another model turn.
+    On by default: one extraction call per question, and may consume another
+    model turn; ``TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK=false`` turns it off.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "").strip().lower()
-    return value in _TRUTHY
+    value = os.environ.get("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "true")
+    return value.strip().lower() in _TRUTHY
 
 
 def answer_synthesis_enabled() -> bool:
