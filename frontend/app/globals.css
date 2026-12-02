@@ -123,8 +123,8 @@
 	 */
 	--font-sf: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', system-ui, sans-serif;
 
-	/* The design system's "Semi" text weight; every `font-semibold` uses it. */
-	--font-weight-semibold: 450;
+	/* The design system's "Semi" text weight (`font-semi`); `font-semibold` stays 600. */
+	--font-weight-semi: 450;
 
 	/*
 	 * Design-system "Shadow - Menus" (0 2px 6px), used for raised surfaces such

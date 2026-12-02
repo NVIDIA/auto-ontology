@@ -98,7 +98,7 @@ const ToolbarIconButton = ({ icon, label, onClick }: ToolbarIconButtonProps) => 
 const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 	// "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right.
 	const headerCell =
-		'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semibold whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white';
+		'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semi whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white';
 	// "AO-IL Table Cells": 36px, 20px side padding, a 1px divider underneath.
 	const cell = 'h-9 px-5 py-1.5';
 	return (
@@ -230,8 +230,8 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 						className="text-sm text-[#2b3036] dark:text-[#f0f0f3]"
 						data-testid="connector-range"
 					>
-						<span className="font-semibold">1-{visible.length}</span> out of{' '}
-						<span className="font-semibold">{visible.length}</span>
+						<span className="font-semi">1-{visible.length}</span> out of{' '}
+						<span className="font-semi">{visible.length}</span>
 					</p>
 				</div>
 			)}
