@@ -86,7 +86,7 @@ class _Table:
 
 
 def _tokens(name: str) -> list[str]:
-    return [t for t in re.split(r"[^A-Za-z0-9]+", name.upper()) if t]
+    return [t for t in re.split(r"[\W_]+", name.upper()) if t]
 
 
 def _strip_prefix(name: str, prefix: str) -> str:
