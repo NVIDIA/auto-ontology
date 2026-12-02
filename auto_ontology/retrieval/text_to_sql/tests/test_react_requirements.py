@@ -309,6 +309,11 @@ def test_named_outputs_and_scales_must_be_in_the_question(
         ("top twenty five orders", "25", True),
         ("top one hundred and twenty orders", "120", True),
         ("top fifteen orders", "15", True),
+        ("the highest revenue in 2024", "1", True),
+        ("the highest revenue on 2024-03-01", "1", True),
+        ("top 1,000 customers", "1000", True),
+        ("top 1,000 customers", "1", False),
+        ("top 1,2 customers", "12", False),
     ],
 )
 def test_a_top_n_is_kept_only_for_the_count_its_phrase_states(

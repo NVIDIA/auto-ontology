@@ -58,6 +58,9 @@ logger = logging.getLogger(__name__)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}")
+_DATE = re.compile(r"(?<!\d)\d{4}-\d{1,2}(?:-\d{1,2})?(?!\d)")
+# 1,000 is one number; "1, 2" and "1,2" are two.
+_GROUPED_DIGITS = re.compile(r"\d{1,3}(?:,\d{3})+(?![\d,])|\d+")
 _UNIT_WORDS = {
     word: value
     for value, word in enumerate(
@@ -232,7 +235,8 @@ def _grounded(requirement: Requirement, question: str) -> bool:
         number = _int(value)
         if number == 1:
             # "the highest" states no count; "top five" states one that is not 1.
-            return _stated_numbers(phrase) <= {1}
+            # A year or date ("the highest revenue in 2024") is not a count.
+            return _stated_numbers(_YEAR.sub(" ", _DATE.sub(" ", phrase))) <= {1}
         return number is not None and _says_number(phrase, number)
     if kind == "scale":
         return value in _SCALES and value in phrase
@@ -260,7 +264,9 @@ def _stated_numbers(phrase: str) -> set[int]:
 
     "twenty-five" is 25, not 20 and 5; "one hundred and twenty" is 120.
     """
-    numbers = {int(digits) for digits in re.findall(r"\d+", phrase)}
+    numbers = {
+        int(digits.replace(",", "")) for digits in _GROUPED_DIGITS.findall(phrase)
+    }
     tokens = re.findall(r"[a-z]+", phrase.lower())
     total = current = 0
     in_number = False
