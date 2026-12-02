@@ -351,3 +351,87 @@ def test_a_final_run_sql_is_told_to_run_again(
     )
 
     assert "run this version with final=true again" in observation
+
+
+COUNT_TYPE_MISMATCH = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+
+
+def test_a_count_over_a_wrong_literal_is_held_back_once_then_accepted(
+    ctx: ToolContext,
+) -> None:
+    """#257: COUNT(*) returns one row holding 0, which used to pass as the answer."""
+    observation, submission = loop.submit(ctx, COUNT_TYPE_MISMATCH)
+
+    assert submission is None
+    assert observation.startswith("Not accepted yet. The aggregate matched no rows")
+    assert "site_id = '1': matches no row of sales_orders on its own." in observation
+    assert "They are stored as numbers: compare without quotes." in observation
+    assert "If 0 is the right answer, submit this version again." in observation
+
+    again, accepted = loop.submit(ctx, COUNT_TYPE_MISMATCH)
+
+    assert again == "Accepted."
+    assert accepted is not None
+
+
+def test_a_zero_from_filters_that_each_match_is_accepted(ctx: ToolContext) -> None:
+    """Each filter finds rows alone; only together do they match none."""
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) AS n FROM sales_orders WHERE status = 'SHIPPED' "
+        "AND site_id = 2",
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+
+
+def test_a_null_sum_over_a_wrong_case_value_is_held_back(ctx: ToolContext) -> None:
+    observation, submission = loop.submit(
+        ctx, "SELECT SUM(amount) AS total FROM sales_orders WHERE status = 'open'"
+    )
+
+    assert submission is None
+    assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
+
+
+def test_a_zero_aggregate_is_accepted_where_probes_cannot_be_capped(
+    ctx: ToolContext,
+) -> None:
+    ctx.connectors[0].supports_statement_timeout = False
+
+    observation, _ = loop.submit(ctx, COUNT_TYPE_MISMATCH)
+
+    assert observation == "Accepted."
+
+
+@pytest.mark.parametrize(
+    ("sql", "rows", "expected"),
+    [
+        ("SELECT COUNT(*) FROM t WHERE a = 1", '[{"n": 0}]', True),
+        ("SELECT SUM(x), MAX(y) FROM t WHERE a = 1", '[{"s": null, "m": null}]', True),
+        ("SELECT COUNT(*) FROM t WHERE a = 1", '[{"n": 3}]', False),
+        (
+            "SELECT a, COUNT(*) FROM t WHERE a = 1 GROUP BY a",
+            '[{"a": 0, "n": 0}]',
+            False,
+        ),
+        ("SELECT x FROM t WHERE a = 1", '[{"x": 0}]', False),
+        ("SELECT COUNT(*) OVER () FROM t WHERE a = 1", '[{"n": 0}]', False),
+        ("SELECT x FROM t WHERE a = (SELECT MAX(a) FROM t)", '[{"x": 0}]', False),
+        ("SELECT COUNT(*) FROM t WHERE a = 1", '[{"n": 0}, {"n": 0}]', False),
+        ("SELECT BOOL_OR(b) FROM t WHERE a = 1", '[{"b": false}]', False),
+    ],
+)
+def test_what_counts_as_an_aggregate_over_no_rows(
+    sql: str, rows: str, expected: bool
+) -> None:
+    import sqlglot
+
+    from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
+
+    response = QueryResponse(result=[rows], sliced=False)
+
+    assert empty_result.is_zero_aggregate_result(sqlglot.parse_one(sql), response) is (
+        expected
+    )

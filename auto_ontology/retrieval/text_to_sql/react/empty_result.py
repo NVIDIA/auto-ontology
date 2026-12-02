@@ -23,10 +23,19 @@ evidence cannot be gathered, the rejection says so instead of passing the
 empty result as checked. Where queries are charged nothing is probed, since
 the model decides what to spend. The episode's last answer attempt is accepted
 without probing because the model would get no turn to use the evidence.
+
+An ungrouped aggregate over no rows does not come back empty: ``COUNT(*)``
+returns one row holding 0, ``SUM`` one holding NULL. Such a result gets the
+same probes, but a zero can be the right answer ("how many orders were late?"),
+so it is held back only when the probes show a filter matching nothing on its
+own -- the shape of a literal that does not match how the value is stored.
+Otherwise, and whenever the probes cannot run, the zero is accepted without
+costing the model a turn.
 """
 
 from __future__ import annotations
 
+import json
 import numbers
 import re
 from dataclasses import dataclass
@@ -62,6 +71,8 @@ _EQUALITY = (exp.EQ, exp.In)
 _RANGE = (exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between)
 _PATTERN = (exp.Like, exp.ILike)
 _NOT_PROBED_ALONE = (exp.AggFunc, exp.Window, exp.Subquery, exp.Select)
+# How a probe line says its filter matched nothing on its own.
+_NO_MATCH = "matches no row of"
 
 
 @dataclass
@@ -81,6 +92,52 @@ def is_empty_result(db_response: QueryResponse) -> bool:
     )
 
 
+def _is_zero_or_null(value: Any) -> bool:
+    """Whether *value* is what an aggregate yields over no rows: NULL or zero."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    try:
+        return float(value) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def is_zero_aggregate_result(
+    statement: exp.Expression | None, db_response: QueryResponse
+) -> bool:
+    """Whether an ungrouped aggregate came back with nothing to aggregate.
+
+    ``SELECT COUNT(*) ... WHERE name = 'France'`` matches no row when the
+    column stores ``'FRANCE'``, yet returns one row holding 0, so it never
+    looks empty. Only that shape counts: one row, every value 0 or NULL, from
+    a top-level SELECT with no GROUP BY that aggregates outside a window. A
+    grouped query over no rows returns no rows, and a row of zeros from a
+    query that aggregates nothing is a stored value, not an absence.
+    """
+    if not isinstance(statement, exp.Select) or statement.args.get("group"):
+        return False
+    if not any(
+        agg.find_ancestor(exp.Select) is statement
+        and agg.find_ancestor(exp.Window) is None
+        for agg in statement.find_all(exp.AggFunc)
+    ):
+        return False
+    if not db_response.result or len(db_response.result) != 1:
+        return False
+    try:
+        rows = json.loads(db_response.result[0] or "")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(rows, list) or len(rows) != 1:
+        return False
+    row = rows[0]
+    return (
+        isinstance(row, dict) and bool(row) and all(map(_is_zero_or_null, row.values()))
+    )
+
+
 def empty_result_rejection(
     ctx: ToolContext,
     connector: SQLDatabase,
@@ -91,20 +148,25 @@ def empty_result_rejection(
     """Why an empty result from a filtered query is not accepted yet, or ``None``.
 
     ``None`` on the last answer attempt, for a result with rows, a query without
-    WHERE or HAVING, and a query this already rejected once.
+    WHERE or HAVING, and a query this already rejected once. An aggregate over
+    no rows (see :func:`is_zero_aggregate_result`) is rejected only when a
+    filter provably matches nothing on its own.
     """
     if not config.empty_result_check_enabled() or ctx.last_answer_attempt:
         return None
-    if (
-        statement is None
-        or not is_empty_result(db_response)
-        or not any(statement.find_all(exp.Where, exp.Having))
-    ):
+    if statement is None or not any(statement.find_all(exp.Where, exp.Having)):
+        return None
+    zero_aggregate = not is_empty_result(db_response) and is_zero_aggregate_result(
+        statement, db_response
+    )
+    if not zero_aggregate and not is_empty_result(db_response):
         return None
     query = statement.sql()
     if query in ctx.empty_result_checked:
         return None
     ctx.empty_result_checked.add(query)
+    if zero_aggregate:
+        return _zero_aggregate_rejection(ctx, connector, statement, resubmit)
     again = f"If 0 rows is the right answer, {resubmit} again."
     if ctx.cost_status is not None or ctx.can_run_queries is not None:
         return _unchecked("queries here are charged, so none were run", again)
@@ -147,6 +209,46 @@ def empty_result_rejection(
         "was run alone against its table:\n"
         + "\n".join(lines)
         + f"\nFix the query if a filter is wrong. {again}"
+    )
+
+
+def _zero_aggregate_rejection(
+    ctx: ToolContext,
+    connector: SQLDatabase,
+    statement: exp.Expression,
+    resubmit: str,
+) -> str | None:
+    """The rejection for an aggregate over no rows, or ``None`` to accept it.
+
+    Unlike an empty result, nothing is said when the filters cannot be
+    probed or every one of them matches rows alone: the zero stands.
+    """
+    if ctx.cost_status is not None or ctx.can_run_queries is not None:
+        return None
+    if getattr(connector, "supports_statement_timeout", False) is not True:
+        return None
+    dialect = getattr(connector, "dialect", None) or None
+    filters = literal_filters(statement, catalog_for(ctx, connector))
+    probed = [f for f in filters if f.table is not None][:_MAX_FILTERS]
+    if not probed:
+        return None
+    executor = ProbeExecutor(
+        connector,
+        max_calls=_MAX_PROBES,
+        max_rows=_SAMPLE_VALUES + 1,
+        total_timeout_s=get_sql_query_timeout_seconds(),
+    )
+    lines = [_probe(executor, f, f.table, dialect) for f in probed if f.table]
+    if not any(_NO_MATCH in line for line in lines):
+        return None
+    return (
+        "Not accepted yet. The aggregate matched no rows: it returned a single "
+        "row of 0 or NULL. A filter value that does not match how the data "
+        "stores it matches nothing too, so each filter was run alone against "
+        "its table:\n"
+        + "\n".join(lines)
+        + f"\nFix the query if a filter is wrong. If 0 is the right answer, "
+        f"{resubmit} again."
     )
 
 
@@ -321,7 +423,7 @@ def _probe(
             f"- {shown}: matches rows on its own, so the rows drop out where it "
             "meets the other filters or the joins."
         )
-    head = f"- {shown}: matches no row of {table.name} on its own."
+    head = f"- {shown}: {_NO_MATCH} {table.name} on its own."
     subject = f.subject.copy()
     plain = all(isinstance(v, exp.Literal) for v in f.literals)
     if isinstance(f.predicate, _EQUALITY) and plain:
