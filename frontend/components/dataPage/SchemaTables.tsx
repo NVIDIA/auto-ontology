@@ -101,6 +101,12 @@ const TableTagsEditor = ({
 	// Whether this editor is still on screen: a tag can finish being made after Discard, and the
 	// draft it would write belongs to an edit session that is over.
 	const mounted = useRef(true);
+	// Whether a save is running: it takes a snapshot of the draft and clears it when done, so a tag
+	// put on the draft meanwhile would be dropped without a word.
+	const savingRef = useRef(disabled);
+	useEffect(() => {
+		savingRef.current = disabled;
+	}, [disabled]);
 	useEffect(() => {
 		mounted.current = true;
 		return () => {
@@ -120,6 +126,11 @@ const TableTagsEditor = ({
 		await addTagToVocabulary(queryClient, chip);
 		// The tag exists either way; it is only put on the table in a session still open.
 		if (!mounted.current) return {};
+		if (savingRef.current) {
+			return {
+				error: 'The tag was created, but the table was saving. Add it once the save is done.',
+			};
+		}
 		apply([...latest.current, chip]);
 		return {};
 	};
