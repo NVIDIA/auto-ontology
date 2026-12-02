@@ -913,6 +913,12 @@ def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> 
             calls.append(("delete", node_id))
             return 1
 
+        def __enter__(self) -> "FakeVDB":
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            calls.append(("close", None))
+
     monkeypatch.setattr(embed, "resolve", lambda *_: "key")
     monkeypatch.setattr(embed, "get_embed_params", lambda: None)
     monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
@@ -932,7 +938,9 @@ def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> 
 
     embed.flush_import_embeddings(buffer)
 
-    assert calls == [("embed", 1), ("delete", "t1"), ("write", 1)]
+    # The store is closed once the write is done, so the import's pool is
+    # returned (#553).
+    assert calls == [("embed", 1), ("delete", "t1"), ("write", 1), ("close", None)]
 
 
 def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
