@@ -15,10 +15,12 @@ import contextlib
 from typing import Any, Iterator
 from unittest.mock import patch
 
+from auto_ontology.retrieval.conversation.search import TurnHit
 from auto_ontology.retrieval.conversation.semantic_search import (
+    _by_relevance,
     _matched_ids,
     _matched_path_endpoints,
-    _node_spans,
+    _node_turns,
 )
 
 
@@ -208,18 +210,56 @@ def test_turns_are_taken_breadth_first_across_attributes() -> None:
     """
     attributes = [_node("1", 10, 11, 12), _node("1", 40)]
 
-    spans = _node_spans(attributes, widen=0, limit=2)
+    picked = _node_turns(attributes, limit=2)
 
-    assert sorted(index for _, index, _ in spans) == [10, 40]
+    assert sorted(index for _, index in picked) == [10, 40]
 
 
-def test_each_cited_turn_gets_its_own_window() -> None:
-    """Not one span from an attribute's first turn to its last.
+def test_each_cited_turn_is_taken_on_its_own() -> None:
+    """Not everything from an attribute's first turn to its last.
 
     An attribute about a revised quota cites the original turn and the
-    revision, which is the point of it; a single span would read everything
-    in between.
+    revision, which is the point of it; one span across the pair would read
+    everything in between.
     """
-    spans = _node_spans([_node("1", 12, 48)], widen=0, limit=10)
+    assert _node_turns([_node("1", 12, 48)], limit=10) == [("1", 12), ("1", 48)]
 
-    assert spans == [("1", 12, 12), ("1", 48, 48)]
+
+def _turn(turn_index: int, distance: float | None) -> TurnHit:
+    return TurnHit(
+        conversation_id="1",
+        turn_index=turn_index,
+        session_index=None,
+        time_anchor=None,
+        question="q",
+        answer="a",
+        distance=distance,
+    )
+
+
+def test_the_two_routes_are_ranked_in_turn_rather_than_against_each_other() -> None:
+    """A distance and a position in a walk are not the same quantity.
+
+    So the node route's first goes first, then the vector route's, and so on.
+    Scoring them on one scale would mean inventing a conversion neither route
+    reports.
+    """
+    turns = {("1", index): _turn(index, None) for index in (5, 9)}
+    turns |= {("1", 2): _turn(2, 0.1), ("1", 7): _turn(7, 0.4)}
+
+    order = _by_relevance([("1", 9), ("1", 5)], turns)
+
+    assert order == [("1", 9), ("1", 2), ("1", 5), ("1", 7)]
+
+
+def test_a_widened_neighbour_is_not_ranked_at_all() -> None:
+    """It matched nothing. It is here because the turn beside it did."""
+    turns = {("1", 4): _turn(4, None), ("1", 5): _turn(5, 0.2)}
+
+    assert _by_relevance([], turns) == [("1", 5)]
+
+
+def test_a_turn_both_routes_found_is_ranked_once() -> None:
+    turns = {("1", 3): _turn(3, 0.2)}
+
+    assert _by_relevance([("1", 3)], turns) == [("1", 3)]

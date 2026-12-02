@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import html
 
+from auto_ontology.conversations.store import fetch_turns
 from auto_ontology.retrieval.conversation import TurnHit, search_semantic
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -137,6 +138,14 @@ def conversation(ctx: ToolContext, query: str) -> str:
         )
 
     limit = config.max_conversation_observation_chars()
+    # Which turns are worth their body, decided before anything is written,
+    # because the order they are written in has nothing to say about it. The
+    # turns arrive sorted by transcript position so that a reader meets a
+    # revision after the thing it revised; taking the first few of that for
+    # the full tier gave the bodies to the earliest turns and left the best
+    # match as a title. A question whose answer was said late read as
+    # unanswerable while the sentence holding it sat one tier down.
+    best = set(hits.by_relevance[:_FULL_TURNS])
     blocks = []
     if hits.note:
         # Clear of the 120 _fit holds back for its own trailer, so the note is
@@ -144,6 +153,72 @@ def conversation(ctx: ToolContext, query: str) -> str:
         # takes the closing fence with it.
         room = max(limit - 200, 1)
         blocks.append(_fence("conversation_note", "", hits.note, room))
+    # Said here, not only in the tool's description, because the description
+    # is read once and far from the moment it matters. Ahead of the turns
+    # rather than after them: _fit drops from the end, so a trailer would go
+    # missing on exactly the long results that have the most to read. No
+    # transcript name is quoted into it -- those are stored text, and a line
+    # the model reads as an instruction is the wrong place to interpolate any.
+    if len(hits.turns) > _FULL_TURNS:
+        blocks.append(
+            f"{len(hits.turns) - _FULL_TURNS} of the turns below are shown by "
+            "question alone. read_turn, with the conversation and n from one "
+            "of their tags, reads that turn's answer."
+        )
     for position, hit in enumerate(hits.turns):
-        blocks.append(_turn_block(hit) if position < _FULL_TURNS else _turn_line(hit))
+        # Nothing ranked means nothing to rank by -- every turn was widened
+        # into rather than matched -- and position is as good a tiebreak as
+        # any other.
+        full = (
+            (hit.conversation_id, hit.turn_index) in best
+            if best
+            else position < _FULL_TURNS
+        )
+        blocks.append(_turn_block(hit) if full else _turn_line(hit))
     return _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
+
+
+def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
+    """One turn in full, named rather than searched for.
+
+    The search shows three turns with their answers and the rest by question
+    alone, and the budget is the reason: a turn averages some 4,700 characters
+    and a dozen of them would be the whole observation. A model that can read
+    the one it means afterwards loses nothing to that -- it has the turn's
+    identity from the tag it was shown, so this is a lookup, with no embedding
+    and no second search to return something other than what was asked for.
+
+    Sets ``ctx.conversation_retrieved``, as the search does, but only when a
+    turn came back. A read that found nothing is not evidence of anything.
+    """
+    if not ctx.database_name:
+        return "No database selected, so there are no conversations to read."
+    try:
+        index = int(turn)
+    except (TypeError, ValueError):
+        return f"Error: turn is a turn number, and {turn!r} is not one."
+
+    # Scoped to this episode's memory by *database_name* and to one transcript
+    # by *conversation*. Turn numbers restart in every transcript, so without
+    # the second a number alone would reach into any of them.
+    rows = fetch_turns(ctx.database_name, spans=[(str(conversation), index, index)])
+    if not rows:
+        return (
+            f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
+            "conversation and n attributes of a turn a search returned name "
+            "one that can be read."
+        )
+
+    ctx.conversation_retrieved = True
+    row = rows[0]
+    return _turn_block(
+        TurnHit(
+            conversation_id=str(row["conversation_id"]),
+            turn_index=int(row["turn_index"]),
+            session_index=row["session_index"],
+            time_anchor=row["time_anchor"],
+            question=row["question"] or "",
+            answer=row["answer"] or "",
+            distance=None,
+        )
+    )
