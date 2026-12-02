@@ -59,7 +59,6 @@ from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
     fetch_schema_ids_for_database,
     fetch_tables_by_ids,
-    find_column_id_by_table_and_name,
 )
 from auto_ontology.dal.search import fetch_global_search, search_tokens
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
@@ -67,6 +66,7 @@ from auto_ontology.retrieval.data_access.candidates import _get_candidates_infor
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
+from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
     get_semantic_objects_retriever,
@@ -487,29 +487,66 @@ def _definition_block(hit: dict) -> str | None:
     return None
 
 
-def _anchor_column_id(ctx: ToolContext, table: dict) -> str | None:
-    """Any column id on *table*, which is all :func:`find_join_path` needs."""
-    table_id = str(table["id"])
-    if table_id not in ctx.anchor_column_ids:
-        columns = table.get("columns") or []
-        ctx.anchor_column_ids[table_id] = (
-            find_column_id_by_table_and_name(
-                str(table.get("name")),
-                str(columns[0].get("name")),
-                table.get("database_name") or ctx.database_name,
-            )
-            if columns
-            else None
+def _anchor_column_id(table: dict) -> str | None:
+    """Use a catalog column ID from this exact table as its join anchor."""
+    columns = table.get("columns") or []
+    return columns[0].get("id") if columns else None
+
+
+def _dialect(ctx: ToolContext, database_name: str | None) -> str:
+    """The sqlglot dialect of *database_name*'s connector; generic when unknown."""
+    for connector in ctx.connectors:
+        if (
+            not database_name
+            or getattr(connector, "database_name", None) == database_name
+        ):
+            return getattr(connector, "dialect", None) or ""
+    return ""
+
+
+def _join_operand(
+    column: str, data_type: str, other_type: str, *, trim: bool, dialect: str
+) -> str:
+    """*column* as one side of a join compares it, the way ``resolve_semantic_fks``
+    confirmed the edge.
+
+    A text column compared with one of another type is compared as text, so the
+    other side is cast: Postgres and its kin refuse ``text = integer``. Only a
+    text column is trimmed, as ``TRIM`` takes no other type; a column whose type
+    the catalog does not know may be text, so it is trimmed too.
+    """
+    if data_type and not is_string_type(data_type) and is_string_type(other_type):
+        return exp.Cast(this=exp.var(column), to=exp.DataType.build("TEXT")).sql(
+            dialect=dialect
         )
-    return ctx.anchor_column_ids[table_id]
+    if trim and (not data_type or is_string_type(data_type)):
+        return f"TRIM({column})"
+    return column
 
 
-def _hop_text(hop: dict) -> str:
+def _hop_text(hop: dict, dialect: str = "") -> str:
     left = ".".join(p for p in (hop.get("source_schema"), hop.get("source_table")) if p)
     right = ".".join(
         p for p in (hop.get("target_schema"), hop.get("target_table")) if p
     )
-    return f"{left}.{hop.get('source_column')} = {right}.{hop.get('target_column')}"
+    source_type = hop.get("source_type") or ""
+    target_type = hop.get("target_type") or ""
+    trim = bool(hop.get("trim"))
+    source = _join_operand(
+        f"{left}.{hop.get('source_column')}",
+        source_type,
+        target_type,
+        trim=trim,
+        dialect=dialect,
+    )
+    target = _join_operand(
+        f"{right}.{hop.get('target_column')}",
+        target_type,
+        source_type,
+        trim=trim,
+        dialect=dialect,
+    )
+    return f"{source} = {target}"
 
 
 def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:
@@ -569,15 +606,16 @@ def _join_lines(
                 return lines
             lookups += 1
             ctx.joined_pairs.add(pair)
-            anchor = _anchor_column_id(ctx, table)
-            dest = _anchor_column_id(ctx, other)
+            anchor = _anchor_column_id(table)
+            dest = _anchor_column_id(other)
             if not anchor or not dest:
                 continue
             hops = find_join_path(anchor, dest)
             if hops:
                 ctx.join_paths.append({"path": hops})
+                dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
                 line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
-                    _hop_text(h) for h in hops
+                    _hop_text(h, dialect) for h in hops
                 )
                 lines.append((line, _hop_tables(hops)))
     return lines

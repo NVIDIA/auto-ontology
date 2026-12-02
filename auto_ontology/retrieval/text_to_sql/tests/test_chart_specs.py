@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 
 from auto_ontology.retrieval.text_to_sql.visualization.chart_specs import (
     build_chart_spec,
+)
+from auto_ontology.retrieval.text_to_sql.visualization.helpers import (
+    parse_sql_response_to_dataframe,
 )
 from auto_ontology.retrieval.text_to_sql.visualization.prompts import PlotRecommendation
 
@@ -326,3 +331,108 @@ def test_line_chart_with_hue_tolerates_mixed_type_x_values() -> None:
     )
     assert spec is not None
     assert [d["Period"] for d in spec["data"]] == [2, "n/a", 1]
+
+
+# --- text that only looks numeric ---------------------------------------------
+
+
+def _parsed(rows: list[dict[str, object]]) -> pd.DataFrame:
+    df = parse_sql_response_to_dataframe([json.dumps(rows)])
+    assert df is not None
+    return df
+
+
+def test_zero_padded_codes_stay_distinct_categories() -> None:
+    """ZIP codes are text: '02134' and '2134' are different places."""
+    df = _parsed(
+        [
+            {"zip_code": "02134", "orders": 5},
+            {"zip_code": "2134", "orders": 8},
+            {"zip_code": "00501", "orders": 1},
+        ]
+    )
+    assert df["zip_code"].tolist() == ["02134", "2134", "00501"]
+
+    spec = build_chart_spec(df, _plot(x="zip_code", y="orders"))
+
+    assert spec is not None
+    assert sorted(row["zip_code"] for row in spec["data"]) == [
+        "00501",
+        "02134",
+        "2134",
+    ]
+
+
+def test_only_thousands_separators_are_dropped_from_numeric_text() -> None:
+    df = _parsed(
+        [
+            {"total": "1,234", "ratio": "1,2"},
+            {"total": "-12.5", "ratio": "3"},
+        ]
+    )
+    assert df["total"].tolist() == [1234, -12.5]
+    assert df["ratio"].tolist() == ["1,2", "3"]
+
+
+def test_na_sentinel_preserves_a_numeric_column() -> None:
+    df = _parsed(
+        [
+            {"category": "A", "total": "1,234"},
+            {"category": "B", "total": "N/A"},
+        ]
+    )
+
+    assert df.iloc[0]["total"] == 1234
+    assert pd.isna(df.iloc[1]["total"])
+
+    spec = build_chart_spec(df, _plot(x="category", y="total"))
+    assert spec is not None
+
+
+def test_large_integer_text_keeps_its_exact_value() -> None:
+    df = _parsed([{"identifier": "9007199254740993"}])
+
+    assert df.iloc[0]["identifier"] == 9007199254740993
+
+
+def test_sql_null_does_not_round_distinct_large_integer_categories() -> None:
+    df = _parsed(
+        [
+            {"identifier": "9007199254740992", "orders": 3},
+            {"identifier": "9007199254740993", "orders": 5},
+            {"identifier": None, "orders": 7},
+        ]
+    )
+
+    assert str(df["identifier"].dtype) == "Int64"
+    assert df["identifier"].tolist() == [
+        9007199254740992,
+        9007199254740993,
+        pd.NA,
+    ]
+
+    spec = build_chart_spec(df, _plot(x="identifier", y="orders"))
+    assert spec is not None
+    assert spec["data"] == [
+        {"identifier": 9007199254740992, "orders": 3},
+        {"identifier": 9007199254740993, "orders": 5},
+    ]
+
+
+def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None:
+    df = _parsed(
+        [
+            {"zip_code": 2134, "orders": 3},
+            {"zip_code": "2134", "orders": 5},
+            {"zip_code": "02134", "orders": 5},
+        ]
+    )
+    assert df["zip_code"].tolist() == ["2134", "2134", "02134"]
+
+    spec = build_chart_spec(df, _plot(x="zip_code", y="orders"))
+
+    assert spec is not None
+    assert spec["data"] == [
+        {"zip_code": "2134", "orders": 8},
+        {"zip_code": "02134", "orders": 5},
+    ]

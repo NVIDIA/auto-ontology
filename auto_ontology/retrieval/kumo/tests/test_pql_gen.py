@@ -113,6 +113,61 @@ def test_resolve_indices_uses_ids_loaded_into_graph() -> None:
     ) == (["job-in-graph-1", "job-in-graph-2"], 3)
 
 
+class _ReadOnlyConnector:
+    """Records how the entity SQL was run, like a connector that can refuse writes."""
+
+    dialect = "postgres"
+    supports_read_only = True
+    supports_statement_timeout = True
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def execute(self, sql: str, **kwargs: object) -> pd.DataFrame:
+        self.calls.append((sql, kwargs))
+        return pd.DataFrame({"order_id": [1]})
+
+
+@pytest.mark.parametrize(
+    "entity_sql",
+    [
+        "WITH u AS (UPDATE orders SET status = 'x' WHERE order_id = 1 "
+        "RETURNING order_id) SELECT order_id FROM u",
+        "SELECT order_id INTO stolen FROM orders",
+        "SELECT order_id FROM orders FOR UPDATE",
+        "SELECT order_id FROM orders WHERE nextval('s') > 0",
+        "SELECT order_id FROM orders; DELETE FROM orders",
+        "DELETE FROM orders RETURNING order_id",
+    ],
+)
+def test_resolve_indices_refuses_entity_sql_that_writes(entity_sql: str) -> None:
+    connector = _ReadOnlyConnector()
+
+    with pytest.raises(ValueError, match="Entity-selection SQL was not run"):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            entity_sql,
+            connector,
+            10,
+        )
+
+    assert connector.calls == []
+
+
+def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
+    connector = _ReadOnlyConnector()
+
+    assert _resolve_indices(
+        "PREDICT orders.status FOR EACH orders.order_id",
+        "SELECT order_id FROM orders WHERE status = 'pending'",
+        connector,
+        10,
+    ) == ([1], 1)
+    [(_sql, kwargs)] = connector.calls
+    assert kwargs["read_only"] is True
+    assert kwargs["timeout_s"] > 0
+
+
 def test_row_limit_rejection_is_a_context_capacity_error() -> None:
     """It must reach the neighbourhood backoff, not escape into the PQL regenerate loop."""
     assert _is_context_capacity_error(_ROW_LIMIT_ERROR)

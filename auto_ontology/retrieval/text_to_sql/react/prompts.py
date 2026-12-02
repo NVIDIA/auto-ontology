@@ -505,9 +505,30 @@ PREDICT_TOOL = {
         "name": ToolName.PREDICT,
         "description": (
             "Answer a question about the future with a KumoRFM prediction over "
-            "the tables retrieve has shown. Ends the episode once it runs."
+            "the tables retrieve has shown. Ends the episode once it runs. "
+            "Copy explicitly requested prediction and context dates from the question. "
+            "Do not use dates from filters or the forecast target window as origins."
         ),
-        "parameters": {"type": "object", "properties": {}},
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "forecast_origin": {
+                    "type": "string",
+                    "description": (
+                        "The requested prediction start or as-of date, verbatim. "
+                        "Pass the original text even if the format is unsupported. Omit when unspecified."
+                    ),
+                },
+                "context_origin": {
+                    "type": "string",
+                    "description": (
+                        "The separately requested cutoff for in-context examples, "
+                        "verbatim. Use with forecast_origin."
+                    ),
+                },
+            },
+            "additionalProperties": False,
+        },
     },
 }
 
@@ -538,6 +559,63 @@ GREP_TOOL = {
                 },
             },
             "required": ["page"],
+        },
+    },
+}
+
+#: Reading one turn the search already found, in full.
+#:
+#: A tool of its own rather than a fourth ``purpose``, though the three
+#: purposes were deliberately kept to one tool. Those are one search rendered
+#: three ways; this is not a search at all. It takes a transcript and a number
+#: the model is copying off an observation, which a free-text ``query`` could
+#: only carry as a string to be parsed back apart -- and a mistyped one would
+#: come back as a search that found nothing rather than as a wrong id.
+READ_TURN_TOOL = {
+    "type": "function",
+    "function": {
+        "name": ToolName.READ_TURN,
+        "description": (
+            "Read one conversation turn in full. A conversation search shows a "
+            "few turns with their answers and the rest by question alone; this "
+            "reads the answer of one of those, named by the conversation and n "
+            "in its tag. Use it when a turn's question looks like where the "
+            "answer is and you have not been shown its answer."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "conversation": {
+                    "type": "string",
+                    "description": "The transcript, from a turn's conversation attribute.",
+                },
+                "turn": {
+                    "type": "integer",
+                    "description": "The turn number, from the same turn's n attribute.",
+                },
+            },
+            "required": ["conversation", "turn"],
+        },
+    },
+}
+
+ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": ToolName.ASK_USER,
+        "description": (
+            "Ask the user a clarification question about their request, when it "
+            "is ambiguous and you need more information. Returns their reply."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "One question for the user.",
+                }
+            },
+            "required": ["question"],
         },
     },
 }
@@ -686,10 +764,39 @@ def tools_for(
     calculation_answers: bool = True,
     information_answers: bool = False,
     conversation_answers: bool = False,
+    ask_user: bool = False,
 ) -> list[dict]:
-    """The tools offered in *mode*; on the last turn, only the ones that answer."""
+    """The tools offered in *mode*; on the last turn, only the ones that answer.
+
+    *ask_user* adds ``ask_user``, which never answers, so the last turn does
+    not offer it. Only a ``sql`` episode offers it: ``predict`` builds its
+    input from the question alone, so a reply would not reach the prediction.
+    """
+    tools = _mode_tools(
+        mode, last_turn, calculation_answers, information_answers, conversation_answers
+    )
+    if ask_user and mode == EpisodeMode.SQL and not last_turn:
+        return [*tools, ASK_USER_TOOL]
+    return tools
+
+
+def _mode_tools(
+    mode: EpisodeMode,
+    last_turn: bool,
+    calculation_answers: bool,
+    information_answers: bool,
+    conversation_answers: bool,
+) -> list[dict]:
     if mode == EpisodeMode.PREDICT:
         return [PREDICT_TOOL] if last_turn else [RETRIEVE_TOOL, PREDICT_TOOL]
+    # Reading a turn needs transcripts to read, and the same gate that decides
+    # whether they may be searched at all. Never on the last turn: it does not
+    # answer, and a turn spent reading is the answer lost.
+    reading = (
+        [READ_TURN_TOOL]
+        if conversation_answers_offered(conversation_answers) and not last_turn
+        else []
+    )
     if config.submit_tool_enabled():
         prose = prose_answers_offered(information_answers, conversation_answers)
         submit = SUBMIT_WITH_OPTIONAL_SQL_TOOL if prose else SUBMIT_TOOL
@@ -705,12 +812,16 @@ def tools_for(
         # No run_sql with nothing to run it on. A tool that can only fail is
         # worse than an absent one: the model spends turns discovering that.
         if not calculation_answers:
-            return [submit] if last_turn else [retrieve, submit]
+            return [submit] if last_turn else [retrieve, *reading, submit]
         answer, sql_tools = submit, [retrieve, RUN_SQL_TOOL, submit]
     else:
         answer, sql_tools = FINAL_RUN_SQL_TOOL, [RETRIEVE_TOOL, FINAL_RUN_SQL_TOOL]
     if config.grep_enabled():
         sql_tools.insert(2, GREP_TOOL)
+    # After retrieve, which is what produces the turn it reads, and after the
+    # grep insert so that one keeps counting positions in the list it was
+    # written against.
+    sql_tools[1:1] = reading
     if mode == EpisodeMode.AUTO:
         return [answer, PREDICT_TOOL] if last_turn else [*sql_tools, PREDICT_TOOL]
     return [answer] if last_turn else sql_tools

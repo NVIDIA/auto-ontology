@@ -73,6 +73,13 @@ class ToolContext:
     ``can_run_queries`` comes with it: False once the next query would be
     refused, so the episode can still submit instead of trying to run one.
 
+    ``ask_user`` is for callers whose user can be asked, such as a benchmark's
+    simulated user: it takes the model's question and returns the user's reply.
+    The episode offers the ``ask_user`` tool only when it is set and
+    ``TEXT_TO_SQL_REACT_ASK_USER`` is on, and only in a ``sql`` episode.
+    ``answered_questions`` holds the questions the user replied to; asking one
+    again is refused, while a question whose call failed can be asked again.
+
     ``empty_result_checked`` holds the queries ``submit`` held back once for
     an empty result to check their filters; the same query is accepted next,
     and a query on the last answer attempt is accepted without checking.
@@ -80,6 +87,10 @@ class ToolContext:
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
+
+    ``requirements`` is what the question states, read once on the first SQL
+    submission (``None`` until then); ``requirements_checked`` holds the queries
+    ``submit`` held back once for missing one of them.
     """
 
     connectors: list[SQLDatabase]
@@ -97,7 +108,6 @@ class ToolContext:
     submitted_database: str | None = None
     joined_pairs: set[frozenset[str]] = field(default_factory=set)
     join_paths: list[dict[str, Any]] = field(default_factory=list)
-    anchor_column_ids: dict[str, str | None] = field(default_factory=dict)
     sibling_pairs: set[frozenset[str]] = field(default_factory=set)
     catalog_tables: list[dict[str, Any]] | None = None
     row_counts: dict[str, int | None] = field(default_factory=dict)
@@ -111,9 +121,13 @@ class ToolContext:
     shown_analyses: dict[str, dict[str, str]] = field(default_factory=dict)
     cost_status: Callable[[], str | None] | None = None
     can_run_queries: Callable[[], bool] | None = None
+    ask_user: Callable[[str], str] | None = None
+    answered_questions: set[str] = field(default_factory=set)
     empty_result_checked: set[str] = field(default_factory=set)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    requirements: list[Any] | None = None
+    requirements_checked: set[str] = field(default_factory=set)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:
