@@ -8,6 +8,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom';
 import { PopoverAlign } from '@/enums/popover';
 
+const DEFAULT_SURFACE =
+	'rounded-lg border border-zinc-200 bg-white shadow-lg dark:border-zinc-700 dark:bg-zinc-800';
+
 /** Distance between the trigger and the panel, in pixels. */
 const GAP = 4;
 
@@ -26,6 +29,8 @@ type PopoverProps = {
 	align?: PopoverAlign;
 	/** The panel's own width and padding — its surface and position are set here. */
 	panelClassName?: string;
+	/** The panel's border, fill and shadow, for a panel that is not the default card. */
+	surfaceClassName?: string;
 	className?: string;
 	/**
 	 * Treats the panel as an ARIA menu: focus moves to the checked item (or the
@@ -78,6 +83,7 @@ export const Popover = ({
 	children,
 	align = PopoverAlign.Right,
 	panelClassName = '',
+	surfaceClassName = DEFAULT_SURFACE,
 	className = '',
 	menu = false,
 	restoreFocus = menu,
@@ -261,7 +267,7 @@ export const Popover = ({
 						ref={panelRef}
 						style={position}
 						onKeyDown={menu ? handleMenuKeyDown : undefined}
-						className={`fixed z-[1000] rounded-lg border border-zinc-200 bg-white shadow-lg dark:border-zinc-700 dark:bg-zinc-800 ${panelClassName}`}
+						className={`fixed z-[1000] ${surfaceClassName} ${panelClassName}`}
 					>
 						{children({ close: closeToTrigger })}
 					</div>,
