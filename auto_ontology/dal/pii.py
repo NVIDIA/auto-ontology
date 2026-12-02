@@ -8,7 +8,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, Text, exists, literal, not_, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    delete,
+    exists,
+    literal,
+    not_,
+    or_,
+    select,
+)
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
@@ -121,7 +131,10 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
     tag counts, and a column cleared once is not touched again: the pass is
     idempotent and the first run is the backfill.
 
-    Returns how many columns were cleared.
+    The columns' stored lookup values (``catalog_column_value``) are deleted in
+    the same pass, since they are the same values kept in full.
+
+    Returns how many columns were cleared of either.
     """
     scope = _pii_column_scope(column_ids)
     if scope is None:
@@ -131,19 +144,30 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
         *(s.catalog_column.c[name].is_not(None) for name in VALUE_PROFILE_COLUMNS)
     )
 
-    cleared = 0
-    for chunk in chunks:
-        conditions = [tagged, holding]
-        if chunk is not None:
-            conditions.append(s.catalog_column.c.id.in_(chunk))
-        rows = store().query_write(
-            s.catalog_column.update()
-            .where(*conditions)
-            .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
-            .returning(s.catalog_column.c.id)
-        )
-        cleared += len(rows)
-    return cleared
+    cleared: set[str] = set()
+    with write_transaction():
+        for chunk in chunks:
+            conditions = [tagged, holding]
+            if chunk is not None:
+                conditions.append(s.catalog_column.c.id.in_(chunk))
+            rows = store().query_write(
+                s.catalog_column.update()
+                .where(*conditions)
+                .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
+                .returning(s.catalog_column.c.id)
+            )
+            cleared.update(str(row["id"]) for row in rows)
+
+            tagged_ids = select(s.catalog_column.c.id).where(tagged)
+            if chunk is not None:
+                tagged_ids = tagged_ids.where(s.catalog_column.c.id.in_(chunk))
+            rows = store().query_write(
+                delete(s.catalog_column_value)
+                .where(s.catalog_column_value.c.column_id.in_(tagged_ids))
+                .returning(s.catalog_column_value.c.column_id)
+            )
+            cleared.update(str(row["column_id"]) for row in rows)
+    return len(cleared)
 
 
 def fetch_attributes_of_pii_columns(

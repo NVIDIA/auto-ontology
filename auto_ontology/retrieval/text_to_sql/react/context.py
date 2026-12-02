@@ -87,6 +87,10 @@ class ToolContext:
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
+
+    ``shown_values`` holds each stored value a STORED VALUES line already
+    named, as ``(table id, column, value)``, so a later ``retrieve`` showing
+    the same table does not repeat it.
     """
 
     connectors: list[SQLDatabase]
@@ -122,6 +126,7 @@ class ToolContext:
     empty_result_checked: set[str] = field(default_factory=set)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    shown_values: set[tuple[str, str, str]] = field(default_factory=set)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

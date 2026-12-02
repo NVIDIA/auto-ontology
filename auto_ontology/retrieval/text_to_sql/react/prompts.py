@@ -109,7 +109,10 @@ asks to list or break down; do not add a key or id to it.
 
 Use only tables and columns a retrieve result showed you. A SIMILAR line names \
 tables that hold nearly the same data; compare them with run_sql before you \
-choose one.
+choose one. A STORED VALUES line reading = '...' gives how a value the question \
+names is spelled in that column: filter on that spelling. A line naming the \
+closest value, or a value the phrase is only inside, is not an equality: \
+decide whether the question means that value before filtering on it.
 
 SELECT the requested outputs from left to right in the same order the question \
 and its clarifications name them. When a breakdown asks for counts and \

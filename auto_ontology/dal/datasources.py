@@ -28,6 +28,7 @@ from sqlalchemy import (
     and_,
     case,
     column,
+    delete,
     distinct,
     func,
     literal,
@@ -529,18 +530,32 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     before a column was withheld from sampling would otherwise outlive the
     decision. A stale ``is_unique`` is not harmless: it keeps the column a
     semantic FK target, whose values are probed live when none are stored.
+
+    The columns' stored lookup values (``catalog_column_value``) are deleted
+    too: they are the same values, kept in full.
     """
     names = list(column_names)
     if not names:
         return
-    store().query_write(
-        update(s.catalog_column)
-        .where(
-            s.catalog_column.c.table_id == table_id,
-            s.catalog_column.c.name.in_(names),
+    with write_transaction():
+        store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name.in_(names),
+            )
+            .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
         )
-        .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
-    )
+        store().query_write(
+            delete(s.catalog_column_value).where(
+                s.catalog_column_value.c.column_id.in_(
+                    select(s.catalog_column.c.id).where(
+                        s.catalog_column.c.table_id == table_id,
+                        s.catalog_column.c.name.in_(names),
+                    )
+                )
+            )
+        )
 
 
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:

@@ -66,6 +66,7 @@ from auto_ontology.retrieval.data_access.candidates import _get_candidates_infor
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
+from auto_ontology.retrieval.text_to_sql.react.values import stored_value_lines
 from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
@@ -751,8 +752,9 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         return {(table.get("schema_name"), table.get("name"))}
 
     # Most useful first, since the limit shortens or only names what comes
-    # last: new tables, how they join, definitions that carry SQL, then tables
-    # seen before. Each block carries the tables it names.
+    # last: new tables, the stored values the question names in them, how
+    # they join, definitions that carry SQL, then tables seen before. Each
+    # block carries the tables it names.
     new_blocks = {
         str(t["id"]): _table_block(t, matched.get(str(t["id"]), set()), False)
         for t in new_tables
@@ -760,6 +762,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = [
         (new_blocks[str(t["id"])], own(t)) for t in new_tables
     ]
+    values = (
+        stored_value_lines(ctx, query, new_tables + revisited)
+        if config.stored_values_enabled()
+        else None
+    )
+    if values is not None:
+        named.append((values.text, set().union(*(own(t) for t in values.tables))))
     named += _join_lines(ctx, new_tables)
     if config.siblings_enabled():
         named += [
@@ -812,6 +821,8 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             if kept.get(new_blocks[str(t["id"])]) == new_blocks[str(t["id"])]
         }
     )
+    if values is not None and kept.get(values.text) == values.text:
+        ctx.shown_values.update(values.keys)
     for block, hit in analysis_by_block.items():
         if kept.get(block) == block:
             ctx.shown_analyses[str(hit["id"])] = {

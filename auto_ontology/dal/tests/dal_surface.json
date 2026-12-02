@@ -26,6 +26,13 @@
   "candidates": {
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
+  "column_values": {
+    "fetch_tables_with_column_types": "(database_name: 'str') -> 'list[dict[str, Any]]'",
+    "find_column_values_in_text": "(table_ids: 'list[str]', text: 'str') -> 'list[dict[str, Any]]'",
+    "find_column_values_resembling_text": "(table_ids: 'list[str]', text: 'str', threshold: 'float') -> 'list[dict[str, Any]]'",
+    "find_column_values_with_words": "(table_ids: 'list[str]', words: 'list[str]', prefixes: 'list[str]') -> 'list[dict[str, Any]]'",
+    "store_column_values": "(table_id: 'str', values: 'dict[str, list[str]]') -> 'int'"
+  },
   "connections": {
     "clear_connection": "(*, database_name: 'str') -> 'None'",
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
