@@ -94,7 +94,7 @@ export const CatalogToolbar = ({
 						type="button"
 						onClick={editing.onSave}
 						disabled={editing.saving || !editing.canSave}
-						className="inline-flex h-9 items-center rounded-lg bg-[#4f8a00] px-4 text-sm text-white transition-colors disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]"
+						className="inline-flex h-9 items-center rounded-lg bg-[#4f8a00] px-4 text-sm text-white transition-colors enabled:hover:bg-[#437c00] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:enabled:hover:bg-[#a3e33a] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]"
 					>
 						{editing.saving ? 'Saving…' : 'Save'}
 					</button>
@@ -103,7 +103,7 @@ export const CatalogToolbar = ({
 				<button
 					type="button"
 					onClick={onEdit}
-					className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] pr-4 pl-2 text-sm text-white transition-colors dark:bg-[#8ad21a] dark:text-[#1b1b1d]"
+					className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] pr-4 pl-2 text-sm text-white transition-colors hover:bg-[#437c00] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:hover:bg-[#a3e33a]"
 				>
 					<Icon name={IconName.Edit} className="h-6 w-6" />
 					Edit
