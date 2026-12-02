@@ -337,10 +337,9 @@ def test_setting_join_default_disables_every_other_group_member(world) -> None:
         ("customer_id", "id"),
     }
 
-    a.set_semantic_fk_join_default(
-        world.tables["orders"],
-        world.attributes["customer-id"],
-        world.columns["orders.customer_id"],
+    a.set_semantic_fk_join_defaults(
+        [(row["source_column_id"], row["target_attribute_id"]) for row in group],
+        {(world.columns["orders.customer_id"], world.attributes["customer-id"])},
     )
 
     rows = store().query_read(
@@ -353,6 +352,40 @@ def test_setting_join_default_disables_every_other_group_member(world) -> None:
         world.columns["orders.billing_customer_id"]: False,
         world.columns["orders.customer_id"]: True,
     }
+
+
+def test_join_groups_mark_the_semantic_fks_the_database_declares(world) -> None:
+    world.table("cards", pk=["id"])
+    world.column("cards", "id", 1)
+    world.column("cards", "uuid", 2)
+    world.column("cards", "tcgplayerProductId", 3)
+    world.attribute("cards-uuid", owner="cards.uuid")
+    world.table("foreign_data", pk=["id"])
+    world.column("foreign_data", "id", 1)
+    world.column("foreign_data", "uuid", 2)
+    world.attribute("foreign-data-id", owner="foreign_data.id")
+    world.references("foreign_data.uuid", "cards-uuid")
+    world.references("cards.tcgplayerProductId", "foreign-data-id")
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["foreign_data.uuid"],
+        target_column_id=world.columns["cards.uuid"],
+    )
+
+    group = a.fetch_semantic_fk_join_groups(f"{world.prefix}-shopdb")
+
+    assert {
+        (row["source_table_name"], row["source_column_name"]): row["is_declared_fk"]
+        for row in group
+    } == {
+        ("foreign_data", "uuid"): True,
+        ("cards", "tcgplayerProductId"): False,
+    }
+
+
+def test_setting_join_defaults_rejects_an_edge_outside_the_set() -> None:
+    with pytest.raises(ValueError):
+        a.set_semantic_fk_join_defaults([("col-a", "attr")], {("col-b", "attr")})
 
 
 def test_two_referencing_tables_join_through_the_attribute_owner(joined) -> None:

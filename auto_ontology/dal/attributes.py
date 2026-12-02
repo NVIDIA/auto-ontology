@@ -26,6 +26,7 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
@@ -1049,6 +1050,13 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
             target_column.c.name.label("target_column_name"),
             target_column.c.description.label("target_column_description"),
             s.column__semantic_fk.c.use_in_join_paths,
+            select(literal(1))
+            .where(
+                s.column__foreign_key.c.source_column_id == source_column.c.id,
+                s.column__foreign_key.c.target_column_id == target_column.c.id,
+            )
+            .exists()
+            .label("is_declared_fk"),
         )
         .select_from(
             s.column__semantic_fk.join(
@@ -1088,38 +1096,29 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in store().query_read(statement)]
 
 
-def set_semantic_fk_join_default(
-    source_table_id: str,
-    target_attribute_id: str,
-    selected_column_id: str,
+def set_semantic_fk_join_defaults(
+    edges: list[tuple[str, str]],
+    enabled: set[tuple[str, str]],
 ) -> None:
-    """Atomically enable one semantic FK in a source-table/target group."""
-    source_column_ids = select(s.catalog_column.c.id).where(
-        s.catalog_column.c.table_id == source_table_id
+    """Atomically enable exactly *enabled* among the ``(column_id, attribute_id)`` *edges*."""
+    if not enabled <= set(edges):
+        raise ValueError("Enabled semantic FKs must be among the edges being set")
+    if not edges:
+        return
+    edge_key = tuple_(
+        s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
     )
     statement = (
         update(s.column__semantic_fk)
-        .where(
-            s.column__semantic_fk.c.attribute_id == target_attribute_id,
-            s.column__semantic_fk.c.column_id.in_(source_column_ids),
-        )
+        .where(edge_key.in_(sorted(set(edges))))
         .values(
-            use_in_join_paths=case(
-                (
-                    s.column__semantic_fk.c.column_id == selected_column_id,
-                    True,
-                ),
-                else_=False,
+            use_in_join_paths=(
+                edge_key.in_(sorted(enabled)) if enabled else literal(False)
             )
         )
-        .returning(s.column__semantic_fk.c.column_id)
     )
     with write_transaction():
-        updated = store().query_write(statement)
-        if selected_column_id not in {row["column_id"] for row in updated}:
-            raise ValueError(
-                "Selected semantic FK column does not belong to the requested group"
-            )
+        store().query_write(statement)
 
 
 def _column_path_select(link_table):
