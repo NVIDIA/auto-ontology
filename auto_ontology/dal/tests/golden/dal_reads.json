@@ -4103,6 +4103,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "customer_id",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": "public.customer.customer_id"
           },
@@ -4115,6 +4117,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "inventory_id",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4127,6 +4131,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "rental_id",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4139,6 +4145,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "staff_id",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4151,6 +4159,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "rental_date",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4163,6 +4173,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "last_update",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4175,6 +4187,8 @@
             "is_not_useful": false,
             "is_nullable": true,
             "name": "return_date",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           }
@@ -4201,6 +4215,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "film_id",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4213,6 +4229,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "language_id",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4225,6 +4243,8 @@
             "is_not_useful": false,
             "is_nullable": true,
             "name": "original_language_id",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4237,6 +4257,8 @@
             "is_not_useful": false,
             "is_nullable": true,
             "name": "rating",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4249,6 +4271,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "rental_rate",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4261,6 +4285,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "replacement_cost",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4273,6 +4299,8 @@
             "is_not_useful": false,
             "is_nullable": true,
             "name": "length",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4285,6 +4313,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "rental_duration",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4297,6 +4327,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "title",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4309,6 +4341,8 @@
             "is_not_useful": false,
             "is_nullable": true,
             "name": "description",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4321,6 +4355,8 @@
             "is_not_useful": false,
             "is_nullable": true,
             "name": "special_features",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4333,6 +4369,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "last_update",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4345,6 +4383,8 @@
             "is_not_useful": false,
             "is_nullable": false,
             "name": "fulltext",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           },
@@ -4357,6 +4397,8 @@
             "is_not_useful": false,
             "is_nullable": true,
             "name": "release_year",
+            "own_description": null,
+            "own_description_certified": false,
             "sample_values": null,
             "semantic_fk": null
           }

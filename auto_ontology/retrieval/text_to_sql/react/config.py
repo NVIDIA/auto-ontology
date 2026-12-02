@@ -108,6 +108,17 @@ def siblings_enabled() -> bool:
     return value in _TRUTHY or not value
 
 
+def attribute_descriptions_enabled() -> bool:
+    """Whether a column's description may come from its ColumnAttribute.
+
+    Off by default: a column shows only its own catalog description.
+    ``TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS=true`` picks between the
+    column's and its attribute's by certification instead.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "")
+    return value.strip().lower() in _TRUTHY
+
+
 def max_sibling_counts() -> int:
     """Row counts one ``retrieve`` call may run for its SIMILAR lines.
 

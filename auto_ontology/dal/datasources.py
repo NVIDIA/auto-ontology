@@ -1200,7 +1200,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     the one it owns, else the one it references -- by certification; see
     :func:`_shown_description`. ``description_certified`` says whether the
     shown description is certified, on tables (their own or their Term's) and
-    on columns. Its sample values are always its own.
+    on columns. ``own_description`` and ``own_description_certified`` are the
+    column's alone, for callers that leave attributes out. Its sample values
+    are always its own.
     """
     if not table_ids:
         return []
@@ -1281,6 +1283,8 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "data_type": row["data_type"],
                     "description": description,
                     "description_certified": certified,
+                    "own_description": _joined_descriptions(row["own_description"]),
+                    "own_description_certified": bool(row["own_certified"]),
                     "format": row["format"],
                     "sample_values": parse_sample_values(row["sample_values"]),
                     "is_nullable": row["is_nullable"],

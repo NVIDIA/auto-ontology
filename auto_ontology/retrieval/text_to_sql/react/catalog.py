@@ -418,6 +418,25 @@ def _without_flagged_columns(table: dict) -> dict:
     return {**table, "columns": [c for c in columns if not c.get("is_not_useful")]}
 
 
+def _with_own_descriptions(table: dict) -> dict:
+    """*table* with each column described by its catalog description alone.
+
+    Unless :func:`config.attribute_descriptions_enabled`, in which case the
+    description already chosen between the column's and its attribute's stays.
+    """
+    if config.attribute_descriptions_enabled():
+        return table
+    columns = [
+        {
+            **c,
+            "description": c.get("own_description"),
+            "description_certified": bool(c.get("own_description_certified")),
+        }
+        for c in table.get("columns") or []
+    ]
+    return {**table, "columns": columns}
+
+
 def _qualified(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
 
@@ -865,7 +884,8 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     # Filtered before the limit, so a table from another database never takes
     # the place of one from this database.
     fetched = {
-        str(t["id"]): _without_flagged_columns(t) for t in fetch_tables_by_ids(new_ids)
+        str(t["id"]): _with_own_descriptions(_without_flagged_columns(t))
+        for t in fetch_tables_by_ids(new_ids)
     }
     found = [
         fetched[tid]

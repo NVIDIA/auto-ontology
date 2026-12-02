@@ -83,6 +83,16 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool, "get_data_objects_retriever", lambda: DATA_STORE)
 
 
+@pytest.fixture(autouse=True)
+def attribute_descriptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Render the ``description`` the fake tables carry.
+
+    Which description a column shows is tested on its own, below; everywhere
+    else the fake tables set ``description`` only.
+    """
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "true")
+
+
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """Stub every data-access call the tool makes, recording what it asked."""
@@ -1315,3 +1325,44 @@ def test_the_certified_mark_is_not_part_of_a_definitions_name() -> None:
 
     assert block.split("\n")[0].split(" — ")[0] == "ATTRIBUTE Revenue (of Order)"
     assert no_description.split("\n")[0] == "ATTRIBUTE Revenue (of Order) — [certified]"
+
+
+def _described_customers(monkeypatch: pytest.MonkeyPatch) -> None:
+    status = {
+        "name": "status",
+        "data_type": "TEXT",
+        "description": "[attribute] Lifecycle stage of the customer.",
+        "description_certified": True,
+        "own_description": "Account status code.",
+        "own_description_certified": False,
+    }
+    customers = {**CUSTOMERS, "columns": [CUSTOMERS["columns"][0], status]}
+    monkeypatch.setattr(
+        tool,
+        "fetch_tables_by_ids",
+        lambda ids: [customers for i in ids if i == customers["id"]],
+    )
+
+
+def test_a_column_shows_only_its_catalog_description_by_default(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS")
+    _described_customers(monkeypatch)
+
+    text = tool.retrieve(_ctx(), "customer status")
+
+    assert "— Account status code." in text
+    assert "Lifecycle stage" not in text
+    assert "[certified]" not in text
+
+
+def test_the_flag_lets_a_column_show_its_attribute_description(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _described_customers(monkeypatch)
+
+    text = tool.retrieve(_ctx(), "customer status")
+
+    assert "[certified] [attribute] Lifecycle stage of the customer." in text
+    assert "Account status code." not in text
