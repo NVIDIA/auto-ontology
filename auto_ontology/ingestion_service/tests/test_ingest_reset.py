@@ -4,12 +4,13 @@
 
 """A failed embed must never reset the live catalog.
 
-``run_ingest`` resets the data VDB lazily, on the first chunk with something
-to write, so that a dead endpoint or a bad key leaves the previous run's rows
-in place. A chunk whose every request failed still comes back as rows, each
-without an embedding -- or, from older code paths, with an empty one -- and
-those must count as "nothing to write" -- otherwise the reset fires and every row it was meant to
-replace is then skipped on write.
+``run_ingest`` buffers every embedded record and only resets the data VDB
+when the full expected row set is present. A dead endpoint, a bad key, or a
+mid-run failure that leaves some rows un-embedded all keep the previous
+run's rows in place.
+
+See also ``test_partial_index_guard.py`` for the partial-embed scenario
+(first batch succeeds, later batch fails) that motivated the buffering.
 """
 
 from __future__ import annotations
@@ -57,9 +58,19 @@ def resets(monkeypatch: pytest.MonkeyPatch) -> list[_RecordingVdb]:
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
-    monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1], [1]))
+    # Return a 2-row frame so expected_rows is 2 and a single embedded row
+    # counts as partial.
+    monkeypatch.setattr(
+        mod,
+        "ingest_catalog",
+        lambda c: (pd.DataFrame([{"id": "t1"}]), pd.DataFrame([{"id": "c1"}])),
+    )
     monkeypatch.setattr(mod, "is_pii_detection_enabled", lambda: False)
-    monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
+    # CatalogEmbeddingRowsOp returns a 2-row DataFrame so _row_count gives 2.
+    _embed_frame = pd.DataFrame([_row("a", None), _row("b", None)])
+    monkeypatch.setattr(
+        mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: _embed_frame
+    )
 
     created: list[_RecordingVdb] = []
 
@@ -98,15 +109,34 @@ def test_a_chunk_that_failed_to_embed_does_not_reset_the_catalog(
     assert resets == []
 
 
-def test_the_reset_waits_for_the_first_chunk_that_embedded(
+def test_a_partial_embed_keeps_the_previous_index(
     resets: list[_RecordingVdb], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """First chunk embeds, later chunk fails — live index must survive."""
     from auto_ontology.ingestion_service.ingest import run_ingest
 
     _embed_yielding(
         monkeypatch,
-        [_row("a", None)],
-        [_row("b", [0.1, 0.2]), _row("c", [])],
+        [_row("a", [0.1, 0.2])],
+        [_row("b", None)],
+    )
+
+    run_ingest(_Connector())
+
+    # Only 1 of 2 expected rows embedded → incomplete → no reset
+    assert resets == []
+
+
+def test_a_complete_embed_resets_and_writes_all_rows(
+    resets: list[_RecordingVdb], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When every expected row embeds, reset once and write them all."""
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    _embed_yielding(
+        monkeypatch,
+        [_row("a", [0.1, 0.2])],
+        [_row("b", [0.3, 0.4])],
     )
 
     run_ingest(_Connector())
@@ -115,4 +145,4 @@ def test_the_reset_waits_for_the_first_chunk_that_embedded(
     written = [
         record["metadata"]["id"] for batch in resets[0].written for record in batch
     ]
-    assert written == ["b"]
+    assert sorted(written) == ["a", "b"]
