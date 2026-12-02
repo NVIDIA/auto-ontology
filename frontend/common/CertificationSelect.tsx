@@ -57,6 +57,7 @@ export const CertificationSelect = ({
 
 	return (
 		<Popover
+			menu
 			className="inline-flex items-center"
 			panelClassName="min-w-[197px] overflow-hidden !border-0 !shadow-menu py-1.5"
 			trigger={({ toggle }) => (

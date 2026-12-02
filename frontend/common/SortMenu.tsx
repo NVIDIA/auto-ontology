@@ -38,6 +38,7 @@ const DIRECTIONS: { key: SortDirection; label: string }[] = [
  */
 export const SortMenu = ({ options, sortBy, direction, onChange }: SortMenuProps) => (
 	<Popover
+		menu
 		// The anchor wraps the button, so it is a flex box too: as a block it would add a line box and push the button to the top of its row.
 		className="flex items-center"
 		trigger={({ open, toggle }) => (

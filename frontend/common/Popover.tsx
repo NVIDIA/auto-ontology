@@ -22,6 +22,14 @@ type PopoverProps = {
 	panelClassName?: string;
 	className?: string;
 	/**
+	 * Treats the panel as an ARIA menu: focus moves to the checked item (or the
+	 * first) when it opens, the arrow keys, Home and End move between the items
+	 * (`role` starting with `menuitem`), and focus returns to the trigger when it
+	 * closes from the keyboard or by choosing an item. Off for a panel with
+	 * controls of its own, such as a search field.
+	 */
+	menu?: boolean;
+	/**
 	 * Told whether the panel is showing, for a caller that has to react to it —
 	 * dimming what the panel covers, say. Reported for every way the panel
 	 * closes: the trigger, an outside click, Escape, anything that moves the
@@ -47,6 +55,7 @@ export const Popover = ({
 	align = PopoverAlign.Right,
 	panelClassName = '',
 	className = '',
+	menu = false,
 	onOpenChange,
 }: PopoverProps) => {
 	// Coordinates are captured together with the open state so the panel never
@@ -78,6 +87,29 @@ export const Popover = ({
 		};
 	}, [open]);
 
+	// Closing from the keyboard puts focus back on the control that opened the panel.
+	const [openedBy, setTrigger] = useState<HTMLElement | null>(null);
+	const closeToTrigger = () => {
+		setPosition(null);
+		if (menu) openedBy?.focus();
+	};
+	const closeToTriggerRef = useRef(closeToTrigger);
+	useEffect(() => {
+		closeToTriggerRef.current = closeToTrigger;
+	});
+
+	// On open, focus the checked item or the first. `preventScroll`, since a scroll
+	// would dismiss the panel.
+	useEffect(() => {
+		if (!open || !menu) return;
+		const items = panelRef.current?.querySelectorAll<HTMLElement>(
+			'[role^="menuitem"]:not([disabled])',
+		);
+		const first = items?.[0];
+		const checked = panelRef.current?.querySelector<HTMLElement>('[aria-checked="true"]');
+		(checked ?? first)?.focus({ preventScroll: true });
+	}, [open, menu]);
+
 	useEffect(() => {
 		if (!open) return;
 
@@ -93,7 +125,7 @@ export const Popover = ({
 		const handleKeyDown = (e: KeyboardEvent) => {
 			if (e.key !== 'Escape') return;
 			e.stopPropagation();
-			close();
+			closeToTriggerRef.current();
 		};
 		// Fixed coordinates don't follow the trigger, so dismiss instead of
 		// letting the panel drift away from it. Capture phase catches scrolling
@@ -115,8 +147,35 @@ export const Popover = ({
 		};
 	}, [open]);
 
+	const handleMenuKeyDown = (e: React.KeyboardEvent) => {
+		if (e.key === 'Tab') {
+			// Tab leaves the menu, so it closes rather than hold the focus.
+			closeToTrigger();
+			return;
+		}
+		if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+		const items = [
+			...(panelRef.current?.querySelectorAll<HTMLElement>(
+				'[role^="menuitem"]:not([disabled])',
+			) ?? []),
+		];
+		if (items.length === 0) return;
+		e.preventDefault();
+		const at = items.indexOf(document.activeElement as HTMLElement);
+		const next =
+			e.key === 'Home'
+				? 0
+				: e.key === 'End'
+					? items.length - 1
+					: e.key === 'ArrowDown'
+						? (at + 1) % items.length
+						: (at - 1 + items.length) % items.length;
+		items[next].focus({ preventScroll: true });
+	};
+
 	const toggle = (e: React.MouseEvent) => {
 		e.stopPropagation();
+		setTrigger(e.currentTarget as HTMLElement);
 		const rect = e.currentTarget.getBoundingClientRect();
 		setPosition((prev) => {
 			if (prev != null) return null;
@@ -135,9 +194,10 @@ export const Popover = ({
 					<div
 						ref={panelRef}
 						style={position}
+						onKeyDown={menu ? handleMenuKeyDown : undefined}
 						className={`fixed z-[1000] rounded-lg border border-zinc-200 bg-white shadow-lg dark:border-zinc-700 dark:bg-zinc-800 ${panelClassName}`}
 					>
-						{children({ close: () => setPosition(null) })}
+						{children({ close: closeToTrigger })}
 					</div>,
 					document.body,
 				)}
