@@ -135,31 +135,31 @@ def submit_tool_enabled() -> bool:
 def fanout_check_enabled() -> bool:
     """Whether fanout profiling, refusals and advisory notes are enabled.
 
-    Off by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=true`` turns all three on
-    so deployments can opt in or measure an evaluation arm.
+    On by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=false`` turns all three off
+    so deployments can opt out or measure an evaluation arm.
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_FANOUT_CHECK", "").strip().lower()
-    return value in _TRUTHY
+    return value in _TRUTHY or not value
 
 
 def empty_result_check_enabled() -> bool:
     """Whether empty-result filter probes and their retry are enabled.
 
-    Off by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true`` turns on
-    probing and may consume another model turn.
+    On by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false`` turns off
+    probing, which may otherwise consume another model turn.
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "").strip().lower()
-    return value in _TRUTHY
+    return value in _TRUTHY or not value
 
 
 def answer_synthesis_enabled() -> bool:
     """Whether final calculation prose is rewritten from the executed rows.
 
-    Off by default: the answer is the pre-execution draft until
-    ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true`` turns synthesis on.
+    On by default; ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=false`` keeps the
+    pre-execution draft instead.
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "").strip().lower()
-    return value in _TRUTHY
+    return value in _TRUTHY or not value
 
 
 def grep_enabled() -> bool:

@@ -141,10 +141,10 @@ def test_an_unrun_submission_keeps_the_draft_instead_of_claiming_no_rows(
         ("", "Here is the result of the query."),
     ],
 )
-def test_without_the_flag_the_answer_is_the_draft_and_synthesis_never_runs(
+def test_explicitly_disabling_synthesis_keeps_the_draft(
     monkeypatch: pytest.MonkeyPatch, draft: str, expected: str
 ) -> None:
-    monkeypatch.delenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", raising=False)
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "false")
     submission = Submission(
         "SELECT 1",
         draft,

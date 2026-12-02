@@ -253,10 +253,9 @@ Green: model call. Gray: deterministic (SQL or rules). Purple: model-chosen tool
 | `predict` | Builds a KumoRFM graph over the tables `retrieve` showed, writes PQL with the `NON_REASONING` model, and predicts. Ends the episode | `NON_REASONING` LLM + KumoRFM | Only when `KUMO_RFM_API_URL` is set |
 
 The loop uses the reasoning model, and `predict` uses the non-reasoning model.
-With `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true` (off by default; without it the
-agent never calls synthesis and the answer is the `submit.response` the model
-wrote before the query ran, exactly as before), the
-non-reasoning model writes the business answer after the final SQL query runs,
+Answer synthesis is on by default; `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=false`
+turns it off and keeps the `submit.response` the model wrote before the query
+ran. When enabled, the non-reasoning model writes the business answer after the final SQL query runs,
 from the executed rows and reviewed semantic provenance; the pre-execution
 `submit.response` is not shown to it and is not the authority for values. A narrow number check
 catches an answer written for a different query: when the rows hold numbers, the
@@ -282,12 +281,12 @@ model: the reasoning model reads each tool result and decides what to do next,
 and the deterministic checks in `run_sql` and `submit` reject unknown names and
 failing queries.
 
-Two more `submit` checks are off by default.
-`TEXT_TO_SQL_REACT_FANOUT_CHECK=true` sends a query back once when a join
+Two more `submit` checks are on by default.
+`TEXT_TO_SQL_REACT_FANOUT_CHECK=false` disables sending a query back once when a join
 repeats the rows an aggregate adds up. It flags only what profiling proves: a
 single-column join on a column whose sampled values repeat.
-`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs up to four filters of an empty
-result on their own and, once per query, sends back the stored values for
+`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
+of an empty result on their own and, once per query, sending back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the
 empty-result check doesn't probe where queries are charged.
 

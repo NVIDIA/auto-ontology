@@ -204,7 +204,7 @@ class ReactSQLAgent(BaseAgent):
                 },
             )
         else:
-            # Off by default: the answer is what the model wrote at ``submit``.
+            # Explicitly disabled: use what the model wrote at ``submit``.
             answer = submission.response or "Here is the result of the query."
         path_state["sql_generation_result"] = SQLGenerationModel(
             thought=submission.assumptions or _NO_ASSUMPTIONS,
