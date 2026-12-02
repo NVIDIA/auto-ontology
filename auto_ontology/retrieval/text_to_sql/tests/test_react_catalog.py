@@ -2,12 +2,13 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
 import pytest
 
-from auto_ontology.retrieval.text_to_sql.react import retrieve as tool
+from auto_ontology.retrieval.text_to_sql.react import catalog as tool
 from auto_ontology.retrieval.text_to_sql.react import siblings
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 
@@ -19,7 +20,7 @@ ORDERS = {
     "description": "One row per order",
     "pk": ["order_id"],
     "columns": [
-        {"name": "order_id", "data_type": "INT"},
+        {"id": "c-order-id", "name": "order_id", "data_type": "INT"},
         {
             "name": "cust_ref",
             "data_type": "INT",
@@ -36,7 +37,7 @@ CUSTOMERS = {
     "schema_name": "crm",
     "database_name": "shop",
     "columns": [
-        {"name": "customer_id", "data_type": "INT"},
+        {"id": "c-customer-id", "name": "customer_id", "data_type": "INT"},
         {
             "name": "status",
             "data_type": "TEXT",
@@ -66,11 +67,28 @@ ATTRIBUTE_COLUMNS = {
 }
 
 
+SEMANTIC_STORE = object()
+DATA_STORE = object()
+
+
+@pytest.fixture(autouse=True)
+def stores(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for the two collections the tool opens when it searches.
+
+    Patched rather than passed: the tool opens the store it needs where it
+    needs it, so there is no handle to hand it. Sentinels, because a test
+    asserts which of the two a search went to, never what it holds.
+    """
+    monkeypatch.setattr(tool, "get_semantic_objects_retriever", lambda: SEMANTIC_STORE)
+    monkeypatch.setattr(tool, "get_data_objects_retriever", lambda: DATA_STORE)
+
+
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """Stub every data-access call the tool makes, recording what it asked."""
     seen: dict[str, list[Any]] = {
         "meaning": [],
+        "physical": [],
         "names": [],
         "name_scopes": [],
         "join": [],
@@ -83,13 +101,17 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     }
 
     def meaning(
-        _retriever: object,
+        retriever: object,
         query: str,
         list_of_semantic: list[str],
         database_name: str | None,
         per_label_k: dict[str, int],
     ) -> list[dict]:
-        seen["meaning"].append((query, list_of_semantic, database_name))
+        # Kept apart by which collection was searched. One search of meaning
+        # goes to each, and a test that asked what the semantic layer was
+        # sent should not have to count the physical call in between.
+        where = "meaning" if retriever is SEMANTIC_STORE else "physical"
+        seen[where].append((query, list_of_semantic, database_name))
         return [dict(h) for h in meaning_hits.get(query, [])]
 
     def names(
@@ -143,11 +165,6 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(
         tool, "fetch_tables_by_ids", lambda ids: [TABLES[i] for i in ids if i in TABLES]
     )
-    monkeypatch.setattr(
-        tool,
-        "find_column_id_by_table_and_name",
-        lambda table, column, database: f"{table}.{column}",
-    )
     monkeypatch.setattr(tool, "find_join_path", join_path)
     monkeypatch.setattr(
         tool,
@@ -162,7 +179,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
 
 def _ctx() -> ToolContext:
-    return ToolContext(retriever=object(), connectors=[], database_name="shop")
+    return ToolContext(connectors=[], database_name="shop")
 
 
 def test_definition_comes_back_with_its_sql_and_its_table(calls: dict) -> None:
@@ -175,6 +192,60 @@ def test_definition_comes_back_with_its_sql_and_its_table(calls: dict) -> None:
         "cust_ref INT — Who placed the order; references crm.customers.customer_id"
         in text
     )
+
+
+def test_a_shown_analysis_is_recorded_but_an_attribute_is_not(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis = {
+        "id": "an-bulk",
+        "label": "CustomAnalysis",
+        "name": "bulk_units",
+        "description": "Units on bulk lines",
+        "sql": "SELECT SUM(amount) FROM sales.orders WHERE discount > 0",
+        "relevant_tables": [{"id": "t-orders"}],
+    }
+    original = tool._get_candidates_information
+    monkeypatch.setattr(
+        tool,
+        "_get_candidates_information",
+        lambda r, q, *a, **k: (
+            [analysis, REVENUE] if r is SEMANTIC_STORE else original(r, q, *a, **k)
+        ),
+    )
+    ctx = _ctx()
+    tool.retrieve(ctx, "how is revenue calculated")
+
+    assert set(ctx.shown_analyses) == {"an-bulk"}
+    assert ctx.shown_analyses["an-bulk"]["sql"] == analysis["sql"]
+
+
+def test_an_analysis_the_limit_dropped_is_not_recorded_as_shown(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With no SQL and no description its block is just ``ANALYSIS bulk_units``,
+    # which is also how the "also found" line names it once it is dropped.
+    analysis = {
+        "id": "an-bulk",
+        "label": "CustomAnalysis",
+        "name": "bulk_units",
+        "relevant_tables": [{"id": "t-orders"}],
+    }
+    original = tool._get_candidates_information
+    monkeypatch.setattr(
+        tool,
+        "_get_candidates_information",
+        lambda r, q, *a, **k: (
+            [REVENUE, analysis] if r is SEMANTIC_STORE else original(r, q, *a, **k)
+        ),
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "200")
+    ctx = _ctx()
+    text = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert "ALSO FOUND" in text
+    assert text.split("ALSO FOUND")[1].count("ANALYSIS bulk_units") == 1
+    assert "an-bulk" not in ctx.shown_analyses
 
 
 def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> None:
@@ -191,7 +262,78 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
         "JOIN crm.customers ↔ sales.orders: "
         "sales.orders.cust_ref = crm.customers.customer_id"
     ) in text
-    assert calls["join"] == [("customers.customer_id", "orders.order_id")]
+    assert calls["join"] == [("c-customer-id", "c-order-id")]
+
+
+def test_a_join_on_padded_values_is_shown_trimmed() -> None:
+    hop = {
+        "source_schema": "main",
+        "source_table": "M_Cast",
+        "source_column": "PID",
+        "target_schema": "main",
+        "target_table": "Person",
+        "target_column": "PID",
+    }
+
+    assert tool._hop_text(hop) == "main.M_Cast.PID = main.Person.PID"
+    assert (
+        tool._hop_text({**hop, "trim": True})
+        == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+    )
+    typed = {**hop, "source_type": "varchar(20)", "target_type": "text", "trim": True}
+    assert tool._hop_text(typed) == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+
+
+_TEXT_TO_INTEGER = {
+    "source_schema": "public",
+    "source_table": "orders",
+    "source_column": "customer_ref",
+    "source_type": "character varying",
+    "target_schema": "public",
+    "target_table": "customers",
+    "target_column": "id",
+    "target_type": "integer",
+}
+
+
+def test_a_padded_text_key_trims_only_the_text_side() -> None:
+    """``TRIM`` takes no integer: the integer side is cast to text instead."""
+    assert tool._hop_text({**_TEXT_TO_INTEGER, "trim": True}, "postgres") == (
+        "TRIM(public.orders.customer_ref) = CAST(public.customers.id AS TEXT)"
+    )
+
+
+def test_a_text_key_on_an_integer_column_is_compared_as_text() -> None:
+    """Postgres refuses ``text = integer`` whether or not the values are padded."""
+    assert tool._hop_text({**_TEXT_TO_INTEGER, "trim": False}, "postgres") == (
+        "public.orders.customer_ref = CAST(public.customers.id AS TEXT)"
+    )
+
+
+def test_the_cast_names_the_dialects_text_type() -> None:
+    assert tool._hop_text(_TEXT_TO_INTEGER, "mysql") == (
+        "public.orders.customer_ref = CAST(public.customers.id AS CHAR)"
+    )
+
+
+def test_columns_of_the_same_non_text_type_are_joined_as_they_are() -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "bigint", "trim": True}
+    assert tool._hop_text(hop, "postgres") == (
+        "public.orders.customer_ref = public.customers.id"
+    )
+
+
+def test_the_dialect_is_the_connector_of_the_tables_database() -> None:
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="a", dialect="mysql"),
+            SimpleNamespace(database_name="b", dialect="postgres"),
+        ]
+    )
+
+    assert tool._dialect(ctx, "b") == "postgres"
+    assert tool._dialect(ctx, "gone") == ""
+    assert tool._dialect(ToolContext(connectors=[]), "a") == ""
 
 
 def test_a_table_already_shown_is_not_repeated_in_full(calls: dict) -> None:
@@ -306,7 +448,7 @@ def test_physical_names_are_searched_in_the_target_database_only(
 def test_names_are_searched_everywhere_without_a_target_database(
     calls: dict,
 ) -> None:
-    ctx = ToolContext(retriever=object(), connectors=[])
+    ctx = ToolContext(connectors=[])
 
     tool.retrieve(ctx, "customers")
 
@@ -506,7 +648,6 @@ def test_empty_query_is_refused(calls: dict) -> None:
 def physical(calls: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     """Two retrievers: the semantic one finds nothing, the data one finds a
     covered column, an uncovered foreign key and a covered table."""
-    data_retriever = object()
     seen: dict[str, list] = {"coverage": []}
 
     def meaning(
@@ -516,7 +657,7 @@ def physical(calls: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         database_name: str | None,
         per_label_k: dict[str, int],
     ) -> list[dict]:
-        if retriever is not data_retriever:
+        if retriever is not DATA_STORE:
             return []
         seen["labels"] = list_of_semantic
         return [
@@ -542,14 +683,7 @@ def physical(calls: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
 
     monkeypatch.setattr(tool, "_get_candidates_information", meaning)
     monkeypatch.setattr(tool, "fetch_semantic_coverage", coverage)
-    seen["ctx"] = [
-        ToolContext(
-            retriever=object(),
-            data_retriever=data_retriever,
-            connectors=[],
-            database_name="shop",
-        )
-    ]
+    seen["ctx"] = [ToolContext(connectors=[], database_name="shop")]
     return seen
 
 
@@ -759,9 +893,7 @@ def with_siblings(calls: dict, monkeypatch: pytest.MonkeyPatch) -> CountingConne
 def test_a_near_copy_is_named_with_rows_and_differences(
     with_siblings: CountingConnector,
 ) -> None:
-    ctx = ToolContext(
-        retriever=object(), connectors=[with_siblings], database_name="shop"
-    )
+    ctx = ToolContext(connectors=[with_siblings], database_name="shop")
     text = tool.retrieve(ctx, "how is revenue calculated")
 
     assert (
@@ -777,9 +909,7 @@ def test_a_near_copy_is_named_with_rows_and_differences(
 def test_a_near_copy_is_named_once_per_episode(
     with_siblings: CountingConnector,
 ) -> None:
-    ctx = ToolContext(
-        retriever=object(), connectors=[with_siblings], database_name="shop"
-    )
+    ctx = ToolContext(connectors=[with_siblings], database_name="shop")
     tool.retrieve(ctx, "how is revenue calculated")
     ctx.seen_tables.clear()
     again = tool.retrieve(ctx, "how is revenue calculated")
@@ -792,9 +922,7 @@ def test_a_count_is_qualified_by_the_connector_and_capped_in_time(
     with_siblings: CountingConnector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S", "3")
-    ctx = ToolContext(
-        retriever=object(), connectors=[with_siblings], database_name="shop"
-    )
+    ctx = ToolContext(connectors=[with_siblings], database_name="shop")
     tool.retrieve(ctx, "how is revenue calculated")
 
     assert with_siblings.sql == [
@@ -811,9 +939,7 @@ def test_a_table_the_connector_cannot_qualify_is_named_without_a_count(
         raise ValueError(f"Trino requires a schema to qualify {table!r}")
 
     monkeypatch.setattr(with_siblings, "qualify", refuse)
-    ctx = ToolContext(
-        retriever=object(), connectors=[with_siblings], database_name="shop"
-    )
+    ctx = ToolContext(connectors=[with_siblings], database_name="shop")
     text = tool.retrieve(ctx, "how is revenue calculated")
 
     assert "SIMILAR sales.orders ~ sales.orders_archive: 4 shared columns" in text
@@ -824,9 +950,7 @@ def test_counts_past_the_limit_are_left_off_and_not_cached(
     with_siblings: CountingConnector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "1")
-    ctx = ToolContext(
-        retriever=object(), connectors=[with_siblings], database_name="shop"
-    )
+    ctx = ToolContext(connectors=[with_siblings], database_name="shop")
     text = tool.retrieve(ctx, "how is revenue calculated")
 
     assert "SIMILAR sales.orders (120 rows) ~ sales.orders_archive: " in text
@@ -864,3 +988,24 @@ def test_a_lookup_copied_into_a_wide_table_is_not_a_sibling() -> None:
     }
 
     assert siblings.find_siblings(lookup, [wide]) == []
+
+
+def test_tables_of_unconnected_databases_are_not_offered() -> None:
+    connected = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="a"),
+            SimpleNamespace(database_name="b"),
+        ]
+    )
+
+    assert tool._in_database(connected, {"database_name": "a"})
+    assert not tool._in_database(connected, {"database_name": "gone"})
+    assert tool._in_database(connected, {"name": "no_database_recorded"})
+
+
+def test_a_single_connection_does_not_offer_another_databases_tables() -> None:
+    connected = ToolContext(connectors=[SimpleNamespace(database_name="a")])
+
+    assert tool._in_database(connected, {"database_name": "a"})
+    assert not tool._in_database(connected, {"database_name": "gone"})
+    assert tool._in_database(connected, {"name": "no_database_recorded"})

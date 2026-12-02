@@ -13,6 +13,7 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 from __future__ import annotations
 
 import os
+from typing import Any
 import uuid
 
 import pytest
@@ -22,8 +23,12 @@ pytest.importorskip("sqlalchemy")
 from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import attributes as a  # noqa: E402
+from auto_ontology.dal import datasources as d  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.tags import PII_TAG_NAME, get_or_create_tag  # noqa: E402
+from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog  # noqa: E402
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -75,12 +80,15 @@ class World:
         self.tables[name] = tid
         return tid
 
-    def column(self, table: str, name: str, position: int = 1) -> str:
+    def column(
+        self, table: str, name: str, position: int = 1, **properties: Any
+    ) -> str:
         cid = _add(
             s.catalog_column,
             table_id=self.tables[table],
             name=name,
             ordinal_position=position,
+            **properties,
         )
         self.columns[f"{table}.{name}"] = cid
         return cid
@@ -244,11 +252,46 @@ def test_a_two_column_join_is_one_hop(joined) -> None:
             "source_schema": "public",
             "source_table": "orders",
             "source_column": "customer_id",
+            "source_type": "",
             "target_database": f"{joined.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "customers",
             "target_column": "id",
+            "target_type": "",
+            "trim": False,
         }
+    ]
+
+
+def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
+    """`M_Cast.PID` stores `" nm0000288"` for `Person.PID`'s `"nm0000288"`."""
+    world.table("person", pk=["pid"])
+    world.column("person", "pid", distinct_values='["nm0000288", "nm0000289"]')
+    world.table("m_cast")
+    world.column("m_cast", "pid", distinct_values='[" nm0000288", " nm0000289"]')
+    world.attribute("person-id", owner="person.pid")
+    world.references("m_cast.pid", "person-id")
+
+    hops = a.find_join_path(world.columns["m_cast.pid"], world.columns["person.pid"])
+
+    assert [hop["trim"] for hop in hops] == [True]
+
+
+def test_a_hop_carries_each_sides_data_type(world) -> None:
+    """A text key on an integer column is joined as text, which needs both types."""
+    world.table("customers", pk=["id"])
+    world.column("customers", "id", data_type="integer")
+    world.table("orders")
+    world.column("orders", "customer_ref", data_type="character varying")
+    world.attribute("customer-id", owner="customers.id")
+    world.references("orders.customer_ref", "customer-id")
+
+    hops = a.find_join_path(
+        world.columns["orders.customer_ref"], world.columns["customers.id"]
+    )
+
+    assert [(hop["source_type"], hop["target_type"]) for hop in hops] == [
+        ("character varying", "integer")
     ]
 
 
@@ -472,10 +515,13 @@ def test_endpoints_are_tables_to_connect_not_required_join_columns(world) -> Non
             "source_schema": "public",
             "source_table": "customers",
             "source_column": "address_id",
+            "source_type": "",
             "target_database": f"{world.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "addresses",
             "target_column": "id",
+            "target_type": "",
+            "trim": False,
         }
     ]
 
@@ -508,6 +554,45 @@ def test_path_can_enter_and_leave_an_intermediate_fk_table(world) -> None:
         ("suppliers", "city_id"),
         ("categories", "id"),
     ]
+
+
+def test_react_join_uses_the_selected_schema_for_same_named_tables(
+    world: World,
+) -> None:
+    world.table("locations", pk=["id"])
+    world.column("locations", "id")
+    world.attribute("location-id", owner="locations.id")
+    world.table("devices", pk=["id"])
+    world.column("devices", "id")
+    world.column("devices", "location_id", 2)
+    world.references("devices.location_id", "location-id")
+
+    archive_schema = _add(
+        s.catalog_schema, database_id=world.databases["shopdb"], name="archive"
+    )
+    archived_devices = _add(s.catalog_table, schema_id=archive_schema, name="devices")
+    _add(s.catalog_column, table_id=archived_devices, name="id", ordinal_position=1)
+
+    tables = {
+        row["id"]: row
+        for row in d.fetch_tables_by_ids(
+            [archived_devices, world.tables["devices"], world.tables["locations"]]
+        )
+    }
+    for device_id in (archived_devices, world.tables["devices"]):
+        ctx = ToolContext(
+            connectors=[],
+            database_name=f"{world.prefix}-shopdb",
+            seen_tables={world.tables["locations"]: tables[world.tables["locations"]]},
+        )
+        lines = react_catalog._join_lines(ctx, [tables[device_id]])
+        if device_id == archived_devices:
+            assert lines == []
+        else:
+            assert [line for line, _ in lines] == [
+                "JOIN public.devices ↔ public.locations: "
+                "public.devices.location_id = public.locations.id"
+            ]
 
 
 def test_a_multi_hop_path_pairs_its_columns_correctly(world) -> None:
@@ -681,6 +766,55 @@ def test_merge_is_idempotent_and_preserves_a_curated_description(world) -> None:
     assert row["datatype"] == "bigint"
 
 
+def _merge_customer_id(world, **kwargs) -> str:
+    return a.merge_column_attribute(
+        term_name=f"{world.prefix}-Customer",
+        table_id=world.tables["customers"],
+        source_column="id",
+        attr_name="customer id",
+        **kwargs,
+    )
+
+
+def test_a_recompile_keeps_a_certified_attribute_description(world) -> None:
+    """#259: a person's certified description outlives the next compile."""
+    world.table("customers")
+    world.column("customers", "id")
+    world.term("Customer")
+    attr_id = _merge_customer_id(world, datatype="integer", description="reviewed")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == attr_id)
+        .values(certified=True)
+    )
+
+    _merge_customer_id(world, datatype="bigint", description="compiled again")
+
+    row = store().query_read(
+        select(s.column_attribute.c.description, s.column_attribute.c.datatype).where(
+            s.column_attribute.c.id == attr_id
+        )
+    )[0]
+    assert row["description"] == "reviewed"
+    assert row["datatype"] == "bigint"
+
+
+def test_an_uncertified_attribute_description_takes_the_compiled_one(world) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.term("Customer")
+    attr_id = _merge_customer_id(world, datatype="integer", description="first")
+
+    _merge_customer_id(world, datatype="integer", description="compiled again")
+
+    row = store().query_read(
+        select(s.column_attribute.c.description).where(
+            s.column_attribute.c.id == attr_id
+        )
+    )[0]
+    assert row["description"] == "compiled again"
+
+
 def test_merge_writes_nothing_when_the_column_is_missing(world) -> None:
     world.table("customers")
     world.term("Customer")
@@ -805,6 +939,7 @@ def test_contexts_read_semantic_fk_backwards(joined) -> None:
     assert context["table_name"] in {"customers", "orders"}
     assert context["schema_name"] == "public"
     assert context["database_name"] == f"{joined.prefix}-shopdb"
+    assert isinstance(context["table_description"], str)
 
 
 def test_contexts_are_empty_for_an_empty_list() -> None:
@@ -832,6 +967,53 @@ def test_a_database_filter_does_not_drop_the_attribute(joined) -> None:
         [joined.attributes["customer-id"]], database_name="some-other-database"
     )
     assert joined.attributes["customer-id"] in contexts
+
+
+# --------------------------------------------------------------------------
+# fetch_attr_sample_values
+# --------------------------------------------------------------------------
+
+
+def test_sample_values_come_from_the_owning_column(world) -> None:
+    world.table("repos")
+    world.column("repos", "repo_name", 1, sample_values='["astrolabe", "chorecraft"]')
+    world.column("repos", "plain", 2)
+    named = world.attribute("repo-name", owner="repos.repo_name")
+    plain = world.attribute("plain", owner="repos.plain")
+
+    values = a.fetch_attr_sample_values([named, plain])
+
+    assert values == {named: ["astrolabe", "chorecraft"]}
+
+
+def test_sample_values_exclude_columns_tagged_pii_after_profiling(world) -> None:
+    world.table("accounts")
+    world.column("accounts", "login", 1, sample_values='["synthetic-name"]')
+    world.column("accounts", "status", 2, sample_values='["active"]')
+    login = world.attribute("login", owner="accounts.login")
+    status = world.attribute("status", owner="accounts.status")
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    _link(s.tag_target, tag_id=pii["id"], column_id=world.columns["accounts.login"])
+
+    assert a.fetch_attr_sample_values([login, status]) == {status: ["active"]}
+
+
+def test_sample_values_render_numbers_and_merge_two_column_profiles(world) -> None:
+    world.table("accounts")
+    world.column("accounts", "low", 1, sample_values="[10, null]")
+    world.column("accounts", "high", 2, sample_values="[10, 20]")
+    bound = world.attribute("bound", owner="accounts.low")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["accounts.high"],
+        attribute_id=bound,
+    )
+
+    assert sorted(a.fetch_attr_sample_values([bound])[bound]) == ["10", "10", "20"]
+
+
+def test_sample_values_are_empty_for_an_empty_list() -> None:
+    assert a.fetch_attr_sample_values([]) == {}
 
 
 # --------------------------------------------------------------------------
@@ -934,6 +1116,24 @@ def test_value_key_candidates_are_unique_attribute_owners(world) -> None:
         "table_name": "customers",
         "schema_name": "public",
     }
+
+
+def test_value_key_candidates_exclude_pii_tagged_columns(world) -> None:
+    world.table("customers")
+    world.column("customers", "id", 1)
+    world.column("customers", "email", 2)
+    world.attribute("customer-id", owner="customers.id")
+    world.attribute("customer-email", owner="customers.email")
+    _mark_unique("customers.id", world, None)
+    _mark_unique("customers.email", world, None)
+    pii_tag = get_or_create_tag(name=PII_TAG_NAME)
+    _link(
+        s.tag_target, tag_id=pii_tag["id"], column_id=world.columns["customers.email"]
+    )
+
+    rows = a.fetch_value_key_candidates(f"{world.prefix}-shopdb")
+
+    assert [row["column_name"] for row in rows] == ["id"]
 
 
 def test_value_key_candidates_scope_to_one_database(world) -> None:

@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Union
 
-# NOTE: get_agent_response_with_state and TextToSQLPayload are imported lazily
+# NOTE: get_agent_response_with_state and AgentRequest are imported lazily
 # inside _run_sql_generation to avoid triggering LLM client initialisation at
 # import time (which requires NVIDIA_API_KEY to be set).
 from concurrent.futures import ThreadPoolExecutor
@@ -236,7 +236,7 @@ def _format_user_clarifications(session: InteractiveSessionState) -> str:
 def _run_sql_generation(session: InteractiveSessionState) -> str:
     """Call Auto Ontology and persist the returned path_state back to session."""
     from auto_ontology.retrieval.text_to_sql.main import get_agent_response_with_state
-    from auto_ontology.retrieval.text_to_sql.state import TextToSQLPayload
+    from auto_ontology.retrieval.text_to_sql.state import AgentRequest
 
     # For debug turns that skip clarification, run grounding now to get KB context.
     # For normal turns, cumulative_grounded_knowledge already has everything from clarification.
@@ -370,11 +370,9 @@ def _run_sql_generation(session: InteractiveSessionState) -> str:
     if evidence:
         logger.info("[%s] SQL gen — Evidence: %s", session.task_id, evidence)
 
-    payload: TextToSQLPayload = {
+    payload: AgentRequest = {
         "question": question,
         "evidence": evidence,
-        "data_retriever": session.data_retriever,
-        "semantic_retriever": session.semantic_retriever,
         "connectors": session.connectors,
         "path_state": dict(
             session.path_state
@@ -617,6 +615,7 @@ def create_session(
     external_kb_children_map: dict | None = None,
     skip_evidence_refinement: bool = False,
     numeric_type_alignment: bool = False,
+    column_meanings: str = "",
 ) -> InteractiveSessionState:
     return InteractiveSessionState(
         session_id=session_id,
@@ -624,6 +623,7 @@ def create_session(
         db_name=db_name,
         db_schema=db_schema,
         external_kb=external_kb,
+        column_meanings=column_meanings,
         original_question=question,
         working_question=question,
         max_clarify_turns=max_clarify_turns,

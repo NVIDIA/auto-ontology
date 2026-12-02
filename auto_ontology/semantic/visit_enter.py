@@ -23,6 +23,7 @@ from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
+    clear_column_values,
     mark_table_as_junction,
     store_column_date_formats,
     store_column_distinct_ratios,
@@ -30,6 +31,8 @@ from auto_ontology.dal.datasources import (
     store_column_sample_values,
     store_column_uniqueness,
 )
+from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
 from auto_ontology.dal.terms import (
     fetch_terms_and_attributes_for_table,
@@ -47,9 +50,15 @@ from auto_ontology.semantic.fk_suggester import (
     suggest_potential_foreign_keys,
 )
 from auto_ontology.semantic.models import ColumnAttributeSpec, ProcessTableResult
+from auto_ontology.semantic.sql_attribute_extractor import extract_sql_attributes
 from auto_ontology.semantic.term_extractor import (
     apply_display_names_to_specs,
     extract_term,
+)
+from auto_ontology.server.sql_attributes.service import (
+    SqlAttributeExpressionConflict,
+    SqlAttributeNameConflict,
+    create_sql_attribute,
 )
 from auto_ontology.utils.sql_identifiers import quoted_identifier
 
@@ -454,7 +463,21 @@ def probe_ascending_distinct_values(
     _sampling_breaker.record_success(connector)
     if df is None:
         return None
+    # A column with no non-null value returns no rows, which a connector may
+    # give as a frame with no columns at all.
+    if df.empty:
+        return []
     return [_json_ready_sample(v) for v in df.iloc[:, 0].tolist()]
+
+
+def pii_column_names(columns: Sequence[dict[str, Any]]) -> set[str]:
+    """Names of the catalog *columns* tagged ``PII``, which are never sampled."""
+    ids = {str(col["id"]): col.get("name") for col in columns if col.get("id")}
+    return {
+        name
+        for column_id in pii_tagged_column_ids(list(ids))
+        if (name := ids.get(column_id))
+    }
 
 
 def _store_key_distinct_values(
@@ -481,8 +504,14 @@ def calculate_columns_profiling(
     connector: "SQLDatabase",
     *,
     probe_distinct_values: bool = True,
+    pii_columns: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Profile a table's columns from a live sample of up to 1000 rows.
+
+    Columns tagged ``PII`` (``pii_columns``, looked up from the catalog when
+    None) are left out of the ``SELECT`` itself, so their values never leave
+    the warehouse. They get no profile at all -- no samples, ``is_unique``,
+    ratio, or format.
 
     Runs ``SELECT * ... LIMIT 1000`` and, for every column, computes an
     ``is_unique`` flag (at least 95% of non-null values distinct, the measured
@@ -532,9 +561,29 @@ def calculate_columns_profiling(
     # two-level name would resolve against the wrong catalog.
     qualified = connector.qualify(schema_name, table_name)
 
+    if pii_columns is None:
+        pii_columns = pii_column_names(columns)
+    if pii_columns:
+        dialect = getattr(connector, "dialect", None)
+        selected = [
+            quoted_identifier(name, dialect)
+            for col in columns
+            if (name := col.get("name")) and name not in pii_columns
+        ]
+        if not selected:
+            logger.info(
+                "[%s] every column is tagged PII — skipping value sampling",
+                table_name,
+            )
+            return {}
+        select_list = ", ".join(selected)
+    else:
+        select_list = "*"
+
     try:
         df = execute_capped(
-            connector, f"SELECT * FROM {qualified} LIMIT {_PROFILING_SAMPLE_LIMIT}"
+            connector,
+            f"SELECT {select_list} FROM {qualified} LIMIT {_PROFILING_SAMPLE_LIMIT}",
         )
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
@@ -838,6 +887,7 @@ def process_table(
     database_name: str | None = None,
     probe_distinct_values: bool = True,
     probe_key_values: bool = True,
+    extract_table_sql_attributes: bool = False,
     commit_slot: AbstractContextManager[None] | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
@@ -850,6 +900,10 @@ def process_table(
     ``probe_key_values`` is the inverse of ``PREVENT_SEMANTIC_FK_DB_QUERIES``:
     whether the suspected FK and PK columns get their ascending distinct values
     probed for semantic FK resolution.
+
+    ``extract_table_sql_attributes`` mirrors ``ENABLE_TABLE_SQL_ATTRIBUTES``:
+    whether each Term with at least two mapped columns gets LLM-proposed
+    derived-metric SqlAttributes (``source="table"``). Off by default.
 
     ``commit_slot`` lets the parallel pipeline impose canonical table ordering
     only on persistence. Direct callers fall back to the process-local lock.
@@ -864,7 +918,31 @@ def process_table(
     # values for FK detection below.
     connector = _resolve_connector(database_name)
     columns_profiling_samples: dict[str, dict[str, Any]] = {}
-    if connector is not None and _sampling_breaker.is_open(connector):
+    # PII columns are never sampled and their catalog values never reach a
+    # prompt. When the tags cannot be read, nothing is sampled and every
+    # persisted profile is cleared: guessing that no column is PII would move
+    # exactly the values this guards.
+    pii_columns: set[str] | None
+    try:
+        pii_columns = pii_column_names(ctx.get("columns", []))
+    except Exception:
+        logger.debug("PII tag lookup failed", exc_info=True)
+        pii_columns = None
+    for col in ctx.get("columns", []):
+        if pii_columns is None or col.get("name") in pii_columns:
+            col["sample_values"] = None
+    if pii_columns is None:
+        clear_column_values(
+            table_id,
+            sorted(n for col in ctx.get("columns", []) if (n := col.get("name"))),
+        )
+    elif pii_columns:
+        clear_column_values(table_id, sorted(pii_columns))
+    if pii_columns is None:
+        logger.warning(
+            "[%s] Skipping value sampling — could not read PII tags", table_name
+        )
+    elif connector is not None and _sampling_breaker.is_open(connector):
         # Already established that this warehouse is not answering samples.
         # Re-asking costs the timeout per table and returns nothing.
         logger.info(
@@ -880,6 +958,7 @@ def process_table(
                     ctx.get("columns", []),
                     connector,
                     probe_distinct_values=probe_distinct_values,
+                    pii_columns=pii_columns,
                 )
         except Exception:
             logger.warning(
@@ -912,8 +991,10 @@ def process_table(
         | declared_pk_column_names(table)
         | set(fk_suggestions.pk_column_names)
     ) & column_names
+    key_names -= pii_columns or set()
     if (
         probe_key_values
+        and pii_columns is not None
         and key_names
         and connector is not None
         and not _sampling_breaker.is_open(connector)
@@ -960,6 +1041,7 @@ def process_table(
     with _step(table_name, f"Generating terms ({len(specs)} columns)"):
         term_result = extract_term(table, ctx, specs, domain_summary=domain_summary)
     apply_display_names_to_specs(term_result, specs)
+    fallback_reason = term_result.fallback_reason
     spec_by_column = {spec.source_column: spec for spec in specs}
     persisted_terms = terms_with_assignments(term_result, spec_by_column)
 
@@ -986,14 +1068,16 @@ def process_table(
                 table_id,
                 result_term_names,
                 result_attr_names,
+                fallback_reason=fallback_reason,
             )
 
         logger.info(
-            "[%s] → Terms %s (%d attrs, %d suspected FKs)",
+            "[%s] → Terms %s (%d attrs, %d suspected FKs)%s",
             table_name,
             result_term_names,
             len(result_attr_names),
             len(all_fk_names),
+            (f" — placeholder: {fallback_reason}" if fallback_reason else ""),
         )
 
         # Fetch persisted terms — used for embedding.
@@ -1005,7 +1089,13 @@ def process_table(
         except Exception:
             logger.warning("[%s] failed to fetch persisted terms", table_name)
 
-        if embedder is not None and terms:
+        # The embedding reads sample_values from the catalog; without the PII
+        # tags it is not built at all.
+        if pii_columns is None and embedder is not None and terms:
+            logger.warning(
+                "[%s] Skipping inline embed — could not read PII tags", table_name
+            )
+        elif embedder is not None and terms:
             try:
                 with _step(table_name, f"Embedding {len(terms)} term(s)"):
                     for term in terms:
@@ -1013,9 +1103,41 @@ def process_table(
             except Exception:
                 logger.warning("[%s] inline embed failed", table_name)
 
+    # The Term writes it serializes are complete, and
+    # this is one LLM call per Term.
+    result_sql_attr_names: list[str] = []
+    sql_attr_failed_terms: list[str] = []
+    if extract_table_sql_attributes and database_name is not None and terms:
+        if pii_columns is None:
+            logger.warning(
+                "[%s] Skipping SQL attribute extraction — could not read PII tags",
+                table_name,
+            )
+        else:
+            try:
+                with _step(table_name, "Extracting SQL attributes"):
+                    result_sql_attr_names, sql_attr_failed_terms = (
+                        _extract_sql_attrs_for_terms(
+                            table,
+                            ctx,
+                            terms,
+                            attrs_by_term,
+                            database_name,
+                            pii_columns=pii_columns,
+                            profiling=columns_profiling_samples,
+                        )
+                    )
+            except Exception:
+                logger.error(
+                    "[%s] SqlAttribute extraction failed", table_name, exc_info=True
+                )
+                sql_attr_failed_terms = [t.get("name") for t in terms]
+
     return ProcessTableResult(
         term_names=result_term_names,
         attr_names=result_attr_names,
+        sql_attr_names=result_sql_attr_names,
+        sql_attr_failed_terms=sql_attr_failed_terms,
     )
 
 
@@ -1025,8 +1147,13 @@ def commit_terms(
     table_id: str,
     result_term_names: list[str],
     result_attr_names: list[str],
+    fallback_reason: str | None = None,
 ) -> None:
-    """Write table-private Terms and their ColumnAttributes to the store."""
+    """Write table-private Terms and their ColumnAttributes to the store.
+
+    *fallback_reason* stores the Terms as placeholders; see
+    :func:`auto_ontology.dal.terms.upsert_table_term`.
+    """
     for term, assignments in persisted_terms:
         proposed_name = term.name
         persisted = upsert_table_term(
@@ -1034,6 +1161,7 @@ def commit_terms(
             term.description,
             table_id,
             synonyms=term.synonyms,
+            fallback_reason=fallback_reason,
         )
         if persisted is None:
             continue
@@ -1056,3 +1184,104 @@ def commit_terms(
                 datatype=spec.datatype,
             )
             result_attr_names.append(spec.display_name)
+
+
+def _extract_sql_attributes_for_table(
+    table: dict[str, Any],
+    columns: list[dict[str, Any]],
+    schema_name: str | None,
+    term: dict[str, Any],
+    database_name: str,
+) -> list[str]:
+    """Run LLM extraction + persistence for one persisted Term's columns.
+
+    Returns the names of the SqlAttributes created.
+    """
+    term_id = term.get("id")
+    proposals = extract_sql_attributes(
+        table,
+        columns,
+        schema_name,
+        {"name": term.get("name"), "description": term.get("description") or ""},
+    )
+    created_names: list[str] = []
+
+    for proposal in proposals:
+        try:
+            row = create_sql_attribute(
+                name=proposal.name,
+                description=proposal.description,
+                expression=proposal.expression,
+                term_id=term_id,
+                connector=database_name,
+                source=SQL_ATTR_SOURCE_TABLE,
+            )
+        except (SqlAttributeNameConflict, SqlAttributeExpressionConflict):
+            logger.debug("SqlAttribute %r already exists — skipping", proposal.name)
+            continue
+        except Exception:
+            logger.warning(
+                "  Failed to persist SqlAttribute %r", proposal.name, exc_info=True
+            )
+            continue
+        created_names.append(row["name"])
+        logger.info("  Created SqlAttribute %r", proposal.name)
+
+    return created_names
+
+
+def _extract_sql_attrs_for_terms(
+    table: dict[str, Any],
+    ctx: dict[str, Any],
+    terms: list,
+    attrs_by_term: dict[str, list[dict]],
+    database_name: str,
+    *,
+    pii_columns: set[str],
+    profiling: dict[str, dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """Propose SqlAttributes for each Term with at least two mapped columns.
+
+    PII-tagged columns are left out entirely: their names and values would
+    otherwise reach the prompt. ``ctx`` was read before this run's profiling,
+    so freshly sampled values from *profiling* take precedence.
+
+    Returns the created SqlAttribute names and the names of the Terms whose
+    extraction failed. One Term failing does not stop the others.
+    """
+    col_by_name: dict[str, dict[str, Any]] = {}
+    for col in ctx.get("columns", []):
+        name = col.get("name")
+        if not name or name in pii_columns:
+            continue
+        sampled = profiling.get(name, {}).get("sample_values")
+        col_by_name[name] = {**col, "sample_values": sampled} if sampled else col
+
+    schema_name = table.get("schema_name")
+    names: list[str] = []
+    failed_terms: list[str] = []
+
+    for term in terms:
+        term_name = term.get("name")
+        filtered_cols = [
+            col_by_name[a["source_column"]]
+            for a in attrs_by_term.get(term_name, [])
+            if a.get("source_column") in col_by_name
+        ]
+        if len(filtered_cols) < 2:
+            continue
+        try:
+            names.extend(
+                _extract_sql_attributes_for_table(
+                    table, filtered_cols, schema_name, term, database_name
+                )
+            )
+        except Exception:
+            logger.error(
+                "[%s] SqlAttribute extraction failed for Term %r",
+                table.get("name"),
+                term_name,
+                exc_info=True,
+            )
+            failed_terms.append(term_name)
+    return names, failed_terms
