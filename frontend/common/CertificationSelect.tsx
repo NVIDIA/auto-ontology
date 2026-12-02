@@ -78,7 +78,7 @@ export const CertificationSelect = ({
 							? 'Saving Certification…'
 							: `Set Certification (${CERTIFICATION_LABEL[status]})`
 					}
-					className={`group inline-flex items-center gap-1 ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
+					className={`group inline-flex items-center gap-1 rounded-lg transition-colors ${saving ? '' : 'hover:bg-[#f1f8e5] dark:hover:bg-[#8ad21a]/12'} ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
 				>
 					<CertificationBadge status={status} iconOnly={!showLabel} decorative />
 					{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}
