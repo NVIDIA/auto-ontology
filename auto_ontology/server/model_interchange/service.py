@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import io
 import logging
-import os
 import threading
 import zipfile
 from collections import Counter
@@ -55,18 +54,6 @@ class ModelImportBusyError(RuntimeError):
     """Another model import still owns the publication boundary."""
 
 
-def _import_lock_timeout_seconds() -> float:
-    try:
-        return max(
-            0.0,
-            float(
-                os.environ.get("AUTO_ONTOLOGY_MODEL_IMPORT_LOCK_TIMEOUT_SECONDS", "5")
-            ),
-        )
-    except ValueError:
-        return 5.0
-
-
 @contextmanager
 def _serialized_model_import() -> Iterator[None]:
     """Serialize catalog mutation and embedding publication across processes.
@@ -76,8 +63,9 @@ def _serialized_model_import() -> Iterator[None]:
     other workers and remains held through the post-commit embedding flush.
     A dedicated psycopg connection keeps admission out of the shared DAL pool.
     """
-    timeout = _import_lock_timeout_seconds()
-    if not _IMPORT_PROCESS_LOCK.acquire(timeout=timeout):
+    # Fail fast so concurrent imports do not occupy every shared worker while
+    # waiting; callers receive a retryable 503 instead.
+    if not _IMPORT_PROCESS_LOCK.acquire(blocking=False):
         raise ModelImportBusyError("Another model import is still in progress")
     try:
         if session.get_engine().dialect.name != "postgresql":
@@ -93,12 +81,9 @@ def _serialized_model_import() -> Iterator[None]:
             ).fetchone()
             if not acquired or not acquired[0]:
                 raise ModelImportBusyError("Another model import is still in progress")
-            try:
-                yield
-            finally:
-                connection.execute(
-                    "SELECT pg_advisory_unlock(%s)", (_IMPORT_ADVISORY_LOCK,)
-                )
+            # Closing this dedicated connection releases its session lock without
+            # risking a cleanup query masking the committed import result.
+            yield
     finally:
         _IMPORT_PROCESS_LOCK.release()
 

@@ -527,25 +527,25 @@ def test_import_lock_covers_embedding_publication(catalog: Catalog) -> None:
         assert first_flush_started.wait(2)
         second = pool.submit(service.import_model, payload)
         assert not second_catalog_started.wait(0.2)
+        with pytest.raises(service.ModelImportBusyError):
+            second.result(timeout=2)
         release_first_flush.set()
         first.result(timeout=2)
-        second.result(timeout=2)
-    assert catalog_calls == 2
+    assert catalog_calls == 1
 
 
 def test_busy_import_returns_retryable_503(catalog: Catalog) -> None:
-    import os
+    import time
 
     payload = yaml.safe_dump(document().model_dump())
     assert service._IMPORT_PROCESS_LOCK.acquire(blocking=False)
     try:
-        with patch.dict(
-            os.environ,
-            {"AUTO_ONTOLOGY_MODEL_IMPORT_LOCK_TIMEOUT_SECONDS": "0"},
-        ):
-            response = client().post("/api/model/import", content=payload)
+        started = time.monotonic()
+        response = client().post("/api/model/import", content=payload)
+        elapsed = time.monotonic() - started
     finally:
         service._IMPORT_PROCESS_LOCK.release()
+    assert elapsed < 2
     assert response.status_code == 503
     assert response.headers["retry-after"] == "5"
     assert response.json()["detail"] == "Another model import is still in progress"
