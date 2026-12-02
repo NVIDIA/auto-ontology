@@ -709,6 +709,39 @@ def test_a_turn_read_by_name_can_be_cited(
     assert citations(ctx, ["h2h#3"]).read == ("h2h#3",)
 
 
+def test_a_turn_read_in_one_transcript_is_not_support_in_another(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Turn numbers restart in every transcript, so the same number read in
+    one is a different turn, never seen, in the other."""
+    _stored(
+        monkeypatch,
+        [
+            _row("h2h", 3, "Weekday pickup runs 09:00-15:00."),
+            _row("cedar", 3, "The confirmed locker is RAVEN-17."),
+        ],
+    )
+    read_turn(ctx, "h2h", 3)
+
+    assert citations(ctx, ["cedar#3"]) == Citations(("cedar#3",), unseen=("cedar#3",))
+
+
+def test_a_citation_opens_to_the_words_it_rests_on(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the answer cites is a reference, and resolving it returns the
+    turn with the cited sentence in it -- the check a reader of the answer
+    makes."""
+    _stored(monkeypatch, [_row("cedar", 3, "The confirmed locker is RAVEN-17.")])
+    read_turn(ctx, "cedar", 3)
+
+    reference = conv_module._cited_reference(ctx, "cedar#3")
+    excerpt = resolve(reference, "shop") if reference is not None else None
+
+    assert citations(ctx, ["cedar#3"]).read == ("cedar#3",)
+    assert excerpt is not None and "RAVEN-17" in excerpt.text
+
+
 def test_every_citation_lands_in_exactly_one_group(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
