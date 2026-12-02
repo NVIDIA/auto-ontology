@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import io
 import logging
+import os
+import threading
 import zipfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
+import psycopg
 import yaml
 from ossie_nvidia_auto_ontology import (
     AutoOntologyConversionError,
@@ -20,10 +24,13 @@ from ossie_nvidia_auto_ontology import (
     convert_auto_ontology_to_ossie_ontology,
     convert_ossie_to_auto_ontology,
 )
+from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.dal import model_interchange as dal
+from auto_ontology.dal import session
 from auto_ontology.dal.connections import list_connections
+from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.server.model_interchange.embed import (
     ImportEmbedBuffer,
     flush_import_embeddings,
@@ -40,6 +47,60 @@ _AUTO_ONTOLOGY_ROOT_KEYS = frozenset(AutoOntologyModelDocument.model_fields)
 # The files of an Ossie export with its ontology. The mapping references the
 # other two by these names, relative to itself.
 OSSIE_EXPORT_FILES = ("semantic_model.yaml", "ontology.yaml", "mapping.yaml")
+_IMPORT_ADVISORY_LOCK = 0x414F494D  # AOIM: Auto-Ontology import model.
+_IMPORT_PROCESS_LOCK = threading.Lock()
+
+
+class ModelImportBusyError(RuntimeError):
+    """Another model import still owns the publication boundary."""
+
+
+def _import_lock_timeout_seconds() -> float:
+    try:
+        return max(
+            0.0,
+            float(
+                os.environ.get("AUTO_ONTOLOGY_MODEL_IMPORT_LOCK_TIMEOUT_SECONDS", "5")
+            ),
+        )
+    except ValueError:
+        return 5.0
+
+
+@contextmanager
+def _serialized_model_import() -> Iterator[None]:
+    """Serialize catalog mutation and embedding publication across processes.
+
+    The process lock admits at most one local request before any DAL connection
+    is checked out. PostgreSQL's session advisory lock extends that boundary to
+    other workers and remains held through the post-commit embedding flush.
+    A dedicated psycopg connection keeps admission out of the shared DAL pool.
+    """
+    timeout = _import_lock_timeout_seconds()
+    if not _IMPORT_PROCESS_LOCK.acquire(timeout=timeout):
+        raise ModelImportBusyError("Another model import is still in progress")
+    try:
+        if session.get_engine().dialect.name != "postgresql":
+            yield
+            return
+        with psycopg.connect(
+            get_postgres_connection_string(),
+            autocommit=True,
+            connect_timeout=3,
+        ) as connection:
+            acquired = connection.execute(
+                "SELECT pg_try_advisory_lock(%s)", (_IMPORT_ADVISORY_LOCK,)
+            ).fetchone()
+            if not acquired or not acquired[0]:
+                raise ModelImportBusyError("Another model import is still in progress")
+            try:
+                yield
+            finally:
+                connection.execute(
+                    "SELECT pg_advisory_unlock(%s)", (_IMPORT_ADVISORY_LOCK,)
+                )
+    finally:
+        _IMPORT_PROCESS_LOCK.release()
 
 
 def _dialect_by_database_name() -> dict[str, str]:
@@ -240,12 +301,20 @@ def import_model(
         payload = yaml.safe_load(convert_ossie_to_auto_ontology(yaml_text))
     document = AutoOntologyModelDocument.model_validate(payload)
     embed_buffer = ImportEmbedBuffer() if embed else None
-    summary = dal.apply_import_model(
-        document,
-        replace=replace,
-        embed_buffer=embed_buffer,
-    )
-    summary["format"] = source_format.value
-    if embed and embed_buffer is not None:
-        summary["embeddings"] = flush_import_embeddings(embed_buffer)
+    with _serialized_model_import():
+        try:
+            summary = dal.apply_import_model(
+                document,
+                replace=replace,
+                embed_buffer=embed_buffer,
+            )
+        except IntegrityError as exc:
+            # The DAL transaction has rolled back. Do not expose SQL/parameters or
+            # driver messages, which can include connection details and user data.
+            raise dal.ModelImportConflictError(
+                [{"kind": "integrity_conflict", "existing_ids": []}]
+            ) from exc
+        summary["format"] = source_format.value
+        if embed and embed_buffer is not None:
+            summary["embeddings"] = flush_import_embeddings(embed_buffer)
     return summary
