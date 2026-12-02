@@ -336,7 +336,10 @@ export const DatabaseSchemas = ({
 		<button
 			type="button"
 			onClick={onOpenDetails}
-			className="self-end text-sm text-[#3172c6] hover:underline dark:text-[#589bf2]"
+			// Leaving would discard the schema drafts, so it waits for Save or Discard.
+			disabled={editing || saving}
+			title={editing || saving ? 'Save or discard your changes first' : undefined}
+			className="self-end text-sm text-[#3172c6] hover:underline disabled:cursor-default disabled:text-[#8d9096] disabled:no-underline dark:text-[#589bf2] dark:disabled:text-[#8a8a94]"
 		>
 			Database details
 		</button>
