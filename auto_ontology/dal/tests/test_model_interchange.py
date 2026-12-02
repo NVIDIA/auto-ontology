@@ -702,7 +702,7 @@ def _semantic_fk_pairs(column_id: str) -> set[tuple[str, bool]]:
 
 @pytest.mark.parametrize("replace", [True, False])
 def test_reimport_repoints_only_authoritative_semantic_fks(
-    world, replace: bool
+    world: World, replace: bool
 ) -> None:
     target = _add_semantic_fk_target(world)
     outside = World(f"{world.prefix}-outside")
@@ -755,7 +755,7 @@ def test_replace_with_empty_semantic_fk_list_removes_in_scope_edge(
 
 
 def test_replace_keeps_existing_links_if_the_new_target_cannot_be_resolved(
-    world,
+    world: World,
 ) -> None:
     document = _document(world)
     document.semantic_layer.semantic_fks[0].column_attribute_id = "outside-the-document"
@@ -763,6 +763,27 @@ def test_replace_keeps_existing_links_if_the_new_target_cannot_be_resolved(
     mi.apply_import_model(document, replace=True)
 
     assert _semantic_fk_pairs(world.customer_ref) == {(world.attribute, True)}
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_import_rejects_semantic_fk_sources_outside_the_database_scope(
+    world: World, replace: bool
+) -> None:
+    outside = World(f"{world.prefix}-outside")
+    target = _add_semantic_fk_target(world)
+    document = _document(world)
+    document.data_layer.databases[0].id = outside.database
+    document.semantic_layer.semantic_fks[0].column_attribute_id = target
+
+    before = _semantic_fk_pairs(world.customer_ref)
+    with pytest.raises(
+        mi.ModelImportValidationError,
+        match="source columns resolve outside the imported database scope",
+    ):
+        mi.apply_import_model(document, replace=replace)
+
+    assert _semantic_fk_pairs(world.customer_ref) == before
+    assert _semantic_fk_pairs(outside.customer_ref) == {(outside.attribute, True)}
 
 
 def test_replace_rolls_back_semantic_fk_changes_when_a_later_write_fails(

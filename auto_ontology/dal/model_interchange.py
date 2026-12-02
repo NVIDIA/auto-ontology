@@ -1065,7 +1065,13 @@ def apply_import_model(
             conflicts=conflicts,
             renamed_terms=renamed_terms,
         )
-        _import_semantic_fks(document, id_map, column_meta, replace=replace)
+        _import_semantic_fks(
+            document,
+            id_map,
+            column_meta,
+            live_db_ids,
+            replace=replace,
+        )
         # Created SqlAttributes embed the name each Term kept, which differs
         # from the document's when a rename was rejected.
         stored_names = {
@@ -2112,9 +2118,46 @@ def _import_semantic_fks(
     document: AutoOntologyModelDocument,
     id_map: dict[str, str],
     column_meta: dict[str, ColumnCatalogMeta],
+    database_ids: list[str],
     *,
     replace: bool,
 ) -> None:
+    declared_source_ids = {id_map[yaml_id] for yaml_id in column_meta}
+    source_ids_to_lock = (
+        declared_source_ids
+        if replace
+        else {
+            source_id
+            for fk in document.semantic_layer.semantic_fks
+            if (source_id := _remap_optional(id_map, fk.column_id)) is not None
+        }
+    )
+    if source_ids_to_lock:
+        column = s.catalog_column
+        table = s.catalog_table
+        schema = s.catalog_schema
+        database = s.catalog_database
+        source_rows = store().query_read(
+            select(column.c.id, database.c.id.label("database_id"))
+            .select_from(
+                column.join(table, table.c.id == column.c.table_id)
+                .join(schema, schema.c.id == table.c.schema_id)
+                .join(database, database.c.id == schema.c.database_id)
+            )
+            .where(column.c.id.in_(sorted(source_ids_to_lock)))
+            .order_by(column.c.id)
+            .with_for_update(key_share=True, of=column)
+        )
+        in_scope = {
+            row["id"] for row in source_rows if row["database_id"] in database_ids
+        }
+        out_of_scope = source_ids_to_lock - in_scope
+        if out_of_scope:
+            raise ModelImportValidationError(
+                "Semantic FK source columns resolve outside the imported database "
+                f"scope: {', '.join(sorted(out_of_scope))}"
+            )
+
     rows = []
     unresolved_sources: set[str] = set()
     for fk in document.semantic_layer.semantic_fks:
@@ -2139,7 +2182,7 @@ def _import_semantic_fks(
             }
         )
     if replace:
-        source_ids = {id_map[yaml_id] for yaml_id in column_meta} - unresolved_sources
+        source_ids = declared_source_ids - unresolved_sources
         target_ids = {
             id_map[attr.id]
             for term in document.semantic_layer.terms
