@@ -296,6 +296,54 @@ def test_named_outputs_and_scales_must_be_in_the_question(
     ]
 
 
+@pytest.mark.parametrize(
+    ("phrase", "value", "kept"),
+    [
+        ("the highest", "1", True),
+        ("the top customer", "1", True),
+        ("top one", "1", True),
+        ("top five orders", "1", False),
+        ("top 10 orders", "1", False),
+        ("top twenty-five orders", "25", True),
+        ("top twenty-five orders", "5", False),
+        ("top twenty five orders", "25", True),
+        ("top one hundred and twenty orders", "120", True),
+        ("top fifteen orders", "15", True),
+    ],
+)
+def test_a_top_n_is_kept_only_for_the_count_its_phrase_states(
+    phrase: str, value: str, kept: bool, extracted: list[list[Requirement]]
+) -> None:
+    extracted[0] = [Requirement(kind="top_n", phrase=phrase, value=value)]
+
+    assert bool(extract_requirements(_Model(), f"List {phrase}.")) is kept
+
+
+def test_a_written_population_count_is_read_whole(
+    extracted: list[list[Requirement]],
+) -> None:
+    phrase = "at least fifteen orders"
+    extracted[0] = [
+        Requirement(
+            kind="population", phrase=phrase, value="15", quantifier="at_least"
+        ),
+        Requirement(kind="population", phrase=phrase, value="5", quantifier="at_least"),
+    ]
+
+    kept = extract_requirements(_Model(), f"Customers with {phrase}.")
+
+    assert [r.value for r in kept] == ["15"]
+
+
+def test_a_negative_constant_keeps_its_sign() -> None:
+    sql = "SELECT * FROM s WHERE site_id = -7"
+
+    assert _unmet(Requirement(kind="value", phrase="site -7", value="-7"), sql) is None
+    assert _unmet(Requirement(kind="value", phrase="site 7", value="7"), sql) == (
+        "\"site 7\": no literal in the query holds '7'."
+    )
+
+
 def test_a_count_and_a_quantifier_are_both_named() -> None:
     line = _unmet(
         Requirement(

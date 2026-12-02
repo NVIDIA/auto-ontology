@@ -58,11 +58,20 @@ logger = logging.getLogger(__name__)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}")
-_NUMBER_WORDS = {
-    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
-    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
-    "twenty": 20, "fifty": 50, "hundred": 100,
-}  # fmt: skip
+_UNIT_WORDS = {
+    word: value
+    for value, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve "
+        "thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    )
+}
+_TENS_WORDS = {
+    word: 10 * value
+    for value, word in enumerate(
+        "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2
+    )
+}
+_SCALE_WORDS = {"hundred": 100, "thousand": 1_000}
 _SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
 _MIN_PATTERN_CHARS = 3
 _QUANTIFIED = (exp.Exists, exp.Having, exp.Except, exp.Intersect, exp.All, exp.Any)
@@ -221,7 +230,10 @@ def _grounded(requirement: Requirement, question: str) -> bool:
         return year is not None and year[0] in phrase
     if kind == "top_n":
         number = _int(value)
-        return number is not None and (number == 1 or _says_number(phrase, number))
+        if number == 1:
+            # "the highest" states no count; "top five" states one that is not 1.
+            return _stated_numbers(phrase) <= {1}
+        return number is not None and _says_number(phrase, number)
     if kind == "scale":
         return value in _SCALES and value in phrase
     if kind == "columns":
@@ -240,9 +252,43 @@ def _grounded(requirement: Requirement, question: str) -> bool:
 
 
 def _says_number(phrase: str, number: int) -> bool:
-    return str(number) in re.findall(r"\d+", phrase) or any(
-        _NUMBER_WORDS.get(word) == number for word in re.findall(r"[a-z]+", phrase)
-    )
+    return number in _stated_numbers(phrase)
+
+
+def _stated_numbers(phrase: str) -> set[int]:
+    """The counts *phrase* states, in digits or whole written numbers.
+
+    "twenty-five" is 25, not 20 and 5; "one hundred and twenty" is 120.
+    """
+    numbers = {int(digits) for digits in re.findall(r"\d+", phrase)}
+    tokens = re.findall(r"[a-z]+", phrase.lower())
+    total = current = 0
+    in_number = False
+    for index, token in enumerate(tokens):
+        following = tokens[index + 1] if index + 1 < len(tokens) else ""
+        if token in _UNIT_WORDS or token in _TENS_WORDS:
+            current += _UNIT_WORDS.get(token, 0) + _TENS_WORDS.get(token, 0)
+        elif token in _SCALE_WORDS and in_number:
+            if token == "hundred":
+                current *= 100
+            else:
+                total, current = total + current * 1_000, 0
+        elif token == "and" and in_number and _is_number_word(following):
+            continue
+        else:
+            if in_number:
+                numbers.add(total + current)
+            total = current = 0
+            in_number = False
+            continue
+        in_number = True
+    if in_number:
+        numbers.add(total + current)
+    return numbers
+
+
+def _is_number_word(token: str) -> bool:
+    return token in _UNIT_WORDS or token in _TENS_WORDS or token in _SCALE_WORDS
 
 
 def _int(text: str) -> int | None:
@@ -345,7 +391,8 @@ def _literals(statement: exp.Expression) -> tuple[list[str], list[Decimal]]:
         if literal.is_string:
             strings.append(text.lower())
         elif (number := _decimal(text)) is not None:
-            numbers.append(number)
+            # SQLGlot parses -7 as Neg(Literal(7)).
+            numbers.append(-number if isinstance(literal.parent, exp.Neg) else number)
     return strings, numbers
 
 
