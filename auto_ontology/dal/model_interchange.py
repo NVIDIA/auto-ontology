@@ -851,28 +851,35 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
     ) -> None:
         if not nodes:
             return
-        ids = [identity for identity, _, _ in nodes]
-        key_matches = [
-            and_(*(table.c[key] == props[key] for key in keys))
-            for _, props, _ in nodes
-            if all(type(props[key]) is not object for key in keys)
-        ]
-        natural_match = or_(*key_matches) if key_matches else literal(False)
-        renamed_term_attribute = (
-            table is s.column_attribute
-            and bool(term_name_updates)
-            and table.c.term_name.in_(term_name_updates)
+        selected = tuple(
+            table.c[key] for key in dict.fromkeys(("id", "imported_id", *keys))
         )
-        rows = store().query_read(
-            select(
-                *(table.c[key] for key in dict.fromkeys(("id", "imported_id", *keys)))
-            ).where(
-                table.c.id.in_(ids)
-                | table.c.imported_id.in_(ids)
-                | natural_match
-                | renamed_term_attribute
-            )
-        )
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        batch_size = max(1, session.IN_QUERY_BATCH)
+
+        def collect(predicate: Any) -> None:
+            for row in store().query_read(select(*selected).where(predicate)):
+                rows_by_id[row["id"]] = row
+
+        for start in range(0, len(nodes), batch_size):
+            batch = nodes[start : start + batch_size]
+            ids = [identity for identity, _, _ in batch]
+            key_matches = [
+                and_(*(table.c[key] == props[key] for key in keys))
+                for _, props, _ in batch
+                if all(type(props[key]) is not object for key in keys)
+            ]
+            natural_match = or_(*key_matches) if key_matches else literal(False)
+            collect(table.c.id.in_(ids) | table.c.imported_id.in_(ids) | natural_match)
+
+        if table is s.column_attribute:
+            renamed_names = list(term_name_updates)
+            for start in range(0, len(renamed_names), batch_size):
+                collect(
+                    table.c.term_name.in_(renamed_names[start : start + batch_size])
+                )
+
+        rows = list(rows_by_id.values())
 
         def stored_key(row: dict[str, Any]) -> tuple[Any, ...]:
             return tuple(
@@ -1030,18 +1037,25 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
     )
     term_ids = [term.id for term in terms]
     term_names = [term.name for term in terms]
-    term_rows = store().query_read(
-        select(
-            s.term.c.id,
-            s.term.c.imported_id,
-            s.term.c.name,
-            s.term.c.name_certified,
-        ).where(
-            s.term.c.id.in_(term_ids)
-            | s.term.c.imported_id.in_(term_ids)
-            | s.term.c.name.in_(term_names)
-        )
-    )
+    term_rows_by_id: dict[str, dict[str, Any]] = {}
+    term_batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(terms), term_batch_size):
+        batch_ids = term_ids[start : start + term_batch_size]
+        batch_names = term_names[start : start + term_batch_size]
+        for row in store().query_read(
+            select(
+                s.term.c.id,
+                s.term.c.imported_id,
+                s.term.c.name,
+                s.term.c.name_certified,
+            ).where(
+                s.term.c.id.in_(batch_ids)
+                | s.term.c.imported_id.in_(batch_ids)
+                | s.term.c.name.in_(batch_names)
+            )
+        ):
+            term_rows_by_id[row["id"]] = row
+    term_rows = list(term_rows_by_id.values())
     term_matches: dict[str, dict[str, dict[str, Any]]] = {}
     for row in term_rows:
         for identity in (row["id"], row["imported_id"]):

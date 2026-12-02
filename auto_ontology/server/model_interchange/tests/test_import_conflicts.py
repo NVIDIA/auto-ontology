@@ -393,9 +393,27 @@ def test_document_only_conflicts_explain_how_to_repair_new_objects(
     assert "/api/model/export" in detail["resolution"]
 
 
-def test_new_terms_still_cannot_write_the_same_unique_key(catalog: Catalog) -> None:
+def test_new_terms_still_cannot_write_the_same_unique_key_across_batches(
+    catalog: Catalog,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from auto_ontology.server.model_interchange.schemas import ModelTerm
 
+    term_reads = 0
+    original_query_read = StoreConn.query_read
+
+    def count_term_reads(
+        connection: StoreConn,
+        statement: Any,
+        parameters: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        nonlocal term_reads
+        if not isinstance(statement, str) and dal.s.term in statement.get_final_froms():
+            term_reads += 1
+        return original_query_read(connection, statement, parameters)
+
+    monkeypatch.setattr(dal.session, "IN_QUERY_BATCH", 1)
+    monkeypatch.setattr(StoreConn, "query_read", count_term_reads)
     doc = AutoOntologyModelDocument()
     doc.semantic_layer.terms = [
         ModelTerm(id="one", name="Same"),
@@ -404,6 +422,7 @@ def test_new_terms_still_cannot_write_the_same_unique_key(catalog: Catalog) -> N
     with pytest.raises(dal.ModelImportConflictError) as error:
         dal._preflight_import(doc, replace=False)
     assert error.value.conflicts[0]["kind"] == "duplicate_payload_path"
+    assert term_reads == 4
 
 
 @pytest.mark.parametrize(
