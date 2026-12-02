@@ -86,7 +86,7 @@ const TableCard = ({ href, table, owners }: TableCardProps) => (
 						<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">
 							Tags
 						</span>
-						<div className="flex gap-1">
+						<div className="flex items-center gap-1">
 							{(table.tags ?? []).map((tag) => (
 								<TagPill key={tag.id} tag={tag} />
 							))}
@@ -94,18 +94,14 @@ const TableCard = ({ href, table, owners }: TableCardProps) => (
 					</div>
 				) : null}
 				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-					<OwnerLabel
-						owner={findOwner(owners, table.owner_id)}
-						brandUnassigned
-						inheritColor
-					/>
+					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
 				</span>
 			</div>
 		</div>
 		{table.description ? (
 			<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{table.description}</p>
 		) : null}
-		<div className="flex gap-2">
+		<div className="flex items-center gap-2">
 			<StatBox icon={IconName.Column} label="Columns">
 				{table.columns_count ?? 0}
 			</StatBox>
@@ -158,7 +154,7 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 				/>
 			</div>
-			<div className="flex gap-2">
+			<div className="flex items-center gap-2">
 				<StatBox icon={IconName.Column} label="Columns">
 					{table.columns_count ?? 0}
 				</StatBox>
@@ -178,8 +174,8 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 				<tr>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
 					<th className={TABLE_HEADER_CELL}>Name</th>
-					<th className={TABLE_HEADER_CELL}>Tags</th>
-					<th className={TABLE_HEADER_CELL}>Owner</th>
+					<th className={`${TABLE_HEADER_CELL} w-px`}>Tags</th>
+					<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Certification</th>
 					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Columns</th>
 				</tr>
@@ -207,7 +203,7 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 								</Link>
 							)}
 						</td>
-						<td className={TABLE_CELL}>
+						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							<div className="flex items-center gap-1">
 								{(table.tags ?? []).slice(0, 1).map((tag) => (
 									<TagPill key={tag.id} tag={tag} />
@@ -221,7 +217,7 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 								) : null}
 							</div>
 						</td>
-						<td className={TABLE_CELL}>
+						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							{edit?.canEdit(table) ? (
 								<OwnersSelect
 									owners={ownerChoices(
@@ -245,13 +241,12 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 							) : (
 								<OwnerLabel
 									owner={findOwner(owners, table.owner_id)}
-									brandUnassigned
 									inheritColor
 								/>
 							)}
 						</td>
 						<td className={TABLE_CELL}>
-							<div className="flex justify-center">
+							<div className="flex items-center justify-center">
 								<CertificationBadge
 									status={certificationOf(table)}
 									iconOnly

@@ -21,7 +21,9 @@ export const TABLE_HEADER_CELL =
 	'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semibold whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white';
 
 /** "AO-IL Table Cells": 36px, 20px side padding, a 1px divider underneath. */
-export const TABLE_CELL = 'h-9 px-5 py-1.5';
+// Inline children (an icon, an owner chip) are centred in the line rather than sat on
+// its baseline, which would add a few pixels under them and make the row taller.
+export const TABLE_CELL = 'h-9 px-5 py-1.5 [&>*]:align-middle [&>svg]:block';
 
 /** The rounded frame around a table. */
 export const TABLE_FRAME =
@@ -57,7 +59,7 @@ export const CatalogToolbar = ({
 	onEdit,
 	editing,
 }: CatalogToolbarProps) => (
-	<div className="flex flex-wrap items-start justify-between gap-3">
+	<div className="flex flex-wrap items-center justify-between gap-3">
 		<InputsSearch
 			value={query}
 			onChange={onQueryChange}

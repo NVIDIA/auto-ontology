@@ -182,7 +182,7 @@ const RuleTagForm = ({
 
 	return (
 		<>
-			<div className="flex items-baseline gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
+			<div className="flex items-center gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
 				<Icon
 					name={IconName.Lightning}
 					className="h-4 w-4 shrink-0 self-center text-body dark:text-zinc-300"

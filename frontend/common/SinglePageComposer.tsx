@@ -18,6 +18,7 @@ import {
 	type ComposerOwnerSection,
 	type ComposerTagChip,
 	type ComposerZonesSection,
+	type ComposerDataTableSection,
 	type ComposerCertification,
 } from '@/types/composer-section';
 import { CertificationStatus } from '@/enums/certification';
@@ -31,6 +32,7 @@ import { Table } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { SqlBlock } from '@/common/SqlBlock';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { columnTypeIcon } from '@/lib/data/column-type-icon';
 import { datasources } from '@/api/datasources';
 import type { NodePatch } from '@/api/types';
 import type { TermZone } from '@/types/terms';
@@ -41,6 +43,7 @@ import { ownerQueries } from '@/lib/queries/owners';
 import type { Owner } from '@/types/owners';
 import { CatalogPanelContext, SidePanel, type SidePanelBulk } from '@/common/SidePanel';
 import { Toast } from '@/common/Toast';
+import { SortMenu, type SortDirection } from '@/common/SortMenu';
 import { Label } from '@/common/Label';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { Button } from '@/common/Button';
@@ -159,6 +162,10 @@ export type SinglePageComposerProps = {
 	catalogStyle?: boolean;
 };
 
+/** The design's filled green button, as the catalog toolbar draws Edit and Save. */
+const CATALOG_PRIMARY_BUTTON =
+	'inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[#437c00] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#1b1b1d] dark:enabled:hover:bg-[#a3e33a] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]';
+
 /** The design's catalog card: a 32px title row over a 1px rule, then the body. */
 const CatalogCard = ({
 	id,
@@ -175,14 +182,13 @@ const CatalogCard = ({
 }) => (
 	<section
 		id={id}
-		className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+		className="overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
 	>
-		{/* Not clipped by the card: a certification badge in the title shows its tooltip above it. */}
-		<div className="flex h-8 items-center gap-1 rounded-t-lg border-b border-[#e9eaea] px-2 dark:border-[#2e2e33]">
+		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] px-2 py-1 dark:border-[#2e2e33]">
 			{icon ? (
 				<Icon name={icon} className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]" />
 			) : null}
-			<h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[#171b20] dark:text-white">
+			<h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
 				{title}
 			</h2>
 			{trailing}
@@ -190,6 +196,96 @@ const CatalogCard = ({
 		{children}
 	</section>
 );
+
+/**
+ * "AO-IL Status Ribbon": the entity's certification beside its title, one
+ * variant per state, each with its own label and its light and dark colours.
+ */
+const RIBBON: Record<CertificationStatus, { label: string; tone: string }> = {
+	[CertificationStatus.Certified]: {
+		label: 'Certified',
+		tone: 'bg-[#00b9ad]/20 text-[#00b9ad] dark:bg-[#1ad1c5]/20 dark:text-[#1ad1c5]',
+	},
+	[CertificationStatus.Partial]: {
+		label: 'Partially Certified',
+		tone: 'bg-[#ffc800]/20 text-[#ffc800] dark:bg-[#ffd233]/20 dark:text-[#ffd233]',
+	},
+	[CertificationStatus.Pending]: {
+		label: 'Pending Certification',
+		tone: 'bg-[#0a95ff]/20 text-[#0a95ff] dark:bg-[#80bfff]/20 dark:text-[#80bfff]',
+	},
+};
+
+const StatusRibbon = ({ status }: { status: CertificationStatus }) => (
+	<span
+		className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-lg pr-2 pl-1 text-sm font-semibold ${RIBBON[status].tone}`}
+	>
+		<CertificationBadge status={status} iconOnly decorative />
+		{RIBBON[status].label}
+	</span>
+);
+
+/**
+ * A catalog data table with the design's sort control in its title row. Every
+ * column but the tag pills can be sorted on; it starts on the name, ascending.
+ */
+const SortableCatalogTable = ({
+	section,
+	build,
+}: {
+	section: ComposerDataTableSection;
+	build: (rows: ComposerDataTableSection['rows']) => ReactNode;
+}) => {
+	const options = section.columns
+		.filter((col) => col.type !== ComposerColumnType.TAGS)
+		.map((col) => ({ key: col.key, label: col.label }));
+	// The name is the natural first order; a table without one starts on its first column.
+	const [sortBy, setSortBy] = useState(
+		(options.find((option) => option.key === 'name') ?? options[0])?.key ?? '',
+	);
+	const [direction, setDirection] = useState<SortDirection>('asc');
+	// A type column is read as its icon: rows with the same icon sit together, and
+	// within one the SQL names (`bigint`, `integer`) keep their own order.
+	const typeColumn =
+		section.columns.find((col) => col.key === sortBy)?.type === ComposerColumnType.DATA_TYPE;
+	const sortValue = (value: string | string[] | undefined): string => {
+		const text = String(value ?? '');
+		return typeColumn ? `${columnTypeIcon(text)}|${text}` : text;
+	};
+	const rows =
+		sortBy === ''
+			? section.rows
+			: [...section.rows].sort((a, b) => {
+					const order = sortValue(a[sortBy]).localeCompare(
+						sortValue(b[sortBy]),
+						undefined,
+						{
+							numeric: true,
+							sensitivity: 'base',
+						},
+					);
+					return direction === 'asc' ? order : -order;
+				});
+	return (
+		<CatalogCard
+			title={section.title}
+			icon={IconName.Column}
+			trailing={
+				<SortMenu
+					options={options}
+					sortBy={sortBy}
+					direction={direction}
+					onChange={(nextSortBy, nextDirection) => {
+						setSortBy(nextSortBy);
+						setDirection(nextDirection);
+					}}
+				/>
+			}
+		>
+			{build(rows)}
+		</CatalogCard>
+	);
+};
 
 function composerSectionHeading(section: ComposerSection): string {
 	switch (section.type) {
@@ -211,9 +307,12 @@ function composerSectionHeading(section: ComposerSection): string {
 const DescriptionSuggestion = ({
 	onSuggest,
 	onApply,
+	catalog = false,
 }: {
 	onSuggest: () => Promise<string | null>;
 	onApply: (suggestion: string) => void;
+	/** Draws the design's "AO-IL AI / Description" block: full width, under the field. */
+	catalog?: boolean;
 }) => {
 	const [suggestion, setSuggestion] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -252,6 +351,62 @@ const DescriptionSuggestion = ({
 	}, []);
 
 	if (!loading && suggestion == null && error == null) return null;
+
+	if (catalog) {
+		return (
+			<div className="border-t border-[#e9eaea] dark:border-[#2e2e33]">
+				<div className="flex items-center justify-between gap-2 border-b border-[#e9eaea] px-2 py-[5px] dark:border-[#2e2e33]">
+					<div className="flex items-center gap-1">
+						{/* Plain <img>: a static, fixed-size design icon that needs no optimization. */}
+						{/* eslint-disable-next-line @next/next/no-img-element */}
+						<img
+							src="/header/nvidia-eye.svg"
+							alt=""
+							aria-hidden
+							width={24}
+							height={16}
+						/>
+						<h3 className="text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
+							Description Suggestion
+						</h3>
+					</div>
+					<div className="flex items-center gap-1">
+						{suggestion != null ? (
+							<>
+								<button
+									type="button"
+									aria-label="Copy suggestion"
+									onClick={() => void navigator.clipboard?.writeText(suggestion)}
+									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
+								>
+									<Icon name={IconName.Copy} className="h-6 w-6" />
+								</button>
+								<button
+									type="button"
+									onClick={() => onApply(suggestion)}
+									className="inline-flex items-center rounded-lg border border-[#76b900] px-2 py-1 text-xs text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+								>
+									Apply as Description
+								</button>
+							</>
+						) : null}
+					</div>
+				</div>
+				<div className="px-3 py-2 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+					{loading ? (
+						<span className="flex items-center gap-2 text-[#5a5e64] dark:text-[#b8b8c1]">
+							<Spinner aria-label="Generating suggestion" className="h-3.5 w-3.5" />
+							Generating suggestion…
+						</span>
+					) : suggestion != null ? (
+						suggestion
+					) : (
+						<span className="text-[#5a5e64] dark:text-[#b8b8c1]">{error}</span>
+					)}
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div className="mt-3 rounded-lg border border-[#76b900]/40 bg-[#76b900]/[0.06] p-4 dark:border-[#76b900]/30 dark:bg-[#76b900]/10">
@@ -294,7 +449,9 @@ const EditableTextCard = ({
 	autoFocus = false,
 	onSuggest,
 	certificationSlot,
+	catalog = false,
 }: {
+	catalog?: boolean;
 	section: { id: string; title: string; body: string; suggestable?: boolean };
 	onChange: (sectionId: string, value: string) => void;
 	onSave?: () => void;
@@ -319,6 +476,36 @@ const EditableTextCard = ({
 		setValue(suggestion);
 		onChange(section.id, suggestion);
 	};
+
+	if (catalog) {
+		return (
+			<CatalogCard
+				id={section.id === 'description' ? 'description-section' : undefined}
+				title={section.title}
+				icon={IconName.Description}
+			>
+				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design. */}
+				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
+					<textarea
+						ref={textareaRef}
+						value={value}
+						onChange={handleChange}
+						rows={Math.max(3, value.split('\n').length)}
+						placeholder="Enter Description Text"
+						aria-label={section.title}
+						className="block min-h-[60px] w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
+					/>
+				</div>
+				{section.suggestable === true && onSuggest != null && (
+					<DescriptionSuggestion
+						onSuggest={onSuggest}
+						onApply={handleApplySuggestion}
+						catalog
+					/>
+				)}
+			</CatalogCard>
+		);
+	}
 
 	return (
 		<div className="rounded-lg border border-[#76b900]/60 bg-white/90 p-5 ring-1 ring-[#76b900]/10 dark:bg-zinc-950/50">
@@ -367,7 +554,9 @@ const EditableTagListCard = ({
 	section,
 	onChange,
 	autoFocus = false,
+	catalog = false,
 }: {
+	catalog?: boolean;
 	section: { id: string; title: string; values: string[]; hint?: string };
 	onChange: (sectionId: string, value: string[]) => void;
 	autoFocus?: boolean;
@@ -378,6 +567,30 @@ const EditableTagListCard = ({
 		setTags(next);
 		onChange(section.id, next);
 	};
+
+	if (catalog) {
+		return (
+			<CatalogCard
+				id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
+				title={section.title}
+				icon={IconName.Tag}
+			>
+				<div className="p-3">
+					<TagInput
+						value={tags}
+						onChange={handleChange}
+						autoFocus={autoFocus}
+						placeholder="Type a Value And Press Enter"
+						ariaLabel={section.title}
+					/>
+					<p className="mt-2 text-[11px] text-[#5a5e64] dark:text-[#b8b8c1]">
+						{section.hint ??
+							'Press Enter or comma to add. Backspace to remove the last tag. Paste comma-separated values to add many at once.'}
+					</p>
+				</div>
+			</CatalogCard>
+		);
+	}
 
 	return (
 		<div className="rounded-lg border border-[#76b900]/60 bg-white/90 p-5 ring-1 ring-[#76b900]/10 dark:bg-zinc-950/50">
@@ -649,22 +862,60 @@ function renderComposerSection(
 		case ComposerSectionKind.TEXT_CARD:
 			if (catalog) {
 				return (
-					<CatalogCard
-						id={section.id === 'description' ? 'description-section' : undefined}
-						title={section.title}
-						trailing={
-							section.certification ? (
-								<CertificationBadge
-									status={fieldStatus(section.certification.certified)}
-									iconOnly
-								/>
-							) : null
-						}
-					>
-						<p className="px-2 py-1.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-							{section.body || '—'}
-						</p>
-					</CatalogCard>
+					<div className="flex flex-col gap-6">
+						<CatalogCard
+							id={section.id === 'description' ? 'description-section' : undefined}
+							title={section.title}
+							icon={IconName.Description}
+						>
+							{section.body.trim() === '' ? (
+								// "AO-IL Placeholder / Empty State": the description's own illustration over a line of text.
+								<div className="flex flex-col items-center gap-0.5 px-3 py-4 text-sm text-[#5a5e64] dark:text-[#b8b8c1]">
+									{/* Plain <img>s: static, fixed-size design illustrations. */}
+									{/* eslint-disable-next-line @next/next/no-img-element */}
+									<img
+										src="/empty-state/description-light.svg"
+										alt=""
+										aria-hidden
+										width={40}
+										height={32}
+										className="dark:hidden"
+									/>
+									{/* eslint-disable-next-line @next/next/no-img-element */}
+									<img
+										src="/empty-state/description-dark.svg"
+										alt=""
+										aria-hidden
+										width={40}
+										height={32}
+										className="hidden dark:block"
+									/>
+									<p>Enter Description Text</p>
+								</div>
+							) : (
+								<p className="p-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+									{section.body}
+								</p>
+							)}
+						</CatalogCard>
+						{section.certification?.entity ? (
+							<CatalogCard title="Certification" icon={IconName.CertificationMark}>
+								<div className="flex items-center justify-between gap-4 p-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+									<span className="flex items-center gap-1">
+										<Icon
+											name={section.certification.entity.icon}
+											className="h-6 w-6 shrink-0"
+										/>
+										{section.certification.entity.label}
+									</span>
+									<CertificationBadge
+										status={fieldStatus(section.certification.certified)}
+										iconOnly
+									/>
+								</div>
+							</CatalogCard>
+						) : null}
+					</div>
 				);
 			}
 			return (
@@ -732,19 +983,20 @@ function renderComposerSection(
 		case ComposerSectionKind.INFO_GRID:
 			if (catalog) {
 				return (
-					<CatalogCard title={section.title}>
+					<CatalogCard title={section.title} icon={IconName.Info}>
 						<dl className="grid grid-cols-1 sm:grid-cols-2">
 							{section.items.map((item) => (
 								<div
 									key={item.label}
-									className="flex min-h-9 items-center justify-between gap-4 border-b border-[#e9eaea] px-2 py-1.5 text-sm odd:sm:border-r dark:border-[#2e2e33] [&:nth-last-child(-n+2)]:sm:border-b-0"
+									className="flex min-h-12 items-center justify-between gap-4 border-b border-[#e9eaea] p-3 text-sm text-[#2b3036] sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0 [&:last-child]:border-b-0 dark:border-[#2e2e33] dark:text-[#f0f0f3]"
 								>
-									<dt className="text-[#2b3036] dark:text-[#f0f0f3]">
+									<dt className="flex shrink-0 items-center gap-1">
+										{item.icon ? (
+											<Icon name={item.icon} className="h-6 w-6 shrink-0" />
+										) : null}
 										{item.label}
 									</dt>
-									<dd className="min-w-0 truncate text-right text-[#2b3036] dark:text-[#f0f0f3]">
-										{item.value}
-									</dd>
+									<dd className="min-w-0 truncate text-right">{item.value}</dd>
 								</div>
 							))}
 						</dl>
@@ -776,7 +1028,7 @@ function renderComposerSection(
 		case ComposerSectionKind.DATA_TABLE: {
 			const isClickable =
 				section.rowIdKey != null && onDataTableRowClick != null && section.rowIdKey !== '';
-			const tableNode = (
+			const buildTable = (rows: ComposerDataTableSection['rows']) => (
 				<Table
 					className={catalog ? undefined : 'mt-4'}
 					containerClassName={
@@ -786,7 +1038,9 @@ function renderComposerSection(
 					}
 					layout={section.layout ?? 'auto'}
 					minWidthClass="min-w-[28rem]"
-					cellClassName={catalog ? 'px-5 py-1.5' : 'px-3 py-2'}
+					// The design's table: 32px header cells over 36px body cells.
+					cellClassName={catalog ? 'h-9 px-5 py-1.5' : 'px-3 py-2'}
+					headerCellClassName={catalog ? 'h-8 px-5 py-1' : undefined}
 					theadClassName={
 						catalog
 							? 'border-b border-[#e9eaea] bg-[#f4f4f5] text-left text-sm font-semibold text-[#171b20] dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white'
@@ -813,10 +1067,14 @@ function renderComposerSection(
 							col.type == null || col.type === ComposerColumnType.TEXT
 								? col
 								: undefined;
+						// On a catalog page every column but Name hugs its content, and Name
+						// takes the rest.
+						const hugs = catalog && col.key !== 'name';
 						return {
 							key: col.key,
 							header: col.label,
-							width: col.width,
+							width: hugs ? 'w-px' : col.width,
+							nowrap: hugs ? true : undefined,
 							headerClassName: alignClass,
 							className: alignClass,
 							truncate: textColumn?.truncate,
@@ -824,7 +1082,34 @@ function renderComposerSection(
 							cell: (row: Record<string, string | string[]>) => {
 								const value = row[col.key];
 								if (col.type === ComposerColumnType.TAGS) {
-									return <LabelList values={Array.isArray(value) ? value : []} />;
+									const tagValues = Array.isArray(value)
+										? value.filter((v) => v.trim() !== '')
+										: [];
+									if (catalog && tagValues.length === 0) {
+										// The design's disabled text colour: there is nothing to show.
+										return (
+											<span className="text-[#8d9096] dark:text-[#8a8a94]">
+												None
+											</span>
+										);
+									}
+									return <LabelList values={tagValues} />;
+								}
+								if (col.type === ComposerColumnType.DATA_TYPE) {
+									const typeName = typeof value === 'string' ? value : '';
+									return (
+										<span
+											title={typeName}
+											className="flex items-center justify-center"
+											role="img"
+											aria-label={typeName || 'Unknown type'}
+										>
+											<Icon
+												name={columnTypeIcon(typeName)}
+												className="h-6 w-6"
+											/>
+										</span>
+									);
 								}
 								if (col.type === ComposerColumnType.CERTIFICATION) {
 									const status =
@@ -839,14 +1124,16 @@ function renderComposerSection(
 											? row.owner_id
 											: null;
 									const rowIdText = typeof rowId === 'string' ? rowId : '';
+									// On a catalog page the dropdown is an edit-mode control.
 									const mayCertify =
-										canCertifyDataTableRow != null
+										(!catalog || isEditingActive) &&
+										(canCertifyDataTableRow != null
 											? canCertifyDataTableRow(
 													section.id,
 													rowIdText,
 													storedOwnerId,
 												)
-											: isEditingActive;
+											: isEditingActive);
 									const control =
 										mayCertify &&
 										onDataTableCertificationChange != null &&
@@ -855,6 +1142,8 @@ function renderComposerSection(
 											// never triggers the row's navigation click.
 											<span
 												role="presentation"
+												// A flex box, not an inline span: its line box would make the cell taller than its row.
+												className="inline-flex items-center"
 												onClick={(e) => e.stopPropagation()}
 											>
 												<CertificationSelect
@@ -881,7 +1170,9 @@ function renderComposerSection(
 											/>
 										);
 									return col.align === 'center' ? (
-										<span className="flex justify-center">{control}</span>
+										<span className="flex items-center justify-center">
+											{control}
+										</span>
 									) : (
 										control
 									);
@@ -891,7 +1182,7 @@ function renderComposerSection(
 							},
 						};
 					})}
-					rows={section.rows}
+					rows={rows}
 					rowKey={(row, index) => {
 						const rowId = section.rowIdKey ? row[section.rowIdKey] : undefined;
 						return isClickable && typeof rowId === 'string' ? rowId : String(index);
@@ -910,18 +1201,14 @@ function renderComposerSection(
 				/>
 			);
 			if (catalog) {
-				return (
-					<CatalogCard title={section.title} icon={IconName.Column}>
-						{tableNode}
-					</CatalogCard>
-				);
+				return <SortableCatalogTable section={section} build={buildTable} />;
 			}
 			return (
 				<div className="rounded-lg border border-zinc-200/90 bg-white/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
 					<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
 						{section.title}
 					</h2>
-					{tableNode}
+					{buildTable(section.rows)}
 				</div>
 			);
 		}
@@ -1197,13 +1484,15 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 		const breadcrumbs = breadcrumbsFromPdf(pdfHeader);
 		const isPDFView = pdfProps?.isPDFView ?? false;
 
+		// The design's catalog side column: 220px of cards between 40px gutters.
+		const rightWidth = catalogStyle ? '300px' : rightPanel?.width;
 		const gridTemplate =
 			leftPanel && rightPanel
-				? `[full-start] ${leftPanel.width} [main-start] 1fr [main-end] ${rightPanel.width} [full-end]`
+				? `[full-start] ${leftPanel.width} [main-start] 1fr [main-end] ${rightWidth} [full-end]`
 				: leftPanel
 					? `[full-start] ${leftPanel.width} [main-start] 1fr [main-end full-end]`
 					: rightPanel
-						? `[full-start main-start] 1fr [main-end] ${rightPanel.width} [full-end]`
+						? `[full-start main-start] 1fr [main-end] ${rightWidth} [full-end]`
 						: `[full-start main-start] 1fr [main-end full-end]`;
 
 		if (isPDFView) {
@@ -1260,7 +1549,21 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			!hideEditToolbar &&
 			((hasEditableSections && entityId && !isEditingActive) || isEditingActive) ? (
 				<>
-					{hasEditableSections && entityId && !isEditingActive && (
+					{catalogStyle && hasEditableSections && entityId && !isEditingActive && (
+						<button
+							type="button"
+							onClick={() => {
+								pendingEditsRef.current = {};
+								setSaveError(null);
+								setLocalEditingMode(true);
+							}}
+							className={CATALOG_PRIMARY_BUTTON + ' pr-4 pl-2'}
+						>
+							<Icon name={IconName.Edit} className="h-6 w-6" />
+							Edit
+						</button>
+					)}
+					{!catalogStyle && hasEditableSections && entityId && !isEditingActive && (
 						<Button
 							theme={ButtonTheme.Primary}
 							size={Size.REGULAR}
@@ -1276,7 +1579,37 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 							Edit
 						</Button>
 					)}
-					{isEditingActive && (
+					{catalogStyle && isEditingActive && (
+						<div className="flex items-center gap-2">
+							{/* "Discard" and "Save" from the design's edit mode. */}
+							<button
+								type="button"
+								disabled={saving}
+								onClick={() => {
+									if (saving) return;
+									setLocalEditingMode(false);
+									setSaveError(null);
+									onCancel?.();
+								}}
+								className="inline-flex h-9 items-center rounded-lg border border-[#ea0027] px-4 text-sm text-[#d92b48] transition-colors enabled:hover:bg-[#ea0027] enabled:hover:text-white disabled:border-[#e9eaea] disabled:text-[#8d9096] dark:border-[#f12c2c] dark:text-[#fb6262] dark:enabled:hover:bg-[#f12c2c] dark:enabled:hover:text-[#1b1b1d] dark:disabled:border-[#3a3a43] dark:disabled:text-[#8a8a94]"
+							>
+								Discard
+							</button>
+							{inlineSaveSectionId == null && (
+								<button
+									type="button"
+									disabled={saving}
+									onClick={() => {
+										void handleSave();
+									}}
+									className={CATALOG_PRIMARY_BUTTON + ' px-4'}
+								>
+									{saving ? 'Saving…' : 'Save'}
+								</button>
+							)}
+						</div>
+					)}
+					{!catalogStyle && isEditingActive && (
 						<div className="flex items-center gap-2">
 							<Button
 								theme={ButtonTheme.Secondary}
@@ -1323,7 +1656,11 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			: null;
 
 		const statusBadge =
-			headerStatus != null ? <CertificationBadge status={headerStatus} /> : null;
+			headerStatus == null ? null : catalogStyle ? (
+				<StatusRibbon status={headerStatus} />
+			) : (
+				<CertificationBadge status={headerStatus} />
+			);
 
 		// The name's own certification sits beside the name it certifies, so the
 		// title shrinks to its text to keep the two together.
@@ -1350,7 +1687,13 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					/>
 				) : (
 					<div className="min-w-0">
-						<Text as="h1" text={title} variant={TextVariant.PageTitle} />
+						{catalogStyle ? (
+							<h1 className="truncate text-xl font-semibold text-[#171b20] dark:text-white">
+								{title}
+							</h1>
+						) : (
+							<Text as="h1" text={title} variant={TextVariant.PageTitle} />
+						)}
 					</div>
 				)}
 				{certControl ? <div className="shrink-0">{certControl}</div> : null}
@@ -1371,18 +1714,23 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				) : null}
 
 				<header
-					className={`flex shrink-0 items-center gap-3 border-b px-7 py-4 sm:px-10 ${
+					className={`flex shrink-0 items-center gap-2 border-b px-7 py-4 sm:px-10 ${
 						catalogStyle
 							? 'border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]'
 							: 'border-zinc-200 dark:border-zinc-800'
 					}`}
 				>
 					{titleBlock}
-					{statusBadge ? <div className="shrink-0">{statusBadge}</div> : null}
-					{editControls != null || headerActions != null ? (
+					{catalogStyle ? null : statusBadge ? (
+						<div className="shrink-0">{statusBadge}</div>
+					) : null}
+					{editControls != null ||
+					headerActions != null ||
+					(catalogStyle && statusBadge) ? (
 						<div className="ml-auto flex shrink-0 items-center gap-2">
-							{editControls}
+							{catalogStyle ? statusBadge : null}
 							{headerActions}
+							{editControls}
 						</div>
 					) : null}
 				</header>
@@ -1416,7 +1764,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 								: 'bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]'
 						}`}
 					>
-						<div className="space-y-5">
+						<div className={catalogStyle ? 'space-y-6' : 'space-y-5'}>
 							{sections.length === 0 ? (
 								<EmptyState
 									illustration={
@@ -1473,40 +1821,80 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 									return (
 										<div key={section.id}>
 											{isEditableTextCard ? (
-												<EditableTextCard
-													section={section}
-													autoFocus={
-														!shouldAutofocusTitle &&
-														section.id === firstEditableId
-													}
-													onChange={(id, val) => {
-														pendingEditsRef.current[id] = val;
-													}}
-													onSave={
-														section.id === inlineSaveSectionId
-															? () => {
-																	void handleSave();
-																}
+												<div
+													className={
+														catalogStyle
+															? 'flex flex-col gap-6'
 															: undefined
 													}
-													saving={saving}
-													onSuggest={
-														section.suggestable === true &&
-														onSuggestDescription != null
-															? () => onSuggestDescription(section.id)
-															: undefined
-													}
-													certificationSlot={
-														section.certification
-															? renderCertControl(
+												>
+													<EditableTextCard
+														catalog={catalogStyle}
+														section={section}
+														autoFocus={
+															!shouldAutofocusTitle &&
+															section.id === firstEditableId
+														}
+														onChange={(id, val) => {
+															pendingEditsRef.current[id] = val;
+														}}
+														onSave={
+															section.id === inlineSaveSectionId
+																? () => {
+																		void handleSave();
+																	}
+																: undefined
+														}
+														saving={saving}
+														onSuggest={
+															section.suggestable === true &&
+															onSuggestDescription != null
+																? () =>
+																		onSuggestDescription(
+																			section.id,
+																		)
+																: undefined
+														}
+														certificationSlot={
+															section.certification && !catalogStyle
+																? renderCertControl(
+																		section.id,
+																		section.certification,
+																	)
+																: undefined
+														}
+													/>
+													{catalogStyle &&
+													section.certification?.entity ? (
+														<CatalogCard
+															title="Certification"
+															icon={IconName.CertificationMark}
+														>
+															<div className="flex items-center justify-between gap-4 p-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+																<span className="flex items-center gap-1">
+																	<Icon
+																		name={
+																			section.certification
+																				.entity.icon
+																		}
+																		className="h-6 w-6 shrink-0"
+																	/>
+																	{
+																		section.certification.entity
+																			.label
+																	}
+																</span>
+																{renderCertControl(
 																	section.id,
 																	section.certification,
-																)
-															: undefined
-													}
-												/>
+																)}
+															</div>
+														</CatalogCard>
+													) : null}
+												</div>
 											) : isEditableTagList ? (
 												<EditableTagListCard
+													catalog={catalogStyle}
 													section={section}
 													autoFocus={
 														!shouldAutofocusTitle &&
@@ -1574,7 +1962,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 							<aside
 								className={`flex min-h-0 min-w-0 flex-col overflow-y-auto border-l ${
 									catalogStyle
-										? 'border-[#e9eaea] bg-[#f5f7f9] dark:border-[#2e2e33] dark:bg-[#121214]'
+										? 'border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]'
 										: 'border-zinc-200/80 bg-gradient-to-b from-zinc-50/95 to-white dark:border-zinc-700/80 dark:from-zinc-950 dark:to-zinc-950/90'
 								}`}
 							>

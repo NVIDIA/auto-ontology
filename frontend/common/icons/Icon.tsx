@@ -47,6 +47,21 @@ import SnowflakeSvg from './svg/snowflake.svg';
 import ViewCardSvg from './svg/view-card.svg';
 import ViewListSvg from './svg/view-list.svg';
 import DateSvg from './svg/date.svg';
+import TypeIntegerSvg from './svg/type-integer.svg';
+import TypeDecimalSvg from './svg/type-decimal.svg';
+import TypeStringSvg from './svg/type-string.svg';
+import TypeBooleanSvg from './svg/type-boolean.svg';
+import TypeBinarySvg from './svg/type-binary.svg';
+import TypeGeospatialSvg from './svg/type-geospatial.svg';
+import TypeSemiStructuredSvg from './svg/type-semi-structured.svg';
+import TypeOtherSvg from './svg/type-other.svg';
+import DescriptionSvg from './svg/description.svg';
+import SortSvg from './svg/sort.svg';
+import ArrowDownFullSvg from './svg/arrow-down-full.svg';
+import SortDescendingSvg from './svg/sort-descending.svg';
+import CheckedSvg from './svg/checked.svg';
+import InfoSvg from './svg/info.svg';
+import CertificationMarkSvg from './svg/certification-mark.svg';
 import EditSvg from './svg/edit.svg';
 import ExcelSvg from './svg/excel.svg';
 import SearchSvg from './svg/search.svg';
@@ -96,6 +111,25 @@ export enum IconName {
 	ViewCard = 'view-card',
 	ViewList = 'view-list',
 	Date = 'date',
+	/** The design system's data type icons, one per kind of column type. */
+	TypeInteger = 'type-integer',
+	TypeDecimal = 'type-decimal',
+	TypeString = 'type-string',
+	TypeBoolean = 'type-boolean',
+	TypeBinary = 'type-binary',
+	TypeGeospatial = 'type-geospatial',
+	TypeSemiStructured = 'type-semi-structured',
+	TypeOther = 'type-other',
+	/** The design system's "Sort Ascending" and "Checked Vi" (a menu's selected mark). */
+	/** The design system's filled "Arrows / Down Full", the mark on a select. */
+	ArrowDownFull = 'arrow-down-full',
+	Sort = 'sort',
+	SortDescending = 'sort-descending',
+	Checked = 'checked',
+	Description = 'description',
+	Info = 'info',
+	/** The design system's "AO-IL System / Certification": a card's title icon. */
+	CertificationMark = 'certification-mark',
 	Edit = 'edit',
 	Excel = 'excel',
 	Search = 'search',
@@ -146,6 +180,21 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.ViewCard]: ViewCardSvg,
 	[IconName.ViewList]: ViewListSvg,
 	[IconName.Date]: DateSvg,
+	[IconName.TypeInteger]: TypeIntegerSvg,
+	[IconName.TypeDecimal]: TypeDecimalSvg,
+	[IconName.TypeString]: TypeStringSvg,
+	[IconName.TypeBoolean]: TypeBooleanSvg,
+	[IconName.TypeBinary]: TypeBinarySvg,
+	[IconName.TypeGeospatial]: TypeGeospatialSvg,
+	[IconName.TypeSemiStructured]: TypeSemiStructuredSvg,
+	[IconName.TypeOther]: TypeOtherSvg,
+	[IconName.ArrowDownFull]: ArrowDownFullSvg,
+	[IconName.Sort]: SortSvg,
+	[IconName.SortDescending]: SortDescendingSvg,
+	[IconName.Checked]: CheckedSvg,
+	[IconName.Description]: DescriptionSvg,
+	[IconName.Info]: InfoSvg,
+	[IconName.CertificationMark]: CertificationMarkSvg,
 	[IconName.Edit]: EditSvg,
 	[IconName.Excel]: ExcelSvg,
 	[IconName.Search]: SearchSvg,

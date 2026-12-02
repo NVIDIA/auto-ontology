@@ -116,13 +116,13 @@ const PanelBlock = ({
 	children: ReactNode;
 }) => {
 	const catalog = useContext(CatalogPanelContext);
-	if (catalog && !editing) {
+	if (catalog) {
 		return (
 			<section className="min-w-0 overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
-				<h2 className="flex h-8 items-center border-b border-[#e9eaea] px-2 text-sm font-semibold text-[#171b20] dark:border-[#2e2e33] dark:text-white">
+				<h2 className="flex h-9 items-center border-b border-[#e9eaea] px-3 py-0.5 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
 					{title}
 				</h2>
-				<div className="min-w-0 px-2 py-1.5">{children}</div>
+				<div className="min-w-0 p-4">{children}</div>
 			</section>
 		);
 	}
@@ -346,34 +346,37 @@ export const SidePanel = ({
 	bulks: SidePanelBulk[];
 	isEditing: boolean;
 	onChange: (id: string, value: string | string[]) => void;
-}) => (
-	<div className="flex w-full min-w-0 flex-col gap-5 px-4 py-5">
-		{bulks.map((bulk) => {
-			if (bulk.kind === 'owner') {
+}) => {
+	const catalog = useContext(CatalogPanelContext);
+	return (
+		<div className={`flex w-full min-w-0 flex-col gap-5 ${catalog ? 'p-10' : 'px-4 py-5'}`}>
+			{bulks.map((bulk) => {
+				if (bulk.kind === 'owner') {
+					return (
+						<OwnerBulk
+							key={bulk.section.id}
+							section={bulk.section}
+							editing={isEditing}
+							onChange={onChange}
+						/>
+					);
+				}
+				if (bulk.kind === 'tags') {
+					return (
+						<TagBulk
+							key={bulk.section.id}
+							section={bulk.section}
+							editing={isEditing}
+							onChange={onChange}
+						/>
+					);
+				}
 				return (
-					<OwnerBulk
-						key={bulk.section.id}
-						section={bulk.section}
-						editing={isEditing}
-						onChange={onChange}
-					/>
+					<PanelBlock key={bulk.title} title={bulk.title}>
+						<ActivityBody bulk={bulk} />
+					</PanelBlock>
 				);
-			}
-			if (bulk.kind === 'tags') {
-				return (
-					<TagBulk
-						key={bulk.section.id}
-						section={bulk.section}
-						editing={isEditing}
-						onChange={onChange}
-					/>
-				);
-			}
-			return (
-				<PanelBlock key={bulk.title} title={bulk.title}>
-					<ActivityBody bulk={bulk} />
-				</PanelBlock>
-			);
-		})}
-	</div>
-);
+			})}
+		</div>
+	);
+};

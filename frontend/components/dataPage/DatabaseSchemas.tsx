@@ -159,17 +159,17 @@ const SchemaList = ({
 		<table className="w-full border-collapse text-sm">
 			<thead>
 				<tr>
-					<th className={`${TABLE_HEADER_CELL} w-[88px] text-center`}>Type</th>
+					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
 					<th className={TABLE_HEADER_CELL}>Name</th>
-					<th className={TABLE_HEADER_CELL}>Owner</th>
-					<th className={TABLE_HEADER_CELL}>Tables</th>
-					<th className={TABLE_HEADER_CELL}>Added</th>
+					<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
+					<th className={`${TABLE_HEADER_CELL} w-px`}>Tables</th>
+					<th className={`${TABLE_HEADER_CELL} w-px`}>Added</th>
 				</tr>
 			</thead>
 			<tbody>
 				{schemas.map((schema) => (
 					<LinkRow key={schema.id} href={schemaPath(databaseId, schema)}>
-						<td className={TABLE_CELL}>
+						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							<Icon name={IconName.Schema} className="mx-auto h-6 w-6" aria-hidden />
 							<span className="sr-only">Schema</span>
 						</td>
@@ -178,7 +178,7 @@ const SchemaList = ({
 								{schema.schema_name}
 							</Link>
 						</td>
-						<td className={TABLE_CELL}>
+						<td className={`${TABLE_CELL} whitespace-nowrap`}>
 							<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
 						</td>
 						<td className={`${TABLE_CELL} whitespace-nowrap`}>

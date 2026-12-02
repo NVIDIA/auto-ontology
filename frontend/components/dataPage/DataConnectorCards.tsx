@@ -91,17 +91,17 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 			<table className="w-full border-collapse text-sm">
 				<thead>
 					<tr>
-						<th className={`${TABLE_HEADER_CELL} w-[88px] text-center`}>Type</th>
+						<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
 						<th className={TABLE_HEADER_CELL}>Name</th>
-						<th className={TABLE_HEADER_CELL}>Owner</th>
-						<th className={TABLE_HEADER_CELL}>Created At</th>
-						<th className={TABLE_HEADER_CELL}>Last Pulled</th>
+						<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
+						<th className={`${TABLE_HEADER_CELL} w-px`}>Created At</th>
+						<th className={`${TABLE_HEADER_CELL} w-px`}>Last Pulled</th>
 					</tr>
 				</thead>
 				<tbody>
 					{databases.map((database) => (
 						<LinkRow key={database.id} href={catalogPathFromFocusId(database.id)}>
-							<td className={TABLE_CELL}>
+							<td className={`${TABLE_CELL} whitespace-nowrap`}>
 								<Icon
 									name={connectorIcon(database)}
 									className="mx-auto h-6 w-6"
@@ -117,7 +117,7 @@ const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
 									{database.name}
 								</Link>
 							</td>
-							<td className={TABLE_CELL}>
+							<td className={`${TABLE_CELL} whitespace-nowrap`}>
 								<OwnerLabel
 									owner={findOwner(owners, database.owner_id)}
 									inheritColor
