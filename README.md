@@ -64,8 +64,12 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    ```
 
    Compose publishes every service on the host: the web app (3000), backend
-   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
-   trusted machine, and replace each default password before you start it.
+   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Only the web
+   app listens on all interfaces. The others are bound to `127.0.0.1`, because
+   the backend and ingestion service have no authentication of their own. To
+   reach one from another machine, change its `127.0.0.1:` prefix in
+   `docker-compose.yml`, and only on a private network. Run it on a trusted
+   machine, and replace each default password before you start it.
    `.env.example` also sets an API key per model role: replace each
    `nvapi-your-api-key-here` with your key, or delete those lines so they fall
    back to `DEFAULT_MODELS_API_KEY`.
