@@ -15,6 +15,17 @@ because the two code paths order them differently:
 - **Ingestion** uses `CONNECTION_STRINGS` whenever it's set, and reads
   UI-managed connections only when it's empty.
 
+## Use a read-only database user
+
+The agent writes SQL with a language model and runs it with the connection's
+credentials, so connect as a user that can only read. Before any agent SQL
+reaches a database, Auto-Ontology refuses everything but a single read query
+without side effects (writes, DDL, `SELECT … INTO`, `FOR UPDATE`, sequence
+advances), and on Postgres and MySQL it runs the query in a read-only
+transaction. Those are backstops: a parser cannot see what a user-defined
+function or a view does, and Snowflake, Databricks and most warehouses have no
+read-only transaction. The database user's grants are the control.
+
 ## Connections added in the UI
 
 Add connections under **Settings → Connections**, or through the API
