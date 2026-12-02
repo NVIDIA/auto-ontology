@@ -82,6 +82,8 @@ _QUANTIFIED = (exp.Exists, exp.Having, exp.Except, exp.Intersect, exp.All, exp.A
 # CurrentDate, CurrentTimestamp, Interval, TsOrDsAdd, StrToTime, ...
 _DATE_NODE = re.compile(r"Date|Time|Interval|Current|Now", re.IGNORECASE)
 _DATE_FUNCTIONS = {"now", "date", "datetime", "julianday", "strftime", "getdate"}
+_RATIO_NODES = (exp.Div, exp.Avg, exp.CumeDist, exp.PercentRank)
+_RATIO_FUNCTIONS = {"ratio_to_report"}
 
 Kind = Literal[
     "value",
@@ -358,11 +360,14 @@ def unmet(requirement: Requirement, statement: exp.Expression) -> str | None:
             f"({', '.join(requirement.items)}) and the query returns {len(outputs)}."
         )
     if kind == "ratio":
-        if statement.find(exp.Div, exp.Avg) is not None:
+        if statement.find(*_RATIO_NODES) is not None or any(
+            str(node.name).lower() in _RATIO_FUNCTIONS
+            for node in statement.find_all(exp.Anonymous)
+        ):
             return None
         return (
-            f'"{phrase}": the query divides nothing and averages nothing, so it '
-            "returns a quantity, not a share."
+            f'"{phrase}": the query divides nothing, averages nothing and computes '
+            "no proportion, so it returns a quantity, not a share."
         )
     if kind == "scale":
         factor = _SCALES.get(value.lower())
@@ -433,6 +438,9 @@ def _computes_dates(statement: exp.Expression, strings: list[str]) -> bool:
     if any(_DATE_TEXT.search(text) for text in strings):
         return True
     for node in statement.walk():
+        # exp.Interval is a _TimeUnit, not an exp.Func.
+        if isinstance(node, exp.Interval):
+            return True
         if isinstance(node, exp.Anonymous):
             if str(node.name).lower() in _DATE_FUNCTIONS:
                 return True
