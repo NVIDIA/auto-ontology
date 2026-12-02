@@ -135,32 +135,48 @@ export const DatabaseSchemas = ({ database, owners }: DatabaseSchemasProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useState<ConnectorView>(ConnectorView.Card);
 	// The tree loads a database's schemas lazily; read them here when it has not.
-	const [fetched, setFetched] = useState<{ id: string; schemas: Schema[] } | null>(null);
+	// A request is tracked by its settled outcome, so an error or an empty answer
+	// ends the loading state and a retry can start another.
+	const [fetched, setFetched] = useState<{
+		id: string;
+		schemas: Schema[] | null;
+		error: boolean;
+	} | null>(null);
+	const [attempt, setAttempt] = useState(0);
 
 	const needsFetch = database.schemas.length === 0 && database.num_of_schemas > 0;
 	useEffect(() => {
 		if (!needsFetch) return;
 		let cancelled = false;
-		void datasources.getSchemasForDatabase(database.id).then((response) => {
-			if (!cancelled && response.data) {
-				setFetched({ id: database.id, schemas: response.data });
-			}
-		});
+		void datasources
+			.getSchemasForDatabase(database.id)
+			.then((response) => {
+				if (cancelled) return;
+				setFetched(
+					response.data
+						? { id: database.id, schemas: response.data, error: false }
+						: { id: database.id, schemas: null, error: true },
+				);
+			})
+			.catch(() => {
+				if (!cancelled) setFetched({ id: database.id, schemas: null, error: true });
+			});
 		return () => {
 			cancelled = true;
 		};
-	}, [database.id, needsFetch]);
+	}, [database.id, needsFetch, attempt]);
 
+	const settled = fetched?.id === database.id ? fetched : null;
 	const schemas = useMemo(
-		() =>
-			database.schemas.length > 0
-				? database.schemas
-				: fetched?.id === database.id
-					? fetched.schemas
-					: [],
-		[database.schemas, database.id, fetched],
+		() => (database.schemas.length > 0 ? database.schemas : (settled?.schemas ?? [])),
+		[database.schemas, settled],
 	);
-	const loading = needsFetch && schemas.length === 0;
+	const loading = needsFetch && settled == null;
+	const failed = needsFetch && settled?.error === true;
+	const retry = () => {
+		setFetched(null);
+		setAttempt((n) => n + 1);
+	};
 	const visible = useMemo(() => searchSchemas(schemas, query), [schemas, query]);
 
 	const handleDownload = () =>
@@ -184,6 +200,20 @@ export const DatabaseSchemas = ({ database, owners }: DatabaseSchemasProps) => {
 			{loading ? (
 				<div role="status" aria-label="Loading schemas">
 					<SkeletonCard rows={3} />
+				</div>
+			) : failed ? (
+				<div
+					role="alert"
+					className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
+				>
+					<p>Couldn&apos;t load schemas.</p>
+					<button
+						type="button"
+						onClick={retry}
+						className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[#4f8a00] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+					>
+						Retry
+					</button>
 				</div>
 			) : visible.length === 0 ? (
 				<NoResults className="flex-1" />
