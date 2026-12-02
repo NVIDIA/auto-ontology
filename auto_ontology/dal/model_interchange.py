@@ -827,6 +827,20 @@ def make_cached_sql_column_resolver() -> Callable[[str, str | None], list[str]]:
 # ---------------------------------------------------------------------------
 
 
+def _effective_term_name(
+    stored_name: str,
+    document_name: str,
+    *,
+    replace: bool,
+    name_certified: bool,
+    name_in_use: bool,
+) -> str:
+    """Return the name both preflight and the term writer will retain."""
+    if not replace or name_certified or name_in_use:
+        return stored_name
+    return document_name
+
+
 def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> None:
     """Check every imported entity before writes, including planned replacements.
 
@@ -1073,10 +1087,12 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
             continue
         matched = matches[0]
         name_in_use = bool(occupied_term_names.get(term.name, set()) - {matched["id"]})
-        effective_name = (
-            matched["name"]
-            if not replace or matched["name_certified"] or name_in_use
-            else term.name
+        effective_name = _effective_term_name(
+            matched["name"],
+            term.name,
+            replace=replace,
+            name_certified=matched["name_certified"],
+            name_in_use=name_in_use,
         )
         effective_term_names[term.id] = effective_name
         if effective_name != matched["name"]:
@@ -1905,43 +1921,52 @@ def _update_matched_terms(
         if row is None:
             continue
         changes: dict[str, Any] = {}
-        for field, certified in (
-            ("name", "name_certified"),
-            ("description", "description_certified"),
-        ):
-            value = getattr(term, field)
-            if (value or "") == (row[field] or ""):
-                continue
-            if row[certified]:
+        if (term.name or "") != (row["name"] or ""):
+            name_in_use = False
+            if not row["name_certified"]:
+                name_in_use = bool(
+                    store().query_read(
+                        select(s.term.c.id).where(
+                            s.term.c.name == term.name,
+                            s.term.c.source == SEMANTIC_SOURCE,
+                            s.term.c.id != live_id,
+                        )
+                    )
+                )
+            effective_name = _effective_term_name(
+                row["name"],
+                term.name,
+                replace=True,
+                name_certified=row["name_certified"],
+                name_in_use=name_in_use,
+            )
+            if effective_name == term.name:
+                changes["name"] = effective_name
+            else:
                 _conflict(
                     conflicts,
                     "term",
                     live_id,
                     term.id,
-                    field,
-                    row[field],
-                    value,
+                    "name",
+                    row["name"],
+                    term.name,
+                    "certified" if row["name_certified"] else "name in use",
+                )
+        if (term.description or "") != (row["description"] or ""):
+            if row["description_certified"]:
+                _conflict(
+                    conflicts,
+                    "term",
+                    live_id,
+                    term.id,
+                    "description",
+                    row["description"],
+                    term.description,
                     "certified",
                 )
-                continue
-            changes[field] = value
-        if "name" in changes and store().query_read(
-            select(s.term.c.id).where(
-                s.term.c.name == changes["name"],
-                s.term.c.source == SEMANTIC_SOURCE,
-                s.term.c.id != live_id,
-            )
-        ):
-            _conflict(
-                conflicts,
-                "term",
-                live_id,
-                term.id,
-                "name",
-                row["name"],
-                changes.pop("name"),
-                "name in use",
-            )
+            else:
+                changes["description"] = term.description
         if not changes:
             continue
         # update_term also rewrites the denormalised term_name on the Term's
