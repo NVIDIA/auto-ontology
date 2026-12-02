@@ -21,13 +21,14 @@ from sqlalchemy import (
     any_,
     bindparam,
     case,
+    delete,
     func,
     literal,
     or_,
     select,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_col_table_contexts
@@ -633,6 +634,163 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
         .order_by(s.catalog_table.c.name, s.catalog_column.c.name)
     )
     return [dict(row) for row in store().query_read(statement)]
+
+
+def _compile_may_delete(attribute: Any) -> Any:
+    """A semantic attribute nobody certified or edited."""
+    return and_(
+        attribute.c.source == SEMANTIC_SOURCE,
+        attribute.c.certified.is_(False),
+        attribute.c.modified.is_(None),
+    )
+
+
+def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
+    """Every Term-bearing table of *database_name* keyed by one attributed column.
+
+    One row per table whose ``pk`` names exactly one column, when that column
+    owns a ColumnAttribute and is not the source of a declared foreign key — a
+    key that is already a declared FK is resolved as one without help. These
+    are the tables extension-table detection compares with one another: any of
+    them may be a parent, and one with ``protected`` false may be demoted.
+
+    ``attribute_ids`` lists the column's semantic attributes nobody certified
+    or edited. ``protected`` is true when the column owns any other attribute,
+    which a compile must not delete. ``key_attribute_id`` is the lowest id of
+    all the column's attributes, the one a table extending this one references.
+    Rows also carry ``table_id``, ``table_name``, ``schema_id``,
+    ``schema_name``, ``description``, ``pk_column_id``, ``pk_column``,
+    ``data_type`` and ``distinct_values``.
+    """
+    attribute = s.column_attribute
+    deletable = _compile_may_delete(attribute)
+    declared_fk = (
+        select(literal(1))
+        .where(s.column__foreign_key.c.source_column_id == s.catalog_column.c.id)
+        .exists()
+    )
+    has_term = (
+        select(literal(1))
+        .where(s.table__term.c.table_id == s.catalog_table.c.id)
+        .exists()
+    )
+    statement = (
+        select(
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.schema_id,
+            s.catalog_schema.c.name.label("schema_name"),
+            s.catalog_table.c.description,
+            s.catalog_column.c.id.label("pk_column_id"),
+            s.catalog_column.c.name.label("pk_column"),
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.distinct_values,
+            func.coalesce(
+                func.array_agg(
+                    aggregate_order_by(attribute.c.id, attribute.c.id)
+                ).filter(deletable),
+                literal([]),
+            ).label("attribute_ids"),
+            func.bool_or(~deletable).label("protected"),
+            func.min(attribute.c.id).label("key_attribute_id"),
+        )
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+            .join(
+                s.catalog_column,
+                and_(
+                    s.catalog_column.c.table_id == s.catalog_table.c.id,
+                    s.catalog_column.c.name == s.catalog_table.c.pk[1],
+                ),
+            )
+            .join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.column_id == s.catalog_column.c.id,
+            )
+            .join(attribute, attribute.c.id == s.column__has_attribute.c.attribute_id)
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            func.cardinality(s.catalog_table.c.pk) == 1,
+            has_term,
+            ~declared_fk,
+        )
+        .group_by(
+            s.catalog_table.c.id,
+            s.catalog_schema.c.name,
+            s.catalog_column.c.id,
+        )
+        .order_by(s.catalog_table.c.name)
+    )
+    return [dict(row) for row in store().query_read(statement)]
+
+
+def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[str]:
+    """Delete *column_id*'s given ColumnAttributes; return the ids actually deleted.
+
+    The ids are a compile's earlier read, and a person may have certified or
+    edited one since. The statement itself checks again: it deletes nothing
+    while the column owns any attribute a compile must not delete, so a key
+    is never left half-demoted, and otherwise only the ids still deletable.
+
+    The delete cascades to the attribute's ``HAS_ATTRIBUTE`` and Term links and
+    to every ``SEMANTIC_FK`` that referenced it, so the columns on either side
+    become unlinked and FK resolution picks them up again.
+    """
+    if not attribute_ids:
+        return []
+    attribute = s.column_attribute
+    owned = s.column_attribute.alias("owned")
+    protected = (
+        select(literal(1))
+        .select_from(
+            s.column__has_attribute.join(
+                owned, owned.c.id == s.column__has_attribute.c.attribute_id
+            )
+        )
+        .where(
+            s.column__has_attribute.c.column_id == column_id,
+            ~_compile_may_delete(owned),
+        )
+        .exists()
+    )
+    rows = store().query_write(
+        delete(attribute)
+        .where(
+            attribute.c.id.in_(list(attribute_ids)),
+            _compile_may_delete(attribute),
+            ~protected,
+        )
+        .returning(attribute.c.id)
+    )
+    return [row["id"] for row in rows]
+
+
+def demote_extension_key(
+    column_id: str, attribute_ids: list[str], parent_attribute_id: str
+) -> list[str]:
+    """Make the key *column_id* a foreign key to *parent_attribute_id*.
+
+    Deletes the key's *attribute_ids* as :func:`delete_column_attributes`
+    does, and in the same transaction points the column at the parent's key
+    attribute with a ``SEMANTIC_FK``. Returns the ids deleted; when none are,
+    no edge is written either. Raises ``ValueError``, deleting nothing, when
+    the edge is refused.
+    """
+    with write_transaction():
+        deleted = delete_column_attributes(column_id, attribute_ids)
+        if deleted and not merge_semantic_fk(column_id, parent_attribute_id):
+            raise ValueError(
+                f"{column_id} cannot reference {parent_attribute_id}: "
+                "different databases"
+            )
+    return deleted
 
 
 def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:

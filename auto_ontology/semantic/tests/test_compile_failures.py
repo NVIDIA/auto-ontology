@@ -22,6 +22,7 @@ from auto_ontology.semantic.pipeline import TableCompilationError
 
 _STAGES = (
     "resolve_term_families",
+    "resolve_extension_tables",
     "resolve_semantic_fks",
     "attach_unmatched_fk_columns",
     "build_bridge_tables_sql_attributes",

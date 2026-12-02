@@ -16,6 +16,7 @@ from auto_ontology.semantic.bridge_tables import build_bridge_tables_sql_attribu
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import build_semantic_embedder
+from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
@@ -118,7 +119,7 @@ def _run_semantic_compilation(
         _report_fallback_terms(database_name)
         logger.info(
             "Semantic compilation cancelled (database=%r) — skipping the term "
-            "family, FK, unmatched-FK, SqlAttribute, bridge-table and "
+            "family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table and "
             "attribute-description stages; "
             "%d table(s) "
             "compiled in %.1fs",
@@ -137,6 +138,15 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         family_count = resolve_term_families(database_name, embedder)
         logger.info("Term families found: %d", family_count)
+
+        later_stage = "extension-table resolution"
+        # Must precede FK resolution, which would otherwise link the demoted
+        # keys' columns again from scratch.
+        logger.info("=" * 60)
+        logger.info("Resolving extension tables…")
+        logger.info("=" * 60)
+        extension_count = resolve_extension_tables(database_name, embedder)
+        logger.info("Extension tables demoted: %d", extension_count)
 
         later_stage = "semantic FK resolution"
         logger.info("=" * 60)
@@ -210,14 +220,15 @@ def _run_semantic_compilation(
     logger.log(
         logging.INFO if table_failure is None else logging.ERROR,
         "Semantic calculation finished %s (database=%r) — "
-        "%d table(s), %d term family(ies), %d semantic FK edge(s), "
-        "%d unmatched FK column(s) attached, "
+        "%d table(s), %d term family(ies), %d extension table(s), "
+        "%d semantic FK edge(s), %d unmatched FK column(s) attached, "
         "%d SqlAttribute(s), %d bridge table(s), "
         "%d ColumnAttribute(s) described in %.1fs",
         verdict,
         database_name,
         count,
         family_count,
+        extension_count,
         fk_count,
         unmatched_count,
         attr_count,
