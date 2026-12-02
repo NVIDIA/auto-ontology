@@ -61,7 +61,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 		? user.role.charAt(0).toUpperCase() + user.role.slice(1).toLowerCase()
 		: null;
 	// The second line is the email, unless the name already is the email.
-	const secondaryLine = user.name ? user.email : roleLabel;
+	const secondaryLine = user.name && user.name !== user.email ? user.email : roleLabel;
 
 	const canManageTokens = userCan(
 		{ id: user.id, role: user.role ?? null },
