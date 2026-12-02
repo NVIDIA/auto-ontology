@@ -72,7 +72,15 @@ export type SchemaTablesProps = {
 	schema: Schema;
 	owners: Owner[];
 	/** Saves one table's edits; the Edit button shows only when this is given. */
-	onSaveTable?: (table: Table, edit: TableEdit) => Promise<{ error?: boolean; message?: string }>;
+	onSaveTable?: (
+		table: Table,
+		edit: TableEdit,
+	) => Promise<{
+		error?: boolean;
+		message?: string;
+		/** The tags the table carries after the save, which a failed one may have left half applied. */
+		tags?: TagChip[];
+	}>;
 	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
 	canEditTable?: (table: Table) => boolean;
 };
@@ -81,7 +89,13 @@ export type StatBoxProps = { icon: IconName; label: string; children: ReactNode 
 
 export type LinkRowProps = { href: string; disabled?: boolean; children: ReactNode };
 
-export type TableCardProps = { href: string; table: Table; owners: Owner[] };
+export type TableCardProps = {
+	href: string;
+	table: Table;
+	owners: Owner[];
+	/** Keeps the card from navigating, while edit mode holds changes that leaving would lose. */
+	blockNavigation?: boolean;
+};
 
 export type TableEditCardProps = {
 	table: Table;

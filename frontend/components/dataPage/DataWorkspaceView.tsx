@@ -398,7 +398,8 @@ export function DataWorkspaceView() {
 					nextIds: nextTags.map((tag) => tag.id),
 				});
 				applyNodePatch(table.id, { tags });
-				if (error != null) return { error: true, message: error };
+				if (error != null) return { error: true, message: error, tags };
+				return { error: false, tags };
 			}
 			return { error: false };
 		},

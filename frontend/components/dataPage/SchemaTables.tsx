@@ -94,7 +94,11 @@ const TableTags = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) =>
  * How a tags editor tells the page that a tag is being made: `+1` when it starts and `-1` when it
  * ends. Save waits for none to be pending, so a tag cannot land on a draft a save is about to clear.
  */
-const TagCreationContext = createContext<(delta: number) => void>(() => {});
+const TagCreationContext = createContext<{
+	track: (delta: number) => void;
+	/** Which edit session is open, as a number that changes each time one starts or ends. */
+	session: () => number;
+}>({ track: () => {}, session: () => 0 });
 
 /** The pencil beside a table's tags: opens the tag picker, which edits the card's draft. */
 const TableTagsEditor = ({
@@ -107,27 +111,22 @@ const TableTagsEditor = ({
 	disabled: boolean;
 }) => {
 	const queryClient = useQueryClient();
-	const trackCreation = useContext(TagCreationContext);
+	const { track: trackCreation, session } = useContext(TagCreationContext);
 	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
 	// Read after `create` has awaited the API: the picker stays usable meanwhile.
 	const latest = useRef(tags);
 	useEffect(() => {
 		latest.current = tags;
 	}, [tags]);
-	// Whether this editor is still on screen: a tag can finish being made after Discard, and the
-	// draft it would write belongs to an edit session that is over.
-	const mounted = useRef(true);
-	useEffect(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-		};
-	}, []);
 	const apply = (next: TagChip[]) => {
 		latest.current = next;
 		onChange(next);
 	};
 	const createTag = async (name: string): Promise<{ error?: string }> => {
+		// The edit session that started this: a tag can finish being made after Discard, when the
+		// draft it would write belongs to a session that is over. The editor itself may be gone
+		// by then (a search can hide its table), which does not end the session.
+		const started = session();
 		const response = await tagsApi.create({ name });
 		if (response.error) return { error: response.message ?? 'Failed to create the tag.' };
 		const tag = response.data;
@@ -135,7 +134,7 @@ const TableTagsEditor = ({
 		const chip = { id: tag.id, name: tag.name, created: tag.created };
 		await addTagToVocabulary(queryClient, chip);
 		// The tag exists either way; it is only put on the table in a session still open.
-		if (!mounted.current) return {};
+		if (session() !== started) return {};
 		apply([...latest.current, chip]);
 		return {};
 	};
@@ -164,9 +163,11 @@ const TableTagsEditor = ({
 };
 
 /** One table as a card: name, certification, tags and owner, then its columns and terms. */
-const TableCard = ({ href, table, owners }: TableCardProps) => (
+const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardProps) => (
 	<Link
 		href={href}
+		onClick={blockNavigation ? (event) => event.preventDefault() : undefined}
+		aria-disabled={blockNavigation || undefined}
 		className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
 		data-testid={`table-card-${table.name}`}
 	>
@@ -393,6 +394,15 @@ export const SchemaTables = ({
 	// Tags being made by the editors on the page; Save waits for them.
 	const [creatingTags, setCreatingTags] = useState(0);
 	const trackCreation = useCallback((delta: number) => setCreatingTags((n) => n + delta), []);
+	// Changes each time edit mode starts or ends, for work that outlives the session it began in.
+	const editSession = useRef(0);
+	useEffect(() => {
+		editSession.current += 1;
+	}, [editing]);
+	const tagCreation = useMemo(
+		() => ({ track: trackCreation, session: () => editSession.current }),
+		[trackCreation],
+	);
 
 	const needsFetch = schema.tables.length === 0 && (schema.tables_count ?? 0) > 0;
 	useEffect(() => {
@@ -449,6 +459,8 @@ export const SchemaTables = ({
 		setSaving(true);
 		setSaveError(null);
 		const done: Record<string, TableEdit> = {};
+		// What a failed save left on a table, for one the tree does not hold.
+		const partial: Record<string, TableEdit> = {};
 		let failure: string | null = null;
 		for (const id of dirtyIds) {
 			const table = tables.find((candidate) => candidate.id === id);
@@ -456,6 +468,7 @@ export const SchemaTables = ({
 			const result = await onSaveTable(table, drafts[id]);
 			if (result.error) {
 				failure = result.message ?? 'Failed to save changes';
+				if (result.tags != null) partial[id] = { tags: result.tags };
 				break;
 			}
 			done[id] = drafts[id];
@@ -465,6 +478,7 @@ export const SchemaTables = ({
 		setSaved((current) => {
 			const next = { ...current };
 			for (const id of Object.keys(done)) next[id] = { ...next[id], ...done[id] };
+			for (const id of Object.keys(partial)) next[id] = { ...next[id], ...partial[id] };
 			return next;
 		});
 		setDrafts((current) => {
@@ -480,7 +494,7 @@ export const SchemaTables = ({
 	};
 
 	return (
-		<TagCreationContext.Provider value={trackCreation}>
+		<TagCreationContext.Provider value={tagCreation}>
 			<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
 				<CatalogToolbar
 					query={query}
@@ -574,6 +588,8 @@ export const SchemaTables = ({
 											href={tablePath(database.id, schema.id, table)}
 											table={table}
 											owners={owners}
+											// Leaving the page would lose the edits that have not been saved.
+											blockNavigation={editing && dirtyIds.length > 0}
 										/>
 									),
 								)}
