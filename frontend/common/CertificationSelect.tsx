@@ -78,13 +78,13 @@ export const CertificationSelect = ({
 							? 'Saving Certification…'
 							: `Set Certification (${CERTIFICATION_LABEL[status]})`
 					}
-					className={`inline-flex items-center gap-1 ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
+					className={`group inline-flex items-center gap-1 ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
 				>
 					<CertificationBadge status={status} iconOnly={!showLabel} decorative />
 					{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}
 					<Icon
 						name={IconName.ArrowDownFull}
-						className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]"
+						className="h-6 w-6 shrink-0 text-[#2b3036] transition-colors group-hover:text-[#76b900] dark:text-[#f0f0f3] dark:group-hover:text-[#8ad21a]"
 					/>
 				</button>
 			)}
