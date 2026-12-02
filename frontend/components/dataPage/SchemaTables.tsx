@@ -98,20 +98,24 @@ const TagCreationContext = createContext<{
 	track: (delta: number) => void;
 	/** Which edit session is open, as a number that changes each time one starts or ends. */
 	session: () => number;
-}>({ track: () => {}, session: () => 0 });
+	/** Puts a tag on a table's draft, whatever that draft holds by now. */
+	addTag: (tableId: string, tag: TagChip) => void;
+}>({ track: () => {}, session: () => 0, addTag: () => {} });
 
 /** The pencil beside a table's tags: opens the tag picker, which edits the card's draft. */
 const TableTagsEditor = ({
+	tableId,
 	tags,
 	onChange,
 	disabled,
 }: {
+	tableId: string;
 	tags: TagChip[];
 	onChange: (tags: TagChip[]) => void;
 	disabled: boolean;
 }) => {
 	const queryClient = useQueryClient();
-	const { track: trackCreation, session } = useContext(TagCreationContext);
+	const { track: trackCreation, session, addTag } = useContext(TagCreationContext);
 	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
 	// Read after `create` has awaited the API: the picker stays usable meanwhile.
 	const latest = useRef(tags);
@@ -135,7 +139,9 @@ const TableTagsEditor = ({
 		await addTagToVocabulary(queryClient, chip);
 		// The tag exists either way; it is only put on the table in a session still open.
 		if (session() !== started) return {};
-		apply([...latest.current, chip]);
+		// Into the draft as it is now, not as this editor last saw it: tags picked while the tag was
+		// being made, or by another editor of the same table, must survive.
+		addTag(tableId, chip);
 		return {};
 	};
 	// Save is held back while this runs, so the draft the tag lands on is not one a save clears.
@@ -232,6 +238,7 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 						tags={tags}
 						editor={
 							<TableTagsEditor
+								tableId={table.id}
 								tags={tags}
 								onChange={(next) => onChange({ tags: next })}
 								disabled={disabled}
@@ -399,9 +406,21 @@ export const SchemaTables = ({
 	useEffect(() => {
 		editSession.current += 1;
 	}, [editing]);
+	// The tables as last rendered, for a draft update that runs after they have changed.
+	const tablesRef = useRef<Table[]>([]);
+	const addTag = useCallback((tableId: string, tag: TagChip) => {
+		setDrafts((current) => {
+			const held =
+				current[tableId]?.tags ??
+				tablesRef.current.find((t) => t.id === tableId)?.tags ??
+				[];
+			if (held.some((item) => item.id === tag.id)) return current;
+			return { ...current, [tableId]: { ...current[tableId], tags: [...held, tag] } };
+		});
+	}, []);
 	const tagCreation = useMemo(
-		() => ({ track: trackCreation, session: () => editSession.current }),
-		[trackCreation],
+		() => ({ track: trackCreation, session: () => editSession.current, addTag }),
+		[trackCreation, addTag],
 	);
 
 	const needsFetch = schema.tables.length === 0 && (schema.tables_count ?? 0) > 0;
@@ -436,6 +455,9 @@ export const SchemaTables = ({
 				: (settled?.tables ?? []).map((table): Table => ({ ...table, ...saved[table.id] })),
 		[schema.tables, settled, saved],
 	);
+	useEffect(() => {
+		tablesRef.current = tables;
+	}, [tables]);
 	const loading = needsFetch && settled == null;
 	const failed = needsFetch && settled?.error === true;
 	const retry = () => {
