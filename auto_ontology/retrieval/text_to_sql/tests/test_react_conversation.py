@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pytest
@@ -9,7 +10,10 @@ import pytest
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.conversation import conversation
+from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    conversation,
+    read_turn,
+)
 
 
 @dataclass
@@ -26,10 +30,13 @@ class FakeTurn:
 class FakeHits:
     note: str = ""
     turns: list = None  # type: ignore[assignment]
+    by_relevance: list = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.turns is None:
             self.turns = []
+        if self.by_relevance is None:
+            self.by_relevance = []
 
 
 def _turns(count: int, *, size: int = 40) -> list:
@@ -139,7 +146,7 @@ def test_a_date_cannot_break_out_of_its_turn_tag(
     assert 'said_on="&quot;&gt;&lt;/turn&gt;' in text
 
 
-def test_only_the_first_few_turns_come_back_in_full(
+def test_only_a_few_turns_come_back_in_full(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _found(monkeypatch, FakeHits(turns=_turns(6)))
@@ -149,6 +156,77 @@ def test_only_the_first_few_turns_come_back_in_full(
     assert text.count("ANSWERED:") == conv_module._FULL_TURNS
     # The rest are still named, so the model can narrow the query and ask again.
     assert '<turn n="5"' in text
+
+
+def test_the_turns_shown_in_full_are_the_ones_that_matched(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not the earliest ones, which is what reading order would give.
+
+    The turns arrive sorted by transcript position, so taking the first few of
+    them spent the full tier on whatever was said first. A question answered
+    late in a transcript came back as a title and the agent reported that
+    nothing established it.
+    """
+    _found(
+        monkeypatch,
+        FakeHits(turns=_turns(6), by_relevance=[("c1", 5), ("c1", 3), ("c1", 0)]),
+    )
+
+    text = conversation(ctx, "rate limit")
+
+    assert [index for index in range(6) if f"ANSWERED: a{index}" in text] == [0, 3, 5]
+
+
+def test_fewer_matches_than_places_still_fills_the_places(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A widened neighbour is not a match, so a result can carry one.
+
+    Six turns around a single match would otherwise show one answer where
+    three fit, which is less than the code this replaced showed. The spare
+    places go to the earliest turns, as they did before relevance had a say.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(6), by_relevance=[("c1", 4)]))
+
+    text = conversation(ctx, "rate limit")
+
+    assert [index for index in range(6) if f"ANSWERED: a{index}" in text] == [0, 1, 4]
+
+
+def test_the_hint_counts_the_turns_it_actually_hid(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counted off the same decision that hid them, not off the tier's size.
+
+    An agent told that six turns are title-only, when eight are, has been
+    given a number it cannot act on -- and two of the turns it was not told
+    about are the ones it would have read.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(9), by_relevance=[("c1", 4)]))
+
+    text = conversation(ctx, "rate limit")
+
+    assert text.count("ANSWERED:") == conv_module._FULL_TURNS
+    assert "6 of the turns below are shown by question alone" in text
+
+
+def test_a_matched_turn_is_still_read_in_the_order_it_was_said(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relevance picks what to show, never where to show it.
+
+    A reader that meets a revision before the statement it revised answers
+    with the wrong one, and questions about what came first stop being
+    answerable from what it was given.
+    """
+    _found(monkeypatch, FakeHits(turns=_turns(4), by_relevance=[("c1", 3), ("c1", 1)]))
+
+    text = conversation(ctx, "rate limit")
+
+    assert [text.index(f'<turn n="{index}"') for index in range(4)] == sorted(
+        text.index(f'<turn n="{index}"') for index in range(4)
+    )
 
 
 def test_it_stays_inside_the_observation_budget(
@@ -229,6 +307,185 @@ def test_nothing_found_says_so_rather_than_coming_back_empty(
     assert "Nothing was said" in conversation(ctx, "rate limit")
     # A search that found nothing still supports "nothing was recorded".
     assert ctx.conversation_retrieved is True
+
+
+def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[dict]:
+    """Install *rows* as the stored turns; returns the reads made."""
+    reads: list[dict] = []
+
+    def fetch(
+        database_name: str, *, spans: Sequence[tuple[str, int, int]] | None = None
+    ) -> list[dict]:
+        reads.append({"database_name": database_name, "spans": spans})
+        return [
+            row
+            for row in rows
+            for conversation_id, low, high in spans or []
+            if row["conversation_id"] == conversation_id
+            and low <= row["turn_index"] <= high
+        ]
+
+    monkeypatch.setattr(conv_module, "fetch_turns", fetch)
+    return reads
+
+
+def _row(conversation_id: str, turn_index: int, answer: str) -> dict:
+    return {
+        "conversation_id": conversation_id,
+        "turn_index": turn_index,
+        "session_index": 1,
+        "time_anchor": "2025-02-21",
+        "question": f"q{turn_index}",
+        "answer": answer,
+    }
+
+
+def test_a_turn_shown_by_question_alone_can_be_read_in_full(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The point of the tool: the body the preview had no room for.
+
+    A search shows three turns with their answers; a question whose answer is
+    in a fourth was unanswerable, with the turn's identity on screen and no
+    way to spend a call on it.
+    """
+    _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert '<turn n="3" conversation="h2h" session="1" said_on="2025-02-21">' in text
+    assert "ANSWERED: Weekday pickup runs 09:00-15:00." in text
+    # As good as a search for answering from: better, it is the whole turn.
+    assert ctx.conversation_retrieved is True
+
+
+def test_a_long_answer_is_read_past_where_the_preview_would_have_stopped(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search clips each field at 700 characters; a named read must not.
+
+    The sentence a reader called the tool for is as likely to be said late in
+    a long answer as early, and a read that stopped at the preview's limit
+    would repeat the failure it exists to repair one level further down.
+    """
+    buried = "Weekday pickup runs 09:00-15:00."
+    _stored(monkeypatch, [_row("h2h", 3, "filler. " * 200 + buried)])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert buried in text
+    assert text.index(buried) > 700
+
+
+def test_a_read_turn_keeps_the_line_breaks_it_was_stored_with(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pasted block is unreadable folded onto one line, and most of what is
+    worth reading a whole turn for is pasted."""
+    _stored(monkeypatch, [_row("h2h", 3, "def pickup():\n    return '15:00'")])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert "def pickup():\n    return '15:00'" in text
+
+
+def test_a_read_turn_still_fits_the_observation(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unclipped is not unbounded: an observation too long to send is not read
+    either, so the read has the same ceiling a conversation search has."""
+    limit = config.max_conversation_observation_chars()
+    _stored(monkeypatch, [_row("h2h", 3, "x" * (limit * 2))])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert len(text) <= limit
+
+
+def test_reading_a_turn_is_a_lookup_and_not_a_search(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One turn of one transcript of this episode's memory, and nothing else.
+
+    No embedding and no similarity, so it cannot come back with a turn other
+    than the one named.
+    """
+    reads = _stored(monkeypatch, [_row("h2h", 3, "a")])
+
+    read_turn(ctx, "h2h", 3)
+
+    assert reads == [{"database_name": "shop", "spans": [("h2h", 3, 3)]}]
+
+
+def test_the_same_turn_number_in_another_transcript_is_not_reachable(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Turn numbers restart in every transcript, so the number alone names
+    nothing: without the conversation it would read whichever came first."""
+    _stored(monkeypatch, [_row("other", 3, "the wrong transcript's answer")])
+
+    text = read_turn(ctx, "h2h", 3)
+
+    assert "the wrong transcript" not in text
+    assert "No turn 3 in 'h2h'" in text
+    assert ctx.conversation_retrieved is False
+
+
+def test_a_turn_that_is_not_there_says_how_to_name_one_that_is(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored(monkeypatch, [_row("h2h", 3, "a")])
+
+    text = read_turn(ctx, "h2h", 99)
+
+    assert text.startswith("No turn 99 in 'h2h'")
+    assert "conversation and n attributes" in text
+
+
+def test_a_turn_number_that_is_not_a_number_is_said_to_be_one(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named rather than searched for, so a mistyped id fails as a mistyped
+    id -- not as a search that happened to find nothing."""
+    reads = _stored(monkeypatch, [_row("h2h", 3, "a")])
+
+    assert read_turn(ctx, "h2h", "third").startswith("Error: turn is a turn number")
+    assert reads == []
+
+
+def test_no_database_means_no_turn_to_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads = _stored(monkeypatch, [_row("h2h", 3, "a")])
+
+    assert "No database selected" in read_turn(ToolContext(connectors=[]), "h2h", 3)
+    assert reads == []
+
+
+def test_the_search_says_which_of_its_turns_can_still_be_read(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool's description is read once, a long way from this moment.
+
+    Ahead of the turns rather than after them, because the budget drops blocks
+    from the end: a trailer would go missing on the long results that have the
+    most left to read.
+    """
+    _found(monkeypatch, FakeHits(note="A note.", turns=_turns(9)))
+
+    text = conversation(ctx, "rate limit")
+
+    assert "6 of the turns below are shown by question alone" in text
+    assert text.index("read_turn") < text.index('<turn n="0"')
+
+
+def test_nothing_to_read_is_not_offered(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every turn came back in full, so there is nothing to spend a call on."""
+    _found(monkeypatch, FakeHits(turns=_turns(conv_module._FULL_TURNS)))
+
+    assert "read_turn" not in conversation(ctx, "rate limit")
 
 
 def test_an_empty_query_is_an_error_not_a_listing(

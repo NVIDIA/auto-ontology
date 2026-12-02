@@ -36,7 +36,10 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.conversation import conversation
+from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    conversation,
+    read_turn,
+)
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
 )
@@ -269,6 +272,9 @@ def _dispatch(
     handlers: dict[str, Callable[..., str]] = {
         ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose: (
             _retrieve(ctx, query, kinds, purpose)
+        ),
+        ToolName.READ_TURN: lambda conversation="", turn=0: read_turn(
+            ctx, conversation, turn
         ),
         ToolName.RUN_SQL: lambda sql="": run_sql(ctx, sql),
         ToolName.GREP: lambda page=0, pattern="", offset=0: grep(
