@@ -25,6 +25,11 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
+    from httpx import Response
 
 import pytest
 
@@ -35,7 +40,10 @@ from sqlalchemy import select  # noqa: E402
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
-from auto_ontology.server.model_interchange.schemas import AutoOntologyModelDocument  # noqa: E402
+from auto_ontology.server.model_interchange.schemas import (  # noqa: E402
+    AutoOntologyModelDocument,
+    ModelColumnAttribute,
+)
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -766,7 +774,7 @@ def test_replace_keeps_existing_links_if_the_new_target_cannot_be_resolved(
 
 
 @pytest.mark.parametrize("replace", [True, False])
-def test_import_rejects_semantic_fk_sources_outside_the_database_scope(
+def test_import_rejects_catalog_children_outside_the_database_scope(
     world: World, replace: bool
 ) -> None:
     outside = World(f"{world.prefix}-outside")
@@ -776,11 +784,13 @@ def test_import_rejects_semantic_fk_sources_outside_the_database_scope(
     document.semantic_layer.semantic_fks[0].column_attribute_id = target
 
     before = _semantic_fk_pairs(world.customer_ref)
-    with pytest.raises(
-        mi.ModelImportValidationError,
-        match="source columns resolve outside the imported database scope",
-    ):
+    with pytest.raises(mi.ModelImportConflictError) as error:
         mi.apply_import_model(document, replace=replace)
+    assert any(
+        conflict["kind"] == "identity_path_mismatch"
+        and conflict["entity_type"] == "catalog_schema"
+        for conflict in error.value.conflicts
+    )
 
     assert _semantic_fk_pairs(world.customer_ref) == before
     assert _semantic_fk_pairs(outside.customer_ref) == {(outside.attribute, True)}
@@ -959,9 +969,8 @@ def test_an_import_cannot_duplicate_a_term_name(world) -> None:
     `term` is `UNIQUE(name, source)`, so importing a document whose term shares
     a name with an existing one raises rather than creating a duplicate.
 
-    Left to surface: the constraint describes a genuine ambiguity between two
-    terms, and swallowing it would leave a duplicate no read can choose
-    between.
+    Preflight reports the conflict before database mutation, rather than
+    exposing the constraint violation to the HTTP caller.
     """
     document = _reid(_document(world), f"{world.prefix}-copy")
     document.data_layer.databases[0].schemas[0].database_name = f"{world.prefix}-copy"
@@ -969,8 +978,13 @@ def test_an_import_cannot_duplicate_a_term_name(world) -> None:
     document.semantic_layer.terms[0].name = f"{world.prefix}-Order"
 
     try:
-        with pytest.raises(Exception, match="uq_term_name_source|already exists"):
+        with pytest.raises(mi.ModelImportConflictError) as error:
             mi.apply_import_model(document, replace=False)
+        assert any(
+            conflict["entity_type"] == "term"
+            and conflict["kind"] == "natural_name_conflict"
+            for conflict in error.value.conflicts
+        )
     finally:
         _cleanup(f"{world.prefix}-copy")
 
@@ -1056,6 +1070,44 @@ def test_replace_renames_a_term_and_its_attributes_follow(world) -> None:
 
     assert _term_row(world.term)["name"] == new_name
     assert _attribute_row(world.attribute)["term_name"] == new_name
+
+
+def test_preflight_projects_attribute_keys_through_term_renames(world: World) -> None:
+    """A retained attribute moves with its renamed Term before new rows insert."""
+    old_name = f"{world.prefix}-Order"
+    new_name = f"{world.prefix}-Purchase"
+    other_name = f"{world.prefix}-Other"
+    other_term = _add(
+        s.term,
+        name=other_name,
+        description="another concept",
+        source=SEMANTIC_SOURCE,
+    )
+    _link(s.table__term, table_id=world.orders, term_id=other_term)
+
+    document = _document(world)
+    terms = {term.id: term for term in document.semantic_layer.terms}
+    terms[world.term].name = new_name
+    terms[other_term].name = old_name
+    terms[other_term].columns_attributes.append(
+        ModelColumnAttribute(
+            id=f"{world.prefix}-new-attribute",
+            name=f"{world.prefix}-order-id",
+            description="the replacement identifier",
+            column_id=world.order_id,
+        )
+    )
+    document.semantic_layer.terms.sort(key=lambda term: term.id != world.term)
+
+    mi.apply_import_model(document, replace=True)
+
+    assert _attribute_row(world.attribute)["term_name"] == new_name
+    rows = store().query_read(
+        select(s.column_attribute.c.term_name).where(
+            s.column_attribute.c.name == f"{world.prefix}-order-id"
+        )
+    )
+    assert {row["term_name"] for row in rows} == {new_name, old_name}
 
 
 def test_a_rename_onto_another_terms_name_is_reported_not_fatal(world) -> None:
@@ -1586,3 +1638,294 @@ def test_an_entity_with_no_buildable_vector_keeps_its_old_one(world: World) -> N
 
     assert world.term in buffer.replaced_semantic_ids
     assert world.attribute not in buffer.replaced_semantic_ids
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_foreign_ids_on_existing_paths_report_all_conflicts(
+    world: World, replace: bool
+) -> None:
+    """A different deployment's IDs must not cause a partial import or a raw DB error."""
+    before = mi.fetch_export_rows([world.database])
+    document = _reid(_document(world), f"{world.prefix}-foreign")
+    with pytest.raises(mi.ModelImportConflictError) as error:
+        mi.apply_import_model(document, replace=replace)
+    assert (
+        len(error.value.conflicts) == 7
+    )  # Database, schema, two tables, three columns.
+    assert {c["kind"] for c in error.value.conflicts} == {"natural_name_conflict"}
+    assert mi.fetch_export_rows([world.database]) == before
+
+
+def _http_client() -> TestClient:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auto_ontology.server.model_interchange.router import router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    return TestClient(app)
+
+
+def _post_document(
+    document: mi.AutoOntologyModelDocument, *, replace: bool = False
+) -> Response:
+    import yaml
+
+    return _http_client().post(
+        f"/api/model/import?embed=false&replace={str(replace).lower()}",
+        content=yaml.safe_dump(document.model_dump()),
+        headers={"Content-Type": "application/yaml"},
+    )
+
+
+def test_http_export_and_bind_recovers_from_foreign_physical_ids(world: World) -> None:
+    import yaml
+    from auto_ontology.server.model_interchange.schemas import ModelColumn
+
+    def rewrite(value: Any, mapping: dict[str, str], key: str = "") -> Any:
+        if isinstance(value, dict):
+            return {k: rewrite(v, mapping, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [rewrite(v, mapping, key) for v in value]
+        if isinstance(value, str) and (
+            key == "id" or key.endswith("_id") or key in ("represents", "sql_column_is")
+        ):
+            return mapping.get(value, value)
+        return value
+
+    def identities(
+        document: mi.AutoOntologyModelDocument,
+    ) -> dict[tuple[str, ...], str]:
+        paths: dict[tuple[str, ...], str] = {}
+        for db in document.data_layer.databases:
+            name = db.schemas[0].database_name
+            paths[("database", name)] = db.id
+            for schema in db.schemas:
+                paths[("schema", name, schema.name)] = schema.id
+                for table in schema.tables:
+                    paths[("table", name, schema.name, table.name)] = table.id
+                    for column in table.columns:
+                        paths[
+                            ("column", name, schema.name, table.name, column.name)
+                        ] = column.id
+        for term in document.semantic_layer.terms:
+            paths[("term", term.name)] = term.id
+            for attr in term.columns_attributes:
+                paths[("attribute", term.name, attr.name)] = attr.id
+        return paths
+
+    source = _document(world)
+    foreign_ids = {
+        identity: f"foreign-{identity}" for identity in identities(source).values()
+    }
+    rejected = mi.AutoOntologyModelDocument.model_validate(
+        rewrite(source.model_dump(), foreign_ids)
+    )
+    orders = next(
+        t
+        for t in rejected.data_layer.databases[0].schemas[0].tables
+        if t.name == "orders"
+    )
+    new_column_id = f"{world.prefix}-new-column"
+    orders.columns.append(
+        ModelColumn(
+            id=new_column_id, name="new_evidence", description="Keep this new field"
+        )
+    )
+    response = _post_document(rejected)
+    assert response.status_code == 409
+    exported = _http_client().post(
+        "/api/model/export", json={"databases": [world.database]}
+    )
+    assert exported.status_code == 200
+    target = identities(
+        mi.AutoOntologyModelDocument.model_validate(yaml.safe_load(exported.text))
+    )
+    mapping = {
+        identity: target[path]
+        for path, identity in identities(rejected).items()
+        if path in target
+    }
+    rebound = mi.AutoOntologyModelDocument.model_validate(
+        rewrite(rejected.model_dump(), mapping)
+    )
+    result = _post_document(rebound, replace=True)
+    assert result.status_code == 200, result.text
+    created = result.json()["summary"]["created"]
+    assert created["columns"] == 1
+    assert all(value == 0 for key, value in created.items() if key != "columns")
+    added = store().query_read(
+        select(s.catalog_column).where(s.catalog_column.c.imported_id == new_column_id)
+    )
+    assert len(added) == 1
+    assert added[0]["table_id"] == world.orders
+    assert added[0]["description"] == "Keep this new field"
+    assert [
+        (fk.source_column_id, fk.target_column_id)
+        for fk in rebound.data_layer.foreign_keys
+    ] == [(world.customer_ref, world.customer_id)]
+    assert rebound.semantic_layer.terms[0].represents == [world.orders]
+    assert (
+        rebound.semantic_layer.terms[0].columns_attributes[0].column_id
+        == world.order_id
+    )
+    assert rebound.semantic_layer.semantic_fks[0].column_attribute_id == world.attribute
+    repeated = _post_document(rebound, replace=True)
+    assert repeated.status_code == 200
+    assert all(value == 0 for value in repeated.json()["summary"]["created"].values())
+
+
+def test_http_replacement_cannot_delete_a_cross_database_term(world: World) -> None:
+    other_db = _add(s.catalog_database, name=f"{world.prefix}-other")
+    other_schema = _add(s.catalog_schema, name="public", database_id=other_db)
+    other_table = _add(s.catalog_table, name="orders", schema_id=other_schema)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    document = _document(world)
+    document.semantic_layer.terms[0].id = "replacement-term"
+    response = _post_document(document, replace=True)
+    assert response.status_code == 409
+    assert any(
+        c["entity_type"] == "term" and world.term in c["existing_ids"]
+        for c in response.json()["detail"]["conflicts"]
+    )
+    assert store().query_read(
+        select(s.table__term).where(s.table__term.c.table_id == other_table)
+    )
+
+
+def test_http_real_integrity_failure_rolls_back_and_redacts(world: World) -> None:
+    from unittest.mock import patch
+
+    document = _document(world)
+    before = mi.fetch_export_rows([world.database])
+    alias_tables = (
+        (s.catalog_database, world.database),
+        (s.catalog_schema, world.schema),
+    )
+
+    def aliases() -> list[str | None]:
+        return [
+            store().query_read(
+                select(table.c.imported_id).where(table.c.id == identity)
+            )[0]["imported_id"]
+            for table, identity in alias_tables
+        ]
+
+    before_aliases = aliases()
+    original = mi._import_terms
+
+    def violate_constraint(*args: Any, **kwargs: Any) -> None:
+        # Simulate a writer racing preflight: earlier catalog stamps/writes
+        # must roll back when a real Postgres uniqueness constraint fails.
+        store().query_write(s.term.insert().values(name=f"{world.prefix}-Order"))
+        original(*args, **kwargs)
+
+    with patch.object(mi, "_import_terms", side_effect=violate_constraint):
+        response = _post_document(document, replace=True)
+    assert response.status_code == 409
+    assert response.json()["detail"]["conflicts"] == [
+        {"kind": "integrity_conflict", "existing_ids": []}
+    ]
+    assert "INSERT INTO" not in response.text
+    assert "uq_term" not in response.text
+    assert mi.fetch_export_rows([world.database]) == before
+    assert aliases() == before_aliases
+
+
+def test_http_import_returns_503_while_publication_lock_is_held(world: World) -> None:
+    import psycopg
+
+    from auto_ontology.infra.postgres import get_postgres_connection_string
+    from auto_ontology.server.model_interchange import service
+
+    with psycopg.connect(
+        get_postgres_connection_string(), autocommit=True
+    ) as connection:
+        assert connection.execute(
+            "SELECT pg_try_advisory_lock(%s)",
+            (service._IMPORT_ADVISORY_LOCK,),
+        ).fetchone() == (True,)
+        try:
+            response = _post_document(_document(world), replace=True)
+        finally:
+            connection.execute(
+                "SELECT pg_advisory_unlock(%s)",
+                (service._IMPORT_ADVISORY_LOCK,),
+            )
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "5"
+
+
+@pytest.mark.parametrize("match", ["id", "imported_id"])
+def test_wrong_parent_committed_after_preflight_is_not_reused(
+    world: World, match: str
+) -> None:
+    from unittest.mock import patch
+    from auto_ontology.dal.session import get_engine
+    from auto_ontology.server.model_interchange.schemas import ModelTable, ModelColumn
+
+    outside_schema = _add(s.catalog_schema, database_id=world.database, name="outside")
+    document = _document(world)
+    proposed_id = f"{world.prefix}-late-table"
+    proposed_column = f"{world.prefix}-late-column"
+    document.data_layer.databases[0].schemas[0].tables.append(
+        ModelTable(
+            id=proposed_id,
+            name="late_table",
+            columns=[ModelColumn(id=proposed_column, name="id")],
+        )
+    )
+    original = mi._import_catalog
+    other_id = proposed_id if match == "id" else f"{world.prefix}-other-live-id"
+    before = mi.fetch_export_rows([world.database])
+
+    def aliases() -> list[list[dict[str, Any]]]:
+        return [
+            store().query_read(
+                select(table.c.id, table.c.imported_id).where(table.c.id == identity)
+            )
+            for table, identity in (
+                (s.catalog_database, world.database),
+                (s.catalog_schema, world.schema),
+            )
+        ]
+
+    before_aliases = aliases()
+    assert all(row[0]["imported_id"] is None for row in before_aliases)
+
+    def concurrent_insert(*args: Any, **kwargs: Any) -> list[str]:
+        # A different transaction commits after preflight but before resolution.
+        with get_engine().begin() as connection:
+            connection.execute(
+                s.catalog_table.insert().values(
+                    id=other_id,
+                    imported_id=proposed_id if match == "imported_id" else None,
+                    name="late_table",
+                    schema_id=outside_schema,
+                )
+            )
+        return original(*args, **kwargs)
+
+    with patch.object(mi, "_import_catalog", side_effect=concurrent_insert):
+        response = _post_document(document)
+    assert response.status_code == 409
+    assert any(
+        c["kind"] == "identity_path_mismatch" and c["proposed_id"] == proposed_id
+        for c in response.json()["detail"]["conflicts"]
+    )
+    # The concurrent writer's row remains, but this import must not attach or
+    # create columns on it. Earlier stamps in our transaction are rolled back.
+    row = store().query_read(
+        select(s.catalog_table).where(s.catalog_table.c.id == other_id)
+    )[0]
+    assert row["schema_id"] == outside_schema
+    assert not store().query_read(
+        select(s.catalog_column.c.id).where(s.catalog_column.c.table_id == other_id)
+    )
+    assert not store().query_read(
+        select(s.catalog_column.c.id).where(
+            s.catalog_column.c.imported_id == proposed_column
+        )
+    )
+    assert mi.fetch_export_rows([world.database]) == before
+    assert aliases() == before_aliases

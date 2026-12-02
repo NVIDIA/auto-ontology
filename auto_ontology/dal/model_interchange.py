@@ -21,13 +21,14 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import any_, func, literal, select, tuple_, update
+from sqlalchemy import Table, any_, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.dal import schema as s
+from auto_ontology.dal import session
 from auto_ontology.dal.custom_analyses import (
     detach_existing_sql_edges as detach_ca_sql_edges,
 )
@@ -109,6 +110,36 @@ class UnknownDatabaseIdsError(ModelInterchangeError):
 
 class ModelImportValidationError(ModelInterchangeError):
     """Raised when an import payload references ids outside the export scope."""
+
+
+class ModelImportConflictError(ModelInterchangeError):
+    """An import cannot unambiguously bind its identities to the live model."""
+
+    def __init__(self, conflicts: list[dict[str, Any]]) -> None:
+        self.conflicts = conflicts
+        super().__init__("Model import conflicts with existing model identities")
+
+    def detail(self) -> dict[str, Any]:
+        return {
+            "code": "model_import_conflict",
+            "conflicts": self.conflicts,
+            "resolution": (
+                "Export the target catalog with /api/model/export and bind the "
+                "document and all its references to the exported IDs before retrying. "
+                "For duplicate declarations of new objects, assign distinct IDs "
+                "and object paths to distinct objects and update their references, "
+                "or remove the duplicate declaration. For identity_path_mismatch, "
+                "inspect the existing object's exported path before changing IDs: "
+                "if the incoming object is distinct, give it a distinct ID and path; "
+                "if it is the same object, correct its parent path and all references. "
+                "Binding only to existing_ids does not correct a parent mismatch. "
+                "For ambiguous_id where a live ID "
+                "also belongs to another object as imported_id, export-and-bind "
+                "cannot resolve the ambiguity. Have the catalog administrator "
+                "remove or change the conflicting imported_id on the other object, "
+                "or remove that duplicate object, before retrying."
+            ),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -796,6 +827,340 @@ def make_cached_sql_column_resolver() -> Callable[[str, str | None], list[str]]:
 # ---------------------------------------------------------------------------
 
 
+class _Unbound:
+    """A distinct placeholder for one imported identity not bound to a live row."""
+
+
+def _effective_term_name(
+    stored_name: str,
+    document_name: str,
+    *,
+    replace: bool,
+    name_certified: bool,
+    name_in_use: bool,
+) -> str:
+    """Return the name both preflight and the term writer will retain."""
+    if not replace or name_certified or name_in_use:
+        return stored_name
+    return document_name
+
+
+def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> None:
+    """Check every imported entity before writes, including planned replacements.
+
+    Natural-name matches are diagnostic bindings only: they let us report
+    descendant conflicts together, but never implicitly adopt an existing row.
+    Opaque placeholders keep new parents separate from every live identity.
+    """
+    conflicts: list[dict[str, Any]] = []
+    seen_ids: dict[str, tuple[str, tuple[Any, ...]]] = {}
+    bindings: dict[str, Any] = {}
+    claimed_live_ids: set[tuple[str, str]] = set()
+    term_name_updates: dict[str, str] = {}
+
+    def check(
+        table: Table,
+        nodes: list[tuple[str, dict[str, Any], list[str]]],
+        keys: tuple[str, ...],
+        *,
+        catalog: bool = False,
+        deleted: set[str] | None = None,
+    ) -> None:
+        if not nodes:
+            return
+        selected = tuple(
+            table.c[key] for key in dict.fromkeys(("id", "imported_id", *keys))
+        )
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        batch_size = max(1, session.IN_QUERY_BATCH)
+
+        def collect(predicate: Any) -> None:
+            for row in store().query_read(select(*selected).where(predicate)):
+                rows_by_id[row["id"]] = row
+
+        for start in range(0, len(nodes), batch_size):
+            batch = nodes[start : start + batch_size]
+            ids = [identity for identity, _, _ in batch]
+            key_values = [
+                tuple(props[key] for key in keys)
+                for _, props, _ in batch
+                if all(not isinstance(props[key], _Unbound) for key in keys)
+            ]
+            if not key_values:
+                natural_match = literal(False)
+            elif len(keys) == 1:
+                natural_match = table.c[keys[0]].in_(
+                    [values[0] for values in key_values]
+                )
+            else:
+                natural_match = tuple_(*(table.c[key] for key in keys)).in_(key_values)
+            collect(table.c.id.in_(ids) | table.c.imported_id.in_(ids) | natural_match)
+
+        if table is s.column_attribute:
+            renamed_names = list(term_name_updates)
+            for start in range(0, len(renamed_names), batch_size):
+                collect(
+                    table.c.term_name.in_(renamed_names[start : start + batch_size])
+                )
+
+        rows = list(rows_by_id.values())
+
+        def stored_key(row: dict[str, Any]) -> tuple[Any, ...]:
+            return tuple(
+                term_name_updates.get(row[key], row[key])
+                if table is s.column_attribute and key == "term_name"
+                else row[key]
+                for key in keys
+            )
+
+        by_id: dict[str, dict[str, dict[str, Any]]] = {}
+        by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        for row in rows:
+            if deleted and row["id"] in deleted:
+                continue
+            for identity in (row["id"], row["imported_id"]):
+                if identity is not None:
+                    by_id.setdefault(identity, {})[row["id"]] = row
+            by_key.setdefault(stored_key(row), []).append(row)
+
+        proposed_keys: dict[tuple[Any, ...], str] = {}
+        for identity, props, path in nodes:
+            key = tuple(props[k] for k in keys)
+            identities = list(by_id.get(identity, {}).values())
+            # All current import writers skip properties on matched rows.
+            # Check the retained key, not a name edit this writer never applies.
+            effective_key = stored_key(identities[0]) if len(identities) == 1 else key
+            same_key = by_key.get(effective_key, [])
+            if table is s.catalog_database and not path and identities:
+                same_key = []  # No database name was supplied to compare.
+            # #581 preserves every declared column of a shared attribute.
+            # Repetition is valid when the attribute itself has one definition;
+            # only its column binding may differ between declarations.
+            definition = tuple(
+                props.get(k) for k in ("name", "description", "term_name", "source")
+            )
+            shared_declaration = table is s.column_attribute and seen_ids.get(
+                identity
+            ) == (table.name, definition)
+            kind = None
+            if identity in seen_ids and not shared_declaration:
+                kind = "duplicate_payload_id"
+            elif len(identities) > 1:
+                kind = "ambiguous_id"
+            elif (
+                identities
+                and (table.name, identities[0]["id"]) in claimed_live_ids
+                and not shared_declaration
+            ):
+                kind = "duplicate_payload_path"
+            elif (
+                catalog
+                and identities
+                and any(identities[0][k] != props[k] for k in keys if k != "name")
+            ):
+                kind = "identity_path_mismatch"
+            elif not shared_declaration and effective_key in proposed_keys:
+                kind = "duplicate_payload_path"
+            elif not shared_declaration and any(
+                row["id"] not in {r["id"] for r in identities} for row in same_key
+            ):
+                kind = "natural_name_conflict"
+            if kind:
+                conflicts.append(
+                    {
+                        "kind": kind,
+                        "entity_type": table.name,
+                        "proposed_id": identity,
+                        "path": path or [props["name"]],
+                        "existing_ids": sorted(
+                            {row["id"] for row in identities + same_key}
+                        ),
+                    }
+                )
+            seen_ids[identity] = (table.name, definition)
+            if len(identities) == 1:
+                claimed_live_ids.add((table.name, identities[0]["id"]))
+            if not shared_declaration:
+                proposed_keys[effective_key] = identity
+            candidates = identities or same_key
+            bindings[identity] = (
+                candidates[0]["id"] if len(candidates) == 1 else _Unbound()
+            )
+
+    databases = document.data_layer.databases
+    db_nodes = [
+        (
+            db.id,
+            {
+                "name": (db.schemas[0].database_name or db.schemas[0].name or db.id)
+                if db.schemas
+                else db.id
+            },
+            [(db.schemas[0].database_name or db.schemas[0].name or db.id)]
+            if db.schemas
+            else [],
+        )
+        for db in databases
+    ]
+    check(s.catalog_database, db_nodes, ("name",), catalog=True)
+    schema_nodes = [
+        (
+            schema.id,
+            {"name": schema.name, "database_id": bindings[db.id]},
+            [props["name"], schema.name],
+        )
+        for db, (_, props, _) in zip(databases, db_nodes)
+        for schema in db.schemas
+    ]
+    check(s.catalog_schema, schema_nodes, ("database_id", "name"), catalog=True)
+    schema_paths = {identity: path for identity, _, path in schema_nodes}
+    table_nodes = [
+        (
+            table.id,
+            {"name": table.name, "schema_id": bindings[schema.id]},
+            schema_paths[schema.id] + [table.name],
+        )
+        for db in databases
+        for schema in db.schemas
+        for table in schema.tables
+    ]
+    check(s.catalog_table, table_nodes, ("schema_id", "name"), catalog=True)
+    table_paths = {identity: path for identity, _, path in table_nodes}
+    column_nodes = [
+        (
+            column.id,
+            {"name": column.name, "table_id": bindings[table.id]},
+            table_paths[table.id] + [column.name],
+        )
+        for db in databases
+        for schema in db.schemas
+        for table in schema.tables
+        for column in table.columns
+    ]
+    check(s.catalog_column, column_nodes, ("table_id", "name"), catalog=True)
+
+    deleted: dict[str, set[str]] = {}
+    if replace:
+        live_db_ids = [
+            bindings[db.id]
+            for db in databases
+            if not isinstance(bindings[db.id], _Unbound)
+        ]
+        for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
+            deleted[table.name] = {
+                row["id"]
+                for row in store().query_read(select(table.c.id).where(predicate))
+            }
+    terms = document.semantic_layer.terms
+    check(
+        s.term,
+        [
+            (term.id, {"name": term.name, "source": SEMANTIC_SOURCE}, [term.name])
+            for term in terms
+        ],
+        ("name", "source"),
+        deleted=deleted.get(s.term.name),
+    )
+    term_ids = [term.id for term in terms]
+    term_names = [term.name for term in terms]
+    term_rows_by_id: dict[str, dict[str, Any]] = {}
+    term_batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(terms), term_batch_size):
+        batch_ids = term_ids[start : start + term_batch_size]
+        batch_names = term_names[start : start + term_batch_size]
+        for row in store().query_read(
+            select(
+                s.term.c.id,
+                s.term.c.imported_id,
+                s.term.c.name,
+                s.term.c.name_certified,
+            ).where(
+                s.term.c.id.in_(batch_ids)
+                | s.term.c.imported_id.in_(batch_ids)
+                | s.term.c.name.in_(batch_names)
+            )
+        ):
+            term_rows_by_id[row["id"]] = row
+    term_rows = list(term_rows_by_id.values())
+    term_matches: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in term_rows:
+        for identity in (row["id"], row["imported_id"]):
+            if identity in term_ids:
+                term_matches.setdefault(identity, {})[row["id"]] = row
+    deleted_terms = deleted.get(s.term.name, set())
+    effective_term_names: dict[str, str] = {}
+    occupied_term_names: dict[str, set[str]] = {}
+    for row in term_rows:
+        if row["id"] not in deleted_terms:
+            occupied_term_names.setdefault(row["name"], set()).add(row["id"])
+    for term in terms:
+        matches = list(term_matches.get(term.id, {}).values())
+        if len(matches) != 1:
+            effective_term_names[term.id] = term.name
+            continue
+        matched = matches[0]
+        name_in_use = bool(occupied_term_names.get(term.name, set()) - {matched["id"]})
+        effective_name = _effective_term_name(
+            matched["name"],
+            term.name,
+            replace=replace,
+            name_certified=matched["name_certified"],
+            name_in_use=name_in_use,
+        )
+        effective_term_names[term.id] = effective_name
+        if effective_name != matched["name"]:
+            term_name_updates[matched["name"]] = effective_name
+            occupied_term_names.get(matched["name"], set()).discard(matched["id"])
+            occupied_term_names.setdefault(effective_name, set()).add(matched["id"])
+    column_props = {identity: props for identity, props, _ in column_nodes}
+    check(
+        s.column_attribute,
+        [
+            (
+                attr.id,
+                {
+                    "name": attr.name,
+                    "description": attr.description,
+                    "source": SEMANTIC_SOURCE,
+                    "term_name": effective_term_names[term.id],
+                    "source_column": column_props.get(attr.column_id, {}).get(
+                        "name", ""
+                    ),
+                    "table_id": column_props.get(attr.column_id, {}).get(
+                        "table_id", ""
+                    ),
+                },
+                [term.name, attr.name],
+            )
+            for term in terms
+            for attr in term.columns_attributes
+        ],
+        ("name", "source_column", "term_name", "table_id", "source"),
+        deleted=deleted.get(s.column_attribute.name),
+    )
+    check(
+        s.sql_attribute,
+        [
+            (attr.id, {"name": attr.name}, [key, attr.name])
+            for key in _YAML_SOURCE_KEYS
+            for attr in getattr(document.semantic_layer.sql_attributes, key)
+        ],
+        ("name",),
+        deleted=deleted.get(s.sql_attribute.name),
+    )
+    check(
+        s.custom_analysis,
+        [
+            (analysis.id, {"name": analysis.name}, [analysis.name])
+            for analysis in document.semantic_layer.custom_analyses
+        ],
+        ("name",),
+        deleted=deleted.get(s.custom_analysis.name),
+    )
+    if conflicts:
+        raise ModelImportConflictError(conflicts)
+
+
 def _resolve_entities_batch(
     table,
     items: list[tuple[str, dict[str, Any]]],
@@ -809,8 +1174,8 @@ def _resolve_entities_batch(
     A row found this way has its ``imported_id`` stamped if it had none, so the
     *next* import matches it the fast way.
 
-    Three statements regardless of batch size — one ``INSERT ... RETURNING``
-    rather than a create per row.
+    One batched read followed by resolution, stamping and ``INSERT ... RETURNING``;
+    no per-row insert or lock round trips.
     """
     if not items:
         return {}
@@ -822,24 +1187,77 @@ def _resolve_entities_batch(
         deduped.setdefault(imported_id, create_props)
     imported_ids = list(deduped)
 
-    find_existing = select(table.c.id, table.c.imported_id).where(
+    parent_key = {
+        s.catalog_schema: "database_id",
+        s.catalog_table: "schema_id",
+        s.catalog_column: "table_id",
+    }.get(table)
+    fields = [table.c.id, table.c.imported_id]
+    if parent_key:
+        fields.append(table.c[parent_key])
+    statement = select(*fields).where(
         table.c.imported_id.in_(imported_ids) | table.c.id.in_(imported_ids)
     )
-    if lock_existing:
-        # Take locks in live ID order before stamping IDs or changing children.
-        # FOR NO KEY UPDATE serializes imports while allowing FK key-share locks.
-        find_existing = find_existing.order_by(table.c.id).with_for_update(
-            key_share=True
-        )
-    existing: dict[str, str] = {}
-    for row in store().query_read(find_existing):
-        # A row can match by either column. Its own id wins only when nothing
-        # already claimed that payload id by imported_id, so a row explicitly
-        # stamped by a previous import is never shadowed by an id collision.
-        if row["imported_id"] in deduped:
-            existing[row["imported_id"]] = row["id"]
-        elif row["id"] in deduped:
-            existing.setdefault(row["id"], row["id"])
+    if parent_key:
+        # Keep a validated parent stable until the import transaction commits.
+        statement = statement.order_by(table.c.id).with_for_update()
+    elif lock_existing:
+        # Keep matched databases stable while their replacement scope is used.
+        # FOR NO KEY UPDATE still permits foreign-key key-share locks.
+        statement = statement.order_by(table.c.id).with_for_update(key_share=True)
+    matches: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in store().query_read(statement):
+        for identity in (row["imported_id"], row["id"]):
+            if identity in deduped:
+                matches.setdefault(identity, {})[row["id"]] = row
+
+    conflicts = [
+        {
+            "kind": "ambiguous_id",
+            "entity_type": table.name,
+            "proposed_id": identity,
+            "existing_ids": sorted(live_ids),
+            "path": [deduped[identity].get("name", "")],
+        }
+        for identity, live_ids in matches.items()
+        if len(live_ids) > 1
+    ]
+    claims: dict[str, list[str]] = {}
+    for identity, rows in matches.items():
+        for live_id in rows:
+            claims.setdefault(live_id, []).append(identity)
+    for live_id, identities in claims.items():
+        if len(identities) > 1:
+            conflicts.extend(
+                {
+                    "kind": "duplicate_payload_path",
+                    "entity_type": table.name,
+                    "proposed_id": identity,
+                    "existing_ids": [live_id],
+                    "path": [deduped[identity].get("name", "")],
+                }
+                for identity in identities
+            )
+    if parent_key:
+        for identity, rows in matches.items():
+            if len(rows) != 1:
+                continue
+            row = next(iter(rows.values()))
+            if row[parent_key] != deduped[identity][parent_key]:
+                conflicts.append(
+                    {
+                        "kind": "identity_path_mismatch",
+                        "entity_type": table.name,
+                        "proposed_id": identity,
+                        "existing_ids": [row["id"]],
+                        "path": [deduped[identity].get("name", "")],
+                    }
+                )
+    if conflicts:
+        raise ModelImportConflictError(conflicts)
+    existing = {
+        identity: next(iter(live_ids)) for identity, live_ids in matches.items()
+    }
 
     result: dict[str, tuple[str, bool]] = {}
     to_create: list[tuple[str, dict[str, Any]]] = []
@@ -1009,7 +1427,8 @@ def apply_import_model(
 
     **The whole import is one transaction**, SQL attributes and analyses
     included, so a failure part-way leaves nothing behind rather than a catalog
-    with half its semantics on top.
+    with half its semantics on top. The caller must serialize concurrent imports;
+    the model interchange service owns that deployment-wide admission lock.
     """
     id_map: dict[str, str] = {}
     column_meta: dict[str, ColumnCatalogMeta] = {}
@@ -1035,6 +1454,7 @@ def apply_import_model(
     schema_cache: dict[str | None, tuple[list[str], dict[str, Any]]] = {}
 
     with write_transaction():
+        _preflight_import(document, replace=replace)
         live_db_ids = _import_catalog(
             document, id_map, created, skipped, embed_buffer, column_meta
         )
@@ -1330,11 +1750,11 @@ def _import_joins(document: AutoOntologyModelDocument, id_map: dict[str, str]) -
     )
 
 
-def _delete_scoped_semantics_not_in_payload(
+def _scoped_semantic_deletions(
     document: AutoOntologyModelDocument,
     live_db_ids: list[str],
-) -> None:
-    """Drop in-scope semantics the payload does not mention.
+) -> list[tuple[Table, Any]]:
+    """Plan deletion of in-scope semantics the payload does not mention.
 
     Keep sets are matched against ``imported_id`` **or** the live id, so an
     entity created by an earlier import and unchanged since is recognised
@@ -1344,6 +1764,13 @@ def _delete_scoped_semantics_not_in_payload(
     imported databases — the same all-or-nothing rule the reads use. A term
     shared with a database outside this import is that database's too.
     """
+    deletions: list[tuple[Table, Any]] = []
+
+    def omitted(table: Table, keep: list[str]) -> Any:
+        return table.c.id.notin_(keep or [""]) & (
+            table.c.imported_id.is_(None) | table.c.imported_id.notin_(keep or [""])
+        )
+
     keep_terms = [term.id for term in document.semantic_layer.terms]
     keep_attrs = [
         attr.id
@@ -1392,11 +1819,8 @@ def _delete_scoped_semantics_not_in_payload(
             .where(s.sql_query__table.c.table_id.in_(scoped_tables))
             .distinct()
         )
-        store().query_write(
-            owner_table.delete().where(
-                owner_table.c.id.in_(in_scope),
-                _payload_identity(owner_table).notin_(keep or [""]),
-            )
+        deletions.append(
+            (owner_table, owner_table.c.id.in_(in_scope) & omitted(owner_table, keep))
         )
 
     attribute_in_scope = (
@@ -1404,10 +1828,11 @@ def _delete_scoped_semantics_not_in_payload(
         .where(s.column_attribute.c.table_id.in_(scoped_tables))
         .distinct()
     )
-    store().query_write(
-        s.column_attribute.delete().where(
-            s.column_attribute.c.id.in_(attribute_in_scope),
-            _payload_identity(s.column_attribute).notin_(keep_attrs or [""]),
+    deletions.append(
+        (
+            s.column_attribute,
+            s.column_attribute.c.id.in_(attribute_in_scope)
+            & omitted(s.column_attribute, keep_attrs),
         )
     )
 
@@ -1422,14 +1847,25 @@ def _delete_scoped_semantics_not_in_payload(
         .where(s.table__term.c.table_id.in_(scoped_tables))
         .distinct()
     )
-    store().query_write(
-        s.term.delete().where(
-            s.term.c.id.in_(inside),
-            s.term.c.id.notin_(outside),
-            s.term.c.source == SEMANTIC_SOURCE,
-            _payload_identity(s.term).notin_(keep_terms or [""]),
+    deletions.append(
+        (
+            s.term,
+            s.term.c.id.in_(inside)
+            & s.term.c.id.notin_(outside)
+            & (s.term.c.source == SEMANTIC_SOURCE)
+            & omitted(s.term, keep_terms),
         )
     )
+    return deletions
+
+
+def _delete_scoped_semantics_not_in_payload(
+    document: AutoOntologyModelDocument,
+    live_db_ids: list[str],
+) -> None:
+    """Apply the same replacement plan that preflight checked, in one transaction."""
+    for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
+        store().query_write(table.delete().where(predicate))
 
 
 def _conflict(
@@ -1498,43 +1934,52 @@ def _update_matched_terms(
         if row is None:
             continue
         changes: dict[str, Any] = {}
-        for field, certified in (
-            ("name", "name_certified"),
-            ("description", "description_certified"),
-        ):
-            value = getattr(term, field)
-            if (value or "") == (row[field] or ""):
-                continue
-            if row[certified]:
+        if (term.name or "") != (row["name"] or ""):
+            name_in_use = False
+            if not row["name_certified"]:
+                name_in_use = bool(
+                    store().query_read(
+                        select(s.term.c.id).where(
+                            s.term.c.name == term.name,
+                            s.term.c.source == SEMANTIC_SOURCE,
+                            s.term.c.id != live_id,
+                        )
+                    )
+                )
+            effective_name = _effective_term_name(
+                row["name"],
+                term.name,
+                replace=True,
+                name_certified=row["name_certified"],
+                name_in_use=name_in_use,
+            )
+            if effective_name == term.name:
+                changes["name"] = effective_name
+            else:
                 _conflict(
                     conflicts,
                     "term",
                     live_id,
                     term.id,
-                    field,
-                    row[field],
-                    value,
+                    "name",
+                    row["name"],
+                    term.name,
+                    "certified" if row["name_certified"] else "name in use",
+                )
+        if (term.description or "") != (row["description"] or ""):
+            if row["description_certified"]:
+                _conflict(
+                    conflicts,
+                    "term",
+                    live_id,
+                    term.id,
+                    "description",
+                    row["description"],
+                    term.description,
                     "certified",
                 )
-                continue
-            changes[field] = value
-        if "name" in changes and store().query_read(
-            select(s.term.c.id).where(
-                s.term.c.name == changes["name"],
-                s.term.c.source == SEMANTIC_SOURCE,
-                s.term.c.id != live_id,
-            )
-        ):
-            _conflict(
-                conflicts,
-                "term",
-                live_id,
-                term.id,
-                "name",
-                row["name"],
-                changes.pop("name"),
-                "name in use",
-            )
+            else:
+                changes["description"] = term.description
         if not changes:
             continue
         # update_term also rewrites the denormalised term_name on the Term's
