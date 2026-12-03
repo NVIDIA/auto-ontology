@@ -28,6 +28,7 @@ _VARS = (
     "AUTO_ONTOLOGY_MCP_TIMEOUT_S",
     "AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S",
     "AUTO_ONTOLOGY_MCP_PUBLIC_URL",
+    "AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS",
 )
 
 
@@ -128,3 +129,26 @@ def test_public_url_can_be_set_explicitly(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("AUTO_ONTOLOGY_MCP_PUBLIC_URL", "https://mcp.example/")
 
     assert load_settings().public_url == "https://mcp.example"
+
+
+def test_api_tokens_are_refused_by_default() -> None:
+    assert load_settings().accept_caller_api_keys is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("true", True), ("1", True), ("YES", True), ("false", False), ("0", False)],
+)
+def test_api_tokens_can_be_enabled(
+    monkeypatch: MonkeyPatch, value: str, expected: bool
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS", value)
+
+    assert load_settings().accept_caller_api_keys is expected
+
+
+def test_rejects_a_nonsense_api_token_flag(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS", "maybe")
+
+    with pytest.raises(ConfigError, match="AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS"):
+        load_settings()
