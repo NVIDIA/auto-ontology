@@ -1273,7 +1273,7 @@
       "put": {
         "tags": ["configurations"],
         "summary": "Turn distinct value scanning on or off instance-wide (admin-only).",
-        "description": "Turn distinct value scanning on or off instance-wide (admin-only).\n\nDeliberately does NOT trigger a compilation run. The flag is read at the top\nof each run, so it applies from the next one onward — flipping it is a change\nof policy, not a request to recompile. Operators who want it applied now can\nuse Reset, which is on the same page.\n\nRejects a non-boolean `enabled` rather than coercing it, which is why this\ndiffers from the sibling configuration routes. Those flags are opt-in, so\ncoercing a malformed value to false lands on their default and is harmless.\nThis one is opt-out: coercion would silently turn OFF something that is on by\ndefault, so `{\"enabled\": \"true\"}` from a shell client would disable scanning\nwhile reading as if it enabled it.",
+        "description": "Turn distinct value scanning on or off instance-wide (admin-only).\n\nDeliberately does NOT trigger a compilation run. The flag is read at the top\nof each run, so it applies from the next one onward — flipping it is a change\nof policy, not a request to recompile. Operators who want it applied now can\nuse Reset, which is on the same page.\n\nRejects a non-boolean `enabled` rather than coercing it: coercion would turn\n`{\"enabled\": \"true\"}` from a shell client into false, silently doing the\nopposite of what the caller meant.",
         "operationId": "put_api_configurations_distinct_value_probing",
         "requestBody": {
           "required": true,
@@ -1328,6 +1328,130 @@
         "x-auto-ontology-source": "frontend/app/api/configurations/distinct-value-probing/route.ts",
         "x-auto-ontology-permissions": {
           "semanticCompilation": ["manage"]
+        },
+        "x-auto-ontology-proxied": false
+      }
+    },
+    "/api/configurations/feature-flags": {
+      "get": {
+        "tags": ["configurations"],
+        "summary": "Every registered flag and its current value, for Settings > Management.",
+        "description": "Every registered flag and its current value, for Settings > Management.",
+        "operationId": "get_api_configurations_feature_flags",
+        "responses": {
+          "200": {
+            "description": "Every registered flag with its current value: the stored row, else its env var, else the registry default.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "flags": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": ["key", "enabled"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["flags"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/configurations/feature-flags/route.ts",
+        "x-auto-ontology-permissions": {
+          "featureFlag": ["read"]
+        },
+        "x-auto-ontology-proxied": false
+      },
+      "put": {
+        "tags": ["configurations"],
+        "summary": "Turn one registered flag on or off instance-wide (admin-only).",
+        "description": "Turn one registered flag on or off instance-wide (admin-only).\n\nWrites the same `configurations` row the Python services read, so a stored\nvalue beats the flag's env var and registry default from the next read on.",
+        "operationId": "put_api_configurations_feature_flags",
+        "requestBody": {
+          "required": true,
+          "description": "`enabled` must be a boolean. Turning `semantic_compilation_enabled` on also triggers a compilation run, as its own route does.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "description": "A key from `auto_ontology/infra/feature_flags.json`."
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["key", "enabled"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored flag.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["key", "enabled"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Body is not JSON, `key` is not a registered flag, or `enabled` is not a boolean."
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/configurations/feature-flags/route.ts",
+        "x-auto-ontology-permissions": {
+          "featureFlag": ["manage"]
         },
         "x-auto-ontology-proxied": false
       }
@@ -1652,8 +1776,8 @@
     "/api/configurations/visualization": {
       "get": {
         "tags": ["configurations"],
-        "summary": "Report whether the instance-wide \"Visualize SQL Results\" setting is on.",
-        "description": "Report whether the instance-wide \"Visualize SQL Results\" setting is on.\n\nThe flag lives under Settings > Agent Settings, stored in the\n`configurations` key/value table. The chat proxy route resolves the value per\nrequest, so a client cannot override it.",
+        "summary": "Report whether the instance-wide \"Visualize Query Results\" setting is on.",
+        "description": "Report whether the instance-wide \"Visualize Query Results\" setting is on.\n\nThe flag lives under Settings > Management, stored in the\n`configurations` key/value table. The chat proxy route resolves the value per\nrequest, so a client cannot override it.",
         "operationId": "get_api_configurations_visualization",
         "responses": {
           "200": {
@@ -1693,8 +1817,8 @@
       },
       "put": {
         "tags": ["configurations"],
-        "summary": "Turn the instance-wide \"Visualize SQL Results\" setting on or off (admin-only).",
-        "description": "Turn the instance-wide \"Visualize SQL Results\" setting on or off (admin-only).\n\nChat resolves the value per request, so the change takes effect on the next\nquestion without a client reload. It gates chart *generation* only — the\nresult table still renders when it is off.",
+        "summary": "Turn the instance-wide \"Visualize Query Results\" setting on or off (admin-only).",
+        "description": "Turn the instance-wide \"Visualize Query Results\" setting on or off (admin-only).\n\nChat resolves the value per request, so the change takes effect on the next\nquestion without a client reload. It gates chart *generation* only — the\nresult table still renders when it is off.",
         "operationId": "put_api_configurations_visualization",
         "requestBody": {
           "required": true,

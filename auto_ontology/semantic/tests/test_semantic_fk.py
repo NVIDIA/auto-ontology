@@ -1405,8 +1405,8 @@ def _run_inferred_resolution(
             return_value={},
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.is_semantic_fk_db_query_prevented",
-            return_value=prevented,
+            "auto_ontology.semantic.semantic_fk.is_flag_enabled",
+            side_effect=lambda key: not prevented,
         ),
         patch(
             "auto_ontology.semantic.semantic_fk._resolve_connector",

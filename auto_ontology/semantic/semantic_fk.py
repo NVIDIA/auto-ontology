@@ -45,9 +45,9 @@ Algorithm
       stored only when an LLM shown names and descriptions, but no values,
       judges that the column refers to the target.
 
-``PREVENT_SEMANTIC_FK_DB_QUERIES`` turns off everything that queries the
-warehouse — on-demand probes, the value-only fallback, the join check and the
-coincidence guard — leaving the LLM's vector-search pick unconfirmed.
+Turning the ``semantic_fk_validation_enabled`` flag off turns off everything that
+queries the warehouse — on-demand probes, the value-only fallback, the join check
+and the coincidence guard — leaving the LLM's vector-search pick unconfirmed.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ from auto_ontology.dal.datasources import store_column_distinct_values
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
-from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
@@ -295,9 +295,9 @@ def _resolve_semantic_fks(database_name: str) -> int:
         )
         return declared_written
     keys: _KeyIndex | None = None
-    if is_semantic_fk_db_query_prevented():
+    if not is_flag_enabled("semantic_fk_validation_enabled"):
         logger.info(
-            "resolve_semantic_fks: PREVENT_SEMANTIC_FK_DB_QUERIES is set — "
+            "resolve_semantic_fks: semantic_fk_validation is off — "
             "inferred FKs are neither confirmed by values nor validated by a join"
         )
     else:

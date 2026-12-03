@@ -62,6 +62,7 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.search import fetch_global_search, search_tokens
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -122,11 +123,20 @@ _IDENTIFIER_RE = re.compile(r"^(?=.*[_\-\d]|.+[A-Z]).+$")
 
 
 def resolve_kinds(kinds: list[str] | None) -> list[str]:
-    """Labels to search for *kinds*; every label when none or none are known."""
+    """Labels to search for *kinds*; every label when none or none are known.
+
+    Saved custom analyses are left out while ``custom_analysis_enabled`` is off,
+    so the agent is never shown one (asking for ``analysis`` alone falls back to
+    everything else).
+    """
     labels = [
         label for kind in (kinds or []) for label in KIND_LABELS.get(kind.lower(), [])
     ]
-    return labels or [label for labels in KIND_LABELS.values() for label in labels]
+    everything = [label for labels in KIND_LABELS.values() for label in labels]
+    if is_flag_enabled("custom_analysis_enabled"):
+        return labels or everything
+    labels = [label for label in labels if label != Labels.CUSTOM_ANALYSIS]
+    return labels or [label for label in everything if label != Labels.CUSTOM_ANALYSIS]
 
 
 def _identifier_words(query: str) -> list[str]:
