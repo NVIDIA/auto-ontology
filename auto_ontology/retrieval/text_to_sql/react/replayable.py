@@ -155,6 +155,21 @@ def _filters(select: exp.Select) -> list[exp.Expression]:
     return conditions
 
 
+def _only_nulls(nested: exp.Expression, inner: exp.Expression) -> bool:
+    """Whether *nested* is a scalar subquery whose every output is NULL."""
+    if isinstance(nested.parent, (exp.Exists, exp.In)) or not isinstance(
+        inner, exp.Select
+    ):
+        return False
+    for output in inner.expressions:
+        value = output.unalias()
+        while isinstance(value, (exp.Cast, exp.Paren)):
+            value = value.this
+        if not isinstance(value, exp.Null):
+            return False
+    return bool(inner.expressions)
+
+
 def _is_star(output: exp.Expression) -> bool:
     return isinstance(output, exp.Star) or isinstance(output.this, exp.Star)
 
@@ -200,10 +215,13 @@ class _Reader:
                 inner = nested.this if isinstance(nested, exp.Subquery) else nested
                 found = [s for s in scope.subquery_scopes if s.expression is inner]
                 # Whether a subquery has rows changes EXISTS, IN and a scalar
-                # subquery's NULL, whatever it selects.
+                # subquery's value, unless the only value it can return is NULL.
                 if (
                     not found
-                    or self.reaches_table(found[0], depth + 1)
+                    or (
+                        not _only_nulls(nested, inner)
+                        and self.reaches_table(found[0], depth + 1)
+                    )
                     or self.scope_reads(found[0], depth + 1)
                 ):
                     return True
