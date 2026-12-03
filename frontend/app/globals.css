@@ -23,6 +23,26 @@
 	--color-body: #2b3036; /* Text/Primary */
 	--color-secondary: #5a5e64;
 	--color-disabled: #8d9096;
+
+	/*
+	 * Typography (Figma "Typography"): SF Pro, which cannot be bundled, so it is the system
+	 * font: SF Pro on Apple devices, the platform UI font elsewhere. Weights 400 / 590 (Semibold)
+	 * / 860 (Heavy); line-height is font-size x 1.5, with the tighter 18 / 20 px lines the
+	 * Body and Semi styles use.
+	 */
+	--font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', system-ui, sans-serif;
+	--font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+	--text-xs: 0.75rem; /* Body 12 / Semi 12 / Italic 12 */
+	--text-xs--line-height: 1.125rem; /* 18 */
+	--text-sm: 0.875rem; /* Body 14 / Semi 14 / Italic 14 */
+	--text-sm--line-height: 1.25rem; /* 20 */
+	--text-base: 1rem; /* Body 16 / Semi 16 */
+	--text-base--line-height: 1.5rem; /* 24 */
+	--text-xl: 1.25rem; /* Title 20 */
+	--text-xl--line-height: 1.25rem; /* 20 */
+	--text-title: 2rem; /* Title 32 / XBold 32 */
+	--text-title--line-height: 2rem;
+
 	--color-light: #ffffff; /* Text/Light – on action fills */
 	--color-on-action: #ffffff; /* Text/On-Action – on a hovered action button */
 	--color-link: #3172c6;
@@ -53,6 +73,9 @@
 	--color-success-bg: rgb(0 185 173 / 0.2);
 	--color-warning-bg: rgb(255 200 0 / 0.2);
 	--color-link-hover-bg: rgb(10 149 255 / 0.2);
+	/* Text-safe variants (>= 4.5:1 on the light surfaces and tinted banners); fills keep the status colors. */
+	--color-error-text: #a80019;
+	--color-warning-text: #8a6400;
 
 	/* Illustration/* */
 	--color-illustration-green: #ddedbf;
@@ -197,6 +220,9 @@
 	--color-action-fill-hover: #b9f35a;
 	--color-on-action: #121214;
 
+	--color-error-text: #ff8f8f;
+	--color-warning-text: #ffd233;
+
 	--color-error: #f12c2c;
 	--color-success: #1ad1c5;
 	--color-warning: #ffd233;
@@ -317,8 +343,8 @@
 	background: transparent;
 	color: inherit;
 	font-size: 0.875rem;
-	font-weight: 500;
-	line-height: 1;
+	font-weight: 600;
+	line-height: 1.25rem;
 	cursor: pointer;
 	transition:
 		background-color 0.15s ease,
@@ -459,13 +485,13 @@ body {
 }
 
 .result-chart-title {
-	font-size: 0.9375rem;
+	font-size: 1rem;
 	font-weight: 600;
-	line-height: 1.3;
+	line-height: 1.5;
 }
 
 .result-chart-sub {
-	font-size: 0.8125rem;
+	font-size: 0.875rem;
 	color: var(--result-chart-muted);
 }
 
@@ -526,7 +552,7 @@ body {
 .result-chart-catlabel,
 .result-chart-unit {
 	fill: var(--result-chart-muted);
-	font-size: 10px;
+	font-size: 0.75rem;
 }
 
 .result-chart-note {
@@ -541,7 +567,7 @@ body {
 	background: var(--result-chart-tooltip-bg);
 	color: var(--result-chart-tooltip-fg);
 	font-size: 0.75rem;
-	line-height: 1.3;
+	line-height: 1.5;
 	white-space: nowrap;
 	box-shadow: 0 4px 12px rgb(0 0 0 / 0.15);
 	transform: translate(-50%, -120%);
@@ -573,9 +599,8 @@ body {
 .result-chart-kpi-k {
 	min-width: 0;
 	width: 100%;
-	font-size: 0.6875rem;
-	font-weight: 500;
-	letter-spacing: 0.02em;
+	font-size: 0.75rem;
+	font-weight: 600;
 	text-transform: uppercase;
 	color: var(--result-chart-muted);
 	overflow-wrap: anywhere;
@@ -587,7 +612,7 @@ body {
 	width: 100%;
 	font-size: 1.25rem;
 	font-weight: 600;
-	line-height: 1.2;
+	line-height: 1;
 	overflow-wrap: anywhere;
 	word-break: break-word;
 }
@@ -606,11 +631,11 @@ body {
 }
 
 .result-chart-kpi.tone-warn .result-chart-kpi-v {
-	color: var(--color-warning);
+	color: var(--color-warning-text);
 }
 
 .result-chart-kpi.tone-alarm .result-chart-kpi-v {
-	color: var(--color-error);
+	color: var(--color-error-text);
 }
 
 .result-chart-carousel {
@@ -627,7 +652,7 @@ body {
 }
 
 .result-chart-carousel-title {
-	font-size: 0.9375rem;
+	font-size: 1rem;
 	font-weight: 600;
 }
 

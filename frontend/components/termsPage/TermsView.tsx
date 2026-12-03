@@ -140,9 +140,9 @@ const withCounts = (held: Map<string, number>, rows: TermCount[] | undefined) =>
 };
 
 const FIELD_INPUT_CLASSNAME =
-	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500';
+	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
-const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-medium text-heading dark:text-zinc-100';
+const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
 
 export const TermsView = () => {
 	const router = useRouter();
@@ -1356,7 +1356,7 @@ export const TermsView = () => {
 	if (focusId != null && sqlAttrId != null) {
 		const sqlAttrTitle = focusedSqlAttr?.name ?? sqlAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={sqlAttrId}
@@ -1475,13 +1475,13 @@ export const TermsView = () => {
 					/>
 
 					{sqlEditValidationMessage != null && (
-						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300">
+						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
 							{sqlEditValidationMessage}
 						</p>
 					)}
 
 					{sqlEditError != null && (
-						<p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 							{sqlEditError}
 						</p>
 					)}
@@ -1493,7 +1493,7 @@ export const TermsView = () => {
 	if (focusId != null && colAttrId != null) {
 		const colAttrTitle = focusedColAttr?.name ?? colAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={colAttrId}
@@ -1549,7 +1549,7 @@ export const TermsView = () => {
 
 	if (focusId != null) {
 		return (
-			<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={focusId}
@@ -1647,13 +1647,13 @@ export const TermsView = () => {
 					</div>
 
 					{sqlAttrValidationMessage != null && (
-						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300">
+						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
 							{sqlAttrValidationMessage}
 						</p>
 					)}
 
 					{sqlAttrSubmitError != null && (
-						<p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 							{sqlAttrSubmitError}
 						</p>
 					)}
@@ -1670,7 +1670,7 @@ export const TermsView = () => {
 		(Boolean(debouncedSearchQuery) || filtering);
 
 	return (
-		<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
 				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-6 pt-6 dark:border-[#2e2e33] dark:bg-[#121214]">
@@ -1723,11 +1723,11 @@ export const TermsView = () => {
 				{loading && <TermsLoadingSkeleton />}
 
 				{!loading && error != null && terms.length === 0 && (
-					<div className="mx-auto max-w-lg rounded-2xl border border-red-200/80 bg-white/90 px-8 py-10 text-center shadow-xl shadow-red-100/50 dark:border-red-900/50 dark:bg-zinc-950/80 dark:shadow-none">
-						<h2 className="text-lg font-semibold tracking-tight text-red-800 dark:text-red-300">
+					<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
+						<h2 className="text-xl font-semibold text-error-text">
 							Couldn&apos;t load terms
 						</h2>
-						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-red-100 bg-red-50/80 p-3 text-left text-xs text-red-900/80 dark:border-red-900/40 dark:bg-red-950/40 dark:text-red-200">
+						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
 							{error}
 						</pre>
 						{/* `reload`, not `loadMore`: a failed first page leaves

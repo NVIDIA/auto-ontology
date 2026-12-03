@@ -176,7 +176,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 			className={[
 				catalog
 					? 'flex flex-wrap items-center gap-1 text-sm'
-					: 'flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-md border bg-white px-2 py-1.5 text-sm transition-colors dark:bg-zinc-900',
+					: 'flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-md border bg-surface-default px-2 py-1.5 text-sm transition-colors dark:bg-zinc-900',
 				disabled
 					? 'cursor-not-allowed border-zinc-200 bg-zinc-50 opacity-70 dark:border-zinc-700 dark:bg-zinc-900/60'
 					: catalog
@@ -192,7 +192,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 					// "AO-IL Tags" with "Close X small": an unclickable chip, removed by its X.
 					<span
 						key={`${tag}-${idx}`}
-						className="inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[var(--color-action-selected)] pl-2 text-sm text-[#76b900] dark:border-[#8ad21a] dark:text-[#8ad21a] transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
+						className="inline-flex h-6 max-w-full items-center rounded-lg border border-[#76b900] bg-[var(--color-action-selected)] pl-2 text-sm text-action dark:border-[#8ad21a] transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]"
 					>
 						<Text text={tag} />
 						<button
@@ -258,7 +258,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 				onBlur={handleBlur}
 				placeholder={value.length === 0 ? placeholder : ''}
 				aria-label={ariaLabel ?? 'Add tag'}
-				className="min-w-[6rem] flex-1 border-0 bg-transparent px-1 py-0.5 text-sm text-heading outline-none placeholder:text-secondary disabled:cursor-not-allowed dark:text-zinc-100"
+				className="min-w-[6rem] flex-1 border-0 bg-transparent px-1 py-0.5 text-sm text-heading outline-none placeholder:text-secondary disabled:cursor-not-allowed"
 			/>
 		</div>
 	);

@@ -228,6 +228,57 @@ def test_a_filtered_result_with_rows_is_accepted_without_probes(
     assert not ctx.empty_result_checked
 
 
+SITES_WITHOUT_ORDERS = (
+    "SELECT COUNT(*) AS n FROM sites s "
+    "LEFT JOIN sales_orders o ON o.site_id = s.site_id "
+    "GROUP BY s.site_id HAVING COUNT(o.order_id) = 0"
+)
+
+
+def test_a_grouped_count_with_no_groups_is_told_it_is_not_one_row(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(ctx, SITES_WITHOUT_ORDERS)
+
+    assert submission is None
+    assert (
+        "It groups by s.site_id but returns only aggregates, so it returns one "
+        "row per group that qualifies, and none when no group does."
+    ) in observation
+    assert "SELECT COUNT(*) FROM (<this query>) AS g" in observation
+
+    rewrapped = f"SELECT COUNT(*) AS n FROM ({SITES_WITHOUT_ORDERS}) AS g"
+    observation, submission = loop.submit(ctx, rewrapped)
+    assert observation == "Accepted."
+    assert submission.db_response.result == ['[{"n":0}]']
+
+
+def test_an_aggregate_filter_column_still_counts_as_aggregated(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) FILTER (WHERE status = 'OPEN') AS n FROM sales_orders "
+        "GROUP BY site_id HAVING COUNT(*) > 5",
+    )
+
+    assert submission is None
+    assert "It groups by site_id but returns only aggregates" in observation
+
+
+def test_a_grouped_query_returning_its_key_gets_no_shape_note(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT site_id, COUNT(*) AS n FROM sales_orders "
+        "GROUP BY site_id HAVING COUNT(*) > 5",
+    )
+
+    assert submission is None
+    assert "returns only aggregates" not in observation
+
+
 def test_without_evidence_the_rejection_says_the_filters_were_not_checked(
     ctx: ToolContext,
 ) -> None:

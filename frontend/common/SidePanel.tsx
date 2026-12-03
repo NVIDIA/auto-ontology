@@ -135,11 +135,9 @@ const PanelBlock = ({
 	const catalog = useContext(CatalogPanelContext);
 	if (catalog) {
 		return (
-			<section className="min-w-0 overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
+			<section className="min-w-0 overflow-hidden rounded-lg border border-[#e9eaea] bg-surface-default dark:border-[#2e2e33] dark:bg-[#18181b]">
 				<div className="flex h-9 items-center justify-between gap-2 border-b border-[#e9eaea] px-3 py-0.5 dark:border-[#2e2e33]">
-					<h2 className="text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
-						{title}
-					</h2>
+					<h2 className="text-sm font-semibold text-body">{title}</h2>
 					{action}
 				</div>
 				<div className={`min-w-0 ${bodyClassName}`}>{children}</div>
@@ -148,9 +146,9 @@ const PanelBlock = ({
 	}
 	return (
 		<section className="min-w-0">
-			<h2 className="mb-2 text-sm font-semibold text-heading dark:text-zinc-100">{title}</h2>
+			<h2 className="mb-2 text-sm font-semibold text-heading">{title}</h2>
 			<div
-				className={`min-w-0 rounded-lg border bg-white p-3.5 dark:bg-zinc-950 ${
+				className={`min-w-0 rounded-lg border bg-surface-default p-3.5 dark:bg-zinc-950 ${
 					editing
 						? 'border-[#76b900]/60 ring-1 ring-[#76b900]/10'
 						: 'border-zinc-200/90 dark:border-zinc-700/90'
@@ -169,7 +167,7 @@ const CalendarIcon = () => (
 		stroke="currentColor"
 		strokeWidth="1.5"
 		aria-hidden="true"
-		className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-400"
+		className="h-4 w-4 shrink-0 text-secondary"
 	>
 		<path
 			strokeLinecap="round"
@@ -183,18 +181,18 @@ const ActivityBody = ({ bulk }: { bulk: SidePanelActivity }) => {
 	const name = bulk.author?.name || bulk.author?.email || '';
 	const neverModified = bulk.title === 'Last Modified' && name === '' && bulk.date == null;
 	if (neverModified) {
-		return <p className="text-sm text-secondary dark:text-zinc-400">—</p>;
+		return <p className="text-sm text-secondary">—</p>;
 	}
 	const label = name || AUTO_GENERATED_LABEL;
 	return (
 		<div className="space-y-3">
-			<span className="flex min-w-0 items-center gap-2 text-sm text-body dark:text-zinc-300">
+			<span className="flex min-w-0 items-center gap-2 text-sm text-body">
 				<span
 					aria-hidden="true"
-					className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
+					className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
 						name === ''
-							? 'bg-zinc-200 text-secondary dark:bg-zinc-700 dark:text-zinc-400'
-							: 'bg-[#76b900] text-white'
+							? 'bg-zinc-200 text-secondary dark:bg-zinc-700'
+							: 'bg-action text-light'
 					}`}
 				>
 					{label.charAt(0).toUpperCase()}
@@ -202,7 +200,7 @@ const ActivityBody = ({ bulk }: { bulk: SidePanelActivity }) => {
 				<span className="truncate">{label}</span>
 			</span>
 			{bulk.date != null && (
-				<span className="flex items-center gap-2 text-sm text-body dark:text-zinc-300">
+				<span className="flex items-center gap-2 text-sm text-body">
 					<CalendarIcon />
 					{formatDate(bulk.date, 'MMM DD, YYYY')}
 				</span>
@@ -285,7 +283,7 @@ const TagEditor = ({
 					}))}
 					header={
 						unassigned.length === 0 ? (
-							<p className="px-3 py-1.5 text-xs text-secondary dark:text-zinc-400">
+							<p className="px-3 py-1.5 text-xs text-secondary">
 								{section.options.length === 0
 									? 'No tags exist yet'
 									: 'Every tag is already applied'}
@@ -307,7 +305,7 @@ const TagEditor = ({
 				/>
 			</div>
 			{tags.length === 0 ? (
-				<p className="text-sm text-secondary dark:text-zinc-400">No Tags Added</p>
+				<p className="text-sm text-secondary">No Tags Added</p>
 			) : (
 				<ul className="flex w-full min-w-0 flex-wrap gap-1.5">
 					{tags.map((tag) => (
@@ -327,7 +325,7 @@ const TagEditor = ({
 const TagList = ({ tags }: { tags: ComposerTagChip[] }) => {
 	const catalog = useContext(CatalogPanelContext);
 	if (tags.length === 0) {
-		return <p className="text-sm text-secondary dark:text-zinc-400">No Tags Added</p>;
+		return <p className="text-sm text-secondary">No Tags Added</p>;
 	}
 	return (
 		<ul className={`flex w-full min-w-0 flex-wrap ${catalog ? 'gap-2' : 'gap-1.5'}`}>

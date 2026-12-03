@@ -14,6 +14,7 @@ from auto_ontology.retrieval.text_to_sql.react import config
 
 class ToolName(StrEnum):
     RETRIEVE = "retrieve"
+    READ_TURN = "read_turn"
     RUN_SQL = "run_sql"
     SUBMIT = "submit"
     PREDICT = "predict"

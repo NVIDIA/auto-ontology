@@ -152,6 +152,16 @@ def empty_result_check_enabled() -> bool:
     return value in _TRUTHY
 
 
+def requirements_check_enabled() -> bool:
+    """Whether ``submit`` checks the SQL against what the question states.
+
+    Off by default; ``TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK=true`` turns on one
+    extraction call per question and may consume another model turn.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "").strip().lower()
+    return value in _TRUTHY
+
+
 def answer_synthesis_enabled() -> bool:
     """Whether final calculation prose is rewritten from the executed rows.
 

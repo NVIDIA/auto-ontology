@@ -18,21 +18,27 @@ behind rather than a catalog with half its semantics on top.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import func, literal, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Table, any_, func, literal, select, tuple_, update
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.dal import schema as s
+from auto_ontology.dal import session
 from auto_ontology.dal.custom_analyses import (
     detach_existing_sql_edges as detach_ca_sql_edges,
 )
 from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.dal.sql_attributes import detach_existing_sql_edges, link_to_term
+from auto_ontology.dal.sql_attributes import (
+    detach_existing_sql_edges,
+    fetch_sql_attribute_docs,
+    link_to_term,
+)
 from auto_ontology.semantic.constants import (
     SEMANTIC_SOURCE,
     SQL_ATTR_SOURCE_BRIDGE,
@@ -46,6 +52,7 @@ from auto_ontology.server.model_interchange.embed import (
     build_column_attribute_semantic_rows,
     build_column_data_row,
     build_custom_analysis_semantic_row,
+    build_sql_attribute_rows_from_docs,
     build_sql_attribute_semantic_row,
     build_table_data_row,
     build_term_semantic_rows,
@@ -104,6 +111,36 @@ class UnknownDatabaseIdsError(ModelInterchangeError):
 
 class ModelImportValidationError(ModelInterchangeError):
     """Raised when an import payload references ids outside the export scope."""
+
+
+class ModelImportConflictError(ModelInterchangeError):
+    """An import cannot unambiguously bind its identities to the live model."""
+
+    def __init__(self, conflicts: list[dict[str, Any]]) -> None:
+        self.conflicts = conflicts
+        super().__init__("Model import conflicts with existing model identities")
+
+    def detail(self) -> dict[str, Any]:
+        return {
+            "code": "model_import_conflict",
+            "conflicts": self.conflicts,
+            "resolution": (
+                "Export the target catalog with /api/model/export and bind the "
+                "document and all its references to the exported IDs before retrying. "
+                "For duplicate declarations of new objects, assign distinct IDs "
+                "and object paths to distinct objects and update their references, "
+                "or remove the duplicate declaration. For identity_path_mismatch, "
+                "inspect the existing object's exported path before changing IDs: "
+                "if the incoming object is distinct, give it a distinct ID and path; "
+                "if it is the same object, correct its parent path and all references. "
+                "Binding only to existing_ids does not correct a parent mismatch. "
+                "For ambiguous_id where a live ID "
+                "also belongs to another object as imported_id, export-and-bind "
+                "cannot resolve the ambiguity. Have the catalog administrator "
+                "remove or change the conflicting imported_id on the other object, "
+                "or remove that duplicate object, before retrying."
+            ),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -791,9 +828,345 @@ def make_cached_sql_column_resolver() -> Callable[[str, str | None], list[str]]:
 # ---------------------------------------------------------------------------
 
 
+class _Unbound:
+    """A distinct placeholder for one imported identity not bound to a live row."""
+
+
+def _effective_term_name(
+    stored_name: str,
+    document_name: str,
+    *,
+    replace: bool,
+    name_certified: bool,
+    name_in_use: bool,
+) -> str:
+    """Return the name both preflight and the term writer will retain."""
+    if not replace or name_certified or name_in_use:
+        return stored_name
+    return document_name
+
+
+def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> None:
+    """Check every imported entity before writes, including planned replacements.
+
+    Natural-name matches are diagnostic bindings only: they let us report
+    descendant conflicts together, but never implicitly adopt an existing row.
+    Opaque placeholders keep new parents separate from every live identity.
+    """
+    conflicts: list[dict[str, Any]] = []
+    seen_ids: dict[str, tuple[str, tuple[Any, ...]]] = {}
+    bindings: dict[str, Any] = {}
+    claimed_live_ids: set[tuple[str, str]] = set()
+    term_name_updates: dict[str, str] = {}
+
+    def check(
+        table: Table,
+        nodes: list[tuple[str, dict[str, Any], list[str]]],
+        keys: tuple[str, ...],
+        *,
+        catalog: bool = False,
+        deleted: set[str] | None = None,
+    ) -> None:
+        if not nodes:
+            return
+        selected = tuple(
+            table.c[key] for key in dict.fromkeys(("id", "imported_id", *keys))
+        )
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        batch_size = max(1, session.IN_QUERY_BATCH)
+
+        def collect(predicate: Any) -> None:
+            for row in store().query_read(select(*selected).where(predicate)):
+                rows_by_id[row["id"]] = row
+
+        for start in range(0, len(nodes), batch_size):
+            batch = nodes[start : start + batch_size]
+            ids = [identity for identity, _, _ in batch]
+            key_values = [
+                tuple(props[key] for key in keys)
+                for _, props, _ in batch
+                if all(not isinstance(props[key], _Unbound) for key in keys)
+            ]
+            if not key_values:
+                natural_match = literal(False)
+            elif len(keys) == 1:
+                natural_match = table.c[keys[0]].in_(
+                    [values[0] for values in key_values]
+                )
+            else:
+                natural_match = tuple_(*(table.c[key] for key in keys)).in_(key_values)
+            collect(table.c.id.in_(ids) | table.c.imported_id.in_(ids) | natural_match)
+
+        if table is s.column_attribute:
+            renamed_names = list(term_name_updates)
+            for start in range(0, len(renamed_names), batch_size):
+                collect(
+                    table.c.term_name.in_(renamed_names[start : start + batch_size])
+                )
+
+        rows = list(rows_by_id.values())
+
+        def stored_key(row: dict[str, Any]) -> tuple[Any, ...]:
+            return tuple(
+                term_name_updates.get(row[key], row[key])
+                if table is s.column_attribute and key == "term_name"
+                else row[key]
+                for key in keys
+            )
+
+        by_id: dict[str, dict[str, dict[str, Any]]] = {}
+        by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        for row in rows:
+            if deleted and row["id"] in deleted:
+                continue
+            for identity in (row["id"], row["imported_id"]):
+                if identity is not None:
+                    by_id.setdefault(identity, {})[row["id"]] = row
+            by_key.setdefault(stored_key(row), []).append(row)
+
+        proposed_keys: dict[tuple[Any, ...], str] = {}
+        for identity, props, path in nodes:
+            key = tuple(props[k] for k in keys)
+            identities = list(by_id.get(identity, {}).values())
+            # All current import writers skip properties on matched rows.
+            # Check the retained key, not a name edit this writer never applies.
+            effective_key = stored_key(identities[0]) if len(identities) == 1 else key
+            same_key = by_key.get(effective_key, [])
+            if table is s.catalog_database and not path and identities:
+                same_key = []  # No database name was supplied to compare.
+            # #581 preserves every declared column of a shared attribute.
+            # Repetition is valid when the attribute itself has one definition;
+            # only its column binding may differ between declarations.
+            definition = tuple(
+                props.get(k) for k in ("name", "description", "term_name", "source")
+            )
+            shared_declaration = table is s.column_attribute and seen_ids.get(
+                identity
+            ) == (table.name, definition)
+            kind = None
+            if identity in seen_ids and not shared_declaration:
+                kind = "duplicate_payload_id"
+            elif len(identities) > 1:
+                kind = "ambiguous_id"
+            elif (
+                identities
+                and (table.name, identities[0]["id"]) in claimed_live_ids
+                and not shared_declaration
+            ):
+                kind = "duplicate_payload_path"
+            elif (
+                catalog
+                and identities
+                and any(identities[0][k] != props[k] for k in keys if k != "name")
+            ):
+                kind = "identity_path_mismatch"
+            elif not shared_declaration and effective_key in proposed_keys:
+                kind = "duplicate_payload_path"
+            elif not shared_declaration and any(
+                row["id"] not in {r["id"] for r in identities} for row in same_key
+            ):
+                kind = "natural_name_conflict"
+            if kind:
+                conflicts.append(
+                    {
+                        "kind": kind,
+                        "entity_type": table.name,
+                        "proposed_id": identity,
+                        "path": path or [props["name"]],
+                        "existing_ids": sorted(
+                            {row["id"] for row in identities + same_key}
+                        ),
+                    }
+                )
+            seen_ids[identity] = (table.name, definition)
+            if len(identities) == 1:
+                claimed_live_ids.add((table.name, identities[0]["id"]))
+            if not shared_declaration:
+                proposed_keys[effective_key] = identity
+            candidates = identities or same_key
+            bindings[identity] = (
+                candidates[0]["id"] if len(candidates) == 1 else _Unbound()
+            )
+
+    databases = document.data_layer.databases
+    db_nodes = [
+        (
+            db.id,
+            {
+                "name": (db.schemas[0].database_name or db.schemas[0].name or db.id)
+                if db.schemas
+                else db.id
+            },
+            [(db.schemas[0].database_name or db.schemas[0].name or db.id)]
+            if db.schemas
+            else [],
+        )
+        for db in databases
+    ]
+    check(s.catalog_database, db_nodes, ("name",), catalog=True)
+    schema_nodes = [
+        (
+            schema.id,
+            {"name": schema.name, "database_id": bindings[db.id]},
+            [props["name"], schema.name],
+        )
+        for db, (_, props, _) in zip(databases, db_nodes)
+        for schema in db.schemas
+    ]
+    check(s.catalog_schema, schema_nodes, ("database_id", "name"), catalog=True)
+    schema_paths = {identity: path for identity, _, path in schema_nodes}
+    table_nodes = [
+        (
+            table.id,
+            {"name": table.name, "schema_id": bindings[schema.id]},
+            schema_paths[schema.id] + [table.name],
+        )
+        for db in databases
+        for schema in db.schemas
+        for table in schema.tables
+    ]
+    check(s.catalog_table, table_nodes, ("schema_id", "name"), catalog=True)
+    table_paths = {identity: path for identity, _, path in table_nodes}
+    column_nodes = [
+        (
+            column.id,
+            {"name": column.name, "table_id": bindings[table.id]},
+            table_paths[table.id] + [column.name],
+        )
+        for db in databases
+        for schema in db.schemas
+        for table in schema.tables
+        for column in table.columns
+    ]
+    check(s.catalog_column, column_nodes, ("table_id", "name"), catalog=True)
+
+    deleted: dict[str, set[str]] = {}
+    if replace:
+        live_db_ids = [
+            bindings[db.id]
+            for db in databases
+            if not isinstance(bindings[db.id], _Unbound)
+        ]
+        for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
+            deleted[table.name] = {
+                row["id"]
+                for row in store().query_read(select(table.c.id).where(predicate))
+            }
+    terms = document.semantic_layer.terms
+    check(
+        s.term,
+        [
+            (term.id, {"name": term.name, "source": SEMANTIC_SOURCE}, [term.name])
+            for term in terms
+        ],
+        ("name", "source"),
+        deleted=deleted.get(s.term.name),
+    )
+    term_ids = [term.id for term in terms]
+    term_names = [term.name for term in terms]
+    term_rows_by_id: dict[str, dict[str, Any]] = {}
+    term_batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(terms), term_batch_size):
+        batch_ids = term_ids[start : start + term_batch_size]
+        batch_names = term_names[start : start + term_batch_size]
+        for row in store().query_read(
+            select(
+                s.term.c.id,
+                s.term.c.imported_id,
+                s.term.c.name,
+                s.term.c.name_certified,
+            ).where(
+                s.term.c.id.in_(batch_ids)
+                | s.term.c.imported_id.in_(batch_ids)
+                | s.term.c.name.in_(batch_names)
+            )
+        ):
+            term_rows_by_id[row["id"]] = row
+    term_rows = list(term_rows_by_id.values())
+    term_matches: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in term_rows:
+        for identity in (row["id"], row["imported_id"]):
+            if identity in term_ids:
+                term_matches.setdefault(identity, {})[row["id"]] = row
+    deleted_terms = deleted.get(s.term.name, set())
+    effective_term_names: dict[str, str] = {}
+    occupied_term_names: dict[str, set[str]] = {}
+    for row in term_rows:
+        if row["id"] not in deleted_terms:
+            occupied_term_names.setdefault(row["name"], set()).add(row["id"])
+    for term in terms:
+        matches = list(term_matches.get(term.id, {}).values())
+        if len(matches) != 1:
+            effective_term_names[term.id] = term.name
+            continue
+        matched = matches[0]
+        name_in_use = bool(occupied_term_names.get(term.name, set()) - {matched["id"]})
+        effective_name = _effective_term_name(
+            matched["name"],
+            term.name,
+            replace=replace,
+            name_certified=matched["name_certified"],
+            name_in_use=name_in_use,
+        )
+        effective_term_names[term.id] = effective_name
+        if effective_name != matched["name"]:
+            term_name_updates[matched["name"]] = effective_name
+            occupied_term_names.get(matched["name"], set()).discard(matched["id"])
+            occupied_term_names.setdefault(effective_name, set()).add(matched["id"])
+    column_props = {identity: props for identity, props, _ in column_nodes}
+    check(
+        s.column_attribute,
+        [
+            (
+                attr.id,
+                {
+                    "name": attr.name,
+                    "description": attr.description,
+                    "source": SEMANTIC_SOURCE,
+                    "term_name": effective_term_names[term.id],
+                    "source_column": column_props.get(attr.column_id, {}).get(
+                        "name", ""
+                    ),
+                    "table_id": column_props.get(attr.column_id, {}).get(
+                        "table_id", ""
+                    ),
+                },
+                [term.name, attr.name],
+            )
+            for term in terms
+            for attr in term.columns_attributes
+        ],
+        ("name", "source_column", "term_name", "table_id", "source"),
+        deleted=deleted.get(s.column_attribute.name),
+    )
+    check(
+        s.sql_attribute,
+        [
+            (attr.id, {"name": attr.name}, [key, attr.name])
+            for key in _YAML_SOURCE_KEYS
+            for attr in getattr(document.semantic_layer.sql_attributes, key)
+        ],
+        ("name",),
+        deleted=deleted.get(s.sql_attribute.name),
+    )
+    check(
+        s.custom_analysis,
+        [
+            (analysis.id, {"name": analysis.name}, [analysis.name])
+            for analysis in document.semantic_layer.custom_analyses
+        ],
+        ("name",),
+        deleted=deleted.get(s.custom_analysis.name),
+    )
+    if conflicts:
+        raise ModelImportConflictError(conflicts)
+
+
 def _resolve_entities_batch(
     table,
     items: list[tuple[str, dict[str, Any]]],
+    *,
+    lock_existing: bool = False,
 ) -> dict[str, tuple[str, bool]]:
     """``{yaml_id: (live_id, created)}`` for a whole same-table batch.
 
@@ -802,8 +1175,8 @@ def _resolve_entities_batch(
     A row found this way has its ``imported_id`` stamped if it had none, so the
     *next* import matches it the fast way.
 
-    Three statements regardless of batch size — one ``INSERT ... RETURNING``
-    rather than a create per row.
+    One batched read followed by resolution, stamping and ``INSERT ... RETURNING``;
+    no per-row insert or lock round trips.
     """
     if not items:
         return {}
@@ -815,19 +1188,77 @@ def _resolve_entities_batch(
         deduped.setdefault(imported_id, create_props)
     imported_ids = list(deduped)
 
-    existing: dict[str, str] = {}
-    for row in store().query_read(
-        select(table.c.id, table.c.imported_id).where(
-            table.c.imported_id.in_(imported_ids) | table.c.id.in_(imported_ids)
-        )
-    ):
-        # A row can match by either column. Its own id wins only when nothing
-        # already claimed that payload id by imported_id, so a row explicitly
-        # stamped by a previous import is never shadowed by an id collision.
-        if row["imported_id"] in deduped:
-            existing[row["imported_id"]] = row["id"]
-        elif row["id"] in deduped:
-            existing.setdefault(row["id"], row["id"])
+    parent_key = {
+        s.catalog_schema: "database_id",
+        s.catalog_table: "schema_id",
+        s.catalog_column: "table_id",
+    }.get(table)
+    fields = [table.c.id, table.c.imported_id]
+    if parent_key:
+        fields.append(table.c[parent_key])
+    statement = select(*fields).where(
+        table.c.imported_id.in_(imported_ids) | table.c.id.in_(imported_ids)
+    )
+    if parent_key:
+        # Keep a validated parent stable until the import transaction commits.
+        statement = statement.order_by(table.c.id).with_for_update()
+    elif lock_existing:
+        # Keep matched databases stable while their replacement scope is used.
+        # FOR NO KEY UPDATE still permits foreign-key key-share locks.
+        statement = statement.order_by(table.c.id).with_for_update(key_share=True)
+    matches: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in store().query_read(statement):
+        for identity in (row["imported_id"], row["id"]):
+            if identity in deduped:
+                matches.setdefault(identity, {})[row["id"]] = row
+
+    conflicts = [
+        {
+            "kind": "ambiguous_id",
+            "entity_type": table.name,
+            "proposed_id": identity,
+            "existing_ids": sorted(live_ids),
+            "path": [deduped[identity].get("name", "")],
+        }
+        for identity, live_ids in matches.items()
+        if len(live_ids) > 1
+    ]
+    claims: dict[str, list[str]] = {}
+    for identity, rows in matches.items():
+        for live_id in rows:
+            claims.setdefault(live_id, []).append(identity)
+    for live_id, identities in claims.items():
+        if len(identities) > 1:
+            conflicts.extend(
+                {
+                    "kind": "duplicate_payload_path",
+                    "entity_type": table.name,
+                    "proposed_id": identity,
+                    "existing_ids": [live_id],
+                    "path": [deduped[identity].get("name", "")],
+                }
+                for identity in identities
+            )
+    if parent_key:
+        for identity, rows in matches.items():
+            if len(rows) != 1:
+                continue
+            row = next(iter(rows.values()))
+            if row[parent_key] != deduped[identity][parent_key]:
+                conflicts.append(
+                    {
+                        "kind": "identity_path_mismatch",
+                        "entity_type": table.name,
+                        "proposed_id": identity,
+                        "existing_ids": [row["id"]],
+                        "path": [deduped[identity].get("name", "")],
+                    }
+                )
+    if conflicts:
+        raise ModelImportConflictError(conflicts)
+    existing = {
+        identity: next(iter(live_ids)) for identity, live_ids in matches.items()
+    }
 
     result: dict[str, tuple[str, bool]] = {}
     to_create: list[tuple[str, dict[str, Any]]] = []
@@ -906,9 +1337,28 @@ def _remap_optional(id_map: dict[str, str], yaml_id: str) -> str | None:
 
 
 def _database_names_for_terms(term_ids: list[str]) -> dict[str, str]:
+    """The first database each Term represents a table in, by database id."""
+    return {term: names[0] for term, names in _term_database_names(term_ids).items()}
+
+
+def _term_tables(term_ids: list[str]) -> dict[str, set[str]]:
+    """The tables each Term represents."""
+    tables: dict[str, set[str]] = {}
+    if term_ids:
+        for row in store().query_read(
+            select(s.table__term.c.term_id, s.table__term.c.table_id).where(
+                s.table__term.c.term_id.in_(term_ids)
+            )
+        ):
+            tables.setdefault(row["term_id"], set()).add(row["table_id"])
+    return tables
+
+
+def _term_database_names(term_ids: list[str]) -> dict[str, list[str]]:
+    """Every database each Term represents a table in, ordered by database id."""
     if not term_ids:
         return {}
-    names: dict[str, str] = {}
+    names: dict[str, list[str]] = {}
     for row in store().query_read(
         select(
             s.table__term.c.term_id,
@@ -929,7 +1379,9 @@ def _database_names_for_terms(term_ids: list[str]) -> dict[str, str]:
         .where(s.table__term.c.term_id.in_(term_ids))
         .order_by(s.catalog_database.c.id)
     ):
-        names.setdefault(row["term_id"], row["database_name"])
+        found = names.setdefault(row["term_id"], [])
+        if row["database_name"] not in found:
+            found.append(row["database_name"])
     return names
 
 
@@ -976,7 +1428,8 @@ def apply_import_model(
 
     **The whole import is one transaction**, SQL attributes and analyses
     included, so a failure part-way leaves nothing behind rather than a catalog
-    with half its semantics on top.
+    with half its semantics on top. The caller must serialize concurrent imports;
+    the model interchange service owns that deployment-wide admission lock.
     """
     id_map: dict[str, str] = {}
     column_meta: dict[str, ColumnCatalogMeta] = {}
@@ -991,10 +1444,19 @@ def apply_import_model(
         "custom_analyses": 0,
     }
     skipped: dict[str, int] = {key: 0 for key in created}
+    # ``replace`` only: matched rows that took the document's values, and the
+    # certified fields that kept theirs (#525).
+    updated: dict[str, int] = {key: 0 for key in created}
+    conflicts: list[dict[str, Any]] = []
+    # Terms this import renamed: their attributes' denormalised term_name
+    # changed with them, so their vectors need rebuilding too.
+    renamed_terms: set[str] = set()
     term_names = {term.id: term.name for term in document.semantic_layer.terms}
     schema_cache: dict[str | None, tuple[list[str], dict[str, Any]]] = {}
 
+    _reject_duplicate_joins(document)
     with write_transaction():
+        _preflight_import(document, replace=replace)
         live_db_ids = _import_catalog(
             document, id_map, created, skipped, embed_buffer, column_meta
         )
@@ -1002,22 +1464,73 @@ def apply_import_model(
             _delete_scoped_semantics_not_in_payload(document, live_db_ids)
         _import_foreign_keys(document, id_map)
         _import_joins(document, id_map)
-        _import_terms(document, id_map, created, skipped, embed_buffer)
-        _import_column_attributes(
-            document, id_map, created, skipped, embed_buffer, column_meta
+        _import_terms(
+            document,
+            id_map,
+            created,
+            skipped,
+            embed_buffer,
+            replace=replace,
+            updated=updated,
+            conflicts=conflicts,
+            renamed_terms=renamed_terms,
         )
-        _import_semantic_fks(document, id_map)
+        _import_column_attributes(
+            document,
+            id_map,
+            created,
+            skipped,
+            embed_buffer,
+            column_meta,
+            replace=replace,
+            updated=updated,
+            conflicts=conflicts,
+            renamed_terms=renamed_terms,
+        )
+        _import_semantic_fks(
+            document,
+            id_map,
+            column_meta,
+            live_db_ids,
+            replace=replace,
+        )
+        # Created SqlAttributes embed the name each Term kept, which differs
+        # from the document's when a rename was rejected.
+        stored_names = {
+            row["id"]: row["name"]
+            for row in store().query_read(
+                select(s.term.c.id, s.term.c.name).where(
+                    s.term.c.id.in_(
+                        [
+                            id_map[term.id]
+                            for term in document.semantic_layer.terms
+                            if term.id in id_map
+                        ]
+                    )
+                )
+            )
+        }
+        term_names = {
+            term.id: stored_names.get(id_map.get(term.id, ""), term.name)
+            for term in document.semantic_layer.terms
+        }
         _import_sql_attributes(
             document, id_map, created, skipped, embed_buffer, term_names, schema_cache
         )
         _import_custom_analyses(
             document, id_map, created, skipped, embed_buffer, schema_cache
         )
+        _mark_term_dependents(renamed_terms, embed_buffer)
+
+    if embed_buffer is not None:
+        _queue_replacement_rows(embed_buffer)
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
         "created": created,
         "skipped": skipped,
+        "updated": updated,
+        "conflicts": conflicts,
         "replace": replace,
         "terms": len(document.semantic_layer.terms),
         "column_attributes": sum(
@@ -1064,6 +1577,7 @@ def _import_catalog(
     db_results = _resolve_entities_batch(
         s.catalog_database,
         [(db.id, {"name": db_names[db.id] or db.id}) for db in databases],
+        lock_existing=True,
     )
     live_db_ids: list[str] = []
     for db in databases:
@@ -1211,6 +1725,42 @@ def _import_foreign_keys(
     )
 
 
+def _reject_duplicate_joins(document: AutoOntologyModelDocument) -> None:
+    """Refuse a document declaring more than one join between the same tables.
+
+    ``table__join`` is keyed on the (source, target) table pair, so it holds one
+    join per pair. Two of them in one payload cannot both be stored, and the
+    batched upsert would otherwise fail in Postgres with a ``CardinalityViolation``
+    (a 500). Keeping one would silently drop the other, and merging their
+    columns would turn two alternative joins into one composite join, so the
+    document is rejected instead. An Apache Ossie model with two relationships
+    between the same datasets (``customer_id`` and ``bill_to_customer_id``, say)
+    converts into exactly this shape.
+    """
+    table_names = {
+        table.id: f"{schema.database_name}.{schema.name}.{table.name}"
+        for database in document.data_layer.databases
+        for schema in database.schemas
+        for table in schema.tables
+    }
+    counts = Counter(
+        (join.source_table_id, join.target_table_id)
+        for join in document.data_layer.joins
+    )
+    duplicates = [
+        f"{table_names.get(source, source)} -> {table_names.get(target, target)}"
+        f" ({count})"
+        for (source, target), count in counts.items()
+        if count > 1
+    ]
+    if duplicates:
+        raise ModelImportValidationError(
+            "Only one join can be stored between a pair of tables, but the "
+            f"document declares several for: {', '.join(duplicates)}. Keep one "
+            "join per pair; foreign keys can still describe each relationship."
+        )
+
+
 def _import_joins(document: AutoOntologyModelDocument, id_map: dict[str, str]) -> None:
     rows = [
         {
@@ -1238,11 +1788,11 @@ def _import_joins(document: AutoOntologyModelDocument, id_map: dict[str, str]) -
     )
 
 
-def _delete_scoped_semantics_not_in_payload(
+def _scoped_semantic_deletions(
     document: AutoOntologyModelDocument,
     live_db_ids: list[str],
-) -> None:
-    """Drop in-scope semantics the payload does not mention.
+) -> list[tuple[Table, Any]]:
+    """Plan deletion of in-scope semantics the payload does not mention.
 
     Keep sets are matched against ``imported_id`` **or** the live id, so an
     entity created by an earlier import and unchanged since is recognised
@@ -1252,6 +1802,13 @@ def _delete_scoped_semantics_not_in_payload(
     imported databases — the same all-or-nothing rule the reads use. A term
     shared with a database outside this import is that database's too.
     """
+    deletions: list[tuple[Table, Any]] = []
+
+    def omitted(table: Table, keep: list[str]) -> Any:
+        return table.c.id.notin_(keep or [""]) & (
+            table.c.imported_id.is_(None) | table.c.imported_id.notin_(keep or [""])
+        )
+
     keep_terms = [term.id for term in document.semantic_layer.terms]
     keep_attrs = [
         attr.id
@@ -1300,11 +1857,8 @@ def _delete_scoped_semantics_not_in_payload(
             .where(s.sql_query__table.c.table_id.in_(scoped_tables))
             .distinct()
         )
-        store().query_write(
-            owner_table.delete().where(
-                owner_table.c.id.in_(in_scope),
-                _payload_identity(owner_table).notin_(keep or [""]),
-            )
+        deletions.append(
+            (owner_table, owner_table.c.id.in_(in_scope) & omitted(owner_table, keep))
         )
 
     attribute_in_scope = (
@@ -1312,10 +1866,11 @@ def _delete_scoped_semantics_not_in_payload(
         .where(s.column_attribute.c.table_id.in_(scoped_tables))
         .distinct()
     )
-    store().query_write(
-        s.column_attribute.delete().where(
-            s.column_attribute.c.id.in_(attribute_in_scope),
-            _payload_identity(s.column_attribute).notin_(keep_attrs or [""]),
+    deletions.append(
+        (
+            s.column_attribute,
+            s.column_attribute.c.id.in_(attribute_in_scope)
+            & omitted(s.column_attribute, keep_attrs),
         )
     )
 
@@ -1330,14 +1885,448 @@ def _delete_scoped_semantics_not_in_payload(
         .where(s.table__term.c.table_id.in_(scoped_tables))
         .distinct()
     )
-    store().query_write(
-        s.term.delete().where(
-            s.term.c.id.in_(inside),
-            s.term.c.id.notin_(outside),
-            s.term.c.source == SEMANTIC_SOURCE,
-            _payload_identity(s.term).notin_(keep_terms or [""]),
+    deletions.append(
+        (
+            s.term,
+            s.term.c.id.in_(inside)
+            & s.term.c.id.notin_(outside)
+            & (s.term.c.source == SEMANTIC_SOURCE)
+            & omitted(s.term, keep_terms),
         )
     )
+    return deletions
+
+
+def _delete_scoped_semantics_not_in_payload(
+    document: AutoOntologyModelDocument,
+    live_db_ids: list[str],
+) -> None:
+    """Apply the same replacement plan that preflight checked, in one transaction."""
+    for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
+        store().query_write(table.delete().where(predicate))
+
+
+def _conflict(
+    conflicts: list[dict[str, Any]] | None,
+    entity: str,
+    live_id: str,
+    yaml_id: str,
+    field: str,
+    kept: Any,
+    document_value: Any,
+    reason: str,
+) -> None:
+    if conflicts is not None:
+        conflicts.append(
+            {
+                "entity": entity,
+                "id": live_id,
+                "yaml_id": yaml_id,
+                "field": field,
+                "kept": kept,
+                "document": document_value,
+                "reason": reason,
+            }
+        )
+
+
+def _update_matched_terms(
+    terms: list,
+    matched: dict[str, str],
+    conflicts: list[dict[str, Any]] | None,
+    embed_buffer: ImportEmbedBuffer | None,
+    renamed_terms: set[str] | None = None,
+) -> set[str]:
+    """Give matched Terms the document's name and description (``replace``).
+
+    A certified field keeps its stored value and is reported in *conflicts*,
+    so a document cannot silently overwrite a person's certification. A rename
+    to a name another Term already uses is reported too, rather than failing
+    the whole import on the unique constraint. Returns the live ids changed.
+    """
+    # Here, not at module level: dal.terms imports from dal modules this one
+    # is imported by.
+    from auto_ontology.dal.terms import (
+        update_term,
+    )
+
+    if not matched:
+        return set()
+    stored = {
+        row["id"]: row
+        for row in store().query_read(
+            select(
+                s.term.c.id,
+                s.term.c.name,
+                s.term.c.description,
+                s.term.c.name_certified,
+                s.term.c.description_certified,
+            ).where(s.term.c.id.in_(list(matched.values())))
+        )
+    }
+    changed: set[str] = set()
+    new_text: dict[str, tuple[str, str]] = {}
+    for term in terms:
+        live_id = matched.get(term.id)
+        row = stored.get(live_id) if live_id else None
+        if row is None:
+            continue
+        changes: dict[str, Any] = {}
+        if (term.name or "") != (row["name"] or ""):
+            name_in_use = False
+            if not row["name_certified"]:
+                name_in_use = bool(
+                    store().query_read(
+                        select(s.term.c.id).where(
+                            s.term.c.name == term.name,
+                            s.term.c.source == SEMANTIC_SOURCE,
+                            s.term.c.id != live_id,
+                        )
+                    )
+                )
+            effective_name = _effective_term_name(
+                row["name"],
+                term.name,
+                replace=True,
+                name_certified=row["name_certified"],
+                name_in_use=name_in_use,
+            )
+            if effective_name == term.name:
+                changes["name"] = effective_name
+            else:
+                _conflict(
+                    conflicts,
+                    "term",
+                    live_id,
+                    term.id,
+                    "name",
+                    row["name"],
+                    term.name,
+                    "certified" if row["name_certified"] else "name in use",
+                )
+        if (term.description or "") != (row["description"] or ""):
+            if row["description_certified"]:
+                _conflict(
+                    conflicts,
+                    "term",
+                    live_id,
+                    term.id,
+                    "description",
+                    row["description"],
+                    term.description,
+                    "certified",
+                )
+            else:
+                changes["description"] = term.description
+        if not changes:
+            continue
+        # update_term also rewrites the denormalised term_name on the Term's
+        # ColumnAttributes, which a rename must keep in step.
+        update_term(live_id, **changes)
+        changed.add(live_id)
+        if "name" in changes and renamed_terms is not None:
+            renamed_terms.add(live_id)
+        new_text[live_id] = (
+            changes.get("name", row["name"]),
+            changes.get("description", row["description"]) or "",
+        )
+
+    if embed_buffer is not None:
+        embed_buffer.replaced_semantic_ids.update(new_text)
+    return changed
+
+
+#: ColumnAttribute fields that copy the document's structure rather than a
+#: person's wording, so certification does not protect them.
+_ATTRIBUTE_STRUCTURE = ("term_name", "source_column", "table_id")
+
+
+def _update_matched_attributes(
+    matched: dict[str, tuple[str, dict[str, Any]]],
+    context: dict[str, dict[str, Any]],
+    conflicts: list[dict[str, Any]] | None,
+    embed_buffer: ImportEmbedBuffer | None,
+    renamed_terms: set[str] | None = None,
+    *,
+    declared_columns: dict[str, list[str]] | None = None,
+    declared_sources: dict[str, set[tuple[str, str]]] | None = None,
+    scope_columns: set[str] | None = None,
+) -> set[str]:
+    """Give matched ColumnAttributes the document's values (``replace``).
+
+    ``name`` and ``description`` keep their stored values when the attribute
+    is certified, reported in *conflicts*. The denormalised ``term_name``,
+    ``source_column`` and ``table_id`` follow the document when their copied
+    link is no longer kept. A shared attribute keeps its stored source while
+    that column remains linked, including when it is outside a scoped import.
+    Of the columns the document describes (*scope_columns*), it loses the links
+    the document no longer declares; links to other columns stay. A removed or restored
+    link counts as a change and re-embeds, so each database's vector follows
+    the links. Returns the live ids changed.
+    """
+    if not matched:
+        return set()
+    stored = {
+        row["id"]: row
+        for row in store().query_read(
+            select(
+                s.column_attribute.c.id,
+                s.column_attribute.c.name,
+                s.column_attribute.c.description,
+                s.column_attribute.c.certified,
+                *(s.column_attribute.c[f] for f in _ATTRIBUTE_STRUCTURE),
+            ).where(s.column_attribute.c.id.in_([live for live, _ in matched.values()]))
+        )
+    }
+    stored_links: dict[str, set[str]] = {}
+    stored_link_sources: dict[str, dict[str, tuple[str, str]]] = {}
+    for link in store().query_read(
+        select(
+            s.column__has_attribute.c.attribute_id,
+            s.column__has_attribute.c.column_id,
+            s.catalog_column.c.name.label("source_column"),
+            s.catalog_column.c.table_id,
+        )
+        .select_from(
+            s.column__has_attribute.join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+        )
+        .where(
+            s.column__has_attribute.c.attribute_id.in_(
+                [live for live, _ in matched.values()]
+            )
+        )
+    ):
+        stored_links.setdefault(link["attribute_id"], set()).add(link["column_id"])
+        stored_link_sources.setdefault(link["attribute_id"], {})[link["column_id"]] = (
+            link["source_column"],
+            link["table_id"],
+        )
+    changed: set[str] = set()
+    for yaml_id, (live_id, props) in matched.items():
+        row = stored.get(live_id)
+        if row is None:
+            continue
+        changes: dict[str, Any] = {}
+        for field in ("name", "description"):
+            value = props.get(field)
+            if (value or "") == (row[field] or ""):
+                continue
+            if row["certified"]:
+                _conflict(
+                    conflicts,
+                    "column_attribute",
+                    live_id,
+                    yaml_id,
+                    field,
+                    row[field],
+                    value,
+                    "certified",
+                )
+                continue
+            changes[field] = value
+        declared = set((declared_columns or {}).get(yaml_id) or ())
+        linked = stored_links.get(live_id, set())
+        obsolete = (linked & (scope_columns or set())) - declared if declared else set()
+        stored_source = (row["source_column"] or "", row["table_id"] or "")
+        source_still_linked = stored_source in (
+            (declared_sources or {}).get(yaml_id, set())
+        ) or any(
+            source == stored_source and column_id not in obsolete
+            for column_id, source in stored_link_sources.get(live_id, {}).items()
+        )
+        for field in _ATTRIBUTE_STRUCTURE:
+            if source_still_linked and field in ("source_column", "table_id"):
+                continue
+            if (props.get(field) or "") != (row[field] or ""):
+                changes[field] = props.get(field)
+        restored = declared - linked
+        # Renaming the Term already rewrote term_name here, so nothing above
+        # differs, but the vector still embeds the old name.
+        term_renamed = context[yaml_id]["live_term_id"] in (renamed_terms or set())
+        if not changes and not term_renamed and not obsolete and not restored:
+            continue
+        if changes:
+            store().query_write(
+                update(s.column_attribute)
+                .where(s.column_attribute.c.id == live_id)
+                .values(**changes)
+            )
+        # A moved attribute keeps only its declared links: the import links
+        # those afterwards, and inserting alone would leave the old ones standing.
+        if obsolete:
+            store().query_write(
+                s.column__has_attribute.delete().where(
+                    s.column__has_attribute.c.attribute_id == live_id,
+                    s.column__has_attribute.c.column_id.in_(sorted(obsolete)),
+                )
+            )
+        if "term_name" in changes:
+            store().query_write(
+                s.column_attribute__term.delete().where(
+                    s.column_attribute__term.c.attribute_id == live_id
+                )
+            )
+        changed.add(live_id)
+        if embed_buffer is not None and (
+            changes or term_renamed or obsolete or restored
+        ):
+            embed_buffer.replaced_semantic_ids.add(live_id)
+    return changed
+
+
+def _mark_term_dependents(
+    term_ids: set[str],
+    embed_buffer: ImportEmbedBuffer | None,
+    links: tuple[Any, ...] = (s.column_attribute__term, s.sql_attribute__term),
+) -> None:
+    """Mark for re-embedding the attributes linked to *term_ids* through *links*.
+
+    A rename reaches both kinds: ``update_term`` rewrites ``term_name`` on all
+    of the Term's ColumnAttributes, including those a database-scoped document
+    leaves out, and its SqlAttributes embed the name through their link. A
+    move between databases reaches only SqlAttributes, which are placed by
+    their Terms' databases. Rows this import created are already current.
+    """
+    if embed_buffer is None or not term_ids:
+        return
+    created_now = {row["metadata"].get("id") for row in embed_buffer.semantic_rows}
+    for link in links:
+        for row in store().query_read(
+            select(link.c.attribute_id).where(link.c.term_id.in_(sorted(term_ids)))
+        ):
+            if row["attribute_id"] not in created_now:
+                embed_buffer.replaced_semantic_ids.add(row["attribute_id"])
+
+
+def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
+    """Build the replaced entities' vectors from what the import committed.
+
+    The flush deletes a replaced id's vectors in every database, so each entity
+    gets a row for every database it belongs to now: a Term for each database
+    it represents a table in, a ColumnAttribute for each database it has a
+    column in, and a SqlAttribute for its Terms' databases. Reading committed
+    rows rather than the document keeps representation moves, rejected
+    renames, and links outside a scoped document in step. An id nothing could
+    be built for keeps its vectors.
+    """
+    ids = sorted(embed_buffer.replaced_semantic_ids)
+    if not ids:
+        return
+    rows = embed_buffer.semantic_rows
+    built: set[str] = set()
+
+    terms = store().query_read(
+        select(s.term.c.id, s.term.c.name, s.term.c.description).where(
+            s.term.c.id.in_(ids)
+        )
+    )
+    term_places = _term_database_names([t["id"] for t in terms])
+    for term in terms:
+        for database_name in term_places.get(term["id"]) or [""]:
+            new = build_term_semantic_rows(
+                database_name=database_name,
+                live_id=term["id"],
+                name=term["name"],
+                description=term["description"] or "",
+            )
+            rows.extend(new)
+            if new:
+                built.add(term["id"])
+
+    # One row per database an attribute has a column in, from its own source
+    # column where that database holds it.
+    attribute, column, table = s.column_attribute, s.catalog_column, s.catalog_table
+    contexts = store().query_read(
+        select(
+            attribute.c.id,
+            attribute.c.name,
+            attribute.c.description,
+            attribute.c.term_name,
+            attribute.c.source_column,
+            attribute.c.table_id.label("own_table_id"),
+            column.c.id.label("column_id"),
+            column.c.name.label("column_name"),
+            column.c.description.label("column_description"),
+            column.c.sample_values,
+            column.c.is_unique,
+            table.c.id.label("table_id"),
+            table.c.name.label("table_name"),
+            s.catalog_schema.c.name.label("schema_name"),
+            s.catalog_database.c.name.label("database_name"),
+        )
+        .select_from(
+            attribute.join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.attribute_id == attribute.c.id,
+            )
+            .join(column, column.c.id == s.column__has_attribute.c.column_id)
+            .join(table, table.c.id == column.c.table_id)
+            .join(s.catalog_schema, s.catalog_schema.c.id == table.c.schema_id)
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(attribute.c.id.in_(ids))
+    )
+    contexts.sort(
+        key=lambda c: (
+            c["id"],
+            c["database_name"],
+            (c["table_id"], c["column_name"])
+            != (c["own_table_id"], c["source_column"]),
+            c["column_id"],
+        )
+    )
+    placed: set[tuple[str, str]] = set()
+    for ctx in contexts:
+        if (ctx["id"], ctx["database_name"]) in placed:
+            continue
+        placed.add((ctx["id"], ctx["database_name"]))
+        new = build_column_attribute_semantic_rows(
+            database_name=ctx["database_name"],
+            live_id=ctx["id"],
+            name=ctx["name"],
+            description=ctx["description"] or "",
+            column_description=ctx["column_description"] or "",
+            term_name=ctx["term_name"],
+            source_column=ctx["column_name"],
+            table_id=ctx["table_id"],
+            table_name=ctx["table_name"],
+            is_unique=bool(ctx["is_unique"]),
+            sample_values=ctx["sample_values"],
+            schema_name=ctx["schema_name"],
+        )
+        rows.extend(new)
+        if new:
+            built.add(ctx["id"])
+
+    remaining = [i for i in ids if i not in built]
+    sql_terms: dict[str, list[str]] = {}
+    for row in store().query_read(
+        select(
+            s.sql_attribute__term.c.attribute_id, s.sql_attribute__term.c.term_id
+        ).where(s.sql_attribute__term.c.attribute_id.in_(remaining))
+    ):
+        sql_terms.setdefault(row["attribute_id"], []).append(row["term_id"])
+    sql_places = _term_database_names(
+        sorted({t for ts in sql_terms.values() for t in ts})
+    )
+    for attr_id, term_ids in sql_terms.items():
+        docs = fetch_sql_attribute_docs(attr_id)
+        if not docs:
+            continue
+        places = list(dict.fromkeys(p for t in term_ids for p in sql_places.get(t, [])))
+        for database_name in places or [None]:
+            new = build_sql_attribute_rows_from_docs(docs, database_name)
+            rows.extend(new)
+            if new:
+                built.add(attr_id)
+
+    embed_buffer.replaced_semantic_ids.intersection_update(built)
 
 
 def _import_terms(
@@ -1346,6 +2335,11 @@ def _import_terms(
     created: dict[str, int],
     skipped: dict[str, int],
     embed_buffer: ImportEmbedBuffer | None,
+    *,
+    replace: bool = False,
+    updated: dict[str, int] | None = None,
+    conflicts: list[dict[str, Any]] | None = None,
+    renamed_terms: set[str] | None = None,
 ) -> None:
     terms = document.semantic_layer.terms
     term_results = _resolve_entities_batch(
@@ -1365,6 +2359,26 @@ def _import_terms(
         ],
     )
 
+    matched = {
+        term.id: term_results[term.id][0]
+        for term in terms
+        if not term_results[term.id][1]
+    }
+    changed = (
+        _update_matched_terms(terms, matched, conflicts, embed_buffer, renamed_terms)
+        if replace
+        else set()
+    )
+
+    # Under replace, a representation change is an update. A Term has a vector
+    # in each database it represents a table in, so one that moves between
+    # databases is re-embedded, with the SqlAttributes placed by it.
+    matched_ids = [
+        live for live, was_created in term_results.values() if not was_created
+    ]
+    links_before = _term_tables(matched_ids) if replace else {}
+    placed_before = _term_database_names(matched_ids) if replace else {}
+
     represents_rows: list[dict[str, Any]] = []
     newly_created: list[str] = []
     for term in terms:
@@ -1373,6 +2387,8 @@ def _import_terms(
         if was_created:
             created["terms"] += 1
             newly_created.append(live_term_id)
+        elif live_term_id in changed and updated is not None:
+            updated["terms"] += 1
         else:
             skipped["terms"] += 1
         # The payload is authoritative about which tables represent a term --
@@ -1404,6 +2420,23 @@ def _import_terms(
                 continue
             represents_rows.append({"term_id": live_term_id, "table_id": live_table_id})
     _link(s.table__term, represents_rows)
+    if replace:
+        links_after = _term_tables(matched_ids)
+        for live in matched_ids:
+            if live in changed or links_before.get(live) == links_after.get(live):
+                continue
+            skipped["terms"] -= 1
+            if updated is not None:
+                updated["terms"] += 1
+        placed_after = _term_database_names(matched_ids)
+        moved = {
+            live
+            for live in matched_ids
+            if set(placed_before.get(live, [])) != set(placed_after.get(live, []))
+        }
+        if embed_buffer is not None:
+            embed_buffer.replaced_semantic_ids.update(moved)
+            _mark_term_dependents(moved, embed_buffer, links=(s.sql_attribute__term,))
 
     if embed_buffer is not None and newly_created:
         db_names = _database_names_for_terms(newly_created)
@@ -1428,12 +2461,37 @@ def _import_column_attributes(
     skipped: dict[str, int],
     embed_buffer: ImportEmbedBuffer | None,
     column_meta: dict[str, ColumnCatalogMeta],
+    *,
+    replace: bool = False,
+    updated: dict[str, int] | None = None,
+    conflicts: list[dict[str, Any]] | None = None,
+    renamed_terms: set[str] | None = None,
 ) -> None:
     attr_items: list[tuple[str, dict[str, Any]]] = []
     context: dict[str, dict[str, Any]] = {}
+    # An attribute shared by several columns is exported once per column, so
+    # one attribute id can carry several declarations. Every one of them is a
+    # link to keep; the last alone would drop the others.
+    declared_columns: dict[str, list[str]] = {}
+    declared_sources: dict[str, set[tuple[str, str]]] = {}
+
+    # The name each Term has after _import_terms, which is the document's only
+    # when the Term was created or renamed. A rename rejected as certified or
+    # taken keeps the stored name, and attributes must copy that one:
+    # fetch_column_attributes_by_term_id matches through term_name.
+    live_term_ids = [
+        _remap(id_map, term.id, kind="term") for term in document.semantic_layer.terms
+    ]
+    effective_names = {
+        row["id"]: row["name"]
+        for row in store().query_read(
+            select(s.term.c.id, s.term.c.name).where(s.term.c.id.in_(live_term_ids))
+        )
+    }
 
     for term in document.semantic_layer.terms:
         live_term_id = _remap(id_map, term.id, kind="term")
+        term_name = effective_names.get(live_term_id, term.name)
         for attr in term.columns_attributes:
             col_ctx = column_meta.get(attr.column_id)
             # Deliberately '' when the column is unknown: the schema keeps
@@ -1452,11 +2510,20 @@ def _import_column_attributes(
                         "name": attr.name,
                         "description": attr.description,
                         "source": SEMANTIC_SOURCE,
-                        "term_name": term.name,
+                        "term_name": term_name,
                         "source_column": col_ctx.name if col_ctx else "",
                         "table_id": live_table_id,
                     },
                 ),
+            )
+            live_column_id = _remap(
+                id_map, attr.column_id, kind="column attribute column"
+            )
+            columns = declared_columns.setdefault(attr.id, [])
+            if live_column_id not in columns:
+                columns.append(live_column_id)
+            declared_sources.setdefault(attr.id, set()).add(
+                (col_ctx.name if col_ctx else "", live_table_id)
             )
             context[attr.id] = {
                 "attr": attr,
@@ -1464,9 +2531,29 @@ def _import_column_attributes(
                 "col_ctx": col_ctx,
                 "live_term_id": live_term_id,
                 "live_table_id": live_table_id,
+                "term_name": term_name,
             }
 
     attr_results = _resolve_entities_batch(s.column_attribute, attr_items)
+    changed: set[str] = set()
+    if replace:
+        props_by_id = dict(attr_items)
+        changed = _update_matched_attributes(
+            {
+                attr_id: (live_id, props_by_id[attr_id])
+                for attr_id, (live_id, was_created) in attr_results.items()
+                if not was_created
+            },
+            context,
+            conflicts,
+            embed_buffer,
+            renamed_terms or set(),
+            declared_columns=declared_columns,
+            declared_sources=declared_sources,
+            # Only links to columns this document describes are its to
+            # remove: a database-scoped document leaves other databases alone.
+            scope_columns={id_map[c] for c in column_meta if c in id_map},
+        )
 
     has_attribute_rows: list[dict[str, Any]] = []
     property_of_rows: list[dict[str, Any]] = []
@@ -1474,15 +2561,16 @@ def _import_column_attributes(
         ctx = context[attr_id]
         attr, term, col_ctx = ctx["attr"], ctx["term"], ctx["col_ctx"]
         id_map[attr_id] = live_attr_id
-        (created if was_created else skipped)["column_attributes"] += 1
+        if was_created:
+            created["column_attributes"] += 1
+        elif live_attr_id in changed and updated is not None:
+            updated["column_attributes"] += 1
+        else:
+            skipped["column_attributes"] += 1
 
-        has_attribute_rows.append(
-            {
-                "column_id": _remap(
-                    id_map, attr.column_id, kind="column attribute column"
-                ),
-                "attribute_id": live_attr_id,
-            }
+        has_attribute_rows.extend(
+            {"column_id": column_id, "attribute_id": live_attr_id}
+            for column_id in declared_columns[attr_id]
         )
         property_of_rows.append(
             {"attribute_id": live_attr_id, "term_id": ctx["live_term_id"]}
@@ -1495,7 +2583,7 @@ def _import_column_attributes(
                     name=attr.name,
                     description=attr.description,
                     column_description=col_ctx.description,
-                    term_name=term.name,
+                    term_name=ctx["term_name"],
                     source_column=col_ctx.name,
                     table_id=ctx["live_table_id"],
                     table_name=col_ctx.table_name,
@@ -1510,14 +2598,59 @@ def _import_column_attributes(
 
 
 def _import_semantic_fks(
-    document: AutoOntologyModelDocument, id_map: dict[str, str]
+    document: AutoOntologyModelDocument,
+    id_map: dict[str, str],
+    column_meta: dict[str, ColumnCatalogMeta],
+    database_ids: list[str],
+    *,
+    replace: bool,
 ) -> None:
+    declared_source_ids = {id_map[yaml_id] for yaml_id in column_meta}
+    source_ids_to_lock = (
+        declared_source_ids
+        if replace
+        else {
+            source_id
+            for fk in document.semantic_layer.semantic_fks
+            if (source_id := _remap_optional(id_map, fk.column_id)) is not None
+        }
+    )
+    if source_ids_to_lock:
+        column = s.catalog_column
+        table = s.catalog_table
+        schema = s.catalog_schema
+        database = s.catalog_database
+        source_rows = store().query_read(
+            select(column.c.id, database.c.id.label("database_id"))
+            .select_from(
+                column.join(table, table.c.id == column.c.table_id)
+                .join(schema, schema.c.id == table.c.schema_id)
+                .join(database, database.c.id == schema.c.database_id)
+            )
+            .where(column.c.id.in_(sorted(source_ids_to_lock)))
+            .order_by(column.c.id)
+            .with_for_update(key_share=True, of=column)
+        )
+        in_scope = {
+            row["id"] for row in source_rows if row["database_id"] in database_ids
+        }
+        out_of_scope = source_ids_to_lock - in_scope
+        if out_of_scope:
+            raise ModelImportValidationError(
+                "Semantic FK source columns resolve outside the imported database "
+                f"scope: {', '.join(sorted(out_of_scope))}"
+            )
+
     rows = []
+    unresolved_sources: set[str] = set()
     for fk in document.semantic_layer.semantic_fks:
         column_id = _remap_optional(id_map, fk.column_id)
         attribute_id = _remap_optional(id_map, fk.column_attribute_id)
         if column_id is None or attribute_id is None:
-            # The pair reaches an attribute whose term fell outside this export.
+            # A partial document can refer to an endpoint outside its scope.
+            # Do not prune a source's links when its intended replacement is unknown.
+            if column_id is not None:
+                unresolved_sources.add(column_id)
             logger.debug(
                 "import: semantic fk %s -> %s is out of scope; skipping",
                 fk.column_id,
@@ -1531,6 +2664,30 @@ def _import_semantic_fks(
                 "use_in_join_paths": fk.use_in_join_paths,
             }
         )
+    if replace:
+        source_ids = declared_source_ids - unresolved_sources
+        target_ids = {
+            id_map[attr.id]
+            for term in document.semantic_layer.terms
+            for attr in term.columns_attributes
+        }
+        if source_ids and target_ids:
+            # The document can only authoritatively replace a pair it could
+            # export: both endpoints must be represented in the document.
+            edge = s.column__semantic_fk
+            delete = edge.delete().where(
+                edge.c.column_id
+                == any_(literal(sorted(source_ids), ARRAY(edge.c.column_id.type))),
+                edge.c.attribute_id
+                == any_(literal(sorted(target_ids), ARRAY(edge.c.attribute_id.type))),
+            )
+            if rows:
+                keep = [(row["column_id"], row["attribute_id"]) for row in rows]
+                delete = delete.where(
+                    tuple_(edge.c.column_id, edge.c.attribute_id).not_in(keep)
+                )
+            store().query_write(delete)
+
     if rows:
         statement = insert(s.column__semantic_fk).values(rows)
         store().query_write(

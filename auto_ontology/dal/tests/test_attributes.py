@@ -20,7 +20,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 
 from auto_ontology.dal import attributes as a  # noqa: E402
 from auto_ontology.dal import datasources as d  # noqa: E402
@@ -1145,6 +1145,208 @@ def test_value_key_candidates_scope_to_one_database(world) -> None:
 
     assert a.fetch_value_key_candidates(f"{world.prefix}-shopdb") == []
     assert len(a.fetch_value_key_candidates(f"{world.prefix}-otherdb")) == 1
+
+
+# --------------------------------------------------------------------------
+# Extension-table candidates
+# --------------------------------------------------------------------------
+
+
+def _keyed_table(world, name: str, pk: list[str] | None = None) -> str:
+    """A table keyed by ``id``, with a Term and an attribute on its key."""
+    world.table(name, pk=pk or ["id"])
+    world.column(name, "id")
+    attribute_id = world.attribute(f"{name}-id", owner=f"{name}.id")
+    term_id = world.term(name)
+    _link(s.table__term, table_id=world.tables[name], term_id=term_id)
+    _link(s.column_attribute__term, attribute_id=attribute_id, term_id=term_id)
+    return world.tables[name]
+
+
+def test_extension_candidates_are_single_key_tables_with_a_term(world) -> None:
+    _keyed_table(world, "customers")
+    world.table("no_term", pk=["id"])
+    world.column("no_term", "id")
+    world.attribute("no_term-id", owner="no_term.id")
+    world.table("composite", pk=["a", "b"])
+    world.column("composite", "a", 1)
+    world.column("composite", "b", 2)
+    world.attribute("composite-a", owner="composite.a")
+    _link(s.table__term, table_id=world.tables["composite"], term_id=world.term("c"))
+
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert row["table_name"] == "customers"
+    assert row["pk_column"] == "id"
+    assert row["pk_column_id"] == world.columns["customers.id"]
+    assert row["attribute_ids"] == [world.attributes["customers-id"]]
+    assert row["protected"] is False
+    assert row["key_attribute_id"] == world.attributes["customers-id"]
+
+
+def test_extension_candidates_skip_a_key_that_is_a_declared_fk(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "customer_details")
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["customer_details.id"],
+        target_column_id=world.columns["customers.id"],
+    )
+
+    rows = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert [row["table_name"] for row in rows] == ["customers"]
+
+
+def test_extension_candidates_protect_certified_and_edited_attributes(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "orders")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attributes["customers-id"])
+        .values(certified=True)
+    )
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attributes["orders-id"])
+        .values(modified=func.now())
+    )
+
+    rows = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert {
+        (r["table_name"], tuple(r["attribute_ids"]), r["protected"]) for r in rows
+    } == {
+        ("customers", (), True),
+        ("orders", (), True),
+    }
+    assert {r["key_attribute_id"] for r in rows} == {
+        world.attributes["customers-id"],
+        world.attributes["orders-id"],
+    }
+
+
+def test_deleting_attributes_unlinks_both_sides(world) -> None:
+    _keyed_table(world, "customers")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    world.references("orders.customer_id", "customers-id")
+    attribute_id = world.attributes["customers-id"]
+
+    assert a.delete_column_attributes(
+        world.columns["customers.id"], [attribute_id, "missing"]
+    ) == [attribute_id]
+
+    unlinked = {
+        row["id"] for row in a.find_unlinked_fk_columns(f"{world.prefix}-shopdb")
+    }
+    assert {
+        world.columns["customers.id"],
+        world.columns["orders.customer_id"],
+    } <= unlinked
+    assert not store().query_read(
+        select(s.column_attribute__term).where(
+            s.column_attribute__term.c.attribute_id == attribute_id
+        )
+    )
+    assert a.delete_column_attributes(world.columns["customers.id"], []) == []
+
+
+def _attribute_exists(attribute_id: str) -> bool:
+    return bool(
+        store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.id == attribute_id
+            )
+        )
+    )
+
+
+def test_an_attribute_certified_since_the_read_is_not_deleted(world) -> None:
+    _keyed_table(world, "customers")
+    attribute_id = world.attributes["customers-id"]
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+    assert row["attribute_ids"] == [attribute_id]
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == attribute_id)
+        .values(certified=True)
+    )
+
+    assert a.delete_column_attributes(row["pk_column_id"], row["attribute_ids"]) == []
+    assert _attribute_exists(attribute_id)
+
+
+def test_a_key_that_gained_a_protected_attribute_is_left_whole(world) -> None:
+    _keyed_table(world, "customers")
+    attribute_id = world.attributes["customers-id"]
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+    edited = world.attribute("customers-id-edited", owner="customers.id")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == edited)
+        .values(modified=func.now())
+    )
+
+    assert a.delete_column_attributes(row["pk_column_id"], row["attribute_ids"]) == []
+    assert _attribute_exists(attribute_id)
+    assert _attribute_exists(edited)
+
+
+def _semantic_fk_targets(column_id: str) -> set[str]:
+    rows = store().query_read(
+        select(s.column__semantic_fk.c.attribute_id).where(
+            s.column__semantic_fk.c.column_id == column_id
+        )
+    )
+    return {row["attribute_id"] for row in rows}
+
+
+def test_demoting_an_extension_key_points_it_at_the_parent(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    parent = world.attributes["customers-id"]
+
+    assert a.demote_extension_key(
+        world.columns["dim_customer.id"], [child], parent
+    ) == [child]
+
+    assert not _attribute_exists(child)
+    assert _semantic_fk_targets(world.columns["dim_customer.id"]) == {parent}
+
+
+def test_demoting_writes_no_edge_when_nothing_is_deleted(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == child)
+        .values(certified=True)
+    )
+
+    assert (
+        a.demote_extension_key(
+            world.columns["dim_customer.id"], [child], world.attributes["customers-id"]
+        )
+        == []
+    )
+    assert _semantic_fk_targets(world.columns["dim_customer.id"]) == set()
+
+
+def test_a_refused_edge_rolls_the_demotion_back(world, monkeypatch) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    monkeypatch.setattr(a, "merge_semantic_fk", lambda column_id, attr_id: False)
+
+    with pytest.raises(ValueError):
+        a.demote_extension_key(
+            world.columns["dim_customer.id"], [child], world.attributes["customers-id"]
+        )
+
+    assert _attribute_exists(child)
 
 
 # --------------------------------------------------------------------------

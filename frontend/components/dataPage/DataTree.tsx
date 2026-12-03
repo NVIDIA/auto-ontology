@@ -152,13 +152,11 @@ const INDENT_PX = 16;
 // turning green together.
 const ROW_CLASS = 'flex h-8 w-full min-w-0 items-center gap-1 py-0.5 text-sm leading-5';
 const PILL_BASE =
-	'flex min-w-0 cursor-pointer items-center rounded-lg text-left no-underline focus-visible:outline-2 focus-visible:outline-[#76b900]';
-const PILL_DEFAULT =
-	'text-[#2b3036] hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[rgba(138,210,26,0.12)] dark:hover:text-[#8ad21a]';
-const PILL_SELECTED =
-	'bg-[#ddedbf] text-[#76b900] dark:bg-[rgba(138,210,26,0.28)] dark:text-[#8ad21a]';
+	'flex min-w-0 cursor-pointer items-center rounded-lg text-left no-underline focus-visible:outline-2 focus-visible:outline-action';
+const PILL_DEFAULT = 'text-body hover:bg-action-light-hover hover:text-action';
+const PILL_SELECTED = 'bg-action-selected text-action';
 const ARROW_CLASS =
-	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[#2b3036] hover:bg-[#f1f8e5] hover:text-[#76b900] focus-visible:outline-2 focus-visible:outline-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[rgba(138,210,26,0.12)] dark:hover:text-[#8ad21a]';
+	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body hover:bg-action-light-hover hover:text-action focus-visible:outline-2 focus-visible:outline-action';
 
 function pillClassName(selected: boolean) {
 	return `${PILL_BASE} ${selected ? PILL_SELECTED : PILL_DEFAULT}`;
