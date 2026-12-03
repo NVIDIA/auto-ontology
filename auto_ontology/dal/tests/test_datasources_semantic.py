@@ -424,8 +424,11 @@ def test_table_term_writes_retry_a_deadlock(
         customers.result(timeout=15)
 
 
+@pytest.mark.parametrize(
+    "has_second_target", [False, True], ids=["single-target", "two-targets"]
+)
 def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, has_second_target: bool
 ) -> None:
     from auto_ontology.dal.attributes import (
         find_column_attribute_by_column_id,
@@ -456,6 +459,12 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     backup = world.column("orders", "backup_customer_id", 4)
     target = world.columns["customers.customer_id"]
     _link(s.column__foreign_key, source_column_id=backup, target_column_id=target)
+    if has_second_target:
+        _link(
+            s.column__foreign_key,
+            source_column_id=source,
+            target_column_id=world.columns["tags.tag_id"],
+        )
     write_attributes("orders", "order_id", "total")
     write_attributes("tags", "tag_id")
     substitute = find_column_attribute_by_column_id(world.columns["tags.tag_id"])
@@ -480,8 +489,8 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
         world.prefix, excluded_table_ids=failed_ids
     )
 
-    # The source and backup must stay eligible even if inference would accept
-    # a substitute for one and unmatched attachment could consume the other.
+    # Defer the entire source even with a healthy second target or an inferred
+    # substitute. The backup must also stay eligible through unmatched attachment.
     assert {source, backup} <= {
         row["id"] for row in find_unlinked_fk_columns(world.prefix)
     }
@@ -494,18 +503,18 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
 
     with write_transaction():
         write_attributes("customers", "customer_id", "name")
-    assert semantic_fk.resolve_semantic_fks(world.prefix) == 2
     recovered = find_column_attribute_by_column_id(target)
     assert recovered is not None
+    expected_edges = {(source, recovered), (backup, recovered)}
+    if has_second_target:
+        expected_edges.add((source, substitute))
+    assert semantic_fk.resolve_semantic_fks(world.prefix) == len(expected_edges)
     edges = select(
         s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
     ).where(s.column__semantic_fk.c.column_id.in_([source, backup]))
     assert {
-        row["column_id"]: row["attribute_id"] for row in store().query_read(edges)
-    } == {
-        source: recovered,
-        backup: recovered,
-    }
+        (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
+    } == expected_edges
 
 
 def test_tables_without_term_scopes_to_one_database(world) -> None:

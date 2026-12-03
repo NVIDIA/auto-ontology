@@ -538,7 +538,7 @@ def find_unlinked_fk_columns(
     scoping keeps each compile pass' FK-resolution isolated to a single
     database. When omitted, every unlinked FK column is returned.
 
-    Defer columns on excluded tables and columns whose declared FK points to
+    Defer columns on excluded tables and columns with any declared FK into
     an excluded table until those tables have had another chance to compile.
 
     ``fk_target_col_id`` comes from an outer join, so a column with no declared
@@ -595,12 +595,16 @@ def find_unlinked_fk_columns(
         excluded = any_(
             literal(sorted(excluded_table_ids), ARRAY(s.catalog_column.c.table_id.type))
         )
+        declared_fk = s.column__foreign_key.alias("declared_fk_to_excluded_table")
         target = s.catalog_column.alias("excluded_fk_target")
         statement = statement.where(
             ~(s.catalog_column.c.table_id == excluded),
             ~select(literal(1))
+            .select_from(
+                declared_fk.join(target, declared_fk.c.target_column_id == target.c.id)
+            )
             .where(
-                target.c.id == s.column__foreign_key.c.target_column_id,
+                declared_fk.c.source_column_id == s.catalog_column.c.id,
                 target.c.table_id == excluded,
             )
             .exists(),
