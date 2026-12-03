@@ -664,15 +664,18 @@ def set_not_useful_columns(table_id: str, names: set[str]) -> None:
 
 
 def _certified_by_metadata(
-    incoming: ColumnElement, existing_certified: ColumnElement
+    incoming: ColumnElement, existing_certified: ColumnElement, certify: bool
 ) -> ColumnElement:
     """``description_certified`` after a metadata batch writes *incoming*.
 
-    Supplied metadata is a source's own documentation, not generated text, so
-    a description of more than one word is certified. A single word -- often
-    just the column name again -- is not. With nothing incoming the existing
-    description is kept, and so is its flag.
+    Without *certify* the flag is left as it is. With it, the caller vouches
+    for its descriptions as reviewed documentation: one of more than one word
+    is certified, and a single word -- often just the column name again -- is
+    not. With nothing incoming the existing description is kept, and so is
+    its flag.
     """
+    if not certify:
+        return existing_certified
     words = func.array_length(
         func.regexp_split_to_array(func.trim(incoming), r"\s+"), 1
     )
@@ -686,14 +689,17 @@ def apply_metadata_batch(
     database_name: str,
     table_rows: list[dict],
     column_rows: list[dict],
+    *,
+    certify: bool = False,
 ) -> None:
     """Write descriptions and sample values, **without overwriting existing ones**.
 
     ``coalesce(new, existing)``, and the direction matters: a curated
     description survives a batch that has nothing to say about it.
 
-    A written description of more than one word is marked certified; see
-    :func:`_certified_by_metadata`.
+    Certification is the caller's to grant: only with *certify* is a written
+    description of more than one word marked certified; see
+    :func:`_certified_by_metadata`. Off, the batch leaves every flag alone.
 
     Two statements, both ``UPDATE ... FROM (VALUES ...)``, in one transaction.
     A row-at-a-time loop was one autocommitted round trip per table *and* per
@@ -739,6 +745,7 @@ def apply_metadata_batch(
                     description_certified=_certified_by_metadata(
                         incoming.c.description,
                         s.catalog_table.c.description_certified,
+                        certify,
                     ),
                 )
             )
@@ -785,6 +792,7 @@ def apply_metadata_batch(
                     description_certified=_certified_by_metadata(
                         incoming.c.description,
                         s.catalog_column.c.description_certified,
+                        certify,
                     ),
                     sample_values=func.coalesce(
                         incoming.c.sample_values, s.catalog_column.c.sample_values
