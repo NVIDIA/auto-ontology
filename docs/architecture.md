@@ -128,6 +128,7 @@ yet, so terms you've edited are kept.
 | Input | Source | Required |
 | --- | --- | --- |
 | Tables, columns, views, primary keys, declared foreign keys | Each connection | Yes |
+| Table and column descriptions | Comments in the source, where the connector reads them (PostgreSQL `COMMENT ON`, BigQuery table descriptions). A comment becomes the description of a table or column the first time it is catalogued. Later ingests keep the stored description, so edits made in the UI are not overwritten. Compilation writes a description only for columns that have none. | No |
 | Query history | The connector, where the engine exposes it (for example Snowflake's `QUERY_HISTORY`) | No |
 | Custom analyses (saved SQL) | Created in the UI or API, or imported | No |
 | Prior ontologies and semantic models | **Settings → Import / Export** (Ossie YAML) | No |

@@ -21,11 +21,13 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
+import pandas as pd
 import psycopg
 import pytest
 from psycopg.rows import tuple_row
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.extract import data_for_populate_tabular
 from auto_ontology.connectors.postgres import PostgresDatabase, _fetch_frame
 from auto_ontology.connectors.registry import create_connector
 
@@ -357,6 +359,141 @@ def test_select_only_role_sees_foreign_keys(fk_shapes_db: str) -> None:
         assert _fk_rows(connector) == _EXPECTED_FK_ROWS
     finally:
         connector.close()
+
+
+# ----------------------------------------------------------------------------
+# COMMENT ON is how a Postgres owner documents a schema. Comments on tables,
+# views, materialized views and their columns must reach the catalog as
+# descriptions, so compilation starts from them instead of guessing.
+# ----------------------------------------------------------------------------
+
+_COMMENTS_DDL = """
+CREATE SCHEMA c;
+CREATE TABLE c.invoices (id int PRIMARY KEY, amount numeric, note text);
+COMMENT ON TABLE c.invoices IS 'One row per invoice sent to a customer.';
+COMMENT ON COLUMN c.invoices.amount IS 'Total including tax, in USD.';
+CREATE TABLE c.plain (id int);
+CREATE VIEW c.big_invoices AS SELECT id, amount FROM c.invoices WHERE amount > 1000;
+COMMENT ON VIEW c.big_invoices IS 'Invoices over 1000 USD.';
+COMMENT ON COLUMN c.big_invoices.amount IS 'Copied from invoices.amount.';
+CREATE MATERIALIZED VIEW c.invoice_totals AS SELECT sum(amount) AS total FROM c.invoices;
+COMMENT ON MATERIALIZED VIEW c.invoice_totals IS 'Grand total of all invoices.';
+COMMENT ON COLUMN c.invoice_totals.total IS 'Sum of invoices.amount.';
+"""
+
+_EXPECTED_TABLE_DESCRIPTIONS = {
+    "invoices": "One row per invoice sent to a customer.",
+    "plain": None,
+    "big_invoices": "Invoices over 1000 USD.",
+    "invoice_totals": "Grand total of all invoices.",
+}
+
+_EXPECTED_COLUMN_DESCRIPTIONS = {
+    ("invoices", "id"): None,
+    ("invoices", "amount"): "Total including tax, in USD.",
+    ("invoices", "note"): None,
+    ("plain", "id"): None,
+    ("big_invoices", "id"): None,
+    ("big_invoices", "amount"): "Copied from invoices.amount.",
+    ("invoice_totals", "total"): "Sum of invoices.amount.",
+}
+
+
+@pytest.fixture(scope="module")
+def comments_db() -> Iterator[str]:
+    """A scratch database with commented relations, plus a SELECT-only role."""
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    name = f"comments_{uuid.uuid4().hex[:8]}"
+    reader = f"{name}_reader"
+    maintenance = os.environ.get("POSTGRES_DATABASE", "postgres")
+    try:
+        admin = psycopg.connect(_admin_dsn(maintenance), autocommit=True)
+    except Exception as exc:  # noqa: BLE001 — any failure means "no fixture DB"
+        pytest.skip(f"postgres not reachable: {exc}")
+    with admin:
+        try:
+            admin.execute(f'CREATE DATABASE "{name}"')
+            admin.execute(f"CREATE ROLE \"{reader}\" LOGIN PASSWORD 'reader'")
+            with psycopg.connect(_admin_dsn(name), autocommit=True) as scratch:
+                scratch.execute(_COMMENTS_DDL)
+                scratch.execute(f'GRANT USAGE ON SCHEMA c TO "{reader}"')
+                scratch.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA c TO "{reader}"')
+            yield name
+        finally:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            admin.execute(f'DROP ROLE IF EXISTS "{reader}"')
+
+
+def _descriptions(frame: Any, *keys: str) -> dict[Any, str | None]:
+    """``{key: description}`` for schema ``c``, with a missing comment as ``None``."""
+    rows = frame[frame.table_schema == "c"]
+    return {
+        (row[keys[0]] if len(keys) == 1 else tuple(row[k] for k in keys)): (
+            None if pd.isna(row["description"]) else row["description"]
+        )
+        for _, row in rows.iterrows()
+    }
+
+
+def test_table_comments_become_descriptions(comments_db: str) -> None:
+    connector = create_connector(_admin_dsn(comments_db))
+    try:
+        tables = connector.get_tables()
+    finally:
+        connector.close()
+
+    assert _descriptions(tables, "table_name") == _EXPECTED_TABLE_DESCRIPTIONS
+
+
+def test_column_comments_become_descriptions(comments_db: str) -> None:
+    """Covers a base table, a view and a materialized view, and leaves an
+    uncommented column empty rather than inventing text for it."""
+    connector = create_connector(_admin_dsn(comments_db))
+    try:
+        columns = connector.get_columns()
+    finally:
+        connector.close()
+
+    assert (
+        _descriptions(columns, "table_name", "column_name")
+        == _EXPECTED_COLUMN_DESCRIPTIONS
+    )
+
+
+def test_select_only_role_sees_comments(comments_db: str) -> None:
+    """A read-only catalog user must get the same descriptions as the owner."""
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    connector = create_connector(
+        f"postgresql://{comments_db}_reader:reader@{host}:{port}/{comments_db}"
+    )
+    try:
+        tables = connector.get_tables()
+        columns = connector.get_columns()
+    finally:
+        connector.close()
+
+    assert _descriptions(tables, "table_name") == _EXPECTED_TABLE_DESCRIPTIONS
+    assert (
+        _descriptions(columns, "table_name", "column_name")
+        == _EXPECTED_COLUMN_DESCRIPTIONS
+    )
+
+
+def test_comments_reach_the_catalog_frames(comments_db: str) -> None:
+    """The normalised frames ingestion writes keep the descriptions."""
+    connector = create_connector(_admin_dsn(comments_db))
+    try:
+        data = data_for_populate_tabular(connector)
+    finally:
+        connector.close()
+
+    assert _descriptions(data["tables"], "table_name") == _EXPECTED_TABLE_DESCRIPTIONS
+    assert (
+        _descriptions(data["columns"], "table_name", "column_name")
+        == _EXPECTED_COLUMN_DESCRIPTIONS
+    )
 
 
 @pytest.mark.parametrize(
