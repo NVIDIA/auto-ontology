@@ -406,6 +406,11 @@ class ClickHouseDatabase(SQLDatabase):
         params: dict[str, str] = {
             "database": self._database_name,
             "default_format": "JSONCompact",
+            # The default "simple" format renders a DateTime in its column's or
+            # the server's time zone with no offset, which _coerce_datetimes
+            # would then label UTC: DateTime('Asia/Tokyo') came back 9 hours
+            # late. "iso" renders the instant in UTC with a trailing Z.
+            "date_time_output_format": "iso",
         }
         if cap_rows:
             # Applied server-side, so a runaway query is bounded by work done

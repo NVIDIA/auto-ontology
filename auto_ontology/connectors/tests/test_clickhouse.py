@@ -243,6 +243,18 @@ def test_execute_binds_the_database_and_response_format() -> None:
     assert params["default_format"] == ["JSONCompact"]
 
 
+def test_execute_asks_for_datetimes_as_utc_instants() -> None:
+    # Without it a DateTime in a non-UTC zone arrives as local wall-clock time
+    # with no offset, and parsing it with utc=True shifts the instant.
+    db, server = _database()
+    server.queue_rows([("seen", "DateTime('Asia/Tokyo')")], [["1970-01-01T00:00:00Z"]])
+
+    frame = db.execute("SELECT seen FROM events")
+
+    assert server.params[0]["date_time_output_format"] == ["iso"]
+    assert frame["seen"][0].timestamp() == 0
+
+
 def test_execute_returns_an_empty_frame_for_a_statement_with_no_result() -> None:
     db, server = _database()
     server.queue_empty()
