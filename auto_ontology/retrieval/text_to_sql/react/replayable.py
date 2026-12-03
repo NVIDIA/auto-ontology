@@ -199,7 +199,13 @@ class _Reader:
             if isinstance(nested, (exp.Subquery, exp.Select)):
                 inner = nested.this if isinstance(nested, exp.Subquery) else nested
                 found = [s for s in scope.subquery_scopes if s.expression is inner]
-                if not found or self.scope_reads(found[0], depth + 1):
+                # Whether a subquery has rows changes EXISTS, IN and a scalar
+                # subquery's NULL, whatever it selects.
+                if (
+                    not found
+                    or self.reaches_table(found[0], depth + 1)
+                    or self.scope_reads(found[0], depth + 1)
+                ):
                     return True
         own = [n for n in own if not isinstance(n, (exp.Subquery, exp.Select))]
         sources = {

@@ -231,6 +231,9 @@ def test_disabling_empty_result_check_keeps_the_existing_submit_behavior(
         "WITH m AS (SELECT NULL AS x FROM sites) SELECT COUNT(*) FROM m",
         "SELECT (SELECT MAX(amount) FROM sales_orders) AS top",
         "SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM sales_orders WHERE amount > 0)",
+        "SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM sales_orders)",
+        "SELECT EXISTS (SELECT 1 FROM sales_orders) AS any_orders",
+        "SELECT (SELECT 1 FROM sales_orders LIMIT 1) AS x",
         "SELECT 1 AS x UNION ALL SELECT amount FROM sales_orders",
         "SELECT NULL AS x FROM sales_orders JOIN sites USING (site_id) LIMIT 1",
         "WITH v(a, b) AS (SELECT amount AS b, NULL AS a FROM sales_orders) "
