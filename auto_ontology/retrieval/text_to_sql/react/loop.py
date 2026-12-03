@@ -39,8 +39,10 @@ from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    citations,
     conversation,
     read_turn,
+    unread_refusal,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
@@ -110,6 +112,7 @@ def submit(
     sql: str = "",
     response: str = "",
     assumptions: str = "",
+    cited: list[str] | None = None,
     resubmit: str = "submit this version",
 ) -> tuple[str, Submission | None]:
     """Check and run a final query; the submission when it ran cleanly.
@@ -121,7 +124,26 @@ def submit(
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
     before it runs (:mod:`.requirements`).
+
+    *cited* is what the answer rests on, offered only when
+    :func:`config.citations_recorded` is on. It is read against what the
+    episode was shown and written down. Naming a turn that was never read
+    fails a submission once, under :func:`config.citations_read_first`, and
+    nothing else about it does. The gate below is unchanged: the rule is
+    still that something was looked up.
     """
+    # Before the checks, so that a submission recorded at any of the exits
+    # below carries what it claimed; every attempt overwrites it, one citing
+    # nothing included, since the submission that stands is the last one made.
+    # Under the same two conditions that put cited in the schema: a model can
+    # still send an argument it was not offered, and a SQL episode has no turn
+    # a citation could name.
+    if config.citations_recorded() and prompts.conversation_answers_offered(
+        ctx.conversation_answers
+    ):
+        ctx.citations = citations(ctx, cited) if cited else None
+        if refusal := unread_refusal(ctx):
+            return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(

@@ -146,6 +146,36 @@ def submit_tool_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_SUBMIT_TOOL", True)
 
 
+def citations_recorded() -> bool:
+    """Whether ``submit`` asks what the answer rests on, and records the reply.
+
+    On by default; ``TEXT_TO_SQL_REACT_CITATIONS=false`` drops ``cited``
+    from ``submit``. With it on, what the answer named is written beside the
+    submission, so every answer says where it came from; what is refused on
+    it is :func:`citations_read_first`'s to decide. An answer may rest on a
+    turn, on the conversation note, or on neither -- a day count or a summary
+    is in no single turn -- so a rule that demanded a turn would refuse
+    correct answers.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS", "").strip().lower()
+    return value in _TRUTHY or not value
+
+
+def citations_read_first() -> bool:
+    """Whether ``submit`` refuses, once, an answer citing what nothing shown supports.
+
+    On by default; ``TEXT_TO_SQL_REACT_CITATIONS_READ=false`` turns it off,
+    and it is off whenever :func:`citations_recorded` is, since without
+    ``cited`` there is nothing to check. A cited turn is supported when its
+    text reached the model or a note line it read was taken from it; one seen
+    only by its question is not. The refusal names those turns, and the next
+    submission is accepted whatever it cites, so an answer is never held back
+    for good.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS_READ", "").strip().lower()
+    return citations_recorded() and (value in _TRUTHY or not value)
+
+
 def fanout_check_enabled() -> bool:
     """Whether fanout profiling, refusals and advisory notes are enabled.
 
