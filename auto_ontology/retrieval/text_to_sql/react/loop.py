@@ -130,10 +130,12 @@ def submit(
     still that something was looked up.
     """
     # Before the checks, so that a submission recorded at any of the exits
-    # below carries what it claimed; a later attempt overwrites it, which is
-    # right, since the submission that stands is the last one made.
-    if cited:
-        ctx.citations = citations(ctx, cited)
+    # below carries what it claimed; every attempt overwrites it, one citing
+    # nothing included, since the submission that stands is the last one made.
+    # Behind the switch as well as out of the schema: a model can still send
+    # an argument it was not offered.
+    if config.citations_recorded():
+        ctx.citations = citations(ctx, cited) if cited else None
         if refusal := unread_refusal(ctx):
             return refusal, None
     sql = (sql or "").strip().rstrip(";")

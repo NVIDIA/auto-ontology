@@ -1340,6 +1340,34 @@ def test_reading_the_turn_refused_is_what_lets_the_next_answer_through(
     assert previewed_ctx.citations.read == ("c1#15",)
 
 
+@pytest.mark.usefixtures("read_first")
+def test_an_answer_resubmitted_citing_nothing_keeps_no_record_of_the_refused_one(
+    previewed_ctx: ToolContext,
+) -> None:
+    """The record is the standing submission's; what was refused stays only
+    in the refusal history."""
+    loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    observation, submission = loop.submit(previewed_ctx, "", response="4,800.")
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations is None
+    assert previewed_ctx.unread_refused == ("c1#15",)
+
+
+def test_with_the_record_off_a_citation_sent_anyway_is_neither_kept_nor_refused(
+    previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
+
+    observation, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert observation == "Accepted."
+    assert previewed_ctx.citations is None
+    assert previewed_ctx.unread_refused == ()
+
+
 @pytest.mark.usefixtures("citations_on")
 def test_with_the_read_first_switch_off_nothing_cited_is_refused(
     previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
