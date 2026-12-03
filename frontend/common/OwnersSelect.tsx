@@ -103,7 +103,12 @@ const OwnersMenu = ({
 					value={query}
 					onChange={(event) => setQuery(event.target.value)}
 					onKeyDown={(event) => {
-						if (event.key === 'Enter' && firstMatch !== undefined) {
+						// Enter confirms an IME candidate while composing; it must not pick an owner.
+						if (
+							event.key === 'Enter' &&
+							!event.nativeEvent.isComposing &&
+							firstMatch !== undefined
+						) {
 							event.preventDefault();
 							onSelect(firstMatch);
 						}
@@ -204,6 +209,7 @@ export const OwnersSelect = ({
 	return (
 		<Popover
 			className="w-full"
+			restoreFocus
 			align={stretch ? PopoverAlign.Stretch : PopoverAlign.Right}
 			// The panel's default surface is a bordered card with a large shadow;
 			// the design's menu has neither, only "Shadow - Menus" on the default

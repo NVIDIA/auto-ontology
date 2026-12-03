@@ -78,41 +78,49 @@ export const SortMenu = ({
 	>
 		{() => (
 			<div role="menu">
-				<p className={HEADING}>Order By</p>
-				{DIRECTIONS.map((item) => (
-					<button
-						key={item.key}
-						type="button"
-						role="menuitemradio"
-						aria-checked={direction === item.key}
-						className={ITEM}
-						onClick={() => onChange(sortBy, item.key)}
-					>
-						{item.label}
-						{direction === item.key ? (
-							<Icon name={IconName.Checked} className="h-6 w-6" />
-						) : null}
-					</button>
-				))}
+				<div role="group" aria-labelledby="sort-order-heading">
+					<p id="sort-order-heading" className={HEADING}>
+						Order By
+					</p>
+					{DIRECTIONS.map((item) => (
+						<button
+							key={item.key}
+							type="button"
+							role="menuitemradio"
+							aria-checked={direction === item.key}
+							className={ITEM}
+							onClick={() => onChange(sortBy, item.key)}
+						>
+							{item.label}
+							{direction === item.key ? (
+								<Icon name={IconName.Checked} className="h-6 w-6" />
+							) : null}
+						</button>
+					))}
+				</div>
 				<div className="py-1.5" role="separator">
 					<div className="h-px bg-[#e9eaea] dark:bg-[#2e2e33]" />
 				</div>
-				<p className={HEADING}>Sort By</p>
-				{options.map((item) => (
-					<button
-						key={item.key}
-						type="button"
-						role="menuitemradio"
-						aria-checked={sortBy === item.key}
-						className={ITEM}
-						onClick={() => onChange(item.key, direction)}
-					>
-						{item.label}
-						{sortBy === item.key ? (
-							<Icon name={IconName.Checked} className="h-6 w-6" />
-						) : null}
-					</button>
-				))}
+				<div role="group" aria-labelledby="sort-field-heading">
+					<p id="sort-field-heading" className={HEADING}>
+						Sort By
+					</p>
+					{options.map((item) => (
+						<button
+							key={item.key}
+							type="button"
+							role="menuitemradio"
+							aria-checked={sortBy === item.key}
+							className={ITEM}
+							onClick={() => onChange(item.key, direction)}
+						>
+							{item.label}
+							{sortBy === item.key ? (
+								<Icon name={IconName.Checked} className="h-6 w-6" />
+							) : null}
+						</button>
+					))}
+				</div>
 			</div>
 		)}
 	</Popover>
