@@ -207,6 +207,11 @@ aggregate and combine the category predicates with OR in the filter. Do not \
 project separate conditional aggregates for X and Y. If separate results, a \
 comparison, a per-category breakdown or distinct metrics are asked for, keep \
 those separate outputs.
+- Use COUNT(DISTINCT ...) when the question or evidence asks for distinct, \
+different or unique items, or says not to count repeats. Do not add DISTINCT \
+when the table holds one row per action or event, such as an order, a login \
+or a payment: the same customer can appear in several of those rows, and each \
+row is counted.
 - When the question asks for an entity's general 'basic information', 'details' \
 or 'some info' without naming attributes, project ONE column that identifies \
 the entity, beside the requested metrics: its PRIMARY KEY, or, in a table that \
