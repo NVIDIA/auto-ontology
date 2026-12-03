@@ -157,8 +157,14 @@ def _filters(select: exp.Select) -> list[exp.Expression]:
 
 def _only_nulls(nested: exp.Expression, inner: exp.Expression) -> bool:
     """Whether *nested* is a scalar subquery whose every output is NULL."""
-    if isinstance(nested.parent, (exp.Exists, exp.In)) or not isinstance(
-        inner, exp.Select
+    # EXISTS, IN, ALL and ANY depend on whether there are rows, NULL or not.
+    # sqlglot can wrap the subquery once more under the predicate.
+    predicates = (exp.Exists, exp.In, exp.All, exp.Any)
+    parent = nested.parent
+    if (
+        isinstance(parent, predicates)
+        or (isinstance(parent, exp.Subquery) and isinstance(parent.parent, predicates))
+        or not isinstance(inner, exp.Select)
     ):
         return False
     for output in inner.expressions:
