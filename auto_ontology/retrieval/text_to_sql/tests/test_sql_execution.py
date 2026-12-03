@@ -138,6 +138,37 @@ def test_sqlite_strips_the_public_schema_but_not_literals(
     assert sql_execution._sanitize_sql_for_dialect(sql, "sqlite") == expected
 
 
+def test_sqlite_sql_that_does_not_parse_is_not_rewritten(tmp_path: Path) -> None:
+    # Valid sqlite that sqlglot rejects. Cutting "Public. " out of the literal
+    # as text would match Downtown instead of Central; leaving the statement
+    # alone makes sqlite report the unknown schema instead.
+    db_path = tmp_path / "venues.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE venues (name TEXT, kind TEXT);
+        CREATE TABLE other (name TEXT);
+        INSERT INTO venues VALUES ('Central', 'Public. Library');
+        INSERT INTO venues VALUES ('Downtown', ' Library');
+        INSERT INTO other VALUES ('Nowhere');
+        """
+    )
+    conn.close()
+    sql = (
+        "SELECT v.name FROM public.venues v LEFT RIGHT JOIN other o "
+        "ON v.name=o.name WHERE v.kind='Public. Library'"
+    )
+    assert sql_execution._sanitize_sql_for_dialect(sql, "sqlite") == sql
+
+    connector = SQLiteDatabase(str(db_path))
+    try:
+        response = sql_execution._run_sql(sql, connector)
+    finally:
+        connector.close()
+    assert response.error is not None
+    assert "Downtown" not in json.dumps(response.result)
+
+
 def test_other_dialects_keep_the_public_schema() -> None:
     sql = "SELECT a FROM public.t"
     assert sql_execution._sanitize_sql_for_dialect(sql, "postgres") == sql

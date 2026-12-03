@@ -5,7 +5,6 @@
 """Run SQL through an injected DB connector and package the result."""
 
 import logging
-import re
 from typing import Any, Optional
 
 import sqlglot
@@ -59,20 +58,19 @@ def _sanitize_sql_for_dialect(sql: str, dialect: str) -> str:
     alone, and so is everything else in the statement: regenerating it would
     also rewrite expressions (sqlite's generator turns ``CAST(x AS DATE)`` into
     ``DATE(x)``, which returns a different value). A statement sqlglot cannot
-    parse, or parses only as an opaque command, keeps the text substitution.
+    parse, or parses only as an opaque command, is returned as written: the
+    qualifier left in place makes sqlite report an error, where a text
+    substitution could rewrite a literal and silently return other rows.
     """
     if (dialect or "").lower() != "sqlite":
         return sql
 
-    def substituted() -> str:
-        return re.sub(r"\bPUBLIC\.", "", sql, flags=re.IGNORECASE)
-
     try:
         statements = sqlglot.parse(sql, read="sqlite")
     except sqlglot.errors.SqlglotError:
-        return substituted()
+        return sql
     if any(s is None or isinstance(s, exp.Command) for s in statements):
-        return substituted()
+        return sql
     cuts: set[tuple[int, int]] = set()
     for statement in statements:
         for node in statement.find_all(exp.Table, exp.Column):
@@ -84,7 +82,7 @@ def _sanitize_sql_for_dialect(sql: str, dialect: str) -> str:
                     continue
                 start, end = qualifier.meta.get("start"), qualifier.meta.get("end")
                 if start is None or end is None:
-                    return substituted()
+                    return sql
                 # The span runs through the dot after the qualifier, and any
                 # whitespace after it: ``public . t`` becomes ``t``.
                 stop = sql.index(".", end + 1) + 1
