@@ -184,6 +184,13 @@ class PotentialFkResult(BaseModel):
         default="",
         description="Brief reason for the junction-table decision.",
     )
+    not_useful_column_names: list[str] | None = Field(
+        default=None,
+        description=(
+            "Columns whose description says they carry no useful information; "
+            "None when the model gave no answer."
+        ),
+    )
 
 
 class FkAndPkResult(BaseModel):
@@ -213,6 +220,13 @@ class FkAndPkResult(BaseModel):
         default="",
         description="Brief reason for the junction-table decision.",
     )
+    not_useful_column_names: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose provided description states they carry no useful "
+            "information. Usually empty."
+        ),
+    )
 
 
 class FkHitSelection(BaseModel):
@@ -231,15 +245,46 @@ class FkHitSelection(BaseModel):
     rationale: str = Field(default="")
 
 
-class SemanticFkJoinDefaultSelection(BaseModel):
-    """LLM output selecting one FK column as the default join relationship."""
+class ExtensionParentSelection(BaseModel):
+    """LLM output: the table another table extends, or null when none."""
 
     model_config = ConfigDict(extra="forbid")
 
-    selected_column_id: str | None = Field(
+    parent_table_id: str | None = Field(
         ...,
         description=(
-            "The exact source-column ID of the relationship that best represents "
+            "The table_id of the candidate whose rows this table's primary key "
+            "identifies, exactly as shown in the candidate list. Return null when "
+            "the table is an entity of its own or no candidate is a confident match."
+        ),
+    )
+    rationale: str = Field(default="")
+
+
+class FkMeaningJudgement(BaseModel):
+    """LLM output: whether an inferred FK refers to its target, judged by meaning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    references: bool = Field(
+        ...,
+        description=(
+            "True when each value of the source column identifies one row of the "
+            "target table, the way a foreign key does."
+        ),
+    )
+    rationale: str = Field(default="")
+
+
+class SemanticFkJoinDefaultSelection(BaseModel):
+    """LLM output selecting one relationship as the default join between two tables."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    selected_relationship_id: str | None = Field(
+        ...,
+        description=(
+            "The exact relationship_id of the relationship that best represents "
             "the default join between the supplied tables, or null when uncertain."
         ),
     )

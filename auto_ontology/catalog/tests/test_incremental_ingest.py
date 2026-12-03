@@ -172,7 +172,7 @@ def test_catalog_refresh_keeps_curated_search_text(
     sensitive = "synthetic sensitive value"
     params = embedding.EmbedParams("fixture", "http://example.invalid")
     monkeypatch.setattr(ingest, "get_embed_params", lambda: params)
-    monkeypatch.setattr(ingest, "is_pii_detection_enabled", lambda: False)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: False)
     monkeypatch.setattr(
         embedding,
         "embed_texts",
@@ -228,6 +228,17 @@ def test_catalog_refresh_keeps_curated_search_text(
     )
     assert sample in after[name_id]
     assert sensitive not in after[email_id]
+
+    def fail_catalog_lookup(*_args):
+        raise RuntimeError("fixture: curated catalog lookup unavailable")
+
+    monkeypatch.setattr(
+        ingest, "fetch_tables_and_columns_by_node_ids", fail_catalog_lookup
+    )
+    with create_connector(_pg_dsn(source_db)) as connector:
+        with pytest.raises(RuntimeError, match="curated catalog lookup unavailable"):
+            ingest.run_ingest(connector)
+    assert indexed_text() == after
 
 
 def test_added_table_appears_with_its_columns(source_db: str) -> None:

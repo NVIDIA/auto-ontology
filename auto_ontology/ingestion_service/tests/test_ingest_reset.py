@@ -61,7 +61,7 @@ def resets(monkeypatch: pytest.MonkeyPatch) -> list[_RecordingVdb]:
     monkeypatch.setattr(
         mod, "_catalog_embedding_input", lambda tables, columns: (tables, columns)
     )
-    monkeypatch.setattr(mod, "is_pii_detection_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
 
     created: list[_RecordingVdb] = []

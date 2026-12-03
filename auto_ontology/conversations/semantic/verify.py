@@ -790,7 +790,7 @@ def build_denials(
                 for node in taken
             )
         result = invoke_with_structured_output(
-            get_llm_client(temperature=0.0, max_tokens=1024),
+            get_llm_client(temperature=0.0, max_tokens=4096),
             [
                 SystemMessage(content=_DENIAL_SYSTEM),
                 HumanMessage(
