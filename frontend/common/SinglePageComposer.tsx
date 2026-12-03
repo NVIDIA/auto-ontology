@@ -154,7 +154,9 @@ export type SinglePageComposerProps = {
 	 *
 	 * Without `canCertifyDataTableRow`, the dropdown is shown in edit mode.
 	 * With it, the row's own owner decides, including while the page is not
-	 * being edited.
+	 * being edited, except on a catalog page (`catalogStyle`), where the
+	 * dropdown is an edit-mode control as in the design: the callback then
+	 * decides per row, but only once the page is being edited.
 	 */
 	onDataTableCertificationChange?: (
 		sectionId: string,
