@@ -162,7 +162,7 @@ wheels = [
 [[package]]
 name = "apache-ossie-nvidia-auto-ontology"
 version = "0.1.0.dev0"
-source = { git = "https://github.com/apache/ossie-converters.git?subdirectory=nvidia&rev=b38fe4b1961ce21184436de35db795d2e6fd1297#b38fe4b1961ce21184436de35db795d2e6fd1297" }
+source = { git = "https://github.com/apache/ossie-converters.git?subdirectory=nvidia&rev=ba8c7b8eb9be74f46a75c0389f2057f463e7eeb6#ba8c7b8eb9be74f46a75c0389f2057f463e7eeb6" }
 dependencies = [
     { name = "pyyaml" },
     { name = "sqlglot" },
@@ -273,7 +273,7 @@ release = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.19.1" },
-    { name = "apache-ossie-nvidia-auto-ontology", git = "https://github.com/apache/ossie-converters.git?subdirectory=nvidia&rev=b38fe4b1961ce21184436de35db795d2e6fd1297" },
+    { name = "apache-ossie-nvidia-auto-ontology", git = "https://github.com/apache/ossie-converters.git?subdirectory=nvidia&rev=ba8c7b8eb9be74f46a75c0389f2057f463e7eeb6" },
     { name = "cryptography", specifier = ">=50.0.1" },
     { name = "databricks-sql-connector", extras = ["pyarrow"], specifier = ">=4.4.0" },
     { name = "duckdb", specifier = ">=1.5.5" },
