@@ -245,7 +245,7 @@ const AcronymsSection = () => {
 	return (
 		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
 			<div className="flex items-center justify-between">
-				<div className="flex items-baseline gap-2">
+				<div className="flex items-center gap-2">
 					<h2 className="text-sm font-semibold text-heading">Glossary</h2>
 					<span className="text-sm text-secondary">
 						Define definitions for your account, department, or database context
@@ -392,7 +392,7 @@ const SettingsSection = ({
 	return (
 		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
 			<div className="flex items-center justify-between border-b border-zinc-200/90 px-5 py-3.5 dark:border-zinc-700/90">
-				<div className="flex items-baseline gap-2">
+				<div className="flex items-center gap-2">
 					<h2 className="text-sm font-semibold text-heading">{title}</h2>
 					<span className="text-sm text-secondary">{subtitle}</span>
 				</div>

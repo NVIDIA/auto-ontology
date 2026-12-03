@@ -13,7 +13,7 @@ import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
 import { Label } from '@/common/Label';
 import { Popover } from '@/common/Popover';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import { SkeletonBlock } from '@/common/Skeleton';
 import { MAX_TAG_NAME_LENGTH } from '@/constants/tags';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -182,7 +182,7 @@ const RuleTagForm = ({
 
 	return (
 		<>
-			<div className="flex items-baseline gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
+			<div className="flex items-center gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
 				<Icon
 					name={IconName.Lightning}
 					className="h-4 w-4 shrink-0 self-center text-body"
@@ -220,7 +220,7 @@ const RuleTagForm = ({
 
 				<div>
 					<p className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading">
-						<Icon name={IconName.Tag} className="h-4 w-4 shrink-0 text-secondary" />
+						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-secondary" />
 						Add Tag/s…
 					</p>
 
@@ -242,12 +242,12 @@ const RuleTagForm = ({
 					) : null}
 
 					<div className="space-y-3">
-						<SearchInput
+						<InputsSearch
 							value={search}
 							onChange={setSearch}
 							placeholder="Select or Search to Add a Tag…"
 							aria-label="Search tags"
-							className="h-9 w-full"
+							className="w-full"
 						/>
 						{/* Fixed rather than fitted: the panel hangs off its trigger, so a
 						    box that resizes when the tags arrive — or when a search
@@ -319,7 +319,7 @@ const RuleTagForm = ({
 					onClick={onNavigate}
 					className="inline-flex items-center gap-1.5 text-xs text-secondary no-underline transition-colors hover:text-action-fill dark:hover:text-action-fill-hover"
 				>
-					<Icon name={IconName.Tag} className="h-3.5 w-3.5 shrink-0" />
+					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 					Manage Rule Based Tags
 					<Icon name={IconName.Link} className="h-3.5 w-3.5 shrink-0" />
 				</Link>

@@ -72,7 +72,7 @@ function ConversationItem({
 						e.preventDefault();
 						handleRenameSubmit();
 					}}
-					className="flex gap-1 px-1 py-1"
+					className="flex items-center gap-1 px-1 py-1"
 				>
 					<input
 						ref={inputRef}

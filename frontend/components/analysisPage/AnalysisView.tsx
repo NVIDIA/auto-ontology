@@ -14,7 +14,7 @@ import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { PopoverMenu } from '@/common/PopoverMenu';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import { SkeletonCard } from '@/common/Skeleton';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { SqlBlock, SqlEditor } from '@/common/SqlBlock';
@@ -359,7 +359,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	};
 
 	return (
-		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
 				<Icon name={IconName.ChartBar} className="h-5 w-5 text-body" />
 				<h1 className="text-xl font-semibold text-heading">
@@ -405,7 +405,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				error={items.length > 0 ? error : null}
 			>
 				{hasLoaded && (
-					<SearchInput
+					<InputsSearch
 						value={searchQuery}
 						onChange={setSearchQuery}
 						placeholder={`Search ${MODE_LABEL[mode]} Analyses…`}

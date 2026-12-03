@@ -7,12 +7,15 @@
 /* Load Tailwind. @nvidia/foundations-react-core ships no standalone base.css. */
 @import 'tailwindcss';
 
+/* Dark mode follows `data-theme` on <html> (set from the Mode preference), not the OS directly. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
 @theme {
 	--color-foreground: #171b20;
 
 	/*
 	 * Design-system colors (Figma "★ Design System" → variables, "AO-IL Theme"). Light values
-	 * live here; dark values are swapped in below under prefers-color-scheme.
+	 * live here; dark values are swapped in below under :root[data-theme='dark'].
 	 */
 
 	/* Text (variables: Text/*) */
@@ -41,6 +44,7 @@
 	--text-title--line-height: 2rem;
 
 	--color-light: #ffffff; /* Text/Light – on action fills */
+	--color-on-action: #ffffff; /* Text/On-Action – on a hovered action button */
 	--color-link: #3172c6;
 	--color-link-hover: #0a95ff;
 	--color-text-edit: #b9dafe;
@@ -59,7 +63,7 @@
 	--color-action-selected: #ddedbf;
 	--color-action-light-hover: #f1f8e5;
 	--color-action-fill: #4f8a00;
-	--color-action-fill-hover: #437c00;
+	--color-action-fill-hover: #356900;
 
 	/* Status/* and Status BG/* (status color at 20%) */
 	--color-error: #ea0027;
@@ -146,6 +150,16 @@
 	 */
 	--font-sf: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', system-ui, sans-serif;
 
+	/* Normal text weight: 450 instead of the standard 400 (variable fonts only). */
+	--font-weight-normal: 450;
+
+	/*
+	 * Design-system "Shadow - Menus" (0 2px 6px), used for raised surfaces such
+	 * as menus and hovered cards. The colour is --color-shadow-menu, which has
+	 * a dark-mode value.
+	 */
+	--shadow-menu: 0 2px 6px 0 var(--color-shadow-menu);
+
 	--animate-progress-indeterminate: progress-indeterminate 1.4s ease-in-out infinite;
 }
 
@@ -172,92 +186,104 @@
 	}
 }
 
-@media (prefers-color-scheme: dark) {
-	:root {
-		--color-foreground: #ffffff;
+/* User menu (AO-IL Dropdown Menus): Background/Default, Grey 100 – Headers, Grey 200 – Divider.
+   Plain custom properties, not @theme ones, so they are always emitted. */
+:root {
+	--color-menu-surface: var(--color-surface-default);
+	--color-menu-header: #f4f4f5;
+	--color-menu-divider: #e9eaea;
+}
 
-		--color-heading: #ffffff;
-		--color-body: #f0f0f3;
-		--color-secondary: #b8b8c1;
-		--color-disabled: #8a8a94;
-		--color-text-edit: #244973;
-		--color-link: #589bf2;
-		--color-link-hover: #80bfff;
+:root[data-theme='dark'] {
+	--color-foreground: #ffffff;
 
-		--color-surface-system: #121214;
-		--color-surface-notification: #1b1b1d;
-		--color-surface-default: #222226;
-		--color-surface-code: #0d0d0f;
-		--color-surface-text-edit: rgb(155 189 190 / 0.12);
-		--color-surface-popup: rgb(9 9 11 / 0.8);
+	--color-heading: #ffffff;
+	--color-body: #f0f0f3;
+	--color-secondary: #b8b8c1;
+	--color-disabled: #8a8a94;
+	--color-text-edit: #244973;
+	--color-link: #589bf2;
+	--color-link-hover: #80bfff;
 
-		--color-action: #8ad21a;
-		--color-action-dark-hover: #639800;
-		--color-action-selected: rgb(138 210 26 / 0.28);
-		--color-action-light-hover: rgb(138 210 26 / 0.12);
-		--color-action-fill: #8ad21a;
-		--color-action-fill-hover: #a3e33a;
+	--color-surface-system: #121214;
+	--color-surface-notification: #1b1b1d;
+	--color-surface-default: #222226;
+	--color-surface-code: #0d0d0f;
+	--color-surface-text-edit: rgb(120 170 235 / 0.12);
+	--color-surface-popup: rgb(9 9 11 / 0.8);
 
-		--color-error: #f12c2c;
-		--color-success: #1ad1c5;
-		--color-warning: #ffd233;
-		--color-error-bg: rgb(241 44 44 / 0.2);
-		--color-success-bg: rgb(26 209 197 / 0.2);
-		--color-warning-bg: rgb(255 210 51 / 0.2);
-		--color-link-hover-bg: rgb(128 191 255 / 0.2);
-		--color-error-text: #ff8f8f;
-		--color-warning-text: #ffd233;
+	--color-action: #8ad21a;
+	--color-action-dark-hover: #639800;
+	--color-action-selected: rgb(138 210 26 / 0.28);
+	--color-action-light-hover: rgb(138 210 26 / 0.12);
+	--color-action-fill: #8ad21a;
+	--color-action-fill-hover: #b9f35a;
+	--color-on-action: #121214;
 
-		--color-illustration-green: #333e24;
-		--color-illustration-green-light: #2a3025;
+	--color-error-text: #ff8f8f;
+	--color-warning-text: #ffd233;
 
-		--color-shadow-ambient: rgb(0 0 0 / 0.28);
-		--color-shadow-key: rgb(0 0 0 / 0.36);
-		--color-shadow-menu: rgb(0 0 0 / 0.4);
-		--color-shadow-backdrop: rgb(0 0 0 / 0.24);
+	--color-error: #f12c2c;
+	--color-success: #1ad1c5;
+	--color-warning: #ffd233;
+	--color-error-bg: rgb(241 44 44 / 0.2);
+	--color-success-bg: rgb(26 209 197 / 0.2);
+	--color-warning-bg: rgb(255 210 51 / 0.2);
+	--color-link-hover-bg: rgb(128 191 255 / 0.2);
 
-		--color-obj-metric: #f5ca63;
-		--color-obj-fields: #eb9f59;
-		--color-obj-table: #f4aa90;
-		--color-obj-project: #e55c4c;
-		--color-obj-datamodel: #ee72a0;
-		--color-obj-column: #e34ba0;
-		--color-obj-analysis: #b160e8;
-		--color-obj-dashboard: #9973ed;
-		--color-obj-temp-tables: #7a62e0;
-		--color-obj-site: #4770d1;
-		--color-obj-visualization: #5d8fb3;
-		--color-obj-workbook: #75a4f7;
-		--color-obj-database: #47bce8;
-		--color-obj-dataflow: #a6dceb;
-		--color-obj-term: #5ec4dc;
-		--color-obj-schema: #90dec4;
-		--color-obj-published-ds: #70c1d7;
-		--color-obj-tag: #b6d48b;
-		--color-obj-query: #42ba4e;
-		--color-obj-attribute: #3ca359;
+	--color-illustration-green: #333e24;
+	--color-illustration-green-light: #2a3025;
 
-		--color-objv-metric: #f5ca63;
-		--color-objv-fields: #eb9f59;
-		--color-objv-table: #f4aa90;
-		--color-objv-project: #eb8074;
-		--color-objv-datamodel: #f080a9;
-		--color-objv-column: #ea77b7;
-		--color-objv-analysis: #c284ed;
-		--color-objv-dashboard: #ad8ef0;
-		--color-objv-temp-tables: #a291e9;
-		--color-objv-site: #7c99de;
-		--color-objv-visualization: #7ca5c2;
-		--color-objv-workbook: #7aa7f7;
-		--color-objv-database: #47bce8;
-		--color-objv-dataflow: #a6dceb;
-		--color-objv-term: #5ec4dc;
-		--color-objv-schema: #90dec4;
-		--color-objv-published-ds: #70c1d7;
-		--color-objv-tag: #b6d48b;
-		--color-objv-query: #44bd50;
-		--color-objv-attribute: #43b663;
-	}
+	--color-shadow-ambient: rgb(0 0 0 / 0.28);
+	--color-shadow-key: rgb(0 0 0 / 0.36);
+	--color-shadow-menu: rgb(0 0 0 / 0.6);
+
+	--color-menu-surface: var(--color-surface-default);
+	--color-menu-header: #27272e;
+	--color-menu-divider: #3a3a43;
+	--color-shadow-backdrop: rgb(0 0 0 / 0.24);
+
+	--color-obj-metric: #f5ca63;
+	--color-obj-fields: #eb9f59;
+	--color-obj-table: #f4aa90;
+	--color-obj-project: #e55c4c;
+	--color-obj-datamodel: #ee72a0;
+	--color-obj-column: #e34ba0;
+	--color-obj-analysis: #b160e8;
+	--color-obj-dashboard: #9973ed;
+	--color-obj-temp-tables: #7a62e0;
+	--color-obj-site: #4770d1;
+	--color-obj-visualization: #5d8fb3;
+	--color-obj-workbook: #75a4f7;
+	--color-obj-database: #47bce8;
+	--color-obj-dataflow: #a6dceb;
+	--color-obj-term: #5ec4dc;
+	--color-obj-schema: #90dec4;
+	--color-obj-published-ds: #70c1d7;
+	--color-obj-tag: #b6d48b;
+	--color-obj-query: #42ba4e;
+	--color-obj-attribute: #3ca359;
+
+	--color-objv-metric: #f5ca63;
+	--color-objv-fields: #eb9f59;
+	--color-objv-table: #f4aa90;
+	--color-objv-project: #eb8074;
+	--color-objv-datamodel: #f080a9;
+	--color-objv-column: #ea77b7;
+	--color-objv-analysis: #c284ed;
+	--color-objv-dashboard: #ad8ef0;
+	--color-objv-temp-tables: #a291e9;
+	--color-objv-site: #7c99de;
+	--color-objv-visualization: #7ca5c2;
+	--color-objv-workbook: #7aa7f7;
+	--color-objv-database: #47bce8;
+	--color-objv-dataflow: #a6dceb;
+	--color-objv-term: #5ec4dc;
+	--color-objv-schema: #90dec4;
+	--color-objv-published-ds: #70c1d7;
+	--color-objv-tag: #b6d48b;
+	--color-objv-query: #44bd50;
+	--color-objv-attribute: #43b663;
 }
 
 /* Spinner layout tweaks (@nvidia/foundations-react-core Spinner). */
@@ -382,18 +408,16 @@
 	white-space: nowrap;
 }
 
-@media (prefers-color-scheme: dark) {
-	.nv-pagination-root {
-		color: var(--color-secondary);
-	}
-	.nv-pagination-arrow-button,
-	.nv-pagination-page-list .nv-tabs-trigger {
-		color: var(--color-body);
-	}
-	.nv-pagination-arrow-button:hover:not(:disabled),
-	.nv-pagination-page-list .nv-tabs-trigger:hover {
-		background-color: var(--color-zinc-800);
-	}
+:root[data-theme='dark'] .nv-pagination-root {
+	color: var(--color-secondary);
+}
+:root[data-theme='dark'] .nv-pagination-arrow-button,
+:root[data-theme='dark'] .nv-pagination-page-list .nv-tabs-trigger {
+	color: var(--color-body);
+}
+:root[data-theme='dark'] .nv-pagination-arrow-button:hover:not(:disabled),
+:root[data-theme='dark'] .nv-pagination-page-list .nv-tabs-trigger:hover {
+	background-color: var(--color-zinc-800);
 }
 
 /*
@@ -401,6 +425,7 @@
  */
 body {
 	box-sizing: border-box;
+	font-weight: var(--font-weight-normal);
 }
 
 @media (min-width: 640px) {
@@ -436,13 +461,11 @@ body {
 	--result-chart-tooltip-fg: #ffffff;
 }
 
-@media (prefers-color-scheme: dark) {
-	:root {
-		--result-chart-border: var(--color-zinc-700);
-		--result-chart-surface: var(--color-surface-default);
-		--result-chart-tooltip-bg: #ffffff;
-		--result-chart-tooltip-fg: #1b1b1d;
-	}
+:root[data-theme='dark'] {
+	--result-chart-border: var(--color-zinc-700);
+	--result-chart-surface: var(--color-surface-default);
+	--result-chart-tooltip-bg: #ffffff;
+	--result-chart-tooltip-fg: #1b1b1d;
 }
 
 .result-chart {

@@ -7,6 +7,7 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
+import { Spinner } from '@/common/Spinner';
 import { ButtonTheme, Size } from '@/enums/button';
 
 export type FileUploadProps = {
@@ -17,6 +18,8 @@ export type FileUploadProps = {
 	/** Forwarded to the underlying `<input type="file" accept="...">`. */
 	accept?: string;
 	disabled?: boolean;
+	/** Shows the design system's inline spinner in place of the upload icon and locks the zone while the chosen file is being sent. */
+	uploading?: boolean;
 	/** Leading label, e.g. "Click to upload". */
 	label?: string;
 	/** Caption under the label, e.g. "YAML files (.yaml, .yml)". */
@@ -33,7 +36,8 @@ export const FileUpload = ({
 	value,
 	onChange,
 	accept,
-	disabled = false,
+	disabled: disabledProp = false,
+	uploading = false,
 	label = 'Click to upload',
 	description,
 	validate,
@@ -41,6 +45,7 @@ export const FileUpload = ({
 	'aria-label': ariaLabel = 'Upload a file',
 	className = '',
 }: FileUploadProps) => {
+	const disabled = disabledProp || uploading;
 	const [isDragOver, setIsDragOver] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -99,10 +104,11 @@ export const FileUpload = ({
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}
 			aria-disabled={disabled || undefined}
+			aria-busy={uploading || undefined}
 			aria-label={ariaLabel}
 			className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 				disabled
-					? 'cursor-default border-zinc-200 opacity-60 dark:border-zinc-800'
+					? `cursor-default border-zinc-200 dark:border-zinc-800 ${uploading ? '' : 'opacity-60'}`
 					: `cursor-pointer ${
 							isDragOver
 								? 'border-action bg-action-light-hover'
@@ -110,7 +116,11 @@ export const FileUpload = ({
 						}`
 			} ${className}`}
 		>
-			<Icon name={IconName.Upload} className="h-6 w-6 text-secondary" />
+			{uploading ? (
+				<Spinner aria-label="Uploading" />
+			) : (
+				<Icon name={IconName.Upload} className="h-6 w-6 text-secondary" />
+			)}
 			{value ? (
 				<div className="flex items-center gap-2">
 					<span className="text-sm font-semibold text-heading">{value.name}</span>

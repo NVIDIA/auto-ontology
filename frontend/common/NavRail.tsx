@@ -54,7 +54,7 @@ const TILE_CLIP = 'block w-9 shrink-0';
 // pieces fill just that gap, outside the tile's curve, with the row's color
 // (`--row`; `--r` is the tile's corner radius, which differs per state).
 const NOTCH =
-	'pointer-events-none absolute hidden size-[var(--r)] [left:calc(var(--r)*-1)] group-hover/rail:block';
+	'pointer-events-none absolute hidden size-[var(--r)] [left:calc(var(--r)*-1)] group-hover/rail:block group-has-[:focus-visible]/rail:block';
 const NOTCH_TOP =
 	'top-0 [background:radial-gradient(circle_at_0_100%,transparent_var(--r),var(--row)_var(--r))]';
 const NOTCH_BOTTOM =
@@ -73,7 +73,7 @@ const ChatHoverIcon = ({ theme }: { theme: Theme }) => {
 
 	return (
 		<span
-			className={`${TILE} hidden rounded group-hover:block group-hover/rail:rounded-r-none ${
+			className={`${TILE} hidden rounded group-hover:block group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none ${
 				dark ? 'bg-action-light-hover' : 'bg-action-light-hover'
 			}`}
 		>
@@ -177,8 +177,8 @@ export const NavRail = ({
 			: '[--r:4px] [--row:transparent] text-body group-hover:[--row:#f1f8e5] group-hover:bg-action-light-hover group-hover:text-action dark:group-hover:[--row:rgba(138,210,26,0.12)] dark:group-hover:bg-action-light-hover';
 
 		const fallbackIconColor = isActive
-			? 'rounded-lg group-hover/rail:rounded-r-none bg-action-selected text-action dark:bg-action-selected'
-			: 'rounded group-hover/rail:rounded-r-none text-body group-hover:bg-action-light-hover group-hover:text-action dark:group-hover:bg-action-light-hover';
+			? 'rounded-lg group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none bg-action-selected text-action'
+			: 'rounded group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none text-body group-hover:bg-action-light-hover group-hover:text-action';
 
 		return (
 			<Link
@@ -209,8 +209,8 @@ export const NavRail = ({
 	};
 
 	return (
-		<nav className="relative h-full w-[60px] shrink-0 border-r border-zinc-200 bg-surface-default dark:border-zinc-800 dark:bg-surface-default">
-			<div className="group/rail absolute inset-y-0 left-0 flex w-full flex-col gap-3 overflow-hidden bg-surface-default px-3 py-4 hover:z-30 hover:w-[148px] hover:shadow-[0_2px_6px_rgba(80,80,80,0.25)] dark:bg-surface-default dark:hover:shadow-[0_2px_6px_rgba(0,0,0,0.4)]">
+		<nav className="relative h-full w-[60px] shrink-0 border-r border-[#e9eaea] bg-surface-default font-sf dark:border-[#3a3a43] dark:bg-[#202026]">
+			<div className="group/rail absolute inset-y-0 left-0 flex w-full flex-col gap-3 overflow-hidden bg-surface-default px-3 py-4 hover:z-30 hover:w-[148px] hover:shadow-[0_2px_6px_rgba(80,80,80,0.25)] has-[:focus-visible]:z-30 has-[:focus-visible]:w-[148px] has-[:focus-visible]:shadow-[0_2px_6px_rgba(80,80,80,0.25)] dark:bg-[#202026] dark:hover:shadow-[0_2px_6px_rgba(0,0,0,0.4)] dark:has-[:focus-visible]:shadow-[0_2px_6px_rgba(0,0,0,0.4)]">
 				{visibleItems.map(renderItem)}
 			</div>
 		</nav>

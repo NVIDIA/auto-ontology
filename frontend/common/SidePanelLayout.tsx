@@ -11,35 +11,19 @@ import {
 	useState,
 	type KeyboardEvent,
 	type PointerEvent,
-	type ReactNode,
 } from 'react';
-
-export type SidePanelLayoutProps = {
-	panel: ReactNode;
-	children: ReactNode;
-	panelAriaLabel?: string;
-	expandAriaLabel?: string;
-	collapseAriaLabel?: string;
-	className?: string;
-	defaultCollapsed?: boolean;
-	expandedWidthClass?: string;
-	collapsedWidthClass?: string;
-	/** Adds the design system's drag bar on the panel's right edge to resize it. */
-	resizable?: boolean;
-	minWidth?: number;
-	maxWidth?: number;
-};
+import type { SidePanelLayoutProps } from '@/types/sidePanelLayout';
 
 // The design system's side panel colors: page background and the divider the
 // panel draws against the page and under its header.
-const PANEL_BG = 'bg-white dark:bg-[#18181b]';
-const DIVIDER_BORDER = 'border-[#e9eaea] dark:border-[#2e2e33]';
+const PANEL_BG = 'bg-white dark:bg-[#202026]';
+const DIVIDER_BORDER = 'border-[#e9eaea] dark:border-[#3a3a43]';
 
 // The drag bar's two states. Hovered — and held while dragging, so it does not
 // flicker when the pointer outruns the bar — it takes the system background and
 // its grips darken to the secondary text color.
 const DRAG_BAR_BG =
-	'bg-white hover:bg-[#f5f7f9] data-dragging:bg-[#f5f7f9] dark:bg-[#18181b] dark:hover:bg-[#121214] dark:data-dragging:bg-[#121214]';
+	'bg-white hover:bg-[#f5f7f9] data-dragging:bg-[#f5f7f9] dark:bg-[#202026] dark:hover:bg-[#121214] dark:data-dragging:bg-[#121214]';
 const GRIP =
 	'bg-[#d3d4d6] group-hover:bg-[#5a5e64] group-data-dragging:bg-[#5a5e64] dark:bg-[#3f3f46] dark:group-hover:bg-[#b8b8c1] dark:group-data-dragging:bg-[#b8b8c1]';
 
@@ -105,21 +89,24 @@ const DragBar = ({
 	onResize: (width: number) => void;
 	getStartWidth: () => number;
 }) => {
-	const drag = useRef<{ startX: number; startWidth: number } | null>(null);
+	const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const clamp = (w: number) => Math.min(maxWidth, Math.max(minWidth, w));
 
 	const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
 		e.preventDefault();
+		// A second finger must not take over a drag that is under way.
+		if (drag.current != null) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
-		drag.current = { startX: e.clientX, startWidth: getStartWidth() };
+		drag.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: getStartWidth() };
 		setDragging(true);
 	};
 	const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-		if (drag.current == null) return;
+		if (drag.current == null || drag.current.pointerId !== e.pointerId) return;
 		onResize(clamp(drag.current.startWidth + e.clientX - drag.current.startX));
 	};
 	const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+		if (drag.current != null && drag.current.pointerId !== e.pointerId) return;
 		drag.current = null;
 		setDragging(false);
 		if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -186,13 +173,15 @@ export const SidePanelLayout = ({
 	// Null until the user drags, so the panel keeps its class width until then.
 	const [width, setWidth] = useState<number | null>(null);
 	const asideRef = useRef<HTMLElement>(null);
-	// The class width before the first drag, so the separator can report it.
-	const [initialWidth, setInitialWidth] = useState<number | null>(null);
+	// The panel's rendered width, for the separator before anything has been dragged.
+	const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
 	useEffect(() => {
-		if (resizable && !collapsed && width == null) {
-			setInitialWidth(asideRef.current?.offsetWidth ?? null);
-		}
-	}, [resizable, collapsed, width]);
+		const aside = asideRef.current;
+		if (aside == null || !resizable || collapsed) return undefined;
+		const observer = new ResizeObserver(() => setMeasuredWidth(aside.offsetWidth));
+		observer.observe(aside);
+		return () => observer.disconnect();
+	}, [resizable, collapsed]);
 	useEffect(() => {
 		if (!focusToggleRef.current) return;
 		focusToggleRef.current = false;
@@ -204,7 +193,7 @@ export const SidePanelLayout = ({
 
 	return (
 		// The page behind the panel takes the design's System background.
-		<div className={`flex h-full w-full bg-white dark:bg-[#121214] ${className}`}>
+		<div className={`flex h-full w-full bg-white dark:bg-[#0b0b0d] ${className}`}>
 			<aside
 				ref={asideRef}
 				// The dragged width is a runtime value, so it cannot be a class.
@@ -235,7 +224,7 @@ export const SidePanelLayout = ({
 						</div>
 						{resizable ? (
 							<DragBar
-								width={width ?? initialWidth}
+								width={width ?? measuredWidth}
 								minWidth={minWidth}
 								maxWidth={maxWidth}
 								onResize={setWidth}

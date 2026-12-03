@@ -246,7 +246,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		>
 			<div className="w-full space-y-5">
 				<div className="flex items-center gap-2">
-					<Icon name={IconName.Tag} className="h-5 w-5 shrink-0 text-body" />
+					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
 					{tag == null ? (
 						<SkeletonBlock className="h-5 w-48" />
 					) : (

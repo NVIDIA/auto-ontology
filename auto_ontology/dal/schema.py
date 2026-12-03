@@ -215,6 +215,8 @@ catalog_schema = Table(
     _certified("description_certified"),
     _imported_id(),
     _owner_id(),
+    # When the schema entered the catalog: the database page's "Added".
+    Column("created", DateTime(timezone=True), server_default=func.now()),
     UniqueConstraint("database_id", "name", name="uq_catalog_schema_database_name"),
 )
 

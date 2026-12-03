@@ -23,6 +23,8 @@ import { getAnalysisFlags } from '@/lib/server/analysisFlags';
 import { connectionQueries } from '@/lib/queries/connections';
 import { tagQueries } from '@/lib/queries/tags';
 import { zoneQueries } from '@/lib/queries/zones';
+import packageJson from '../package.json';
+import { THEME_INIT_SCRIPT } from '@/lib/theme';
 import './globals.css';
 
 const isLoginOrOauthPath = (pathname: string): boolean =>
@@ -90,7 +92,8 @@ export default async function RootLayout({
 	const session = await getCurrentSession();
 	const isAdmin = session?.user.role === Role.Admin;
 	// Injected at runtime by the Helm chart from the chart version (.Chart.Version).
-	const appVersion = process.env.APP_VERSION;
+	// Falls back to the package version where the chart does not set it (local dev).
+	const appVersion = process.env.APP_VERSION || packageJson.version;
 	const pathname = (await headers()).get('x-auto-ontology-pathname') ?? '';
 	const showAppChrome = Boolean(session) && !isLoginOrOauthPath(pathname);
 	// Only read where `showAppChrome` holds, which is where there is a session.
@@ -102,7 +105,14 @@ export default async function RootLayout({
 		: true;
 
 	return (
-		<html lang="en" className={`${geistMono.variable} h-full font-sans antialiased`}>
+		<html
+			lang="en"
+			className={`${geistMono.variable} h-full font-sans antialiased`}
+			suppressHydrationWarning
+		>
+			<head>
+				<script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+			</head>
 			<body className="flex h-full flex-col bg-surface-default text-heading dark:bg-zinc-950">
 				<QueryProvider>
 					<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>

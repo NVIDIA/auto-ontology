@@ -37,10 +37,19 @@ const stripHoverClasses = (classes: string): string =>
 		.filter((token) => token !== '' && !token.includes('hover:'))
 		.join(' ');
 
+// Every table has the design's row heights — 32px headers over 36px rows — so a
+// caller's vertical padding and height are dropped and a cell's content is
+// centred in the row, whatever it holds.
+const withoutVertical = (classes: string): string =>
+	classes
+		.split(/\s+/)
+		.filter((token) => token !== '' && !/^(py|pt|pb|h)-/.test(token))
+		.join(' ');
+
 const bodyCellClasses = <T,>(column: TableColumn<T>, cellClassName: string): string =>
 	cx(
-		cellClassName,
-		'align-top',
+		withoutVertical(cellClassName),
+		'h-9 py-1.5 align-middle',
 		column.nowrap && 'whitespace-nowrap',
 		column.truncate && (column.maxWidthClass ?? 'max-w-0'),
 		column.className,
@@ -64,6 +73,7 @@ export const Table = <T,>({
 	layout = 'fixed',
 	textClassName = 'text-sm',
 	cellClassName = 'px-4 py-3',
+	headerCellClassName,
 	minWidthClass,
 	containerClassName,
 	theadClassName,
@@ -104,7 +114,12 @@ export const Table = <T,>({
 					{columns.map((column) => (
 						<th
 							key={column.key}
-							className={cx(cellClassName, column.width, column.headerClassName)}
+							className={cx(
+								withoutVertical(headerCellClassName ?? cellClassName),
+								'h-8 py-1 align-middle',
+								column.width,
+								column.headerClassName,
+							)}
 						>
 							{column.header}
 						</th>

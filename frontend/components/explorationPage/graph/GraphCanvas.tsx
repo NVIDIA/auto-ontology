@@ -145,7 +145,7 @@ const HOVER_LABEL_BACKGROUND_LIGHT = '#ffffff';
 const HOVER_LABEL_BACKGROUND_DARK = '#222226';
 
 const prefersDarkMode = () =>
-	typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
 
 const EDGE_BRAND_COLOR = '#76b900';
 
@@ -1643,9 +1643,8 @@ export const GraphCanvas = ({
 		// The OS color scheme can change without remounting this component
 		// (e.g. the system switching themes at sunset); react to it live
 		// instead of leaving stale light/dark colors until the next navigation.
-		const colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
-		const handleColorSchemeChange = (event: MediaQueryListEvent) => {
-			isDark = event.matches;
+		const handleColorSchemeChange = () => {
+			isDark = prefersDarkMode();
 			edgeColors = getEdgeColors(isDark);
 			const nextNodeTypeColor = isDark ? NODE_TYPE_COLOR_DARK : NODE_TYPE_COLOR_LIGHT;
 			graphology.forEachNode((node, attributes) => {
@@ -1656,7 +1655,11 @@ export const GraphCanvas = ({
 			});
 			renderer.refresh();
 		};
-		colorSchemeQuery.addEventListener('change', handleColorSchemeChange);
+		const themeObserver = new MutationObserver(handleColorSchemeChange);
+		themeObserver.observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ['data-theme'],
+		});
 
 		const resizeObserver = new ResizeObserver((entries) => {
 			// ResizeObserver fires immediately on observe() and again during
@@ -1684,7 +1687,7 @@ export const GraphCanvas = ({
 		return () => {
 			window.clearTimeout(centerTimeout);
 			if (bboxAnimationFrame != null) cancelAnimationFrame(bboxAnimationFrame);
-			colorSchemeQuery.removeEventListener('change', handleColorSchemeChange);
+			themeObserver.disconnect();
 			window.removeEventListener('blur', handleWindowBlur);
 			resizeObserver.disconnect();
 			onControllerChange(null);

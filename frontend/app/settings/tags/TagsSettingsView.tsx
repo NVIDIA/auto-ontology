@@ -17,7 +17,7 @@ import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import { SkeletonRows } from '@/common/Skeleton';
 import { Table } from '@/common/Table';
 import { Text } from '@/common/Text';
@@ -249,7 +249,7 @@ const TagsList = () => {
 					onClick={(e) => e.stopPropagation()}
 					className="flex min-w-0 items-center gap-3"
 				>
-					<Icon name={IconName.Tag} className="h-4 w-4 shrink-0 text-secondary" />
+					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-secondary" />
 					<Text text={tag.name} />
 				</Link>
 			),
@@ -374,7 +374,7 @@ const TagsList = () => {
 					    is empty *because* of the box, and taking it away would leave
 					    no way to clear the query and get the tags back. */}
 					{hasLoaded && (tags.length > 0 || searching) ? (
-						<SearchInput
+						<InputsSearch
 							value={query}
 							onChange={setQuery}
 							placeholder="Search Tags…"
@@ -447,7 +447,7 @@ const TagsList = () => {
 						htmlFor="tag-name"
 						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading"
 					>
-						<Icon name={IconName.Tag} className="h-4 w-4 text-secondary" />
+						<Icon name={IconName.Tag} className="h-6 w-6 text-secondary" />
 						Tag Name
 						<span className="font-normal text-secondary">
 							(Max. {MAX_TAG_NAME_LENGTH})

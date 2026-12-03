@@ -7571,6 +7571,110 @@
             }
           },
           {
+            "description": "What to order the terms by.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order the terms by.",
+              "enum": [
+                "name",
+                "certification",
+                "attributes",
+                "column_attributes",
+                "sql_attributes",
+                "related_terms"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Comma-separated zone ids: only terms in any of them.",
+            "in": "query",
+            "name": "filter_zone_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated zone ids: only terms in any of them.",
+              "title": "Filter Zone Ids"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids: only terms owned by any of them.",
+            "in": "query",
+            "name": "filter_owner_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids: only terms owned by any of them.",
+              "title": "Filter Owner Ids"
+            }
+          },
+          {
+            "description": "Comma-separated statuses (pending, partial, certified): only terms with any of them.",
+            "in": "query",
+            "name": "filter_certifications",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated statuses (pending, partial, certified): only terms with any of them.",
+              "title": "Filter Certifications"
+            }
+          },
+          {
+            "description": "Comma-separated tag ids: only terms carrying any of them.",
+            "in": "query",
+            "name": "filter_tag_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated tag ids: only terms carrying any of them.",
+              "title": "Filter Tag Ids"
+            }
+          },
+          {
             "description": "Rows to skip before the page starts.",
             "in": "query",
             "name": "skip",
@@ -9361,6 +9465,18 @@
         "additionalProperties": true,
         "description": "One catalog database. ``schemas`` is always empty — the tree is lazy.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
           "description": {
             "anyOf": [
               {
@@ -9371,6 +9487,17 @@
               }
             ],
             "title": "Description"
+          },
+          "dialect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dialect"
           },
           "id": {
             "title": "Id",
@@ -9408,6 +9535,18 @@
               }
             ],
             "title": "Owner Id"
+          },
+          "pulled": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pulled"
           },
           "schemas": {
             "items": {
@@ -11721,6 +11860,18 @@
         "additionalProperties": true,
         "description": "One schema of a database, with how many tables it holds.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
           "description": {
             "anyOf": [
               {
