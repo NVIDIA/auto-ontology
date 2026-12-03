@@ -68,7 +68,7 @@ const tablePath = (databaseId: string, schemaId: string, table: Table): string =
  * ends. Save waits for none to be pending, so a tag cannot land on a draft a save is about to clear.
  */
 const TagCreationContext = createContext<{
-	track: (delta: number) => void;
+	track: (delta: number, session: number) => void;
 	/** Which edit session is open, as a number that changes each time one starts or ends. */
 	session: () => number;
 	/** Puts a tag on a table's draft, whatever that draft holds by now. */
@@ -119,11 +119,12 @@ const TableTagsEditor = ({
 	};
 	// Save is held back while this runs, so the draft the tag lands on is not one a save clears.
 	const create = async (name: string): Promise<{ error?: string }> => {
-		trackCreation(1);
+		const started = session();
+		trackCreation(1, started);
 		try {
 			return await createTag(name);
 		} finally {
-			trackCreation(-1);
+			trackCreation(-1, started);
 		}
 	};
 	return (
@@ -159,7 +160,7 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 				<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
 					{table.name}
 				</span>
-				<CertificationBadge status={certificationOf(table)} iconOnly decorative />
+				<CertificationBadge status={certificationOf(table)} iconOnly focusable={false} />
 				<span className="sr-only">
 					{table.description_certified === true ? 'Certified' : 'Not certified'}
 				</span>
@@ -367,14 +368,24 @@ export const SchemaTables = ({
 	const [saved, setSaved] = useState<Record<string, TableEdit>>({});
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
-	// Tags being made by the editors on the page; Save waits for them.
-	const [creatingTags, setCreatingTags] = useState(0);
-	const trackCreation = useCallback((delta: number) => setCreatingTags((n) => n + delta), []);
 	// Changes each time edit mode starts or ends, for work that outlives the session it began in.
-	const editSession = useRef(0);
+	const [sessionState, setSessionState] = useState({ editing, id: 0 });
+	if (sessionState.editing !== editing) setSessionState({ editing, id: sessionState.id + 1 });
+	const editSession = useRef(sessionState.id);
 	useEffect(() => {
-		editSession.current += 1;
-	}, [editing]);
+		editSession.current = sessionState.id;
+	}, [sessionState.id]);
+	// Tags being made by the editors on the page, by the session that started them. Save waits
+	// for the open session's: a request left over from a discarded one still updates the shared
+	// tag list, but must not hold back Save in the session that follows.
+	const [creatingBySession, setCreatingBySession] = useState<Record<number, number>>({});
+	const creatingTags = creatingBySession[sessionState.id] ?? 0;
+	const trackCreation = useCallback((delta: number, started: number) => {
+		setCreatingBySession((held) => ({
+			...held,
+			[started]: Math.max(0, (held[started] ?? 0) + delta),
+		}));
+	}, []);
 	// The tables as last rendered, for a draft update that runs after they have changed.
 	const tablesRef = useRef<Table[]>([]);
 	const addTag = useCallback((tableId: string, tag: TagChip) => {

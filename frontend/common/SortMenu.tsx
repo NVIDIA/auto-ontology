@@ -6,20 +6,14 @@
 
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
+import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 
-export type SortDirection = 'asc' | 'desc';
-
-export type SortMenuOption = {
-	key: string;
-	label: string;
-};
-
-type SortMenuProps = {
+type SortMenuProps<K extends string> = {
 	/** What can be sorted by, in the order they are listed. */
-	options: SortMenuOption[];
-	sortBy: string;
+	options: SortMenuOption<K>[];
+	sortBy: K;
 	direction: SortDirection;
-	onChange: (sortBy: string, direction: SortDirection) => void;
+	onChange: (sortBy: K, direction: SortDirection) => void;
 	/** Draws the trigger as the design's 36px bordered toolbar button instead of a bare icon. */
 	bordered?: boolean;
 };
@@ -48,13 +42,13 @@ const DIRECTIONS: { key: SortDirection; label: string }[] = [
  * icon button: the direction first, then what to sort by, a check on each
  * current choice. Choosing keeps the menu open so both can be set.
  */
-export const SortMenu = ({
+export const SortMenu = <K extends string>({
 	options,
 	sortBy,
 	direction,
 	onChange,
 	bordered = false,
-}: SortMenuProps) => (
+}: SortMenuProps<K>) => (
 	<Popover
 		menu
 		// The anchor wraps the button, so it is a flex box too: as a block it would add a line box and push the button to the top of its row.

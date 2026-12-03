@@ -113,7 +113,11 @@ export const TagPicker = ({
 			panelClassName="w-[406px] max-w-[calc(100vw-32px)] overflow-hidden"
 		>
 			{() => (
-				<div role="dialog" aria-label="Add tags">
+				<div
+					role="dialog"
+					aria-label="Add tags"
+					className="flex max-h-[min(560px,calc(100vh-32px))] flex-col"
+				>
 					{/* The picked tags: two rows and the padding above and below them, scrolling inside
 					    when there are more, with the scroll bar always showing. Just the label while empty. */}
 					<div
@@ -167,7 +171,8 @@ export const TagPicker = ({
 							autoFocus
 						/>
 					</div>
-					<div className="py-1.5">
+					{/* Only the options scroll, so the search box and Manage Tags stay reachable. */}
+					<div className="min-h-0 flex-1 overflow-y-auto py-1.5">
 						{left.map((tag) => (
 							<div key={tag.id} className="flex items-center px-4 py-1">
 								<button

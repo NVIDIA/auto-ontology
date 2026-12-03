@@ -12,16 +12,11 @@ import type { CatalogToolbarProps } from '@/types/dataConnectors';
 import { InputsSearch } from '@/common/InputsSearch';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
-import { SortMenu, TOOLBAR_BUTTON, type SortDirection } from '@/common/SortMenu';
+import { SortMenu, TOOLBAR_BUTTON } from '@/common/SortMenu';
+import type { SortDirection } from '@/types/sortMenu';
 import { TermSortKey, TermsViewMode } from '@/enums/termsListing';
 import { EMPTY_TERM_FILTERS, hasActiveFilters } from '@/lib/termsListing';
-import type { TermFilterOption, TermFilters } from '@/types/termsListing';
-
-export type TermFilterOptions = {
-	owners: TermFilterOption[];
-	certifications: TermFilterOption[];
-	tags: TermFilterOption[];
-};
+import type { TermFilterOption, TermFilterOptions, TermFilters } from '@/types/termsListing';
 
 type TermsToolbarProps = {
 	searchQuery: string;
@@ -265,7 +260,7 @@ export const TermsToolbar = ({
 					sortBy={sortBy}
 					direction={direction}
 					onChange={(nextSortBy, nextDirection) =>
-						onSortChange(nextSortBy as TermSortKey, nextDirection)
+						onSortChange(nextSortBy, nextDirection)
 					}
 				/>
 				<button

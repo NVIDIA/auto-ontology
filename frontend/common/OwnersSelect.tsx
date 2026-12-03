@@ -209,6 +209,8 @@ export const OwnersSelect = ({
 	return (
 		<Popover
 			className="w-full"
+			// An open menu closes when the control is disabled, so a pick cannot land mid-save.
+			disabled={disabled}
 			restoreFocus
 			align={stretch ? PopoverAlign.Stretch : PopoverAlign.Right}
 			// The panel's default surface is a bordered card with a large shadow;
@@ -256,7 +258,7 @@ export const OwnersSelect = ({
 					value={value}
 					onSelect={(ownerId) => {
 						close();
-						onChange(ownerId);
+						if (!disabled) onChange(ownerId);
 					}}
 				/>
 			)}

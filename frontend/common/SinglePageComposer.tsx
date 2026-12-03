@@ -4,7 +4,15 @@
 
 'use client';
 
-import { forwardRef, useEffect, useRef, useState, useCallback, type ReactNode } from 'react';
+import {
+	forwardRef,
+	useEffect,
+	useRef,
+	useState,
+	useCallback,
+	useMemo,
+	type ReactNode,
+} from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { Spinner } from '@/common/Spinner';
@@ -43,9 +51,15 @@ import { OwnersSelect } from '@/common/OwnersSelect';
 import { ownerChoices } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { Owner } from '@/types/owners';
-import { CatalogPanelContext, SidePanel, type SidePanelBulk } from '@/common/SidePanel';
+import {
+	CatalogPanelContext,
+	CatalogTagCreationContext,
+	SidePanel,
+	type SidePanelBulk,
+} from '@/common/SidePanel';
 import { Toast } from '@/common/Toast';
-import { SortMenu, type SortDirection } from '@/common/SortMenu';
+import { SortMenu } from '@/common/SortMenu';
+import type { SortDirection } from '@/types/sortMenu';
 import { Label } from '@/common/Label';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { Button } from '@/common/Button';
@@ -1106,16 +1120,18 @@ function renderComposerSection(
 								if (col.type === ComposerColumnType.DATA_TYPE) {
 									const typeName = typeof value === 'string' ? value : '';
 									return (
+										// The type stays as text beside its icon, so keyboard users can read it too.
 										<span
 											title={typeName}
-											className="flex items-center justify-center"
-											role="img"
-											aria-label={typeName || 'Unknown type'}
+											className="flex min-w-0 items-center gap-1"
 										>
 											<Icon
 												name={columnTypeIcon(typeName)}
-												className="h-6 w-6"
+												className="h-6 w-6 shrink-0"
 											/>
+											<span className="truncate">
+												{typeName || 'Unknown type'}
+											</span>
 										</span>
 									);
 								}
@@ -1425,6 +1441,34 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 		const titleInputRef = useRef<HTMLInputElement>(null);
 		const pendingEditsRef = useRef<Record<string, ComposerEditValue>>({});
 
+		// Tags being made from the side panel, by the edit session that started them. Save waits for
+		// the open session's, so a tag cannot finish after the save has read the staged selection.
+		// A request left over from a discarded session still updates the tag list.
+		const [editSessionState, setEditSessionState] = useState({
+			active: isEditingActive,
+			id: 0,
+		});
+		if (editSessionState.active !== isEditingActive) {
+			setEditSessionState({ active: isEditingActive, id: editSessionState.id + 1 });
+		}
+		const editSessionRef = useRef(editSessionState.id);
+		useEffect(() => {
+			editSessionRef.current = editSessionState.id;
+		}, [editSessionState.id]);
+		const [creatingBySession, setCreatingBySession] = useState<Record<number, number>>({});
+		const holdSave = (creatingBySession[editSessionState.id] ?? 0) > 0;
+		const tagCreation = useMemo(
+			() => ({
+				track: (delta: number, started: number) =>
+					setCreatingBySession((held) => ({
+						...held,
+						[started]: Math.max(0, (held[started] ?? 0) + delta),
+					})),
+				session: () => editSessionRef.current,
+			}),
+			[],
+		);
+
 		// Reset the save error when an *externally* controlled `isEditingMode` prop
 		// flips to true (e.g. a parent toggling edit mode) — mirrors what the
 		// internal "Edit" button already does for `localEditingMode`. Adjusted
@@ -1455,7 +1499,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 
 		const handleSave = async () => {
 			const edits = pendingEditsRef.current;
-			if (saving) return;
+			if (saving || holdSave) return;
 
 			const hasPendingEdits = Object.keys(edits).length > 0;
 			const usesDefaultCatalogSave = onPatchEdits == null;
@@ -1602,7 +1646,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 							{inlineSaveSectionId == null && (
 								<button
 									type="button"
-									disabled={saving}
+									disabled={saving || holdSave}
 									onClick={() => {
 										void handleSave();
 									}}
@@ -1639,7 +1683,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 									theme={ButtonTheme.Primary}
 									size={Size.REGULAR}
 									type="button"
-									disabled={saving}
+									disabled={saving || holdSave}
 									onClick={() => {
 										void handleSave();
 									}}
@@ -1964,29 +2008,31 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					</main>
 
 					{rightPanel ? (
-						<CatalogPanelContext.Provider value={catalogStyle}>
-							<aside
-								className={`flex min-h-0 min-w-0 flex-col overflow-y-auto border-l ${
-									catalogStyle
-										? 'border-[#e9eaea] bg-surface-default dark:border-[#2e2e33] dark:bg-[#18181b]'
-										: 'border-zinc-200/80 bg-gradient-to-b from-zinc-50/95 to-white dark:border-zinc-700/80 dark:from-zinc-950 dark:to-zinc-950/90'
-								}`}
-							>
-								{rightPanel.slot ? (
-									<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-5">
-										{rightPanel.slot}
-									</div>
-								) : (
-									<SidePanel
-										bulks={rightPanel.bulks}
-										isEditing={isEditingActive}
-										onChange={(id, value) => {
-											pendingEditsRef.current[id] = value;
-										}}
-									/>
-								)}
-							</aside>
-						</CatalogPanelContext.Provider>
+						<CatalogTagCreationContext.Provider value={tagCreation}>
+							<CatalogPanelContext.Provider value={catalogStyle}>
+								<aside
+									className={`flex min-h-0 min-w-0 flex-col overflow-y-auto border-l ${
+										catalogStyle
+											? 'border-[#e9eaea] bg-surface-default dark:border-[#2e2e33] dark:bg-[#18181b]'
+											: 'border-zinc-200/80 bg-gradient-to-b from-zinc-50/95 to-white dark:border-zinc-700/80 dark:from-zinc-950 dark:to-zinc-950/90'
+									}`}
+								>
+									{rightPanel.slot ? (
+										<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-5">
+											{rightPanel.slot}
+										</div>
+									) : (
+										<SidePanel
+											bulks={rightPanel.bulks}
+											isEditing={isEditingActive}
+											onChange={(id, value) => {
+												pendingEditsRef.current[id] = value;
+											}}
+										/>
+									)}
+								</aside>
+							</CatalogPanelContext.Provider>
+						</CatalogTagCreationContext.Provider>
 					) : null}
 				</div>
 

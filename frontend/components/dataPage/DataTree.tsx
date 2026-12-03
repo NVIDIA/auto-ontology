@@ -354,12 +354,12 @@ function TableBlock({
 	tableLoadRef: string;
 	selectedId?: string;
 	pathBase: string;
-	onLoadColumns: (tableCompoundId: string) => void;
+	onLoadColumns: (tableCompoundId: string) => Promise<void>;
 }) {
 	const router = useRouter();
 	const focusInsideTable = focusIsInsideSubtree(tableFocusPath, selectedId);
 	const [open, setOpen] = useOpenBranch(tableFocusPath, focusInsideTable, selectedId, false);
-	const fetchedOnce = useRef(false);
+	const [loadingColumns, setLoadingColumns] = useState(false);
 	const syncTableFocus = useCallback(() => {
 		router.replace(catalogPathFromFocusId(tableFocusPath, pathBase), { scroll: false });
 	}, [router, pathBase, tableFocusPath]);
@@ -372,14 +372,28 @@ function TableBlock({
 
 	const hasChildren = table.columns_count > 0;
 
+	// Loads on open, and again on the next open if the request failed, since a
+	// collapse cancels the effect and a reopen runs it afresh.
 	useEffect(() => {
-		if (open && !fetchedOnce.current && table.columns.length === 0 && table.columns_count > 0) {
-			fetchedOnce.current = true;
-			onLoadColumns(tableLoadRef);
-		}
+		if (!open || table.columns.length > 0 || table.columns_count === 0) return;
+		let cancelled = false;
+		void (async () => {
+			await Promise.resolve();
+			if (cancelled) return;
+			setLoadingColumns(true);
+			try {
+				await onLoadColumns(tableLoadRef);
+			} finally {
+				if (!cancelled) setLoadingColumns(false);
+			}
+		})();
+		return () => {
+			cancelled = true;
+			setLoadingColumns(false);
+		};
 	}, [open, table.columns.length, table.columns_count, tableLoadRef, onLoadColumns]);
 
-	const loading = open && table.columns.length === 0 && table.columns_count > 0;
+	const loading = open && loadingColumns;
 	const tableInfo = catalogNodeInfo[getTableType(table.table_type)];
 
 	return (
@@ -428,7 +442,7 @@ function SchemaBlock({
 	schema: Schema;
 	selectedId?: string;
 	pathBase: string;
-	onLoadColumns: (tableCompoundId: string) => void;
+	onLoadColumns: (tableCompoundId: string) => Promise<void>;
 	onLoadTables: (schemaCompoundId: string) => Promise<void>;
 }) {
 	const router = useRouter();
@@ -518,14 +532,17 @@ function DatabaseBlock({
 	database: Database;
 	selectedId?: string;
 	pathBase: string;
-	onLoadColumns: (tableCompoundId: string) => void;
-	onLoadSchemas: (dbId: string) => Promise<void>;
+	onLoadColumns: (tableCompoundId: string) => Promise<void>;
+	onLoadSchemas: (dbId: string) => Promise<boolean>;
 	onLoadTables: (schemaCompoundId: string) => Promise<void>;
 }) {
 	const router = useRouter();
 	const focusInsideDatabase = focusIsInsideSubtree(database.id, selectedId);
 	const [open, setOpen] = useOpenBranch(database.id, focusInsideDatabase, selectedId, false);
-	const hasChildren = database.schemas.length > 0 || !open;
+	// Only a database whose schema read succeeded and came back empty has no
+	// arrow; one that failed keeps it, so closing and reopening retries.
+	const [confirmedEmpty, setConfirmedEmpty] = useState(false);
+	const hasChildren = database.schemas.length > 0 || !confirmedEmpty;
 	const [loadingSchemas, setLoadingSchemas] = useState(false);
 	const syncDatabaseFocus = useCallback(() => {
 		router.replace(catalogPathFromFocusId(database.id, pathBase), { scroll: false });
@@ -545,7 +562,8 @@ function DatabaseBlock({
 			if (cancelled) return;
 			setLoadingSchemas(true);
 			try {
-				await onLoadSchemas(database.id);
+				const ok = await onLoadSchemas(database.id);
+				if (ok && !cancelled) setConfirmedEmpty(true);
 			} finally {
 				if (!cancelled) setLoadingSchemas(false);
 			}
@@ -654,12 +672,13 @@ export function DataTree({
 	const loadSchemasForDatabase = useCallback(
 		async (dbId: string) => {
 			const res = await datasources.getSchemasForDatabase(dbId);
-			if (res.error || !res.data) return;
+			if (res.error || !res.data) return false;
 			setDatabases((prev) => {
 				const next = mergeSchemasIntoDatabase(prev, dbId, res.data);
 				scheduleTreeDataNotify(onTreeDataUpdated, next);
 				return next;
 			});
+			return true;
 		},
 		[onTreeDataUpdated],
 	);

@@ -47,7 +47,7 @@ import { canEditEntity, changedOwnerId, entityOwnerSection } from '@/lib/owners'
 import { fetchOwnerDirectory, ownerQueries } from '@/lib/queries/owners';
 import { OwnerPermission } from '@/types/owners';
 import { useSession } from '@/auth/auth-client';
-import type { SortDirection } from '@/common/SortMenu';
+import type { SortDirection } from '@/types/sortMenu';
 import { CertificationStatus } from '@/enums/certification';
 import { TermSortKey, TermsViewMode } from '@/enums/termsListing';
 import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
@@ -57,7 +57,8 @@ import type { TermDraft, TermFilters, TermsEditing } from '@/types/termsListing'
 import { TermCard } from './TermCard';
 import { TermEditCard } from './TermEditCard';
 import { TermsTable } from './TermsTable';
-import { TermsToolbar, type TermFilterOptions } from './TermsToolbar';
+import { TermsToolbar } from './TermsToolbar';
+import type { TermFilterOptions } from '@/types/termsListing';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import { SqlEditor } from '@/common/SqlBlock';
 import { Toast } from '@/common/Toast';
@@ -180,13 +181,16 @@ export const TermsView = () => {
 	// them: it returns name order and the loaded pages are re-ordered below.
 	const serverSort = sortBy === TermSortKey.Owner ? TermSortKey.Name : sortBy;
 	const listingKey = JSON.stringify([debouncedSearchQuery, filters, serverSort, sortDirection]);
-	const listingKeyRef = useRef(listingKey);
 	// The table view is paged. Another search, filter or order starts it over at page one.
 	const [tablePageState, setTablePageState] = useState({ key: listingKey, page: 1 });
 	const tablePage = tablePageState.key === listingKey ? tablePageState.page : 1;
+	// Also covers the view and the table page, which change what is on screen
+	// without changing the search, filters or order.
+	const visibleKey = JSON.stringify([listingKey, viewMode, tablePage]);
+	const listingKeyRef = useRef(visibleKey);
 	useEffect(() => {
-		listingKeyRef.current = listingKey;
-	}, [listingKey]);
+		listingKeyRef.current = visibleKey;
+	}, [visibleKey]);
 	/**
 	 * The focused term as the single-term endpoint returned it. A term opened by
 	 * link isn't necessarily on the pages the list has loaded, so the detail
@@ -263,7 +267,11 @@ export const TermsView = () => {
 	const fetchTermsPage = useCallback(
 		async (skip: number, limit: number) => {
 			const query = debouncedSearchQuery;
-			const requestKey = JSON.stringify([query, filters, serverSort, sortDirection]);
+			const requestKey = JSON.stringify([
+				JSON.stringify([query, filters, serverSort, sortDirection]),
+				viewMode,
+				tablePage,
+			]);
 			// The table reads the window its page covers; the cards read from the top and go on.
 			const offset = viewMode === TermsViewMode.Table ? (tablePage - 1) * TABLE_PAGE_SIZE : 0;
 			const res = await termsApi.list({
@@ -1290,7 +1298,14 @@ export const TermsView = () => {
 		const messages: string[] = [];
 		for (const [termId, draft] of Object.entries(drafts)) {
 			const term = terms.find((item) => item.id === termId);
-			if (term == null) continue;
+			if (term == null) {
+				// Hidden by a changed search or filter: keep the draft, never count it as saved.
+				failed[termId] = draft;
+				messages.push(
+					'Some edited terms are hidden by the current search or filters and were not saved. Clear them to save those terms.',
+				);
+				continue;
+			}
 			const patch: { description?: string; owner_id?: string | null } = {};
 			if (draft.description !== undefined && draft.description !== (term.description ?? '')) {
 				patch.description = draft.description;
@@ -1298,7 +1313,7 @@ export const TermsView = () => {
 			const nextOwner =
 				draft.owner_id === undefined
 					? undefined
-					: changedOwnerId(draft.owner_id, term.owner_id);
+					: changedOwnerId(draft.owner_id ?? '', term.owner_id);
 			if (nextOwner !== undefined) patch.owner_id = nextOwner;
 			if (Object.keys(patch).length > 0) {
 				const res = await termsApi.update(termId, patch);

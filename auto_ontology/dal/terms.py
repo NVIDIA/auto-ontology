@@ -763,9 +763,15 @@ def _related_terms_page(
     rows = store().query_read(
         select(s.term.c.id, func.lower(s.term.c.name).label("name")).where(*conditions)
     )
+    if not rows:
+        return []
+    # Only the matching terms get a count; their neighbours are still resolved
+    # across the whole accessible graph, so the ranking is unchanged.
     counts = {
         row["term_id"]: row["count"]
-        for row in fetch_related_terms_counts(zone_ids, None, data_ids_by_zone)
+        for row in fetch_related_terms_counts(
+            zone_ids, [row["id"] for row in rows], data_ids_by_zone
+        )
     }
     ordered = sorted(rows, key=lambda row: row["id"])
     ordered.sort(key=lambda row: row["name"], reverse=descending)

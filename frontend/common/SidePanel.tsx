@@ -117,6 +117,17 @@ const AO_TAG_PILL =
 /** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
 export const CatalogPanelContext = createContext(false);
 
+/**
+ * How the tags editor tells the page that a tag is being made: `+1` when it starts and `-1` when it
+ * ends, for the edit session it started in. The page holds Save until none is pending in the open
+ * session, so a tag cannot finish after the save has read the staged selection.
+ */
+export const CatalogTagCreationContext = createContext<{
+	track: (delta: number, session: number) => void;
+	/** The open edit session, as a number that changes each time one starts or ends. */
+	session: () => number;
+}>({ track: () => {}, session: () => 0 });
+
 const PanelBlock = ({
 	title,
 	editing = false,
@@ -358,6 +369,7 @@ const CatalogTagsEditor = ({
 	onChange: (id: string, value: string[]) => void;
 }) => {
 	const queryClient = useQueryClient();
+	const { track: trackCreation, session } = useContext(CatalogTagCreationContext);
 	// The field opens the picker too, by pressing the plus button the picker hangs from.
 	const plusRef = useRef<HTMLButtonElement>(null);
 	const fieldRef = useRef<HTMLDivElement>(null);
@@ -391,7 +403,7 @@ const CatalogTagsEditor = ({
 		);
 	};
 
-	const create = async (name: string): Promise<{ error?: string }> => {
+	const createTag = async (name: string, started: number): Promise<{ error?: string }> => {
 		const response = await tagsApi.create({ name });
 		if (response.error) return { error: response.message ?? 'Failed to create the tag.' };
 		const tag = response.data;
@@ -400,10 +412,20 @@ const CatalogTagsEditor = ({
 		// Into the shared vocabulary, so every other picker and the tag settings know of it.
 		await addTagToVocabulary(queryClient, chip);
 		// The tag exists either way; staging it is only for an edit still open.
-		if (!mountedRef.current) return {};
+		if (!mountedRef.current || session() !== started) return {};
 		setCreated((current) => [...current, chip]);
 		apply([...tagsRef.current, chip]);
 		return {};
+	};
+	// Save is held back while this runs, so the selection it stages is one the save will read.
+	const create = async (name: string): Promise<{ error?: string }> => {
+		const started = session();
+		trackCreation(1, started);
+		try {
+			return await createTag(name, started);
+		} finally {
+			trackCreation(-1, started);
+		}
 	};
 
 	return (

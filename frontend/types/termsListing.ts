@@ -17,6 +17,13 @@ export type TermFilters = {
 /** One choice in a Filter By group. */
 export type TermFilterOption = { value: string; label: string; owner?: Owner };
 
+/** The choices offered in each Filter By group. */
+export type TermFilterOptions = {
+	owners: TermFilterOption[];
+	certifications: TermFilterOption[];
+	tags: TermFilterOption[];
+};
+
 /** The attribute totals shown on a card and in the table. */
 export type TermAttributeCounts = {
 	columnAttributes: Map<string, number>;

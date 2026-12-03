@@ -55,36 +55,50 @@ const SchemaCard = ({
 	databaseId,
 	schema,
 	owners,
+	disabled = false,
 }: {
 	databaseId: string;
 	schema: Schema;
 	owners: Owner[];
-}) => (
-	<Link
-		href={schemaPath(databaseId, schema)}
-		className={`${CARD_SURFACE} flex flex-col gap-2 p-5`}
-		data-testid={`schema-card-${schema.schema_name}`}
-	>
-		<div className="flex items-center gap-5">
-			<div className="flex min-w-0 flex-1 items-center gap-1">
-				<Icon
-					name={IconName.Schema}
-					className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
-				/>
-				<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
-					{schema.schema_name}
+	/** Edit mode: a read-only card stays put, so leaving does not drop another card's draft. */
+	disabled?: boolean;
+}) => {
+	const className = `${CARD_SURFACE} flex flex-col gap-2 p-5`;
+	const testId = `schema-card-${schema.schema_name}`;
+	const content = (
+		<>
+			<div className="flex items-center gap-5">
+				<div className="flex min-w-0 flex-1 items-center gap-1">
+					<Icon
+						name={IconName.Schema}
+						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
+					/>
+					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+						{schema.schema_name}
+					</span>
+				</div>
+				<span className="shrink-0 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+					<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
 				</span>
 			</div>
-			<span className="shrink-0 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-				<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
-			</span>
+			{schema.description ? (
+				<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+					{schema.description}
+				</p>
+			) : null}
+			<SchemaStats schema={schema} />
+		</>
+	);
+	return disabled ? (
+		<div className={className} data-testid={testId}>
+			{content}
 		</div>
-		{schema.description ? (
-			<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{schema.description}</p>
-		) : null}
-		<SchemaStats schema={schema} />
-	</Link>
-);
+	) : (
+		<Link href={schemaPath(databaseId, schema)} className={className} data-testid={testId}>
+			{content}
+		</Link>
+	);
+};
 
 /** One schema in edit mode: the description and owner can change. */
 const SchemaEditCard = ({
@@ -438,6 +452,7 @@ export const DatabaseSchemas = ({
 										databaseId={database.id}
 										schema={schema}
 										owners={owners}
+										disabled={editing}
 									/>
 								),
 							)}

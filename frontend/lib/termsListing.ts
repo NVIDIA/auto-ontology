@@ -2,7 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { SortDirection } from '@/common/SortMenu';
+import type { SortDirection } from '@/types/sortMenu';
 import { findOwner } from '@/lib/owners';
 import type { Owner } from '@/types/owners';
 import type { Term } from '@/types/terms';
