@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from auto_ontology.server.custom_analyses import service as custom_analyses_dal
+from auto_ontology.server.flags import require_flag
 from auto_ontology.server.datasources import service as dal
 from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.pql_analyses import service as pql_analyses_dal
@@ -55,6 +56,11 @@ class PqlAnalysisCreate(BaseModel):
 
 
 router = APIRouter()
+
+# The custom-analyses routes answer 404 while the feature is off.
+_CUSTOM_ANALYSIS_ENABLED = [Depends(require_flag("custom_analysis_enabled"))]
+# PQL analyses are examples for Kumo predictions, so they follow its flag.
+_KUMO_PREDICTION_ENABLED = [Depends(require_flag("kumo_prediction_enabled"))]
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +158,11 @@ def list_databases() -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/custom-analyses", response_model=CustomAnalysisPageResponse)
+@router.get(
+    "/custom-analyses",
+    response_model=CustomAnalysisPageResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def list_custom_analyses(
     query: str | None = Query(
         default=None,
@@ -183,7 +193,11 @@ def list_custom_analyses(
     return {**_count_payload(rows), "total": total}
 
 
-@router.post("/custom-analyses/validate", response_model=SqlValidationResponse)
+@router.post(
+    "/custom-analyses/validate",
+    response_model=SqlValidationResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def validate_custom_analysis_sql(body: CustomAnalysisValidate) -> dict:
     """Validate a SQL expression against the full catalog.
 
@@ -197,7 +211,12 @@ def validate_custom_analysis_sql(body: CustomAnalysisValidate) -> dict:
     return {"data": result}
 
 
-@router.post("/custom-analyses", status_code=201, response_model=CustomAnalysisResponse)
+@router.post(
+    "/custom-analyses",
+    status_code=201,
+    response_model=CustomAnalysisResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def create_custom_analysis(body: CustomAnalysisCreate) -> dict:
     """Create a new CustomAnalysis with its Sql node.
 
@@ -228,7 +247,11 @@ def create_custom_analysis(body: CustomAnalysisCreate) -> dict:
     return {"data": row}
 
 
-@router.put("/custom-analyses/{analysis_id}", response_model=CustomAnalysisResponse)
+@router.put(
+    "/custom-analyses/{analysis_id}",
+    response_model=CustomAnalysisResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def update_custom_analysis(analysis_id: str, body: CustomAnalysisCreate) -> dict:
     """Replace a CustomAnalysis (matched by id) and re-link its Sql node.
 
@@ -261,7 +284,11 @@ def update_custom_analysis(analysis_id: str, body: CustomAnalysisCreate) -> dict
     return {"data": row}
 
 
-@router.delete("/custom-analyses/{analysis_id}", response_model=IdResponse)
+@router.delete(
+    "/custom-analyses/{analysis_id}",
+    response_model=IdResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def delete_custom_analysis(analysis_id: str) -> dict:
     """Delete a CustomAnalysis (with its Sql node and VDB embedding).
 
@@ -283,7 +310,11 @@ def delete_custom_analysis(analysis_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/pql-analyses", response_model=PqlAnalysisPageResponse)
+@router.get(
+    "/pql-analyses",
+    response_model=PqlAnalysisPageResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
 def list_pql_analyses(
     query: str | None = Query(
         default=None,
@@ -307,7 +338,12 @@ def list_pql_analyses(
     return {**_count_payload(rows), "total": total}
 
 
-@router.post("/pql-analyses", status_code=201, response_model=PqlAnalysisResponse)
+@router.post(
+    "/pql-analyses",
+    status_code=201,
+    response_model=PqlAnalysisResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
 def create_pql_analysis(body: PqlAnalysisCreate) -> dict:
     """Create a new PqlAnalysis (verified PQL example) and embed it.
 
@@ -329,7 +365,11 @@ def create_pql_analysis(body: PqlAnalysisCreate) -> dict:
     return {"data": row}
 
 
-@router.put("/pql-analyses/{analysis_id}", response_model=PqlAnalysisResponse)
+@router.put(
+    "/pql-analyses/{analysis_id}",
+    response_model=PqlAnalysisResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
 def update_pql_analysis(analysis_id: str, body: PqlAnalysisCreate) -> dict:
     """Replace a PqlAnalysis (matched by id) and re-embed it.
 
@@ -357,7 +397,11 @@ def update_pql_analysis(analysis_id: str, body: PqlAnalysisCreate) -> dict:
     return {"data": row}
 
 
-@router.delete("/pql-analyses/{analysis_id}", response_model=IdResponse)
+@router.delete(
+    "/pql-analyses/{analysis_id}",
+    response_model=IdResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
 def delete_pql_analysis(analysis_id: str) -> dict:
     """Delete a PqlAnalysis (with its VDB embedding).
 

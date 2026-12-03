@@ -128,6 +128,17 @@ def test_an_unknown_label_is_skipped_with_a_warning(world, caplog) -> None:
     assert "Nonsense" in caplog.text
 
 
+def test_terms_and_attributes_are_skipped_without_a_warning(world, caplog) -> None:
+    result = c.expand_info(
+        [
+            {"id": "term-1", "label": "Term"},
+            {"id": "attr-1", "label": "ColumnAttribute"},
+        ]
+    )
+    assert result == {}
+    assert "expand_info" not in caplog.text
+
+
 def test_every_accepted_label_resolves_to_something() -> None:
     """An accepted label with no table is logged as missing and dropped."""
     unresolved = [

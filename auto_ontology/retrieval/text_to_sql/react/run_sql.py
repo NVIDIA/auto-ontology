@@ -44,7 +44,7 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
     wildcard_for,
 )
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
-from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
 
 logger = logging.getLogger(__name__)
 
@@ -513,6 +513,7 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
         and replayable.reads_data(check.statement) is True
     ):
         ctx.saw_empty_source_probe = True
+    ctx.last_run = SqlRun(sql, connector, frame)
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),

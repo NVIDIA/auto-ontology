@@ -45,12 +45,10 @@ const SETTINGS_SECTION_LABELS: Record<string, string> = {
 	tags: 'Tags',
 	rules: 'Rules',
 	'semantic-input': 'Semantic Input',
-	'semantic-compilation': 'Semantic Compilation',
-	pii: 'PII Settings',
-	'agent-settings': 'Agent Settings',
 	users: 'Users',
 	sso: 'Single Sign-On',
 	'import-export': 'Import / Export',
+	management: 'Management',
 };
 
 const EMPTY_TRAIL: BreadcrumbItem[] = [];

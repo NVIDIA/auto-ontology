@@ -29,9 +29,11 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
+    response_for_frame,
 )
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
@@ -42,11 +44,14 @@ from auto_ontology.retrieval.text_to_sql.react import (
 )
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    citations,
     conversation,
     read_turn,
+    unread_refusal,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
+    held_back_result,
 )
 from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
@@ -115,6 +120,7 @@ def submit(
     sql: str = "",
     response: str = "",
     assumptions: str = "",
+    cited: list[str] | None = None,
     resubmit: str = "submit this version",
 ) -> tuple[str, Submission | None]:
     """Check and run a final query; the submission when it ran cleanly.
@@ -128,7 +134,26 @@ def submit(
     before it runs (:mod:`.requirements`). After a read that found nothing, the
     first query that returns that finding without reading a table comes back,
     and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
+
+    *cited* is what the answer rests on, offered only when
+    :func:`config.citations_recorded` is on. It is read against what the
+    episode was shown and written down. Naming a turn that was never read
+    fails a submission once, under :func:`config.citations_read_first`, and
+    nothing else about it does. The gate below is unchanged: the rule is
+    still that something was looked up.
     """
+    # Before the checks, so that a submission recorded at any of the exits
+    # below carries what it claimed; every attempt overwrites it, one citing
+    # nothing included, since the submission that stands is the last one made.
+    # Under the same two conditions that put cited in the schema: a model can
+    # still send an argument it was not offered, and a SQL episode has no turn
+    # a citation could name.
+    if config.citations_recorded() and prompts.conversation_answers_offered(
+        ctx.conversation_answers
+    ):
+        ctx.citations = citations(ctx, cited) if cited else None
+        if refusal := unread_refusal(ctx):
+            return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(
@@ -160,30 +185,37 @@ def submit(
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
-    if not _can_run_queries(ctx):
-        # Running it would be refused, and a refusal is not a wrong query.
-        unrun = QueryResponse(result=[], sliced=False)
-        snapshot = replayable.was_sent_back(ctx, check.statement)
-        submission = Submission(
-            sql, (response or "").strip(), assumptions, unrun, snapshot
-        )
-        ctx.submitted_database = getattr(connector, "database_name", None)
-        if snapshot:
-            return replayable.ACCEPTED_AS_OBSERVATION, submission
-        return "Accepted without running it: no budget left for a query.", submission
-    db_response = _run_sql(
-        sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
-    )
-    if db_response.error:
-        return (
-            f"Not accepted. The database returned an error: {db_response.error}",
-            None,
-        )
-    if db_response.sql_correction:
-        return (
-            f"Not accepted. The query only runs as rewritten here; {resubmit} "
-            f"instead:\n{db_response.sql_correction}"
-        ), None
+    db_response = held_back_result(ctx, connector, check.statement)
+    if db_response is None:
+        db_response = _last_run_response(ctx, sql, connector)
+        if db_response is None:
+            if not _can_run_queries(ctx):
+                # Running it would be refused, and a refusal is not a wrong query.
+                unrun = QueryResponse(result=[], sliced=False)
+                snapshot = replayable.was_sent_back(ctx, check.statement)
+                submission = Submission(
+                    sql, (response or "").strip(), assumptions, unrun, snapshot
+                )
+                ctx.submitted_database = getattr(connector, "database_name", None)
+                if snapshot:
+                    return replayable.ACCEPTED_AS_OBSERVATION, submission
+                return (
+                    "Accepted without running it: no budget left for a query.",
+                    submission,
+                )
+            db_response = _run_sql(
+                sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
+            )
+        if db_response.error:
+            return (
+                f"Not accepted. The database returned an error: {db_response.error}",
+                None,
+            )
+        if db_response.sql_correction:
+            return (
+                f"Not accepted. The query only runs as rewritten here; {resubmit} "
+                f"instead:\n{db_response.sql_correction}"
+            ), None
     snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
     if snapshot:
         if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):
@@ -198,6 +230,22 @@ def submit(
     if snapshot:
         return replayable.ACCEPTED_AS_OBSERVATION, submission
     return "Accepted.", submission
+
+
+def _last_run_response(
+    ctx: ToolContext, sql: str, connector: SQLDatabase
+) -> QueryResponse | None:
+    """The result of the latest ``run_sql`` when it ran this same *sql* here.
+
+    The model usually tests its final query with ``run_sql`` and then submits
+    it unchanged; running it again would only repeat the cost.
+    """
+    last = ctx.last_run
+    if last is None or last.sql != sql or last.connector is not connector:
+        return None
+    return response_for_frame(
+        sql, connector, last.frame, record_numeric_kinds=ctx.numeric_type_alignment
+    )
 
 
 def _clip(text: str, limit: int) -> str:
@@ -376,6 +424,11 @@ def run_episode(
         system_prompt = f"{system_prompt}\n\n{dialect_rules}"
     if shorten_answer and writes_sql:
         system_prompt = f"{system_prompt}\n\n{prompts.SHORT_ANSWER_RULES}"
+    # Anchored, a phrase's stored spelling is already in the message; a column's
+    # sample values beside it would only compete with it as the value to filter on.
+    ctx.value_anchors_shown = bool(
+        writes_sql and prompts.value_anchors_section(value_anchors)
+    )
     user_message = prompts.user_message(
         question,
         evidence,

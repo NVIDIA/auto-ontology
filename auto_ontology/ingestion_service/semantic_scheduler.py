@@ -39,7 +39,7 @@ import logging
 import time
 from datetime import timedelta
 
-from auto_ontology.ingestion_service.config import is_semantic_compilation_enabled
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.ingestion_service.connections import resolve_database_names
 from auto_ontology.ingestion_service.history import (
     RUN_FAILED,
@@ -138,7 +138,7 @@ class SemanticScheduler(IntervalScheduler):
         # Re-check the settings flag on every pass so a disable is honored live:
         # the loop keeps ticking but no-ops until re-enabled, rather than running
         # until the next service restart. Mirrors the lifespan startup gate.
-        if not is_semantic_compilation_enabled():
+        if not is_flag_enabled("semantic_compilation_enabled"):
             logger.info("semantic: compilation disabled in settings; skipping run")
             return
 
@@ -189,7 +189,7 @@ class SemanticScheduler(IntervalScheduler):
                     if outcome != RUN_FAILED:
                         outcome = None
                     return
-                if not is_semantic_compilation_enabled():
+                if not is_flag_enabled("semantic_compilation_enabled"):
                     logger.info(
                         "semantic: disabled mid-run; %d database(s) not compiled",
                         len(databases) - index,
@@ -237,7 +237,7 @@ class SemanticScheduler(IntervalScheduler):
                 if outcome != RUN_FAILED:
                     outcome = None
                 return
-            if not is_semantic_compilation_enabled():
+            if not is_flag_enabled("semantic_compilation_enabled"):
                 logger.info(
                     "semantic: disabled after compilation; "
                     "skipping post-compilation work"

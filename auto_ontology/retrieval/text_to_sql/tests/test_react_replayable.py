@@ -75,6 +75,7 @@ def test_an_empty_source_probe_keeps_the_final_aggregate_replayable(
             AIMessage(content="", tool_calls=[call("run_sql", "1", sql=PROBE)]),
             AIMessage(content="", tool_calls=[call("submit", "2", sql=snapshot)]),
             AIMessage(content="", tool_calls=[call("submit", "3", sql=SOURCE_SQL)]),
+            AIMessage(content="", tool_calls=[call("submit", "4", sql=SOURCE_SQL)]),
         ]
     )
 
@@ -83,7 +84,8 @@ def test_an_empty_source_probe_keeps_the_final_aggregate_replayable(
     observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
     assert observations[0].startswith("0 rows.")
     assert observations[1].startswith("Not accepted yet. An earlier query read")
-    assert observations[2] == "Accepted."
+    assert observations[2].startswith("Not accepted yet. The query's aggregates")
+    assert observations[3] == "Accepted."
     assert result.submission is not None
     assert result.submission.sql == SOURCE_SQL
     assert not result.submission.snapshot
@@ -162,13 +164,14 @@ def test_a_constant_that_states_something_is_accepted_after_an_empty_probe(
     assert json.loads(result.db_response.result[0]) == [{"answer": 4}]
 
 
-def test_a_null_read_from_another_table_is_accepted(ctx: ToolContext) -> None:
+def test_a_null_read_from_another_table_is_not_a_snapshot(ctx: ToolContext) -> None:
     _probe(ctx)
+    sql = "SELECT MAX(code) AS code FROM sites WHERE site_id > 5"
 
-    observation, result = loop.submit(
-        ctx, "SELECT MAX(code) AS code FROM sites WHERE site_id > 5"
-    )
+    held_back, _ = loop.submit(ctx, sql)
+    observation, result = loop.submit(ctx, sql)
 
+    assert held_back.startswith("Not accepted yet. The query's aggregates")
     assert observation == "Accepted."
     assert result is not None
     assert not result.snapshot

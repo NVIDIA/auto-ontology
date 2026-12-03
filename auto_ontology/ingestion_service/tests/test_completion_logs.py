@@ -69,7 +69,7 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
-    monkeypatch.setattr(mod, "is_pii_detection_enabled", lambda: True)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
     monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
@@ -199,7 +199,7 @@ def test_run_ingest_skips_pii_when_disabled(
     import auto_ontology.ingestion_service.ingest as mod
 
     pii_runs: list[str] = []
-    monkeypatch.setattr(mod, "is_pii_detection_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append("detect")
     )
@@ -283,9 +283,7 @@ def _patch_data_scheduler(
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
     monkeypatch.setattr(mod, "run_ingest", run)
-    monkeypatch.setattr(
-        mod, "is_semantic_compilation_enabled", lambda: semantic_enabled
-    )
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
 
 
@@ -406,7 +404,7 @@ def _patch_semantic_scheduler(
     """Neutralise the pass's dependencies, and report whether rules ran."""
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: True)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
     monkeypatch.setattr(mod, "resolve_database_names", lambda: databases)
     monkeypatch.setattr(mod, "run_semantic_compilation", run)
 
@@ -523,7 +521,7 @@ def test_semantic_scheduler_disabled_run_claims_nothing(
     """A disabled pass returns early and must not log a completion."""
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
 
     with caplog.at_level(logging.INFO):
         asyncio.run(SemanticScheduler()._run_once())
@@ -591,7 +589,7 @@ def test_a_disabled_pass_does_not_re_apply_the_rules(
     ran = _patch_semantic_scheduler(monkeypatch, ["pagila"], lambda db: 7)
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
 
     asyncio.run(SemanticScheduler()._run_once())
 
