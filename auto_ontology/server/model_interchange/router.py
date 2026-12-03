@@ -10,14 +10,19 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from ossie_nvidia_auto_ontology import AutoOntologyConversionError
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from auto_ontology.dal.model_interchange import (
+    ModelImportConflictError,
     ModelImportValidationError,
     UnknownDatabaseIdsError,
 )
 from auto_ontology.dal.owners import CATALOG_EDIT, EditSubject
 from auto_ontology.server.model_interchange import service
-from auto_ontology.server.model_interchange.schemas import ExportRequest
+from auto_ontology.server.model_interchange.schemas import (
+    ExportRequest,
+    ModelImportConflictResponse,
+)
 from auto_ontology.server.owners import enforce_edit
 from auto_ontology.server.responses import ModelImportResponse
 
@@ -75,7 +80,17 @@ def export_model(body: ExportRequest) -> Response:
     )
 
 
-@router.post("/model/import", response_model=ModelImportResponse)
+@router.post(
+    "/model/import",
+    response_model=ModelImportResponse,
+    responses={
+        409: {
+            "model": ModelImportConflictResponse,
+            "description": "Model identity or database integrity conflict; import rolled back",
+        },
+        503: {"description": "Another model import is still in progress"},
+    },
+)
 async def import_model(
     request: Request,
     file: UploadFile | None = File(default=None),
@@ -109,7 +124,17 @@ async def import_model(
         raise HTTPException(status_code=422, detail="YAML must be UTF-8") from exc
 
     try:
-        summary = service.import_model(yaml_text, replace=replace, embed=embed)
+        summary = await run_in_threadpool(
+            service.import_model, yaml_text, replace=replace, embed=embed
+        )
+    except ModelImportConflictError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except service.ModelImportBusyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": "5"},
+        ) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
     except AutoOntologyConversionError as exc:

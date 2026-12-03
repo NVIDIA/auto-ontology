@@ -100,22 +100,20 @@ export const FileUpload = ({
 			onDrop={handleDrop}
 			aria-disabled={disabled || undefined}
 			aria-label={ariaLabel}
-			className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors focus-visible:ring-2 focus-visible:ring-[#76b900]/40 focus-visible:outline-none ${
+			className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 				disabled
 					? 'cursor-default border-zinc-200 opacity-60 dark:border-zinc-800'
 					: `cursor-pointer ${
 							isDragOver
-								? 'border-[#76b900] bg-[#76b900]/5'
-								: 'border-zinc-300 hover:border-zinc-400 dark:border-zinc-600 dark:hover:border-zinc-500'
+								? 'border-action bg-action-light-hover'
+								: 'border-zinc-200 hover:border-secondary dark:border-zinc-700 dark:hover:border-secondary'
 						}`
 			} ${className}`}
 		>
-			<Icon name={IconName.Upload} className="h-6 w-6 text-secondary dark:text-zinc-500" />
+			<Icon name={IconName.Upload} className="h-6 w-6 text-secondary" />
 			{value ? (
 				<div className="flex items-center gap-2">
-					<span className="text-sm font-medium text-heading dark:text-zinc-200">
-						{value.name}
-					</span>
+					<span className="text-sm font-semibold text-heading">{value.name}</span>
 					<Button
 						theme={ButtonTheme.IconNeutral}
 						size={Size.SMALL}
@@ -133,8 +131,8 @@ export const FileUpload = ({
 				</div>
 			) : (
 				<>
-					<p className="text-sm text-body dark:text-zinc-300">
-						<span className="font-medium text-[#5e9400] dark:text-[#a3d63a]">
+					<p className="text-sm text-body">
+						<span className="font-semibold text-action-fill dark:text-action">
 							{label}
 						</span>{' '}
 						or drag and drop

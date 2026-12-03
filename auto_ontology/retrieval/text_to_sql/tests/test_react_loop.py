@@ -1068,7 +1068,11 @@ def test_no_calculation_offers_no_way_to_run_a_query() -> None:
         EpisodeMode.SQL, calculation_answers=False, conversation_answers=True
     )
 
-    assert [t["function"]["name"] for t in tools] == ["retrieve", "submit"]
+    assert [t["function"]["name"] for t in tools] == [
+        "retrieve",
+        "read_turn",
+        "submit",
+    ]
     retrieve = tools[0]["function"]["parameters"]["properties"]
     assert retrieve["purpose"]["enum"] == ["conversation"]
     assert prompts.tools_for(
@@ -1077,6 +1081,31 @@ def test_no_calculation_offers_no_way_to_run_a_query() -> None:
         calculation_answers=False,
         conversation_answers=True,
     ) == [tools[-1]]
+
+
+def test_a_turn_can_be_read_alongside_the_tables_as_well() -> None:
+    """A question can need both, and the transcript half is read the same way
+    whether or not there is a warehouse behind the other half."""
+    names = [
+        t["function"]["name"]
+        for t in prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)
+    ]
+
+    assert names == ["retrieve", "read_turn", "run_sql", "submit"]
+
+
+def test_nothing_to_read_means_no_tool_to_read_it_with() -> None:
+    """A database with no transcripts, and the last turn of any episode: in
+    both, a tool that cannot help is a turn spent finding that out."""
+    assert "read_turn" not in [
+        t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL)
+    ]
+    assert "read_turn" not in [
+        t["function"]["name"]
+        for t in prompts.tools_for(
+            EpisodeMode.SQL, last_turn=True, conversation_answers=True
+        )
+    ]
 
 
 def test_no_calculation_gets_a_prompt_that_is_not_about_queries() -> None:

@@ -228,6 +228,20 @@ which Auto Ontology uses to import and export model definitions as Ossie YAML.
 Use **Settings → Import / Export**, or `POST /api/model/import` and
 `POST /api/model/export`.
 
+If an import returns HTTP 409 with `detail.code: model_import_conflict`, inspect
+`detail.conflicts` for the proposed IDs, existing IDs, and object paths. Export
+the target catalog and use its IDs for the matching objects, updating all
+references in the incoming document as well. Same-name catalog objects are never
+implicitly merged. Catalog and semantic identity conflicts are checked before
+writes; integrity conflicts encountered during the import roll back the entire
+transaction. If export omits an object, confirm that the reported path is the
+intended match before binding the document to its single `existing_ids` value.
+Do not apply that shortcut to `identity_path_mismatch`: inspect the existing
+object's exported path first, then either correct the incoming object's parent
+path and references or give a genuinely new object a distinct ID and path. When
+the conflict is ambiguous or requires catalog repair, follow
+`detail.resolution` instead.
+
 The services behind both stages, and how clients reach them:
 
 ```mermaid
