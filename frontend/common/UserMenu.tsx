@@ -132,13 +132,16 @@ export const UserMenu = ({ version }: { version?: string }) => {
 								Mode
 							</span>
 							<Popover
+								// `menu` gives the list arrow-key navigation, focus on the checked
+								// option when it opens, and focus back on Mode when it closes.
+								menu
 								surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] drop-shadow-[0_2px_3px_var(--color-shadow-menu)]"
 								panelClassName="w-24 py-1.5"
 								trigger={({ open, toggle }) => (
 									<button
 										type="button"
 										onClick={toggle}
-										aria-haspopup="listbox"
+										aria-haspopup="menu"
 										aria-expanded={open}
 										aria-label="Mode"
 										className={`flex items-center rounded-lg border border-action py-px pr-1 pl-2 text-xs leading-[18px] text-action transition-colors hover:bg-action-fill-hover hover:text-on-action ${open ? 'bg-action-fill-hover text-on-action' : ''}`}
@@ -149,13 +152,13 @@ export const UserMenu = ({ version }: { version?: string }) => {
 								)}
 							>
 								{({ close: closeModes }) => (
-									<div data-mode-menu role="listbox" aria-label="Mode">
+									<div data-mode-menu role="menu" aria-label="Mode">
 										{MODE_OPTIONS.map((option) => (
 											<button
 												key={option.value}
 												type="button"
-												role="option"
-												aria-selected={mode === option.value}
+												role="menuitemradio"
+												aria-checked={mode === option.value}
 												onClick={() => {
 													setMode(option.value);
 													closeModes();
