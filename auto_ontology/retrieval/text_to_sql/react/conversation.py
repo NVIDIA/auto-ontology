@@ -23,6 +23,7 @@ follow as the evidence behind it.
 from __future__ import annotations
 
 import html
+import re
 from collections.abc import Sequence
 
 from auto_ontology.conversations.store import fetch_turns
@@ -246,7 +247,10 @@ def _remember(
     that was not shown.
 
     The note is recorded too, as its own kind, so that an answer taken from
-    it has something true to cite.
+    it has something true to cite. So are the turns its lines name: a line
+    states what was said and ends ``(turn 33)``, and an answer resting on
+    that line and citing turn 33 is citing where the fact it was shown came
+    from, which is support of a kind a bare question line is not.
     """
     if "<conversation_note>" in rendered:
         # Both sets, unlike a turn: the note has no title tier to be named by
@@ -256,6 +260,7 @@ def _remember(
         note = Reference(NOTE, ctx.database_name, "")
         ctx.shown.add(note)
         ctx.received.add(note)
+        ctx.noted |= _noted(hits, rendered)
     for hit in hits.turns:
         if f"<turn{_turn_attributes(hit)}>" not in rendered:
             continue
@@ -264,6 +269,38 @@ def _remember(
         whole = (hit.conversation_id, hit.turn_index) in full
         if whole and _turn_block(hit) in rendered:
             ctx.received.add(reference)
+
+
+#: How a note line names the turns it was taken from: ``(turn 33)`` or
+#: ``(turns 82, 127)``.
+_NOTE_TURNS = re.compile(r"\(turns? (\d+(?:, \d+)*)\)")
+
+
+def _noted(hits: SemanticHits, rendered: str) -> set[Reference]:
+    """The turns the rendered note names, as references.
+
+    Read off what survived rendering, like the rest of :func:`_remember`: a
+    line the room cut is one the model never saw. A note line names its turns
+    by number alone, and numbers restart in every transcript, so they are
+    only placed when every node behind the note is from one transcript;
+    across several, nothing is noted and those citations stay unread.
+    """
+    opened = rendered.find("<conversation_note>")
+    closed = rendered.find("</conversation_note>", opened)
+    text = rendered[opened : closed if closed >= 0 else len(rendered)]
+    transcripts = {
+        str(node["conversation_id"])
+        for node in hits.nodes
+        if node.get("conversation_id") is not None
+    }
+    if len(transcripts) != 1:
+        return set()
+    (transcript,) = transcripts
+    return {
+        Reference(TURNS, transcript, number)
+        for group in _NOTE_TURNS.findall(text)
+        for number in group.split(", ")
+    }
 
 
 #: The kind of source a conversation turn is, in an evidence reference.
@@ -410,17 +447,26 @@ def citations(ctx: ToolContext, cited: Sequence[str] | None) -> Citations:
     without the reader having to repeat this work.
     """
     read: list[str] = []
+    noted: list[str] = []
     unread: list[str] = []
     unseen: list[str] = []
     for text in cited or ():
         reference = _cited_reference(ctx, text)
         if reference is not None and reference in ctx.received:
             read.append(text)
+        elif reference is not None and reference in ctx.noted:
+            noted.append(text)
         elif reference is not None and reference in ctx.shown:
             unread.append(text)
         else:
             unseen.append(text)
-    return Citations(tuple(cited or ()), tuple(read), tuple(unread), tuple(unseen))
+    return Citations(
+        tuple(cited or ()),
+        tuple(read),
+        tuple(unread),
+        tuple(unseen),
+        tuple(noted),
+    )
 
 
 def unread_refusal(ctx: ToolContext) -> str | None:

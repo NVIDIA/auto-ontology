@@ -34,12 +34,15 @@ class FakeHits:
     note: str = ""
     turns: list = None  # type: ignore[assignment]
     by_relevance: list = None  # type: ignore[assignment]
+    nodes: list = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.turns is None:
             self.turns = []
         if self.by_relevance is None:
             self.by_relevance = []
+        if self.nodes is None:
+            self.nodes = []
 
 
 def _turns(count: int, *, size: int = 40) -> list:
@@ -664,6 +667,48 @@ def test_a_citation_of_the_note_is_support_though_it_names_no_turn(
     conversation(ctx, "rate limit")
 
     assert citations(ctx, ["note"]) == Citations(("note",), read=("note",))
+
+
+_NOTE_LINE = "  - Michele rated the essay outline 82% on April 2. (turn 33)"
+
+
+def test_a_turn_a_note_line_was_taken_from_is_noted(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact was shown, in the note's words; the turn is where it was
+    said. Support, but not the same support as having read the turn."""
+    _found(
+        monkeypatch,
+        FakeHits(
+            note=_NOTE_LINE + "\n  - Two later events. (turns 40, 41)",
+            turns=_turns(2),
+            nodes=[{"conversation_id": "c1"}],
+        ),
+    )
+    conversation(ctx, "essay outline")
+
+    assert citations(ctx, ["c1#33", "c1#41", "c1#1", "c1#7"]) == Citations(
+        ("c1#33", "c1#41", "c1#1", "c1#7"),
+        read=("c1#1",),
+        unseen=("c1#7",),
+        noted=("c1#33", "c1#41"),
+    )
+
+
+def test_a_note_over_several_transcripts_notes_no_turn(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Turn 33 of which transcript, the line does not say."""
+    _found(
+        monkeypatch,
+        FakeHits(
+            note=_NOTE_LINE,
+            nodes=[{"conversation_id": "c1"}, {"conversation_id": "c2"}],
+        ),
+    )
+    conversation(ctx, "essay outline")
+
+    assert citations(ctx, ["c1#33"]).unseen == ("c1#33",)
 
 
 def test_a_note_is_cited_only_where_one_was_shown(

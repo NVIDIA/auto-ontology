@@ -1290,6 +1290,24 @@ def test_an_answer_citing_what_it_read_and_the_note_is_accepted(
 
 
 @pytest.mark.usefixtures("read_first")
+def test_an_answer_citing_a_turn_a_note_line_came_from_is_accepted(
+    previewed_ctx: ToolContext,
+) -> None:
+    """What turn 15 said was in front of the model, in the note's words;
+    sending it to read the words themselves only confirms them."""
+    previewed_ctx.noted.add(_turn(15))
+
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#14", "c1#15"]
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations is not None
+    assert previewed_ctx.citations.noted == ("c1#15",)
+
+
+@pytest.mark.usefixtures("read_first")
 def test_the_last_answer_attempt_is_not_refused_for_what_it_cites(
     previewed_ctx: ToolContext,
 ) -> None:
@@ -1339,6 +1357,7 @@ def test_the_read_first_switch_needs_the_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
 
     assert config.citations_read_first() is False
 

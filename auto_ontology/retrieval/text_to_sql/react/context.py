@@ -100,10 +100,12 @@ class ToolContext:
     and the ones ``read_turn`` returned. Two sets, because they answer
     different questions: whether a thing may be opened, and whether an answer
     may rest on it. ``conversation_retrieved`` is the one bit they refine, and
-    it cannot tell a title from a body.
+    it cannot tell a title from a body. ``noted`` is the turns a note line the
+    model read was taken from: their words were not shown, but what they said
+    was.
 
     ``citations`` is what the submission said it rests on, read against those
-    two sets. Set only where ``submit`` was given any; it is the record a run
+    sets. Set only where ``submit`` was given any; it is the record a run
     is measured from. ``unread_refused`` holds the citations ``submit`` refused
     for naming turns that were not read -- empty until it does, which is at
     most once an episode, and only under :func:`config.citations_read_first`.
@@ -146,6 +148,7 @@ class ToolContext:
     requirements_checked: set[str] = field(default_factory=set)
     shown: set[Reference] = field(default_factory=set)
     received: set[Reference] = field(default_factory=set)
+    noted: set[Reference] = field(default_factory=set)
     citations: Citations | None = None
     unread_refused: tuple[str, ...] = ()
 

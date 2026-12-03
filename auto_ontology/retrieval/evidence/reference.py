@@ -87,18 +87,21 @@ class Citations:
     that parsed into nothing has no reference to name it by, and is exactly
     the case worth seeing.
 
-    The three groups are disjoint and cover *cited*. A citation is *read*
-    when the words behind it reached the model, *unread* when the source was
-    named to the model but its words were not -- a turn shown by its question
-    alone -- and *unseen* when this episode never mentioned it, which is also
-    where an entry that means nothing at all lands. Only the first is support;
-    the second is the failure this record exists to count.
+    The four groups are disjoint and cover *cited*. A citation is *read*
+    when the words behind it reached the model, *noted* when they did not but
+    a summary the model did read stated what that source said and named it,
+    *unread* when the source was named to the model but nothing it said was
+    -- a turn shown by its question alone -- and *unseen* when this episode
+    never mentioned it, which is also where an entry that means nothing at all
+    lands. The first two are support; the third is the failure this record
+    exists to count.
     """
 
     cited: tuple[str, ...] = ()
     read: tuple[str, ...] = ()
     unread: tuple[str, ...] = ()
     unseen: tuple[str, ...] = ()
+    noted: tuple[str, ...] = ()
 
 
 #: Reads one reference, within *scope*, or returns ``None``.

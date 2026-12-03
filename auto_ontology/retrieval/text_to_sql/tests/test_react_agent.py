@@ -290,6 +290,7 @@ def test_what_the_answer_said_it_rests_on_leaves_with_the_run(
         "read": (),
         "unread": ("c1#14",),
         "unseen": (),
+        "noted": (),
     }
     assert result["path_state"]["react_unread_refused"] == ["c1#14", "c1#20"]
 
