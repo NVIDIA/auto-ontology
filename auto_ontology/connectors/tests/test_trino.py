@@ -243,6 +243,19 @@ def test_schema_allowlist_is_pushed_down_as_escaped_literals() -> None:
     assert "table_schema IN ('it''s', 'sales')" in fake.statements[0]
 
 
+def test_an_allowlist_entry_in_another_case_reaches_the_lower_cased_schema() -> None:
+    # Trino matches the IN list case-sensitively and stores schema names in
+    # lower case, so "Sales" alone would filter out the schema "sales" on the
+    # server, where the case-insensitive second pass can no longer see it.
+    database = TrinoDatabase(build_connection_string(_connection()), schemas=["Sales"])
+    fake = _wire(database)
+    fake.description = [("table_schema", "varchar")]
+
+    database.get_tables()
+
+    assert "table_schema IN ('Sales', 'sales')" in fake.statements[0]
+
+
 def test_no_allowlist_still_excludes_information_schema() -> None:
     database = _database()
     fake = _wire(database)
