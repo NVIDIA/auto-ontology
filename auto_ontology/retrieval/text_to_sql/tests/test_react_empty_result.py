@@ -2,8 +2,6 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import json
-
 import pytest
 from langchain_core.messages import AIMessage
 
@@ -54,80 +52,6 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
 
 def _executed(ctx: ToolContext) -> list[str]:
     return ctx.connectors[0].executed
-
-
-@pytest.mark.parametrize(
-    "snapshot",
-    [
-        "SELECT CAST(NULL AS INTEGER) AS total_amount",
-        "WITH value AS (SELECT NULL AS total_amount) SELECT total_amount FROM value",
-        "WITH unused AS (SELECT amount FROM sales_orders) SELECT NULL AS total_amount",
-    ],
-)
-def test_an_empty_source_probe_keeps_the_final_aggregate_replayable(
-    ctx: ToolContext, snapshot: str
-) -> None:
-    probe = "SELECT amount FROM sales_orders WHERE status = 'BACKORDERED'"
-    source_sql = (
-        "WITH matching AS (SELECT amount FROM sales_orders WHERE status = 'BACKORDERED') "
-        "SELECT SUM(amount) AS total_amount FROM matching"
-    )
-    model = ScriptedModel(
-        [
-            AIMessage(content="", tool_calls=[call("run_sql", "1", sql=probe)]),
-            AIMessage(content="", tool_calls=[call("submit", "2", sql=snapshot)]),
-            AIMessage(content="", tool_calls=[call("submit", "3", sql=source_sql)]),
-        ]
-    )
-
-    result = loop.run_episode(model, ctx, "What is the total amount of backorders?")
-
-    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
-    assert observations[0].startswith("0 rows.")
-    assert observations[1].startswith("Not accepted.")
-    assert observations[2] == "Accepted."
-    assert snapshot not in _executed(ctx)
-    assert result.submission is not None
-    assert result.submission.sql == source_sql
-    assert json.loads(result.submission.db_response.result[0]) == [
-        {"total_amount": None}
-    ]
-
-    updated_snapshot = SQLiteConnector(
-        SCRIPT + "INSERT INTO sales_orders VALUES (13, 1, 'BACKORDERED', 0);"
-    )
-    replay = updated_snapshot.execute(result.submission.sql)
-    assert replay["total_amount"].tolist() == [0]
-
-
-def test_a_standalone_calculation_can_submit_without_a_table(ctx: ToolContext) -> None:
-    observation, result = loop.submit(ctx, "SELECT 2 + 2 AS answer")
-
-    assert observation == "Accepted."
-    assert result is not None
-    assert json.loads(result.db_response.result[0]) == [{"answer": 4}]
-
-
-def test_an_empty_table_free_probe_allows_a_constant(ctx: ToolContext) -> None:
-    assert run_sql_module.run_sql(ctx, "SELECT 2 + 2 WHERE 1 = 0").startswith("0 rows.")
-
-    observation, result = loop.submit(ctx, "SELECT 2 + 2 AS answer")
-
-    assert observation == "Accepted."
-    assert result is not None
-
-
-def test_disabling_empty_result_check_keeps_the_existing_submit_behavior(
-    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "false")
-    probe = "SELECT amount FROM sales_orders WHERE status = 'BACKORDERED'"
-    assert run_sql_module.run_sql(ctx, probe).startswith("0 rows.")
-
-    observation, result = loop.submit(ctx, "SELECT NULL AS total_amount")
-
-    assert observation == "Accepted."
-    assert result is not None
 
 
 def test_an_empty_filtered_result_is_held_back_once_then_accepted(

@@ -34,7 +34,12 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _run_sql,
 )
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
-from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
+from auto_ontology.retrieval.text_to_sql.react import (
+    config,
+    fanout,
+    prompts,
+    replayable,
+)
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
     conversation,
@@ -57,7 +62,6 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     connector_for,
     join_fanouts,
     no_database_error,
-    reads_source_table,
     run_sql,
 )
 
@@ -72,13 +76,16 @@ _REPEATED_CALL = "You already made this exact call; its result is above."
 class Submission:
     """A query that passed the checks and ran, or an answer to an information question.
 
-    An information answer has no ``sql`` and no ``db_response``.
+    An information answer has no ``sql`` and no ``db_response``. ``snapshot``
+    marks a query that reads no table, accepted after a read that found
+    nothing: it records what the data held, not a calculation that recomputes it.
     """
 
     sql: str
     response: str
     assumptions: str
     db_response: QueryResponse | None
+    snapshot: bool = False
 
 
 @dataclass
@@ -118,7 +125,9 @@ def submit(
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
-    before it runs (:mod:`.requirements`).
+    before it runs (:mod:`.requirements`). After a read that found nothing, the
+    first query that returns that finding without reading a table comes back,
+    and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
     """
     sql = (sql or "").strip().rstrip(";")
     if not sql:
@@ -146,13 +155,6 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
-    if ctx.saw_empty_source_probe and reads_source_table(check.statement) is False:
-        return (
-            "Not accepted. The earlier source query returned no rows on this snapshot. "
-            "Keep its source tables and filters in the calculation so the result "
-            f"can be recomputed when the data changes, then {resubmit}.",
-            None,
-        )
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
@@ -177,13 +179,19 @@ def submit(
             f"Not accepted. The query only runs as rewritten here; {resubmit} "
             f"instead:\n{db_response.sql_correction}"
         ), None
-    if rejection := empty_result_rejection(
+    snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
+    if snapshot:
+        if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):
+            return rejection, None
+    elif rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
     ):
         return rejection, None
     response = (response or "").strip()
-    submission = Submission(sql, response, assumptions, db_response)
+    submission = Submission(sql, response, assumptions, db_response, snapshot)
     ctx.submitted_database = getattr(connector, "database_name", None)
+    if snapshot:
+        return replayable.ACCEPTED_AS_OBSERVATION, submission
     return "Accepted.", submission
 
 

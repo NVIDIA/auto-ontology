@@ -41,6 +41,10 @@ _UNANSWERED = (
 )
 
 _NO_ASSUMPTIONS = "No assumptions were needed beyond what the question states."
+_SNAPSHOT = (
+    "The SQL reads no table: it states what an earlier query found in the "
+    "current data and does not recompute the answer when the data changes."
+)
 
 
 def _tool_thought(call: dict[str, Any]) -> str:
@@ -184,6 +188,10 @@ class ReactSQLAgent(BaseAgent):
                 path_state["relevant_tables"], ctx.submitted_database
             )
         path_state["sql_code"] = submission.sql
+        assumptions = submission.assumptions
+        if submission.snapshot:
+            path_state["sql_is_snapshot"] = True
+            assumptions = f"{assumptions}\n{_SNAPSHOT}".strip()
         analyses_used = custom_analyses_used(ctx, submission.sql, dialect)
         if answer_synthesis_enabled():
             # ``state["llm"]`` is the non-reasoning client (``text_to_sql.main``
@@ -197,7 +205,7 @@ class ReactSQLAgent(BaseAgent):
                 question=get_standalone_question(state),
                 sql=submission.sql,
                 draft=submission.response,
-                assumptions=submission.assumptions,
+                assumptions=assumptions,
                 result=submission.db_response.result,
                 sliced=bool(getattr(submission.db_response, "sliced", False)),
                 semantic_metadata={
@@ -209,7 +217,7 @@ class ReactSQLAgent(BaseAgent):
             # Off by default: the answer is what the model wrote at ``submit``.
             answer = submission.response or "Here is the result of the query."
         path_state["sql_generation_result"] = SQLGenerationModel(
-            thought=submission.assumptions or _NO_ASSUMPTIONS,
+            thought=assumptions or _NO_ASSUMPTIONS,
             sql_code=submission.sql,
             response=answer,
         )

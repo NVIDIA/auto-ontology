@@ -26,7 +26,6 @@ from typing import Any, Protocol
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.optimizer.scope import Scope, build_scope
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
@@ -44,7 +43,7 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_connector_for_sql,
     wildcard_for,
 )
-from auto_ontology.retrieval.text_to_sql.react import config, fanout
+from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 
 logger = logging.getLogger(__name__)
@@ -346,33 +345,6 @@ def tables_not_shown(
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
-def reads_source_table(statement: exp.Expression | None) -> bool | None:
-    """Look for a named table reachable from the result, or return None if unsure."""
-    if statement is None:
-        return None
-    try:
-        root = build_scope(statement)
-        if root is None:
-            return None
-        pending = [root]
-        seen: set[int] = set()
-        while pending:
-            scope = pending.pop()
-            if id(scope) in seen:
-                continue
-            seen.add(id(scope))
-            pending.extend(scope.subquery_scopes)
-            pending.extend(scope.union_scopes)
-            for _, source in scope.selected_sources.values():
-                if isinstance(source, exp.Table) and source.name:
-                    return True
-                if isinstance(source, Scope):
-                    pending.append(source)
-    except sqlglot.errors.SqlglotError:
-        return None
-    return False
-
-
 def bound_catalog(connector: SQLDatabase) -> str | None:
     """The catalog *connector* is bound to; ``None`` on a two-level engine.
 
@@ -536,9 +508,9 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
         logger.info("ReAct run_sql failed: %s", error)
         return _clip(f"Error from the database: {' '.join(str(error).split())}")
     if (
-        len(frame) == 0
-        and config.empty_result_check_enabled()
-        and reads_source_table(check.statement) is True
+        config.empty_result_check_enabled()
+        and replayable.found_nothing(replayable.frame_rows(frame))
+        and replayable.reads_data(check.statement) is True
     ):
         ctx.saw_empty_source_probe = True
     frame = _deduplicate_result_columns(frame)

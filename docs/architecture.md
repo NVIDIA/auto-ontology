@@ -289,7 +289,12 @@ single-column join on a column whose sampled values repeat.
 `TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs up to four filters of an empty
 result on their own and, once per query, sends back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the
-empty-result check doesn't probe where queries are charged.
+empty-result check doesn't probe where queries are charged. The same setting
+covers a final query that returns, as a constant, what an earlier read of a
+table found nothing for (`SELECT NULL AS total` after a probe returned no
+rows): it reads no table, so it can't be recomputed when the data changes. It
+comes back once; submitted again, or on the last answer attempt, it is accepted
+and the answer says it is an observation of the current data.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:

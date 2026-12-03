@@ -84,8 +84,10 @@ class ToolContext:
     an empty result to check their filters; the same query is accepted next,
     and a query on the last answer attempt is accepted without checking.
 
-    ``saw_empty_source_probe`` records when an exploratory read from a named
-    table returns no rows, so a later submission can preserve the data source.
+    ``saw_empty_source_probe`` records when an exploratory read of a table finds
+    nothing, so a final query that returns the finding as a constant is sent
+    back (:mod:`.replayable`); ``snapshot_checked`` holds the queries sent back
+    once for it.
 
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
@@ -132,6 +134,7 @@ class ToolContext:
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
     saw_empty_source_probe: bool = False
+    snapshot_checked: set[str] = field(default_factory=set)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

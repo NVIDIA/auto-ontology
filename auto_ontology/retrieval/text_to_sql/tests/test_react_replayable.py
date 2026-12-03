@@ -1,0 +1,269 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import pytest
+import sqlglot
+from langchain_core.messages import AIMessage
+
+from auto_ontology.retrieval.text_to_sql.react import empty_result, loop, replayable
+from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
+    FakeCatalog,
+    ScriptedModel,
+    SQLiteConnector,
+    call,
+)
+
+SCRIPT = """
+CREATE TABLE sites (site_id INTEGER, code TEXT);
+CREATE TABLE sales_orders (order_id INTEGER, site_id INTEGER, status TEXT, amount REAL);
+INSERT INTO sites VALUES (1, 'S0001'), (2, 'S0002');
+INSERT INTO sales_orders VALUES
+  (10, 1, 'OPEN', 20), (11, 1, 'SHIPPED', 50), (12, 2, 'OPEN', 100);
+"""
+CATALOG = {
+    "sites": ["site_id", "code"],
+    "sales_orders": ["order_id", "site_id", "status", "amount"],
+}
+PROBE = "SELECT amount FROM sales_orders WHERE status = 'BACKORDERED'"
+SOURCE_SQL = (
+    "WITH matching AS (SELECT amount FROM sales_orders WHERE status = 'BACKORDERED') "
+    "SELECT SUM(amount) AS total_amount FROM matching"
+)
+
+
+@pytest.fixture(autouse=True)
+def enable_empty_result_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+
+
+@pytest.fixture
+def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    catalog = FakeCatalog(CATALOG)
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    monkeypatch.setattr(empty_result, "catalog_for", lambda *_: catalog)
+    context = ToolContext(connectors=[SQLiteConnector(SCRIPT)])
+    context.connectors[0].supports_statement_timeout = True
+    for name in CATALOG:
+        context.show_table(None, name)
+    return context
+
+
+def _probe(ctx: ToolContext, sql: str = PROBE) -> str:
+    return run_sql_module.run_sql(ctx, sql)
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        "SELECT CAST(NULL AS INTEGER) AS total_amount",
+        "WITH value AS (SELECT NULL AS total_amount) SELECT total_amount FROM value",
+        "WITH unused AS (SELECT amount FROM sales_orders) SELECT NULL AS total_amount",
+        "SELECT NULL AS total_amount FROM sites LIMIT 1",
+    ],
+)
+def test_an_empty_source_probe_keeps_the_final_aggregate_replayable(
+    ctx: ToolContext, snapshot: str
+) -> None:
+    model = ScriptedModel(
+        [
+            AIMessage(content="", tool_calls=[call("run_sql", "1", sql=PROBE)]),
+            AIMessage(content="", tool_calls=[call("submit", "2", sql=snapshot)]),
+            AIMessage(content="", tool_calls=[call("submit", "3", sql=SOURCE_SQL)]),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is the total amount of backorders?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0].startswith("0 rows.")
+    assert observations[1].startswith("Not accepted yet. An earlier query read")
+    assert observations[2] == "Accepted."
+    assert result.submission is not None
+    assert result.submission.sql == SOURCE_SQL
+    assert not result.submission.snapshot
+    assert json.loads(result.submission.db_response.result[0]) == [
+        {"total_amount": None}
+    ]
+
+    updated_snapshot = SQLiteConnector(
+        SCRIPT + "INSERT INTO sales_orders VALUES (13, 1, 'BACKORDERED', 0);"
+    )
+    replay = updated_snapshot.execute(result.submission.sql)
+    assert replay["total_amount"].tolist() == [0]
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    ["SELECT 0 AS backorders", "SELECT NULL AS total_amount WHERE 1 = 0"],
+)
+def test_a_zero_or_an_empty_constant_is_sent_back_too(
+    ctx: ToolContext, snapshot: str
+) -> None:
+    _probe(ctx)
+
+    observation, result = loop.submit(ctx, snapshot)
+
+    assert observation.startswith("Not accepted yet. An earlier query read")
+    assert result is None
+
+
+def test_a_probe_that_counts_zero_rows_found_nothing(ctx: ToolContext) -> None:
+    count = "SELECT COUNT(*) AS n FROM sales_orders WHERE status = 'BACKORDERED'"
+    assert _probe(ctx, count).startswith("1 row")
+
+    observation, _ = loop.submit(ctx, "SELECT 0 AS backorders")
+
+    assert observation.startswith("Not accepted yet. An earlier query read")
+
+
+def test_the_same_constant_again_is_accepted_as_an_observation(
+    ctx: ToolContext,
+) -> None:
+    _probe(ctx)
+    snapshot = "SELECT CAST(NULL AS INTEGER) AS total_amount"
+    loop.submit(ctx, snapshot)
+
+    observation, result = loop.submit(ctx, snapshot)
+
+    assert observation == replayable.ACCEPTED_AS_OBSERVATION
+    assert result is not None
+    assert result.snapshot
+
+
+def test_the_last_answer_attempt_is_accepted_as_an_observation(
+    ctx: ToolContext,
+) -> None:
+    _probe(ctx)
+    ctx.last_answer_attempt = True
+
+    observation, result = loop.submit(ctx, "SELECT NULL AS total_amount")
+
+    assert observation == replayable.ACCEPTED_AS_OBSERVATION
+    assert result is not None
+    assert result.snapshot
+
+
+def test_a_constant_that_states_something_is_accepted_after_an_empty_probe(
+    ctx: ToolContext,
+) -> None:
+    _probe(ctx)
+
+    observation, result = loop.submit(ctx, "SELECT 2 + 2 AS answer")
+
+    assert observation == "Accepted."
+    assert result is not None
+    assert not result.snapshot
+    assert json.loads(result.db_response.result[0]) == [{"answer": 4}]
+
+
+def test_a_null_read_from_another_table_is_accepted(ctx: ToolContext) -> None:
+    _probe(ctx)
+
+    observation, result = loop.submit(
+        ctx, "SELECT MAX(code) AS code FROM sites WHERE site_id > 5"
+    )
+
+    assert observation == "Accepted."
+    assert result is not None
+    assert not result.snapshot
+
+
+def test_a_constant_filtered_by_the_data_gets_the_empty_result_check(
+    ctx: ToolContext,
+) -> None:
+    _probe(ctx)
+
+    observation, result = loop.submit(
+        ctx, "SELECT 1 AS found FROM sales_orders WHERE status = 'BACKORDERED'"
+    )
+
+    assert observation.startswith("Not accepted yet. The query returned 0 rows.")
+    assert result is None
+
+
+def test_a_standalone_calculation_can_submit_without_a_table(ctx: ToolContext) -> None:
+    observation, result = loop.submit(ctx, "SELECT NULL AS answer")
+
+    assert observation == "Accepted."
+    assert result is not None
+    assert not result.snapshot
+
+
+def test_an_empty_table_free_probe_allows_a_constant(ctx: ToolContext) -> None:
+    assert _probe(ctx, "SELECT 2 + 2 WHERE 1 = 0").startswith("0 rows.")
+
+    observation, result = loop.submit(ctx, "SELECT NULL AS answer")
+
+    assert observation == "Accepted."
+    assert result is not None
+
+
+def test_disabling_empty_result_check_keeps_the_existing_submit_behavior(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "false")
+    assert _probe(ctx).startswith("0 rows.")
+
+    observation, result = loop.submit(ctx, "SELECT NULL AS total_amount")
+
+    assert observation == "Accepted."
+    assert result is not None
+    assert not result.snapshot
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT amount FROM sales_orders",
+        "SELECT COUNT(*) FROM sales_orders",
+        "SELECT * FROM sales_orders",
+        "SELECT s.* FROM sales_orders AS s",
+        "SELECT 1 FROM sales_orders WHERE status = 'X'",
+        "SELECT NULL FROM sales_orders AS o JOIN sites AS s ON o.site_id = s.site_id",
+        "WITH m AS (SELECT amount FROM sales_orders) SELECT SUM(amount) FROM m",
+        "WITH m AS (SELECT * FROM sales_orders) SELECT amount FROM m",
+        "WITH m AS (SELECT NULL AS x FROM sites) SELECT COUNT(*) FROM m",
+        "SELECT (SELECT MAX(amount) FROM sales_orders) AS top",
+        "SELECT 1 AS x UNION ALL SELECT amount FROM sales_orders",
+    ],
+)
+def test_a_result_that_reads_a_table(sql: str) -> None:
+    assert replayable.reads_data(sqlglot.parse_one(sql, read="sqlite")) is True
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT NULL",
+        "SELECT 2 + 2 AS answer",
+        "SELECT NULL AS x WHERE 1 = 0",
+        "SELECT NULL FROM sites LIMIT 1",
+        "WITH v AS (SELECT NULL AS t) SELECT t FROM v",
+        "WITH v AS (SELECT NULL AS t) SELECT SUM(t) FROM v",
+        "WITH unused AS (SELECT amount FROM sales_orders) SELECT NULL AS t",
+        "SELECT 1 AS x UNION ALL SELECT 2",
+    ],
+)
+def test_a_result_that_reads_no_table(sql: str) -> None:
+    assert replayable.reads_data(sqlglot.parse_one(sql, read="sqlite")) is False
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ([], True),
+        ([[None]], True),
+        ([[0, 0.0, False, "", float("nan")]], True),
+        ([[4]], False),
+        ([["none"]], False),
+        ([[None], [None]], False),
+        (None, False),
+    ],
+)
+def test_found_nothing(rows: list[list[object]] | None, expected: bool) -> None:
+    assert replayable.found_nothing(rows) is expected
