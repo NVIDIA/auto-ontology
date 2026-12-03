@@ -390,10 +390,11 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     form of it: see :func:`_turn_read`.
 
     Sets ``ctx.conversation_retrieved``, as the search does, but only when a
-    turn came back, and adds the turn to ``ctx.received``: this is the one
-    place a turn the search showed by its question alone becomes something an
-    answer may rest on. A read that found nothing is not evidence of
-    anything, and joins neither.
+    turn came back, and adds the turn to ``ctx.received`` when it came back
+    whole: this is the one place a turn the search showed by its question
+    alone becomes something an answer may rest on. A turn too long for the
+    observation is only shown, like a search's turn cut halfway. A read that
+    found nothing is not evidence of anything, and joins neither.
     """
     if not ctx.database_name:
         return "No database selected, so there are no conversations to read."
@@ -412,7 +413,11 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
         )
 
     ctx.conversation_retrieved = True
-    ctx.received.add(reference)
+    # The same rule as a search's: a turn cut short is shown, not received,
+    # since what is missing from it is the part the model never saw.
+    ctx.shown.add(reference)
+    if not excerpt.truncated:
+        ctx.received.add(reference)
     return excerpt.text
 
 

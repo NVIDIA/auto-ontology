@@ -418,6 +418,21 @@ def test_reading_a_turn_makes_it_something_an_answer_can_rest_on(
     assert ctx.received == {Reference(TURNS, "h2h", "3")}
 
 
+def test_a_turn_read_but_cut_short_is_shown_and_not_received(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule a search's turn cut halfway follows: its end never reached
+    the model, so an answer resting on it rests on what was not read."""
+    too_long = "x" * (config.max_conversation_observation_chars() + 1_000)
+    _stored(monkeypatch, [_row("h2h", 3, too_long)])
+
+    read_turn(ctx, "h2h", 3)
+
+    assert ctx.shown == {Reference(TURNS, "h2h", "3")}
+    assert ctx.received == set()
+    assert citations(ctx, ["h2h#3"]).unread == ("h2h#3",)
+
+
 def test_a_turn_that_was_not_there_joins_neither_set(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
