@@ -120,8 +120,11 @@ export function DataWorkspaceView() {
 
 	// Certifying saves immediately, but the confetti waits for Save. Moving to
 	// another node ends the edit session, so it drops any pending celebration.
-	const celebrate = useCelebrateOnSave();
-	const resetCelebration = celebrate.reset;
+	const {
+		begin: beginCelebration,
+		reset: resetCelebration,
+		celebrate: celebrateSave,
+	} = useCelebrateOnSave();
 	useEffect(() => {
 		resetCelebration();
 	}, [treeFocusId, resetCelebration]);
@@ -423,7 +426,7 @@ export function DataWorkspaceView() {
 	const handleCertificationChange = useCallback(
 		async (_id: string, certified: boolean) => {
 			if (focusedEntityId == null) return;
-			const record = celebrate.begin();
+			const record = beginCelebration();
 			const res = await datasources.updateNode(focusedEntityId, {
 				description_certified: certified,
 			});
@@ -435,12 +438,12 @@ export function DataWorkspaceView() {
 			record(focusedEntityId, certified);
 			applyNodePatch(focusedEntityId, { description_certified: certified });
 		},
-		[applyNodePatch, celebrate.begin, focusedEntityId],
+		[applyNodePatch, beginCelebration, focusedEntityId],
 	);
 
 	const handleChildCertificationChange = useCallback(
 		async (_sectionId: string, rowId: string, certified: boolean) => {
-			const record = celebrate.begin();
+			const record = beginCelebration();
 			const res = await datasources.updateNode(rowId, {
 				description_certified: certified,
 			});
@@ -452,7 +455,7 @@ export function DataWorkspaceView() {
 			record(rowId, certified);
 			applyNodePatch(rowId, { description_certified: certified });
 		},
-		[applyNodePatch, celebrate.begin],
+		[applyNodePatch, beginCelebration],
 	);
 
 	const catalogActor = session?.user
@@ -593,10 +596,10 @@ export function DataWorkspaceView() {
 						getSinglePage={getSinglePage}
 						onPatchEdits={handleSave}
 						onSave={() => {
-							celebrate.celebrate();
+							celebrateSave();
 						}}
 						onCancel={() => {
-							celebrate.reset();
+							resetCelebration();
 						}}
 						onDataTableRowClick={handleDataTableRowClick}
 						onCertificationChange={handleCertificationChange}
