@@ -422,6 +422,13 @@ def test_a_mysql_executable_comment_is_still_checked() -> None:
     assert not executor_module.is_read_only_select(sql, "mysql")
 
 
+def test_a_backslash_is_not_trusted_to_end_a_literal() -> None:
+    # Under NO_BACKSLASH_ESCAPES, MySQL ends the literal at the second quote,
+    # so INTO OUTFILE is code and the LIMIT is inside a comment.
+    sql = "SELECT 'x\\' INTO OUTFILE '/tmp/probe.txt' -- ' LIMIT 1"
+    assert not executor_module.is_read_only_select(sql, "mysql")
+
+
 def test_a_trailing_line_comment_does_not_swallow_the_added_limit() -> None:
     import sqlite3
 

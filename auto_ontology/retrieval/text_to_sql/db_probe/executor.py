@@ -83,7 +83,14 @@ def _statement_text(
     MySQL runs the contents of a ``/*! ... */`` comment. Only the LIMIT check
     drops them, since a ``limit`` in a comment is not a LIMIT clause. When *sql*
     does not tokenize, it is checked as written.
+
+    So is any *sql* with a backslash: whether it escapes a quote depends on the
+    server (MySQL's ``NO_BACKSLASH_ESCAPES``, Postgres's
+    ``standard_conforming_strings``), so the tokenizer and the server could end
+    a literal in different places. Without one, they agree.
     """
+    if "\\" in sql:
+        return sql
     try:
         tokens = Dialect.get_or_raise(dialect).tokenize(sql)
     except Exception as error:  # noqa: BLE001 - any tokenizer failure
