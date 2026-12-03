@@ -1184,15 +1184,12 @@ def test_the_record_is_kept_unless_a_run_turns_it_off(
 
 
 @pytest.mark.usefixtures("citations_on")
-def test_naming_what_was_never_read_is_recorded_and_not_refused(
-    conversation_ctx: ToolContext,
+def test_naming_what_was_never_read_is_recorded_whether_or_not_it_is_refused(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The whole of this arm, in one episode.
-
-    An answer that rests on a turn it was never shown the words of is the
-    failure worth knowing the rate of; refusing it would also refuse the
-    answers that legitimately cite nothing, so it is counted instead.
-    """
+    """The record stands on its own: with the refusal off, an answer resting
+    on a turn it was never shown the words of is accepted and still counted."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "false")
     model = ScriptedModel(
         [
             _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
@@ -1344,9 +1341,11 @@ def test_reading_the_turn_refused_is_what_lets_the_next_answer_through(
 
 
 @pytest.mark.usefixtures("citations_on")
-def test_without_the_read_first_switch_nothing_cited_is_refused(
-    previewed_ctx: ToolContext,
+def test_with_the_read_first_switch_off_nothing_cited_is_refused(
+    previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "false")
+
     observation, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
 
     assert observation == "Accepted."
@@ -1359,6 +1358,17 @@ def test_the_read_first_switch_needs_the_record(
     monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "true")
     monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
 
+    assert config.citations_read_first() is False
+
+
+def test_the_read_first_switch_is_on_unless_a_run_turns_it_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_CITATIONS", raising=False)
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_CITATIONS_READ", raising=False)
+    assert config.citations_read_first() is True
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "false")
     assert config.citations_read_first() is False
 
 

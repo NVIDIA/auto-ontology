@@ -473,8 +473,8 @@ def unread_refusal(ctx: ToolContext) -> str | None:
     """Why ``submit`` refuses the citations just recorded; ``None`` to accept.
 
     Under :func:`config.citations_read_first`, the first submission that
-    cites turns the episode has not read is refused, naming them; any later
-    one is accepted. The note is never named: it has no rest to read, and
+    cites turns nothing shown supports -- neither read nor noted -- is
+    refused, naming them; any later one is accepted. The note is never named: it has no rest to read, and
     when it was not shown there is nothing ``read_turn`` could open for it.
     On the last answer attempt there is no turn left to read in.
     """
