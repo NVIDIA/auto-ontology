@@ -60,8 +60,8 @@ through compilation, ingest, or model import.
 
 | Method | Path | Permission | Notes |
 | --- | --- | --- | --- |
-| GET | `/api/configurations/feature-flags` | `featureFlag:read` | Every registered flag with its current value, as shown on Settings → Management. |
-| PUT | `/api/configurations/feature-flags` | `featureFlag:manage` | Set `{key, enabled}` for one registered flag; an unknown key is a 400. The stored value beats the flag's env var and default from the next read. Enabling `semantic_compilation_enabled` also triggers a run best-effort. |
+| GET | `/api/configurations/feature-flags` | `featureFlag:read` | Every registered flag and its current value, for Settings > Management. |
+| PUT | `/api/configurations/feature-flags` | `featureFlag:manage` | Body is `key` and boolean `enabled`. An unknown key is 400. A stored value beats the env var and registry default on the next read. Enabling `semantic_compilation_enabled` triggers a run best-effort. |
 
 ## Model interchange
 
