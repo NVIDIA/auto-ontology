@@ -13,7 +13,7 @@ export const AppTopBar = ({ version }: { version?: string }) => {
 	const { items, rightSlot } = useBreadcrumbs();
 
 	return (
-		<header className="flex h-[52px] shrink-0 items-center justify-between border-b border-zinc-200 bg-surface-default pl-3 pr-5 dark:border-zinc-800 dark:bg-surface-default">
+		<header className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#e9eaea] bg-surface-default pl-3 pr-5 dark:border-[#3a3a43] dark:bg-[#202026]">
 			<div className="flex min-w-0 items-center gap-3">
 				<div className="flex size-9 shrink-0 items-center justify-center">
 					{/* Plain <img>: a static, fixed-size logo that needs no optimization. */}

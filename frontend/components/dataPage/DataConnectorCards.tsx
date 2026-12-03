@@ -153,7 +153,7 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 		);
 
 	return (
-		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#121214]">
+		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#0b0b0d]">
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}

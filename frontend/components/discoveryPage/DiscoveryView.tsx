@@ -378,7 +378,7 @@ export const DiscoveryView = ({
 		(items.length >= GLOBAL_SEARCH_LIST_LIMIT || tabTotal > GLOBAL_SEARCH_LIST_LIMIT);
 
 	return (
-		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 			<header className="flex shrink-0 items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
 				<Icon name={IconName.Discovery} className="h-5 w-5 text-body" />
 				<h1 className="text-xl font-semibold text-heading">Discovery</h1>

@@ -1755,8 +1755,8 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				ref={ref}
 				className={`box-border flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-0 overflow-hidden ${
 					catalogStyle
-						? 'bg-[#f5f7f9] dark:bg-[#121214]'
-						: 'bg-surface-default dark:bg-zinc-950'
+						? 'bg-[#f5f7f9] dark:bg-[#0b0b0d]'
+						: 'bg-surface-default dark:bg-[#0b0b0d]'
 				}`}
 			>
 				{header.errorBanner ? (
@@ -1812,7 +1812,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					<main
 						className={`min-h-0 min-w-0 overflow-y-auto overflow-x-clip px-7 py-6 sm:px-10 sm:py-7 ${
 							catalogStyle
-								? 'bg-[#f5f7f9] dark:bg-[#121214]'
+								? 'bg-[#f5f7f9] dark:bg-[#0b0b0d]'
 								: 'bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]'
 						}`}
 					>

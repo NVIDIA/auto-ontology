@@ -104,7 +104,7 @@ export const BackPanelLayout = ({
 	const toggleCollapsed = useCallback(() => setCollapsed((c) => !c), []);
 
 	return (
-		<div className={`flex h-full w-full bg-surface-default dark:bg-zinc-950 ${className}`}>
+		<div className={`flex h-full w-full bg-surface-default dark:bg-[#0b0b0d] ${className}`}>
 			<aside
 				className={`flex h-full shrink-0 flex-col border-r border-zinc-200 bg-surface-default dark:border-zinc-800 dark:bg-zinc-950 ${collapsed ? collapsedWidthClass : expandedWidthClass}`}
 			>

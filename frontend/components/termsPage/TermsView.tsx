@@ -1371,7 +1371,7 @@ export const TermsView = () => {
 	if (focusId != null && sqlAttrId != null) {
 		const sqlAttrTitle = focusedSqlAttr?.name ?? sqlAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={sqlAttrId}
@@ -1508,7 +1508,7 @@ export const TermsView = () => {
 	if (focusId != null && colAttrId != null) {
 		const colAttrTitle = focusedColAttr?.name ?? colAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={colAttrId}
@@ -1564,7 +1564,7 @@ export const TermsView = () => {
 
 	if (focusId != null) {
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={focusId}
@@ -1685,10 +1685,10 @@ export const TermsView = () => {
 		(Boolean(debouncedSearchQuery) || filtering);
 
 	return (
-		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
-				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-6 pt-6 dark:border-[#2e2e33] dark:bg-[#121214]">
+				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-6 pt-6 dark:border-[#2e2e33] dark:bg-[#0b0b0d]">
 					<TermsToolbar
 						searchQuery={searchQuery}
 						onSearchChange={setSearchQuery}
@@ -1728,7 +1728,7 @@ export const TermsView = () => {
 			)}
 
 			<InfiniteScroll
-				className={`min-h-0 flex-1 bg-[#f5f7f9] px-6 py-6 dark:bg-[#121214] ${
+				className={`min-h-0 flex-1 bg-[#f5f7f9] px-6 py-6 dark:bg-[#0b0b0d] ${
 					showNoResults ? 'flex flex-col' : ''
 				}`}
 				onLoadMore={loadMoreTerms}

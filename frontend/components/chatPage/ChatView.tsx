@@ -232,7 +232,7 @@ export const ChatView = () => {
 	);
 
 	return (
-		<div className="flex h-full bg-surface-default dark:bg-zinc-950">
+		<div className="flex h-full bg-surface-default dark:bg-[#0b0b0d]">
 			<ChatSidebar
 				conversations={conversations}
 				activeId={activeConvId}
