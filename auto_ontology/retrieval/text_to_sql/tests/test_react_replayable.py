@@ -115,6 +115,22 @@ def test_a_zero_or_an_empty_constant_is_sent_back_too(
     assert result is None
 
 
+def test_a_snapshot_sent_back_keeps_its_result_for_the_repeat(
+    ctx: ToolContext,
+) -> None:
+    _probe(ctx)
+    snapshot = "SELECT 0 AS backorders"
+    assert loop.submit(ctx, snapshot)[1] is None
+    ctx.can_run_queries = lambda: False
+
+    observation, result = loop.submit(ctx, snapshot)
+
+    assert observation == replayable.ACCEPTED_AS_OBSERVATION
+    assert result is not None
+    assert result.snapshot
+    assert json.loads(result.db_response.result[0]) == [{"backorders": 0}]
+
+
 def test_a_probe_that_counts_zero_rows_found_nothing(ctx: ToolContext) -> None:
     count = "SELECT COUNT(*) AS n FROM sales_orders WHERE status = 'BACKORDERED'"
     assert _probe(ctx, count).startswith("1 row")

@@ -101,7 +101,8 @@ class ToolContext:
     ``empty_result_checked`` holds the queries ``submit`` held back once for
     an empty result to check their filters, with the connector and result; the
     same query is accepted next, with that result on the same connector, and a
-    query on the last answer attempt is accepted without checking.
+    query on the last answer attempt is accepted without checking. A query sent
+    back as a snapshot keeps its result there too.
 
     ``saw_empty_source_probe`` records when an exploratory read of a table finds
     nothing, so a final query that returns the finding as a constant is sent

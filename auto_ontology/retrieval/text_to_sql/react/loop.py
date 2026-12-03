@@ -219,6 +219,7 @@ def submit(
     snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
     if snapshot:
         if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):
+            ctx.empty_result_checked[check.statement.sql()] = (connector, db_response)
             return rejection, None
     elif rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
