@@ -165,7 +165,12 @@ def _run_semantic_compilation(
         logger.info("Attaching unmatched FK columns…")
         logger.info("=" * 60)
         unmatched_count = attach_unmatched_fk_columns(
-            database_name, embedder, domain_summary=summary
+            database_name,
+            embedder,
+            domain_summary=summary,
+            excluded_table_ids=(
+                table_failure.failed_table_ids if table_failure else frozenset()
+            ),
         )
         logger.info("Unmatched FK columns attached: %d", unmatched_count)
 

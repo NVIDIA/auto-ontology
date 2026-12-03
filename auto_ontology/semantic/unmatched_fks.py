@@ -55,6 +55,7 @@ def attach_unmatched_fk_columns(
     embedder: SemanticEmbedder | None = None,
     *,
     domain_summary: DomainSummary | None = None,
+    excluded_table_ids: frozenset[str] = frozenset(),
 ) -> int:
     """Attach every unlinked suspected FK column of *database_name*.
 
@@ -65,9 +66,11 @@ def attach_unmatched_fk_columns(
     """
     by_table: dict[str, set[str]] = defaultdict(set)
     for row in find_unlinked_fk_columns(database_name):
-        by_table[row["table_id"]].add(row["name"])
+        table_id = row["table_id"]
+        if table_id not in excluded_table_ids:
+            by_table[table_id].add(row["name"])
     if not by_table:
-        logger.info("attach_unmatched_fk_columns: no unmatched suspected FK columns")
+        logger.info("attach_unmatched_fk_columns: no unmatched FK columns to attach")
         return 0
 
     generate_descriptions = is_flag_enabled("description_generation_enabled")
