@@ -1688,7 +1688,11 @@ export const TermsView = () => {
 						}}
 						viewMode={viewMode}
 						onViewModeChange={setViewMode}
-						onEdit={canEditCatalog ? () => setListEditing(true) : undefined}
+						onEdit={
+							canEditCatalog || visibleTerms.some(canEditTerm)
+								? () => setListEditing(true)
+								: undefined
+						}
 						editing={
 							listEditing
 								? {
