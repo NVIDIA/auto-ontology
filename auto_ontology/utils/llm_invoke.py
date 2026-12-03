@@ -5,6 +5,7 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import json
 import logging
 import os
 import random
@@ -449,6 +450,60 @@ def _system_messages_first(
     return system + rest
 
 
+def _is_nvidia_chat_model(llm: BaseChatModel) -> bool:
+    """Whether *llm* is the NVIDIA LangChain chat client."""
+    return type(llm).__module__.startswith("langchain_nvidia_ai_endpoints.")
+
+
+def _is_guided_json_rejection(error: Exception) -> bool:
+    """Whether an NVIDIA endpoint rejected its unsupported ``guided_json`` field."""
+    detail = str(error)
+    return "guided_json" in detail and "unknown field" in detail
+
+
+def _invoke_nvidia_response_format(
+    llm: BaseChatModel,
+    messages: list[BaseMessage],
+    schema: Type[T],
+) -> T:
+    """Call NVIDIA's supported JSON-schema response path and validate locally.
+
+    The installed LangChain NVIDIA client tries NVIDIA's legacy ``guided_json``
+    extension even when the hosted inference endpoint now accepts only the
+    OpenAI-compatible ``response_format`` field. The endpoint reports that as a
+    400 after every chain in ``with_structured_output`` fails.
+
+    Keep this fallback deliberately narrow: it exists only for the NVIDIA chat
+    client and only after that specific rejection. Other providers and errors
+    retain their existing structured-output and retry behaviour.
+    """
+    if not isinstance(schema, type) or not issubclass(schema, BaseModel):
+        raise TypeError("NVIDIA response_format fallback requires a Pydantic schema")
+    json_schema = schema.model_json_schema()
+    bound = llm.bind(
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": schema.__name__,
+                "schema": json_schema,
+                "strict": True,
+            },
+        }
+    )
+    with _inflight_guard():
+        response = bound.invoke(messages)
+    content = getattr(response, "content", response)
+    if isinstance(content, dict):
+        return schema.model_validate(content)
+    if not isinstance(content, str):
+        raise TypeError("NVIDIA response_format returned non-text content")
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return schema.model_validate_json(content)
+    return schema.model_validate(payload)
+
+
 def _structured_output_kwargs(llm: BaseChatModel) -> dict:
     """Pick the ``with_structured_output`` method for *llm*.
 
@@ -677,8 +732,20 @@ def safe_invoke_with_structured_output(
                     result = _invoke_guided_json(llm, ordered, schema)
             else:
                 model_llm = llm.with_structured_output(schema, **structured_kwargs)
-                with _inflight_guard():
-                    result = model_llm.invoke(ordered)
+                try:
+                    with _inflight_guard():
+                        result = model_llm.invoke(ordered)
+                except Exception as error:
+                    if not (
+                        _is_nvidia_chat_model(llm) and _is_guided_json_rejection(error)
+                    ):
+                        raise
+                    logger.warning(
+                        "NVIDIA endpoint rejected guided_json for %s; retrying with "
+                        "response_format",
+                        schema_name,
+                    )
+                    result = _invoke_nvidia_response_format(llm, ordered, schema)
         except _requests.exceptions.ReadTimeout:
             logger.error(
                 "LLM invoke timed out after %ds on attempt %d/%d for %s",

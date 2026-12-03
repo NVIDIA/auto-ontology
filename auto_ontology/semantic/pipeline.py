@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from types import TracebackType
@@ -26,7 +27,10 @@ from auto_ontology.semantic.visit_enter import process_table, reset_sampling_bre
 
 logger = logging.getLogger(__name__)
 
-_WORKERS = 3
+# Trial endpoints are easily saturated because each table fans out model and
+# profiling work. Keep the default for unrestricted NIM deployments, and let
+# constrained installations reduce the number of tables processed at once.
+_WORKERS = max(1, int(os.environ.get("SEMANTIC_TABLE_WORKERS", "3")))
 _FAILED_TABLE_LOG_LIMIT = 20
 
 # Returned by a table worker whose processing raised, so the run can tell a

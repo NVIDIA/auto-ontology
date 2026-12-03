@@ -498,6 +498,19 @@ def test_get_queries_filters_to_finished_queries_touching_this_database() -> Non
     assert "has(databases, 'analytics')" in statement
 
 
+def test_get_queries_can_be_disabled_without_reading_query_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, server = _database()
+    monkeypatch.setenv("CLICKHOUSE_QUERY_HISTORY", "false")
+
+    frame = db.get_queries()
+
+    assert list(frame.columns) == ["end_time", "query_text"]
+    assert frame.empty
+    assert server.statements == []
+
+
 def test_get_queries_is_empty_when_the_log_is_unreadable() -> None:
     """``system.query_log`` is optional and often not grantable."""
     db, server = _database()

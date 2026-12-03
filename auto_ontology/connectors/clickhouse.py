@@ -63,6 +63,7 @@ Example
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from typing import Any, Optional
@@ -778,11 +779,26 @@ class ClickHouseDatabase(SQLDatabase):
         a failure here is reported as "no history" rather than as an ingestion
         error.
 
+        Set ``CLICKHOUSE_QUERY_HISTORY=false`` to skip this optional input
+        entirely and avoid parsing history from query builders whose SQL is
+        not understood by the catalog parser.
+
         Only ``QueryFinish`` rows are returned: a ``QueryStart`` row is the
         same statement logged twice, and the exception rows are queries that
         never produced a result, so neither is evidence of how the data is
         actually used.
         """
+        if os.environ.get("CLICKHOUSE_QUERY_HISTORY", "true").strip().lower() in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }:
+            logger.info(
+                "ClickHouse query history disabled for %s",
+                self._base_url,
+            )
+            return pd.DataFrame(columns=["end_time", "query_text"])
         try:
             frame = self._introspect(f"""
                 SELECT

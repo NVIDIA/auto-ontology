@@ -69,6 +69,53 @@ def test_other_models_keep_the_langchain_default() -> None:
         assert _structured_output_kwargs(_Model(name)) == {}
 
 
+def test_nvidia_guided_json_rejection_uses_response_format() -> None:
+    """Hosted inference now rejects guided_json but accepts response_format."""
+
+    class _Ready(BaseModel):
+        ok: bool
+
+    class _Response:
+        content = '{"ok": true}'
+
+    class _Bound:
+        def __init__(self, parent: "_NvidiaClient") -> None:
+            self.parent = parent
+
+        def invoke(self, _messages: list[BaseMessage]) -> _Response:
+            self.parent.bound_calls += 1
+            return _Response()
+
+    class _NvidiaClient:
+        model_name = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+        def __init__(self) -> None:
+            self.bound_calls = 0
+
+        def with_structured_output(self, *_args: Any, **_kwargs: Any) -> Any:
+            class _Rejected:
+                def invoke(self, _messages: list[BaseMessage]) -> Any:
+                    raise Exception(
+                        "[400] Failed to deserialize: unknown field `guided_json`"
+                    )
+
+            return _Rejected()
+
+        def bind(self, **_kwargs: Any) -> _Bound:
+            return _Bound(self)
+
+    client = _NvidiaClient()
+    client.__class__.__module__ = "langchain_nvidia_ai_endpoints.chat_models"
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client,  # type: ignore[arg-type]
+        [HumanMessage(content="Return ok=true.")],
+        _Ready,
+    )
+
+    assert result == _Ready(ok=True)
+    assert client.bound_calls == 1
+
+
 def test_a_client_exposing_model_instead_of_model_name_still_matches() -> None:
     """Some langchain clients expose `model` rather than `model_name`."""
 

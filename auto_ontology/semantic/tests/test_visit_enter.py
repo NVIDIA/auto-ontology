@@ -271,6 +271,89 @@ def test_calculate_columns_profiling_unhashable_values(
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 @patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_calculate_columns_profiling_extracts_json_keys_from_string_column(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+) -> None:
+    """String-typed JSON still contributes object paths to the catalog hints.
+
+    ClickHouse stores the complete alert payload as ``rawdata String``; keys
+    below ``Extra Info`` therefore never appear in ``system.columns``. The
+    profiling sample is where the SQL generator can learn those paths.
+    """
+    df = pd.DataFrame(
+        {
+            "rawdata": [
+                '{"Extra Info": {"Description": "attempt", "Process Path": "/bin/sh"}}',
+                '{"Extra Info": {"Description": "success", "Parent PID": "7"}}',
+                "not json",
+            ]
+        }
+    )
+    connector = _mock_connector("clickhouse")
+    connector.execute.return_value = df
+
+    table = {"id": "t1", "name": "alerts_dist", "schema_name": "events"}
+    columns = [{"name": "rawdata", "data_type": "String"}]
+
+    calculate_columns_profiling(table, columns, connector)
+
+    stored = mock_store_samples.call_args[0][1]
+    assert stored["rawdata"] == [
+        "Extra Info.Description",
+        "Extra Info.Process Path",
+        "Extra Info.Parent PID",
+    ]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_calculate_columns_profiling_keeps_more_than_twenty_json_keys(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+) -> None:
+    keys = [f"key_{index:02d}" for index in range(35)]
+    df = pd.DataFrame({"payload": [dict.fromkeys(keys, "value")]})
+    connector = _mock_connector("clickhouse")
+    connector.execute.return_value = df
+
+    table = {"id": "t1", "name": "alerts_dist", "schema_name": "events"}
+    columns = [{"name": "payload", "data_type": "String"}]
+
+    calculate_columns_profiling(table, columns, connector)
+
+    stored = mock_store_samples.call_args[0][1]["payload"]
+    assert len(stored) == 35
+    assert stored[-1] == "key_34 [e.g. 'value']"
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_calculate_columns_profiling_does_not_flatten_object_arrays(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+) -> None:
+    df = pd.DataFrame({"meta": [{"name": "a", "items": [{"secret": 1}]}]})
+    connector = _mock_connector()
+    connector.execute.return_value = df
+
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    columns = [{"name": "meta", "data_type": "jsonb"}]
+
+    calculate_columns_profiling(table, columns, connector)
+
+    stored = mock_store_samples.call_args[0][1]
+    assert stored["meta"] == ["name [e.g. 'a']", "items"]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
 def test_calculate_columns_profiling_text_typed_array_column(
     mock_store_samples: MagicMock,
     mock_store_unique: MagicMock,

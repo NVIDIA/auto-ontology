@@ -79,6 +79,9 @@ _PROFILING_QUERY_TIMEOUT_SECONDS = 120
 _MAX_CONSECUTIVE_SAMPLE_FAILURES = 3
 # Most-common values kept per column.
 _PROFILING_TOP_N = 5
+# Object keys are a vocabulary hint rather than value samples. Keep a wider cap
+# than ordinary samples, while still bounding prompt and storage growth.
+_PROFILING_JSON_KEY_LIMIT = 100
 # Lowest distinct values kept per suspected FK/PK column (`distinct_values`).
 KEY_DISTINCT_VALUES_LIMIT = 20
 # Share of sampled non-null values that must be distinct for a column to count
@@ -369,6 +372,41 @@ def _sample_key(value: Any) -> str:
         return str(value)
 
 
+def _json_object_sample(value: Any) -> dict[str, Any] | None:
+    """Decode a sampled JSON object without treating arbitrary text as JSON.
+
+    PostgreSQL JSON/JSONB drivers usually return mappings directly. ClickHouse
+    and other engines can declare the physical column as ``String`` even when
+    its values contain JSON objects, so inspect object-shaped strings too.
+    """
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text.startswith("{") or not text.endswith("}"):
+        return None
+    try:
+        decoded = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return decoded if isinstance(decoded, dict) else None
+
+
+def _json_object_samples(values: Sequence[Any]) -> list[dict[str, Any]]:
+    """Return decoded mappings from JSON-bearing columns.
+
+    Engines can return either a mapping or JSON text. Only starting this pass
+    for values that decode as an object prevents ordinary text columns that
+    merely begin with ``{`` from producing key metadata.
+    """
+    return [
+        decoded
+        for value in values
+        if (decoded := _json_object_sample(value)) is not None
+    ]
+
+
 def _keep_persisted_sample(value: Any) -> bool:
     """Whether a profiled value is short enough to persist as a sample.
 
@@ -560,7 +598,10 @@ def calculate_columns_profiling(
     genuinely ambiguous-looking shapes (``13/07/2011`` can only be day-first)
     rather than merely flag them — and ``sample_values`` for every column
     except those whose declared type is a date/time/uuid (individual string
-    values longer than 30 chars are dropped). A text column whose real values
+    values longer than 30 chars are dropped). JSON objects found in either a
+    declared JSON type or a String column contribute up to 100 top-level and
+    one-level nested key paths instead of their raw values. A text column whose
+    real values
     mix more than one recognized date/timestamp shape (e.g. some rows
     ``YYYY-MM-DD``, others ``YYYY/MM/DD``) gets an explicit mixed-format
     warning appended, checked against the full sample rather than only the
@@ -717,13 +758,14 @@ def calculate_columns_profiling(
         if not capture_sample_values or _is_excluded_sample_type(declared_type):
             continue
 
-        # JSONB columns: the raw value is a Python dict and its string
-        # representation always exceeds _MAX_SAMPLE_VALUE_LEN, so the normal
-        # filter would silently discard everything.  Instead, extract the
-        # unique key names from the sampled rows — flat keys at the top level
-        # and one level of nesting — so the SQL generator sees the actual
-        # field paths it needs to write correct ->/->> expressions.
-        if "json" in (declared_type or "").lower():
+        # JSON objects: a native JSON/JSONB value is a Python dict and its
+        # string representation usually exceeds _MAX_SAMPLE_VALUE_LEN. Some
+        # engines store the object in a String column, so infer that shape too.
+        # Extract unique key names from the sampled rows — flat keys at the top
+        # level and one level of nesting — so the SQL generator sees the actual
+        # field paths it needs to write JSON-access expressions.
+        json_samples = _json_object_samples(series)
+        if json_samples:
             top_level_keys: list[str] = []
             containers: dict[str, list[str]] = {}
             # Example raw values per (container, nested_key) — only collected
@@ -742,9 +784,7 @@ def calculate_columns_profiling(
             # column (e.g. 'med_adh') that already shows its real sample
             # values; showing the actual values here closes that gap.
             top_level_examples: dict[str, list[str]] = {}
-            for raw_val in df[column].dropna():
-                if not isinstance(raw_val, dict):
-                    continue
+            for raw_val in json_samples:
                 for k, v in raw_val.items():
                     if isinstance(v, dict):
                         nested = containers.setdefault(k, [])
@@ -769,7 +809,7 @@ def calculate_columns_profiling(
                     else:
                         if k not in top_level_keys:
                             top_level_keys.append(k)
-                        if v is None:
+                        if v is None or isinstance(v, (list, tuple, set, frozenset)):
                             continue
                         examples = top_level_examples.setdefault(k, [])
                         str_v = str(v)
@@ -873,11 +913,11 @@ def calculate_columns_profiling(
                 json_keys.append(best)
 
             if json_keys:
-                # Capped well above the typical real key count (see
-                # mental_health.treatmentoutcomes.txprogmet, which has 11) so
-                # a wide-but-not-huge JSONB column doesn't lose keys to a
-                # cap tuned for a narrower column shape seen elsewhere.
-                sample_values[col_name] = json_keys[:20]
+                # Keep one explicit, bounded object vocabulary. This prevents a
+                # common pair of silent failures: a String-typed JSON payload
+                # losing every key to the short text-sample cap, and an open
+                # object losing keys beyond the former 20-key cutoff.
+                sample_values[col_name] = json_keys[:_PROFILING_JSON_KEY_LIMIT]
             continue
 
         filtered = [v for v in col_values if _keep_persisted_sample(v)]
