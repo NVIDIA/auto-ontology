@@ -263,19 +263,71 @@ def test_a_parenthesized_count_over_no_rows_is_held_back(
 def test_the_same_query_again_keeps_the_result_it_was_held_back_with(
     ctx: ToolContext,
 ) -> None:
-    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
     ctx.cost_status = lambda: "BUDGET: 1 coin left."
     ctx.can_run_queries = lambda: True
-    assert loop.submit(ctx, sql)[1] is None
+    assert loop.submit(ctx, TYPE_MISMATCH)[1] is None
     # The first run used the last query the budget allowed.
     ctx.can_run_queries = lambda: False
 
-    observation, submission = loop.submit(ctx, sql)
+    observation, submission = loop.submit(ctx, TYPE_MISMATCH)
 
     assert observation == "Accepted."
     assert submission is not None
+    assert submission.db_response.result == ["[]"]
+    assert len(_executed(ctx)) == 1
+
+
+def test_a_zero_count_whose_filters_each_match_rows_is_accepted(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) AS n FROM sales_orders "
+        "WHERE status = 'SHIPPED' AND site_id = 2",
+    )
+
+    assert observation == "Accepted."
+    assert submission.db_response.result == ['[{"n":0}]']
+    assert not ctx.empty_result_checked
+
+
+def test_a_zero_count_is_accepted_where_queries_are_charged(
+    ctx: ToolContext,
+) -> None:
+    ctx.cost_status = lambda: "BUDGET: 5 coins left."
+    ctx.can_run_queries = lambda: True
+
+    observation, submission = loop.submit(
+        ctx, "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    )
+
+    assert observation == "Accepted."
     assert submission.db_response.result == ['[{"n":0}]']
     assert len(_executed(ctx)) == 1
+
+
+def test_a_zero_count_is_accepted_when_probes_cannot_be_capped(
+    ctx: ToolContext,
+) -> None:
+    ctx.connectors[0].supports_statement_timeout = False
+
+    observation, _ = loop.submit(
+        ctx, "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    )
+
+    assert observation == "Accepted."
+    assert len(_executed(ctx)) == 1
+
+
+def test_a_null_sum_with_a_wrong_case_literal_shows_the_stored_value(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx, "SELECT SUM(amount) AS total FROM sales_orders WHERE status = 'open'"
+    )
+
+    assert submission is None
+    assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
 
 
 def test_the_same_query_routed_to_another_database_runs_there(
