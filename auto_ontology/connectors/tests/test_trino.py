@@ -256,6 +256,16 @@ def test_an_allowlist_entry_in_another_case_reaches_the_lower_cased_schema() -> 
     assert "table_schema IN ('Sales', 'sales')" in fake.statements[0]
 
 
+def test_an_allowlist_entry_reaches_its_casefolded_schema() -> None:
+    database = TrinoDatabase(build_connection_string(_connection()), schemas=["Straße"])
+    fake = _wire(database)
+    fake.description = [("table_schema", "varchar")]
+
+    database.get_tables()
+
+    assert "'strasse'" in fake.statements[0]
+
+
 def test_no_allowlist_still_excludes_information_schema() -> None:
     database = _database()
     fake = _wire(database)

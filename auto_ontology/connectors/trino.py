@@ -446,13 +446,18 @@ class TrinoDatabase(SQLDatabase):
         Trino compares varchar case-sensitively and stores schema names in lower
         case, so each entry is sent as typed *and* lower-cased: sending only
         "Public" would drop the schema ``public`` on the server, before
-        ``_filter_by_schema`` could match it. Plain literals, rather than
+        ``_filter_by_schema`` could match it. The casefolded form is sent too,
+        so "Straße" also reaches ``strasse``. Plain literals, rather than
         ``lower(column)``, keep the predicate pushed down.
         """
         if not self._schema_names:
             return f"{column} <> {_quoted_literal(_SYSTEM_SCHEMA)}"
         candidates = sorted(
-            {*self._schema_names, *(n.lower() for n in self._schema_names)}
+            {
+                *self._schema_names,
+                *(n.lower() for n in self._schema_names),
+                *(n.casefold() for n in self._schema_names),
+            }
         )
         names = ", ".join(_quoted_literal(name) for name in candidates)
         return f"{column} IN ({names})"
