@@ -465,6 +465,8 @@ function SchemaBlock({
 		})();
 		return () => {
 			cancelled = true;
+			// A collapse mid-load cancels the run, so clear the placeholder here.
+			setLoadingTables(false);
 		};
 	}, [open, schemaLoadRef, schema.tables_count, schema.tables.length, onLoadTables]);
 
@@ -525,8 +527,11 @@ function DatabaseBlock({
 	const router = useRouter();
 	const focusInsideDatabase = focusIsInsideSubtree(database.id, selectedId);
 	const [open, setOpen] = useOpenBranch(database.id, focusInsideDatabase, selectedId, false);
-	const hasChildren = database.schemas.length > 0 || !open;
 	const [loadingSchemas, setLoadingSchemas] = useState(false);
+	// Once a load has finished (even empty or failed) keep the arrow, so
+	// collapsing and expanding the database retries it.
+	const [loadAttempted, setLoadAttempted] = useState(false);
+	const hasChildren = database.schemas.length > 0 || !open || loadAttempted;
 	const syncDatabaseFocus = useCallback(() => {
 		router.replace(catalogPathFromFocusId(database.id, pathBase), { scroll: false });
 	}, [router, pathBase, database.id]);
@@ -547,11 +552,16 @@ function DatabaseBlock({
 			try {
 				await onLoadSchemas(database.id);
 			} finally {
-				if (!cancelled) setLoadingSchemas(false);
+				if (!cancelled) {
+					setLoadingSchemas(false);
+					setLoadAttempted(true);
+				}
 			}
 		})();
 		return () => {
 			cancelled = true;
+			// A collapse mid-load cancels the run, so clear the placeholder here.
+			setLoadingSchemas(false);
 		};
 	}, [open, database.id, database.schemas.length, onLoadSchemas]);
 

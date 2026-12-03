@@ -6,6 +6,7 @@
 
 import {
 	useCallback,
+	useEffect,
 	useRef,
 	useState,
 	type KeyboardEvent,
@@ -178,6 +179,13 @@ export const SidePanelLayout = ({
 	// Null until the user drags, so the panel keeps its class width until then.
 	const [width, setWidth] = useState<number | null>(null);
 	const asideRef = useRef<HTMLElement>(null);
+	// The class width before the first drag, so the separator can report it.
+	const [initialWidth, setInitialWidth] = useState<number | null>(null);
+	useEffect(() => {
+		if (resizable && !collapsed && width == null) {
+			setInitialWidth(asideRef.current?.offsetWidth ?? null);
+		}
+	}, [resizable, collapsed, width]);
 	const getStartWidth = useCallback(() => asideRef.current?.offsetWidth ?? minWidth, [minWidth]);
 
 	const expandedWidth = width == null ? expandedWidthClass : '';
@@ -215,7 +223,7 @@ export const SidePanelLayout = ({
 						</div>
 						{resizable ? (
 							<DragBar
-								width={width}
+								width={width ?? initialWidth}
 								minWidth={minWidth}
 								maxWidth={maxWidth}
 								onResize={setWidth}
