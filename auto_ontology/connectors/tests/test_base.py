@@ -143,3 +143,39 @@ def test_qualify_without_a_schema_is_the_bare_table() -> None:
 def test_qualify_quotes_a_name_with_a_space() -> None:
     # An unknown dialect still quotes; a bare identifier is what loses the table.
     assert _Fake().qualify("main", "Sales Orders") == '"main"."Sales Orders"'
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT * FROM public.flights", "SELECT * FROM flights"),
+        ("SELECT * FROM flights.flights.flights", "SELECT * FROM flights"),
+        ('SELECT * FROM "flights"."flights"', 'SELECT * FROM "flights"'),
+        ("SELECT public.flights.id FROM flights", "SELECT flights.id FROM flights"),
+        # A table named after the database: its qualifier on a column is the
+        # table, not the schema, and must survive.
+        (
+            "SELECT flights.id, airports.id FROM flights "
+            "JOIN airports ON flights.airport_id = airports.id",
+            "SELECT flights.id, airports.id FROM flights "
+            "JOIN airports ON flights.airport_id = airports.id",
+        ),
+        # String literals are data, not qualifiers.
+        (
+            "SELECT * FROM t WHERE url = 'docs/public.html'",
+            "SELECT * FROM t WHERE url = 'docs/public.html'",
+        ),
+        (
+            "SELECT * FROM public.t WHERE url = 'docs/public.html'",
+            "SELECT * FROM t WHERE url = 'docs/public.html'",
+        ),
+    ],
+)
+def test_heavydb_strips_only_schema_qualifiers(sql: str, expected: str) -> None:
+    from auto_ontology.connectors.heavydb import (
+        _build_schema_qualifier_re,
+        _strip_schema_qualifiers,
+    )
+
+    pattern = _build_schema_qualifier_re("flights")
+    assert _strip_schema_qualifiers(sql, pattern, "flights") == expected

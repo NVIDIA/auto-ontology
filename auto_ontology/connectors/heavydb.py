@@ -39,7 +39,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import heavydb
 import pandas as pd
+import sqlglot
 from heavydb.common.ttypes import TDatumType
+from sqlglot import exp
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
 if TYPE_CHECKING:
@@ -127,11 +129,14 @@ _COLUMN_SCHEMA = [
 #     "Object '<table>' not found".
 # Strip both so the query resolves to the default namespace.
 #
-# The negative lookbehind keeps us from touching string literals
-# (``'public.html'``), dotted identifiers, or table aliases (``f.col``). The
-# pattern removes one qualifier segment per pass; applied as a fixpoint (see
-# ``_strip_schema_qualifiers``) a multi-part chain like ``flights.flights.flights``
-# collapses to the bare ``flights`` over successive passes.
+# Stripped on the parsed statement, so only the schema and catalog parts of a
+# table or column reference are removed. Text matching cannot tell the
+# qualifier in ``flights.flights`` from the table qualifier in ``flights.id``
+# (a column of the table ``flights`` in the database ``flights``), and it
+# rewrote string literals such as ``'docs/public.html'``. The regex below is
+# kept only for a statement sqlglot cannot parse: it removes one qualifier
+# segment per pass, applied as a fixpoint so ``flights.flights.flights``
+# collapses to ``flights``.
 
 
 def _build_schema_qualifier_re(database_name: str) -> "re.Pattern[str]":
@@ -143,13 +148,41 @@ def _build_schema_qualifier_re(database_name: str) -> "re.Pattern[str]":
     )
 
 
-def _strip_schema_qualifiers(sql: str, pattern: "re.Pattern[str]") -> str:
+def _strip_schema_qualifiers(
+    sql: str, pattern: "re.Pattern[str]", database_name: str
+) -> str:
     """Remove unsupported ``public.`` / ``<database>.`` qualifiers from *sql*.
 
-    Runs *pattern* to a fixpoint so multi-part qualifier chains (e.g.
-    ``flights.flights.flights``) are fully stripped, not just their first
-    segment.
+    The schema and catalog parts of table and column references are dropped
+    from the parsed statement; table qualifiers of columns and string literals
+    are left alone. *sql* comes back unchanged when there is nothing to strip,
+    so a statement is only regenerated when it has to be. A statement sqlglot
+    cannot parse falls back to running *pattern* to a fixpoint.
     """
+    names = {"public", database_name.lower()}
+    try:
+        statements = sqlglot.parse(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        return _strip_with_pattern(sql, pattern)
+    changed = False
+    for statement in statements:
+        if statement is None:
+            continue
+        for node in statement.find_all(exp.Table, exp.Column):
+            for part in ("catalog", "db"):
+                qualifier = node.args.get(part)
+                if qualifier is not None and qualifier.name.lower() in names:
+                    node.set(part, None)
+                    changed = True
+    if not changed:
+        return sql
+    return "; ".join(
+        statement.sql(dialect="postgres") for statement in statements if statement
+    )
+
+
+def _strip_with_pattern(sql: str, pattern: "re.Pattern[str]") -> str:
+    """Run *pattern* over *sql* until nothing more is removed."""
     previous = ""
     while previous != sql:
         previous = sql
@@ -296,7 +329,9 @@ class HeavyDBDatabase(SQLDatabase):
         from a second session -- best effort, since the server only honours it
         when started with ``enable-runtime-query-interrupt``.
         """
-        sql = _strip_schema_qualifiers(sql, self._schema_qualifier_re)
+        sql = _strip_schema_qualifiers(
+            sql, self._schema_qualifier_re, self._database_name
+        )
         if timeout_s is None:
             with self._connect() as conn:
                 return _fetch_frame(conn, sql, parameters)
