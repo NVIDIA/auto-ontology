@@ -33,6 +33,7 @@ from auto_ontology.dal.datasources import (
     store_column_uniqueness,
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
 from auto_ontology.dal.terms import (
@@ -1232,41 +1233,54 @@ def commit_terms(
     result_attr_names: list[str],
     fallback_reason: str | None = None,
 ) -> None:
-    """Write table-private Terms and their ColumnAttributes to the store.
+    """Write a table's Terms and required ColumnAttributes in one transaction.
 
     *fallback_reason* stores the Terms as placeholders; see
     :func:`auto_ontology.dal.terms.upsert_table_term`.
     """
-    for term, assignments in persisted_terms:
-        proposed_name = term.name
-        persisted = upsert_table_term(
-            proposed_name,
-            term.description,
-            table_id,
-            synonyms=term.synonyms,
-            fallback_reason=fallback_reason,
-        )
-        if persisted is None:
-            continue
-        _, term.name = persisted
-        if term.name != proposed_name:
-            logger.info(
-                "Qualified colliding Term name %r as %r for table %s",
-                proposed_name,
+    if not persisted_terms:
+        return
+
+    term_names: list[str] = []
+    attr_names: list[str] = []
+    with write_transaction():
+        for term, assignments in persisted_terms:
+            persisted = upsert_table_term(
                 term.name,
+                term.description,
                 table_id,
+                synonyms=term.synonyms,
+                fallback_reason=fallback_reason,
             )
-        result_term_names.append(term.name)
-        for assignment in assignments:
-            spec = spec_by_column[assignment.source_column]
-            merge_column_attribute(
-                term_name=term.name,
-                table_id=table_id,
-                source_column=spec.source_column,
-                attr_name=spec.display_name,
-                datatype=spec.datatype,
-            )
-            result_attr_names.append(spec.display_name)
+            if persisted is None:
+                continue
+            _, term_name = persisted
+            if term_name != term.name:
+                logger.info(
+                    "Qualified colliding Term name %r as %r for table %s",
+                    term.name,
+                    term_name,
+                    table_id,
+                )
+            term_names.append(term_name)
+            for assignment in assignments:
+                spec = spec_by_column[assignment.source_column]
+                attribute_id = merge_column_attribute(
+                    term_name=term_name,
+                    table_id=table_id,
+                    source_column=spec.source_column,
+                    attr_name=spec.display_name,
+                    datatype=spec.datatype,
+                )
+                if attribute_id is None:
+                    raise RuntimeError(
+                        f"Could not link column {spec.source_column!r} "
+                        f"to Term {term_name!r} for table {table_id}"
+                    )
+                attr_names.append(spec.display_name)
+
+    result_term_names.extend(term_names)
+    result_attr_names.extend(attr_names)
 
 
 def _extract_sql_attributes_for_table(

@@ -270,6 +270,82 @@ def test_tables_without_term_excludes_termed_tables(world) -> None:
     assert after == before - {"orders"}
 
 
+@pytest.mark.parametrize("raises", [True, False], ids=["write-error", "missing-column"])
+def test_incomplete_table_term_write_can_be_retried(
+    world: World, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.models import (
+        ColumnAttributeSpec,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    table_id = world.tables["orders"]
+    specs = {
+        column: ColumnAttributeSpec(
+            source_column=column,
+            name=column,
+            display_name=f"{world.prefix}-{column}",
+            datatype="numeric",
+        )
+        for column in ("order_id", "total")
+    }
+    terms = [
+        TermProposal(
+            name=f"{spec.display_name}-term",
+            attributes=[
+                TermAttributeAssignment(
+                    source_column=spec.source_column, display_name=spec.display_name
+                )
+            ],
+        )
+        for spec in specs.values()
+    ]
+    assignments = [(term, term.attributes) for term in terms]
+    term_names = [term.name for term in terms]
+    result_terms: list[str] = []
+    result_attrs: list[str] = []
+    merge = visit_enter.merge_column_attribute
+
+    def fail_second_attribute(**kwargs: str) -> str | None:
+        if kwargs["source_column"] == "total":
+            if raises:
+                raise RuntimeError("injected column write error")
+            return None
+        return merge(**kwargs)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(visit_enter, "merge_column_attribute", fail_second_attribute)
+        message = "injected column write error" if raises else "Could not link column"
+        with pytest.raises(RuntimeError, match=message):
+            visit_enter.commit_terms(
+                assignments, specs, table_id, result_terms, result_attrs
+            )
+
+    assert "orders" in _by_name(d.fetch_all_tables_without_term(world.prefix))
+    persisted_terms = select(s.term.c.name).where(s.term.c.name.in_(term_names))
+    persisted_attrs = select(s.column_attribute.c.name).where(
+        s.column_attribute.c.table_id == table_id
+    )
+    assert store().query_read(persisted_terms) == []
+    assert store().query_read(persisted_attrs) == []
+    assert result_terms == result_attrs == []
+
+    visit_enter.commit_terms(assignments, specs, table_id, result_terms, result_attrs)
+
+    assert "orders" not in _by_name(d.fetch_all_tables_without_term(world.prefix))
+    assert {row["name"] for row in store().query_read(persisted_terms)} == set(
+        term_names
+    )
+    expected_attrs = [spec.display_name for spec in specs.values()]
+    assert {row["name"] for row in store().query_read(persisted_attrs)} == set(
+        expected_attrs
+    )
+    assert result_terms == term_names
+    assert result_attrs == expected_attrs
+
+
 def test_tables_without_term_scopes_to_one_database(world) -> None:
     """Unscoped means every database, not the default one.
 

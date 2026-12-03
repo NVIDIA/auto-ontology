@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections.abc import Iterator
+from contextlib import nullcontext
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -31,6 +33,12 @@ from auto_ontology.semantic.visit_enter import (
     reset_sampling_breaker,
 )
 from auto_ontology.utils.sql_identifiers import qualified_name
+
+
+@pytest.fixture(autouse=True)
+def mock_write_transaction() -> Iterator[None]:
+    with patch("auto_ontology.semantic.visit_enter.write_transaction", new=nullcontext):
+        yield
 
 
 @pytest.fixture(autouse=True)
