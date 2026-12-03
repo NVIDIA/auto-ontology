@@ -35,7 +35,7 @@ import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { TagItemType } from '@/enums/tags';
 import { ToastVariant } from '@/enums/toast';
 import { attributeStatus } from '@/lib/certification';
-import { launchConfetti } from '@/lib/confetti';
+import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
 import {
 	TAGS_SECTION_ID,
 	entityTagsSection,
@@ -698,13 +698,13 @@ export const TermsView = () => {
 		return { error: false };
 	};
 
-	// Certifying saves immediately, but the confetti waits for the person to press
-	// Save; Cancel drops it. Tracks whether the last certification change was "certified".
-	const celebrateOnSaveRef = useRef(false);
-	const celebrateIfCertified = () => {
-		if (celebrateOnSaveRef.current) launchConfetti();
-		celebrateOnSaveRef.current = false;
-	};
+	// Certifying saves immediately, but the confetti waits for Save. Moving to
+	// another entity ends the edit session, so it drops any pending celebration.
+	const celebrate = useCelebrateOnSave();
+	const resetCelebration = celebrate.reset;
+	useEffect(() => {
+		resetCelebration();
+	}, [focusId, sqlAttrId, colAttrId, resetCelebration]);
 
 	const applyTermCertification = (termId: string, certification: CertificationStatus | null) => {
 		if (certification == null) return;
@@ -718,13 +718,14 @@ export const TermsView = () => {
 		if (focusId == null) return;
 		const payload =
 			id === 'name' ? { name_certified: certified } : { description_certified: certified };
+		const record = celebrate.begin();
 		const res = await termsApi.update(focusId, payload);
 		if (res.error) {
 			setWriteError(res.message ?? 'Failed to update certification');
 			return;
 		}
 		setWriteError(null);
-		celebrateOnSaveRef.current = certified;
+		record(`${focusId}:${id}`, certified);
 		patchTerm(focusId, {
 			name_certified: res.data.name_certified,
 			description_certified: res.data.description_certified,
@@ -737,6 +738,7 @@ export const TermsView = () => {
 	// argument (name/description) from the composer control is ignored.
 	const handleColumnAttrCertificationChange = async (_id: string, certified: boolean) => {
 		if (focusId == null || focusedColAttr == null) return;
+		const record = celebrate.begin();
 		const res = await termsApi.updateColumnAttribute(focusId, focusedColAttr.id, {
 			certified,
 		});
@@ -745,7 +747,7 @@ export const TermsView = () => {
 			return;
 		}
 		setWriteError(null);
-		celebrateOnSaveRef.current = certified;
+		record(`col:${focusedColAttr.id}`, certified);
 		setColumnAttrs((prev) =>
 			prev.map((attr) =>
 				attr.id === focusedColAttr.id
@@ -762,13 +764,14 @@ export const TermsView = () => {
 
 	const handleSqlAttrCertificationChange = async (_id: string, certified: boolean) => {
 		if (focusedSqlAttr == null) return;
+		const record = celebrate.begin();
 		const res = await sqlAttributesApi.patch(focusedSqlAttr.id, { certified });
 		if (res.error) {
 			setWriteError(res.message ?? 'Failed to update certification');
 			return;
 		}
 		setWriteError(null);
-		celebrateOnSaveRef.current = certified;
+		record(`sql:${focusedSqlAttr.id}`, certified);
 		setSqlAttrs((prev) =>
 			prev.map((attr) => (attr.id === focusedSqlAttr.id ? res.data : attr)),
 		);
@@ -786,13 +789,14 @@ export const TermsView = () => {
 	) => {
 		if (sectionId === 'column_attributes') {
 			if (focusId == null) return;
+			const record = celebrate.begin();
 			const res = await termsApi.updateColumnAttribute(focusId, rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
 				return;
 			}
 			setWriteError(null);
-			celebrateOnSaveRef.current = certified;
+			record(`col:${rowId}`, certified);
 			setColumnAttrs((prev) =>
 				prev.map((attr) =>
 					attr.id === rowId ? { ...attr, certified: res.data.certified } : attr,
@@ -801,13 +805,14 @@ export const TermsView = () => {
 			applyTermCertification(focusId, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
 		} else if (sectionId === 'sql_attributes') {
+			const record = celebrate.begin();
 			const res = await sqlAttributesApi.patch(rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
 				return;
 			}
 			setWriteError(null);
-			celebrateOnSaveRef.current = certified;
+			record(`sql:${rowId}`, certified);
 			setSqlAttrs((prev) => prev.map((attr) => (attr.id === rowId ? res.data : attr)));
 			applyTermCertification(res.data.term_id, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
@@ -1436,12 +1441,12 @@ export const TermsView = () => {
 						onSave={() => {
 							setSqlAttrEditing(false);
 							setSqlAttrEditError(null);
-							celebrateIfCertified();
+							celebrate.celebrate();
 						}}
 						onCancel={() => {
 							setSqlAttrEditing(false);
 							setSqlAttrEditError(null);
-							celebrateOnSaveRef.current = false;
+							celebrate.reset();
 						}}
 						onEditSql={(_sectionId, sql) => {
 							resetSqlEditModal();
@@ -1555,12 +1560,12 @@ export const TermsView = () => {
 						onSave={() => {
 							setColumnAttrEditing(false);
 							setColumnAttrEditError(null);
-							celebrateIfCertified();
+							celebrate.celebrate();
 						}}
 						onCancel={() => {
 							setColumnAttrEditing(false);
 							setColumnAttrEditError(null);
-							celebrateOnSaveRef.current = false;
+							celebrate.reset();
 						}}
 						onCertificationChange={handleColumnAttrCertificationChange}
 					/>
@@ -1622,11 +1627,11 @@ export const TermsView = () => {
 						onPatchEdits={handleTermEditSave}
 						onSave={() => {
 							setTermEditing(false);
-							celebrateIfCertified();
+							celebrate.celebrate();
 						}}
 						onCancel={() => {
 							setTermEditing(false);
-							celebrateOnSaveRef.current = false;
+							celebrate.reset();
 						}}
 						onDataTableRowClick={handleDataTableRowClick}
 						onCertificationChange={handleTermCertificationChange}

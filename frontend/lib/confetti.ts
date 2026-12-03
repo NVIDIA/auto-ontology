@@ -2,25 +2,12 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ConfettiParticle } from '@/types/confetti';
+
 const DURATION_MS = 6000;
 const FADE_MS = 500;
 const PARTICLE_COUNT = 220;
 const COLORS = ['#76b900', '#8ad21a', '#f9c846', '#ff6b6b', '#4dabf7', '#b197fc', '#ffffff'];
-
-type Particle = {
-	x: number;
-	y: number;
-	vx: number;
-	vy: number;
-	size: number;
-	color: string;
-	rotation: number;
-	spin: number;
-	wobble: number;
-	wobbleSpeed: number;
-	/** Seconds after launch before this piece enters, so the rain is staggered. */
-	delay: number;
-};
 
 let active = false;
 
@@ -52,7 +39,7 @@ export const launchConfetti = (): void => {
 	}
 	ctx.scale(dpr, dpr);
 
-	const particles: Particle[] = Array.from({ length: PARTICLE_COUNT }, () => ({
+	const particles: ConfettiParticle[] = Array.from({ length: PARTICLE_COUNT }, () => ({
 		x: Math.random() * width,
 		y: -20 - Math.random() * 40,
 		vx: (Math.random() - 0.5) * 120,
