@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import auto_ontology.semantic.compile as compile_mod
-from auto_ontology.semantic import pipeline, unmatched_fks
+from auto_ontology.semantic import pipeline, semantic_fk, unmatched_fks
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.pipeline import TableCompilationError
 
@@ -75,7 +75,7 @@ def test_later_stages_still_run_then_the_failure_is_raised(
     assert "finished with 1 failed table(s)" in caplog.text
 
 
-def test_unmatched_fk_stage_skips_tables_that_failed_compilation(
+def test_fk_stages_skip_tables_that_failed_compilation(
     monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
 ) -> None:
     tables = [
@@ -90,6 +90,10 @@ def test_unmatched_fk_stage_skips_tables_that_failed_compilation(
             raise RuntimeError("column write failed")
         return ProcessTableResult()
 
+    candidates = [
+        {"id": table["id"], "table_id": table["id"], "fk_target_col_id": "target"}
+        for table in tables
+    ]
     attached: list[str] = []
 
     def attach_table(table_id: str, *_args: Any, **_kwargs: Any) -> int:
@@ -105,6 +109,18 @@ def test_unmatched_fk_stage_skips_tables_that_failed_compilation(
         pipeline, "fetch_table_context", lambda _id: {"columns": [{"name": "key"}]}
     )
     monkeypatch.setattr(pipeline, "process_table", compile_table)
+    monkeypatch.setattr(
+        compile_mod, "resolve_semantic_fks", semantic_fk.resolve_semantic_fks
+    )
+    monkeypatch.setattr(semantic_fk, "find_unlinked_fk_columns", lambda _db: candidates)
+    monkeypatch.setattr(semantic_fk, "pii_tagged_column_ids", lambda _ids: set())
+    monkeypatch.setattr(semantic_fk, "not_useful_column_ids", lambda _ids: set())
+    monkeypatch.setattr(
+        semantic_fk, "find_column_attribute_by_column_id", lambda _id: "attr"
+    )
+    monkeypatch.setattr(semantic_fk, "select_semantic_fk_join_defaults", lambda _db: 0)
+    write_edge = MagicMock(return_value=True)
+    monkeypatch.setattr(semantic_fk, "merge_semantic_fk", write_edge)
     monkeypatch.setattr(
         compile_mod,
         "attach_unmatched_fk_columns",
@@ -122,6 +138,7 @@ def test_unmatched_fk_stage_skips_tables_that_failed_compilation(
     with pytest.raises(TableCompilationError, match=r"sales\.orders"):
         compile_mod.run_semantic_compilation("wwi")
 
+    write_edge.assert_called_once_with("healthy", "attr")
     assert attached == ["healthy"]
 
 

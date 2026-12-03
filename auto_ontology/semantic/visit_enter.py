@@ -18,6 +18,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 import pandas as pd
+from psycopg.errors import DeadlockDetected
+from sqlalchemy.exc import DBAPIError
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import is_infrastructure_error
@@ -1241,6 +1243,29 @@ def commit_terms(
     if not persisted_terms:
         return
 
+    for attempt in range(2):
+        try:
+            term_names, attr_names = _write_table_terms(
+                persisted_terms, spec_by_column, table_id, fallback_reason
+            )
+        except DBAPIError as exc:
+            if attempt == 1 or not isinstance(exc.orig, DeadlockDetected):
+                raise
+            logger.warning(
+                "Retrying Term writes after a deadlock for table %s", table_id
+            )
+        else:
+            result_term_names.extend(term_names)
+            result_attr_names.extend(attr_names)
+            return
+
+
+def _write_table_terms(
+    persisted_terms: list,
+    spec_by_column: dict[str, ColumnAttributeSpec],
+    table_id: str,
+    fallback_reason: str | None,
+) -> tuple[list[str], list[str]]:
     term_names: list[str] = []
     attr_names: list[str] = []
     with write_transaction():
@@ -1279,8 +1304,7 @@ def commit_terms(
                     )
                 attr_names.append(spec.display_name)
 
-    result_term_names.extend(term_names)
-    result_attr_names.extend(attr_names)
+    return term_names, attr_names
 
 
 def _extract_sql_attributes_for_table(

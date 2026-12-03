@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -344,6 +346,82 @@ def test_incomplete_table_term_write_can_be_retried(
     )
     assert result_terms == term_names
     assert result_attrs == expected_attrs
+
+
+def test_table_term_writes_retry_a_deadlock(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.models import (
+        ColumnAttributeSpec,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    first_allocated = Barrier(2, timeout=10)
+    started: set[str] = set()
+    allocate = visit_enter.upsert_table_term
+
+    def overlap_allocations(name, description, table_id, **kwargs):
+        result = allocate(name, description, table_id, **kwargs)
+        if table_id not in started:
+            started.add(table_id)
+            first_allocated.wait()
+        return result
+
+    monkeypatch.setattr(visit_enter, "upsert_table_term", overlap_allocations)
+
+    def compile_terms(
+        table_id: str, term_labels: tuple[str, str], columns: tuple[str, str]
+    ) -> None:
+        specs = {
+            column: ColumnAttributeSpec(
+                source_column=column,
+                name=column,
+                display_name=f"{world.prefix}-{column}",
+                datatype="text",
+            )
+            for column in columns
+        }
+        terms = [
+            TermProposal(
+                name=f"{world.prefix}-{label}",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column=column, display_name=specs[column].display_name
+                    )
+                ],
+            )
+            for label, column in zip(term_labels, columns, strict=True)
+        ]
+        term_names: list[str] = []
+        attr_names: list[str] = []
+        visit_enter.commit_terms(
+            [(term, term.attributes) for term in terms],
+            specs,
+            table_id,
+            term_names,
+            attr_names,
+        )
+        stored_terms, stored_attrs = fetch_terms_and_attributes_for_table(table_id)
+        assert len(term_names) == 2
+        assert set(term_names) == {term["name"] for term in stored_terms}
+        assert attr_names == [specs[column].display_name for column in columns]
+        assert set(attr_names) == {attr["name"] for attr in stored_attrs}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        orders = pool.submit(
+            compile_terms, world.tables["orders"], ("a", "b"), ("order_id", "total")
+        )
+        customers = pool.submit(
+            compile_terms,
+            world.tables["customers"],
+            ("b", "a"),
+            ("customer_id", "name"),
+        )
+        orders.result(timeout=15)
+        customers.result(timeout=15)
 
 
 def test_tables_without_term_scopes_to_one_database(world) -> None:
