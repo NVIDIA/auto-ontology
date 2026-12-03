@@ -1490,7 +1490,7 @@ export const TermsView = () => {
 					)}
 
 					{sqlEditError != null && (
-						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 							{sqlEditError}
 						</p>
 					)}
@@ -1662,7 +1662,7 @@ export const TermsView = () => {
 					)}
 
 					{sqlAttrSubmitError != null && (
-						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 							{sqlAttrSubmitError}
 						</p>
 					)}
@@ -1702,10 +1702,10 @@ export const TermsView = () => {
 
 				{!loading && error != null && terms.length === 0 && (
 					<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
-						<h2 className="text-xl font-semibold text-error">
+						<h2 className="text-xl font-semibold text-error-text">
 							Couldn&apos;t load terms
 						</h2>
-						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error/80 dark:border-error-bg dark:bg-error-bg">
+						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
 							{error}
 						</pre>
 						{/* `reload`, not `loadMore`: a failed first page leaves

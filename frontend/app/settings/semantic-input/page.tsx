@@ -322,7 +322,7 @@ const AcronymsSection = () => {
 						className={`w-full rounded-lg border bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${nameExists ? 'border-error focus:border-error focus:ring-2 focus:ring-error/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30' : 'border-zinc-200 focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:focus:border-action dark:focus:ring-action/30'}`}
 					/>
 					{nameExists && (
-						<p className="mt-1 text-xs text-error">
+						<p className="mt-1 text-xs text-error-text">
 							An acronym with this name already exists
 						</p>
 					)}
@@ -504,7 +504,7 @@ export default function SemanticInputSettingsPage() {
 	return (
 		<>
 			{error ? (
-				<div className="shrink-0 border-b border-error-bg bg-error-bg px-7 py-3 text-sm text-error sm:px-10 dark:border-error-bg dark:bg-error-bg">
+				<div className="shrink-0 border-b border-error-bg bg-error-bg px-7 py-3 text-sm text-error-text sm:px-10 dark:border-error-bg dark:bg-error-bg">
 					{error}
 				</div>
 			) : null}

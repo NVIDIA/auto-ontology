@@ -28,7 +28,7 @@ const themeClasses: Record<SelectButtonTheme, ThemeClasses> = {
 		base: `${listItemBase} items-center gap-2 rounded-md px-3 py-2`,
 		selected: listItemSelected,
 		unselected: 'text-body hover:bg-zinc-100 dark:hover:bg-zinc-800',
-		danger: 'text-error hover:bg-error-bg dark:hover:bg-error-bg',
+		danger: 'text-error-text hover:bg-error-bg dark:hover:bg-error-bg',
 	},
 	[SelectButtonTheme.ListItemLink]: {
 		base: `${listItemBase} items-center justify-between gap-2 rounded-md px-4 py-3`,

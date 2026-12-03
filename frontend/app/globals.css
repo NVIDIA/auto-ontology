@@ -69,6 +69,9 @@
 	--color-success-bg: rgb(0 185 173 / 0.2);
 	--color-warning-bg: rgb(255 200 0 / 0.2);
 	--color-link-hover-bg: rgb(10 149 255 / 0.2);
+	/* Text-safe variants (>= 4.5:1 on the light surfaces and tinted banners); fills keep the status colors. */
+	--color-error-text: #a80019;
+	--color-warning-text: #8a6400;
 
 	/* Illustration/* */
 	--color-illustration-green: #ddedbf;
@@ -196,6 +199,8 @@
 		--color-success-bg: rgb(26 209 197 / 0.2);
 		--color-warning-bg: rgb(255 210 51 / 0.2);
 		--color-link-hover-bg: rgb(128 191 255 / 0.2);
+		--color-error-text: #ff8f8f;
+		--color-warning-text: #ffd233;
 
 		--color-illustration-green: #333e24;
 		--color-illustration-green-light: #2a3025;
@@ -597,11 +602,11 @@ body {
 }
 
 .result-chart-kpi.tone-warn .result-chart-kpi-v {
-	color: var(--color-warning);
+	color: var(--color-warning-text);
 }
 
 .result-chart-kpi.tone-alarm .result-chart-kpi-v {
-	color: var(--color-error);
+	color: var(--color-error-text);
 }
 
 .result-chart-carousel {

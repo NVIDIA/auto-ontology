@@ -314,7 +314,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			</div>
 
 			{loadError ? (
-				<p className="mb-3 text-xs text-error" role="alert">
+				<p className="mb-3 text-xs text-error-text" role="alert">
 					{loadError}
 				</p>
 			) : null}
@@ -442,7 +442,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 						</div>
 						{submitError ? (
 							<div
-								className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error dark:border-error-bg dark:bg-error-bg"
+								className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg"
 								role="alert"
 							>
 								{submitError}

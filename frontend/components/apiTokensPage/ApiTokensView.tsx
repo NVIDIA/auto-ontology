@@ -164,7 +164,7 @@ export const ApiTokensView = () => {
 			cell: (token) => {
 				if (!token.expires_at) return 'Never';
 				return (
-					<span className={isExpired(token) ? 'text-error' : undefined}>
+					<span className={isExpired(token) ? 'text-error-text' : undefined}>
 						{formatDate(token.expires_at)}
 					</span>
 				);
@@ -289,7 +289,7 @@ export const ApiTokensView = () => {
 						</select>
 					</label>
 
-					{createError ? <p className="text-xs text-error">{createError}</p> : null}
+					{createError ? <p className="text-xs text-error-text">{createError}</p> : null}
 
 					<div className="flex justify-end gap-2">
 						<Button

@@ -107,7 +107,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 						<SkeletonSqlBlocks withHeading />
 					</div>
 				) : error != null && attributes.length === 0 ? (
-					<p className="text-sm text-error">{error}</p>
+					<p className="text-sm text-error-text">{error}</p>
 				) : attributes.length === 0 ? (
 					<EmptyState variant={EmptyStateVariant.Inline} title="No SQL Attributes" />
 				) : (

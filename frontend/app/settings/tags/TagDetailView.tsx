@@ -269,7 +269,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 				</div>
 
 				{!itemsLoading && itemsError != null && items.length === 0 ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{itemsError}
 					</div>
 				) : null}

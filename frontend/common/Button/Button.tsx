@@ -16,9 +16,9 @@ const themeClasses: Record<ButtonTheme, string> = {
 	[ButtonTheme.Danger]:
 		'border border-transparent bg-error text-light hover:bg-error disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
 	[ButtonTheme.DangerOutline]:
-		'border border-error bg-surface-default text-error hover:bg-error hover:text-light dark:border-error dark:bg-zinc-900 dark:hover:bg-error disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
+		'border border-error bg-surface-default text-error-text hover:bg-error hover:text-light dark:border-error dark:bg-zinc-900 dark:hover:bg-error disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
 	[ButtonTheme.DangerSubtle]:
-		'border border-error bg-surface-default text-error hover:bg-error-bg dark:border-error-bg dark:bg-zinc-900 dark:hover:bg-error-bg disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
+		'border border-error bg-surface-default text-error-text hover:bg-error-bg dark:border-error-bg dark:bg-zinc-900 dark:hover:bg-error-bg disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
 	[ButtonTheme.Minimal]:
 		'border border-transparent bg-transparent text-body hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.Icon]:

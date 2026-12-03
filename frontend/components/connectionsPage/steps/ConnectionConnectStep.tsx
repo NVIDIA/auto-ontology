@@ -146,7 +146,7 @@ export const ConnectionConnectStep = ({
 								<span className="text-sm font-semibold text-heading">
 									{field.label}
 									{field.optional ? null : (
-										<span className="ml-0.5 text-error">*</span>
+										<span className="ml-0.5 text-error-text">*</span>
 									)}
 								</span>
 								<input
@@ -179,7 +179,7 @@ export const ConnectionConnectStep = ({
 							<span className="text-sm font-semibold text-heading">
 								{field.label}
 								{field.optional || keepsCurrent ? null : (
-									<span className="ml-0.5 text-error">*</span>
+									<span className="ml-0.5 text-error-text">*</span>
 								)}
 							</span>
 							{field.multiline ? (

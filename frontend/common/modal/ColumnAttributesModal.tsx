@@ -120,7 +120,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
 					</div>
 				) : error != null ? (
-					<p className="text-sm text-error">{error}</p>
+					<p className="text-sm text-error-text">{error}</p>
 				) : (
 					<Table
 						columns={columns}

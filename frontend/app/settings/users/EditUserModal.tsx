@@ -78,7 +78,7 @@ export const EditUserModal = ({
 				{roleLockedReason ? (
 					<p className="text-xs text-secondary">{roleLockedReason}</p>
 				) : null}
-				{error ? <p className="text-xs text-error">{error}</p> : null}
+				{error ? <p className="text-xs text-error-text">{error}</p> : null}
 
 				<div className="flex justify-end gap-2">
 					<Button

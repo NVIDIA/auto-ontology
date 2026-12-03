@@ -156,7 +156,7 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 								className={inputClass}
 							/>
 						</div>
-						{error ? <p className="text-xs text-error">{error}</p> : null}
+						{error ? <p className="text-xs text-error-text">{error}</p> : null}
 						<Button
 							theme={ButtonTheme.Primary}
 							size={Size.REGULAR}

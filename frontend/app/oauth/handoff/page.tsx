@@ -35,7 +35,7 @@ const HandoffStatus = () => {
 	}, [error, target]);
 
 	if (error) {
-		return <p className="text-center text-sm text-error">{error}</p>;
+		return <p className="text-center text-sm text-error-text">{error}</p>;
 	}
 
 	return (

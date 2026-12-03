@@ -25,7 +25,7 @@ type ToastProps = {
 // the viewport (matches `Snackbar` from omnichat's Alert/styled.tsx).
 
 const iconColorClass: Record<ToastVariant, string> = {
-	[ToastVariant.Error]: 'text-error',
+	[ToastVariant.Error]: 'text-error-text',
 	[ToastVariant.Success]: 'text-success dark:text-success',
 	[ToastVariant.Info]: 'text-link dark:text-link',
 	[ToastVariant.Loading]: 'text-action',

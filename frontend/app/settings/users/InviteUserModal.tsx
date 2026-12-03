@@ -88,7 +88,7 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 					</select>
 				</label>
 
-				{error ? <p className="text-xs text-error">{error}</p> : null}
+				{error ? <p className="text-xs text-error-text">{error}</p> : null}
 
 				<div className="flex justify-end gap-2">
 					<Button

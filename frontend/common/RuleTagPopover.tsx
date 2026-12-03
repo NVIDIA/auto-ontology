@@ -307,7 +307,7 @@ const RuleTagForm = ({
 				</div>
 
 				{error !== null ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error dark:border-error-bg dark:bg-error-bg">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
 						{error}
 					</div>
 				) : null}

@@ -178,7 +178,7 @@ export const SemanticCompilationForm = ({
 									</span>
 								) : failed ? (
 									<span
-										className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-error/15 text-error"
+										className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-error/15 text-error-text"
 										title="Semantic Compilation Failed"
 									>
 										<Icon name={IconName.Close} className="h-3 w-3" />
@@ -256,7 +256,7 @@ export const SemanticCompilationForm = ({
 									type="button"
 									disabled={saving}
 									onClick={() => setConfirmModalOpen(true)}
-									className="cursor-pointer rounded-lg border border-error px-3 py-1.5 text-sm font-semibold text-error transition-colors hover:bg-error-bg disabled:cursor-not-allowed disabled:opacity-50 dark:border-error-bg dark:hover:bg-error-bg"
+									className="cursor-pointer rounded-lg border border-error px-3 py-1.5 text-sm font-semibold text-error-text transition-colors hover:bg-error-bg disabled:cursor-not-allowed disabled:opacity-50 dark:border-error-bg dark:hover:bg-error-bg"
 								>
 									Reset
 								</button>

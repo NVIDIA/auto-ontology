@@ -647,13 +647,13 @@ export default function ZonesSettingsPage() {
 				</div>
 
 				{error ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{error}
 					</div>
 				) : null}
 
 				{toggleError ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{toggleError}
 					</div>
 				) : null}
@@ -756,7 +756,7 @@ export default function ZonesSettingsPage() {
 						<div className="flex items-end gap-3">
 							<div className="flex-1">
 								<label className="mb-1.5 block text-sm font-semibold text-heading">
-									Name <span className="text-error">*</span>
+									Name <span className="text-error-text">*</span>
 								</label>
 								<input
 									type="text"
@@ -766,7 +766,7 @@ export default function ZonesSettingsPage() {
 									className={`w-full rounded-lg border bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${nameExists ? 'border-error focus:border-error focus:ring-2 focus:ring-error/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30' : 'border-zinc-200 focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700'}`}
 								/>
 								{nameExists ? (
-									<p className="mt-1 text-xs text-error">
+									<p className="mt-1 text-xs text-error-text">
 										A zone with this name already exists
 									</p>
 								) : null}

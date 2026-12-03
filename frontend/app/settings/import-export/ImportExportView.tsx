@@ -270,7 +270,7 @@ export const ImportExportView = () => {
 						<SkeletonRows rows={3} />
 					</div>
 				) : databasesError ? (
-					<p className="mt-4 text-sm text-error">{databasesError}</p>
+					<p className="mt-4 text-sm text-error-text">{databasesError}</p>
 				) : databases.length === 0 ? (
 					<p className="mt-4 text-sm text-secondary">No Databases Found.</p>
 				) : (
@@ -305,7 +305,7 @@ export const ImportExportView = () => {
 					</div>
 				)}
 
-				{exportError ? <p className="mt-3 text-sm text-error">{exportError}</p> : null}
+				{exportError ? <p className="mt-3 text-sm text-error-text">{exportError}</p> : null}
 
 				{exporting ? (
 					<ProgressBar
@@ -354,7 +354,7 @@ export const ImportExportView = () => {
 				/>
 
 				{importError && !confirmImportOpen ? (
-					<p className="mt-2 text-sm text-error">{importError}</p>
+					<p className="mt-2 text-sm text-error-text">{importError}</p>
 				) : null}
 
 				<div className="mt-4 flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">

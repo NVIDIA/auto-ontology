@@ -101,7 +101,7 @@ export const InfiniteScroll = ({
 			)}
 			{error != null && (
 				<div className="flex flex-col items-center gap-2 py-4">
-					<p className="text-sm text-error">{error}</p>
+					<p className="text-sm text-error-text">{error}</p>
 					<Button
 						theme={ButtonTheme.Secondary}
 						size={Size.SMALL}

@@ -384,7 +384,7 @@ const TagsList = () => {
 					) : null}
 
 					{!loading && error != null && tags.length === 0 ? (
-						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error dark:border-error-bg dark:bg-error-bg">
+						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 							{error}
 						</div>
 					) : null}
@@ -471,7 +471,7 @@ const TagsList = () => {
 				</div>
 
 				{submitError ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error dark:border-error-bg dark:bg-error-bg">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
 						{submitError}
 					</div>
 				) : null}

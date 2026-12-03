@@ -261,7 +261,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 						{renderSkeleton()}
 					</div>
 				) : error != null ? (
-					<p className="text-sm text-error">{error}</p>
+					<p className="text-sm text-error-text">{error}</p>
 				) : (
 					renderTable()
 				)}

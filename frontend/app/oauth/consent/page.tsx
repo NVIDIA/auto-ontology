@@ -90,7 +90,7 @@ const ConsentForm = () => {
 				</div>
 			) : null}
 
-			{error ? <p className="text-center text-xs text-error">{error}</p> : null}
+			{error ? <p className="text-center text-xs text-error-text">{error}</p> : null}
 
 			<div className="flex justify-center gap-3">
 				<Button
