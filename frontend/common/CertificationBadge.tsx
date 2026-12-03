@@ -14,16 +14,16 @@ export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
 
 const PILL_CLASS: Record<CertificationStatus, string> = {
 	[CertificationStatus.Certified]:
-		'border-[#76b900]/40 bg-[#76b900]/10 text-[#4d7a00] dark:border-action/30 dark:bg-action-light-hover dark:text-action',
+		'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action',
 	[CertificationStatus.Partial]:
-		'border-amber-300/60 bg-amber-100 text-amber-700 dark:border-warning-bg dark:bg-warning-bg dark:text-warning',
+		'border-warning-bg bg-warning-bg text-body dark:border-warning-bg dark:bg-warning-bg dark:text-warning',
 	[CertificationStatus.Pending]:
 		'border-zinc-200 bg-zinc-100 text-secondary dark:border-zinc-700 dark:bg-zinc-800',
 };
 
 const ICON_CLASS: Record<CertificationStatus, string> = {
 	[CertificationStatus.Certified]: 'text-action',
-	[CertificationStatus.Partial]: 'text-amber-500',
+	[CertificationStatus.Partial]: 'text-warning',
 	[CertificationStatus.Pending]: 'text-secondary',
 };
 
@@ -74,7 +74,7 @@ export const CertificationBadge = ({
 				// mouse, which on its own the badge answers by taking focus to
 				// reveal its tooltip.
 				tabIndex={focusable ? 0 : undefined}
-				className={`group relative inline-flex shrink-0 rounded outline-none focus-visible:ring-2 focus-visible:ring-[#76b900]/50 ${className}`}
+				className={`group relative inline-flex shrink-0 rounded outline-none focus-visible:ring-2 focus-visible:ring-action/50 ${className}`}
 			>
 				<Icon
 					name={IconName.Certification}
@@ -83,7 +83,7 @@ export const CertificationBadge = ({
 				/>
 				<span
 					aria-hidden
-					className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs font-semibold text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 dark:border-zinc-700 dark:bg-zinc-800"
+					className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-zinc-200 bg-surface-default px-2 py-1 text-xs font-semibold text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 dark:border-zinc-700 dark:bg-zinc-800"
 				>
 					{title}
 				</span>

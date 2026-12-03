@@ -10,7 +10,7 @@ export default function TermsPage() {
 	return (
 		<Suspense
 			fallback={
-				<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
+				<div className="flex h-full w-full flex-col bg-surface-default dark:bg-zinc-950">
 					<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
 						<Icon name={IconName.Terms} className="h-5 w-5 text-body" />
 						<h1 className="text-xl font-semibold text-heading">Business Glossary</h1>

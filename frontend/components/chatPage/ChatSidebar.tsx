@@ -85,7 +85,7 @@ function ConversationItem({
 								setEditing(false);
 							}
 						}}
-						className="min-w-0 flex-1 rounded border border-zinc-300 bg-white px-2 py-1 text-sm text-heading outline-none focus:border-[#76b900] dark:border-zinc-700 dark:bg-zinc-800 dark:focus:border-action"
+						className="min-w-0 flex-1 rounded border border-zinc-200 bg-surface-default px-2 py-1 text-sm text-heading outline-none focus:border-action dark:border-zinc-700 dark:bg-zinc-800 dark:focus:border-action"
 					/>
 				</form>
 			</li>
@@ -178,7 +178,7 @@ export const ChatSidebar = ({
 	return (
 		<>
 			{/* Mobile toggle */}
-			<div className="fixed top-3 left-3 z-30 overflow-hidden rounded-lg bg-white shadow-md dark:bg-zinc-800 dark:shadow-shadow-key lg:hidden">
+			<div className="fixed top-3 left-3 z-30 overflow-hidden rounded-lg bg-surface-default shadow-md dark:bg-zinc-800 dark:shadow-shadow-key lg:hidden">
 				<Button
 					theme={ButtonTheme.IconNeutral}
 					size={Size.LARGE}
@@ -202,7 +202,7 @@ export const ChatSidebar = ({
 
 			{/* Sidebar panel */}
 			<aside
-				className={`fixed inset-y-0 left-12 z-20 flex w-[296px] flex-col border-r border-zinc-200 bg-white transition-transform duration-200 dark:border-zinc-800 dark:bg-zinc-950 lg:static lg:translate-x-0 ${
+				className={`fixed inset-y-0 left-12 z-20 flex w-[296px] flex-col border-r border-zinc-200 bg-surface-default transition-transform duration-200 dark:border-zinc-800 dark:bg-zinc-950 lg:static lg:translate-x-0 ${
 					isOpen ? 'translate-x-0' : '-translate-x-full'
 				}`}
 			>

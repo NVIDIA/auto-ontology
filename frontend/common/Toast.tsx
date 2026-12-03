@@ -26,8 +26,8 @@ type ToastProps = {
 
 const iconColorClass: Record<ToastVariant, string> = {
 	[ToastVariant.Error]: 'text-error',
-	[ToastVariant.Success]: 'text-emerald-600 dark:text-success',
-	[ToastVariant.Info]: 'text-sky-600 dark:text-link',
+	[ToastVariant.Success]: 'text-success dark:text-success',
+	[ToastVariant.Info]: 'text-link dark:text-link',
 	[ToastVariant.Loading]: 'text-action',
 };
 
@@ -112,7 +112,7 @@ export const Toast = ({
 			aria-live="polite"
 			className="pointer-events-none fixed inset-x-0 bottom-[3%] z-[100] flex justify-center px-4"
 		>
-			<div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
+			<div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
 				<VariantIcon variant={variant} />
 				{resolvedTitle ? (
 					<span className="text-sm font-semibold text-heading">{resolvedTitle}</span>

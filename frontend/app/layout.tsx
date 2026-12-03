@@ -97,7 +97,7 @@ export default async function RootLayout({
 
 	return (
 		<html lang="en" className={`${geistMono.variable} h-full font-sans antialiased`}>
-			<body className="flex h-full flex-col bg-white text-heading dark:bg-zinc-950">
+			<body className="flex h-full flex-col bg-surface-default text-heading dark:bg-zinc-950">
 				<QueryProvider>
 					<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
 						{showAppChrome ? (

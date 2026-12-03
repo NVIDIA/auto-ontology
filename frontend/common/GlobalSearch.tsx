@@ -385,7 +385,7 @@ export const GlobalSearch = () => {
 				onClick={() => setOpen(true)}
 				aria-label="Search Auto Ontology"
 				aria-keyshortcuts="Meta+/ Control+/"
-				className="group inline-flex cursor-pointer items-center rounded-[28px] bg-surface-text-edit py-1.5 pl-3 pr-4 text-sm text-link hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40"
+				className="group inline-flex cursor-pointer items-center rounded-[28px] bg-surface-text-edit py-1.5 pl-3 pr-4 text-sm text-link hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link/40"
 			>
 				<span className="flex items-center gap-1">
 					<span className="group-hover:hidden">

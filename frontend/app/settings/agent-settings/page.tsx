@@ -86,7 +86,7 @@ export default function AgentSettingsPage() {
 			<div className="w-full space-y-5">
 				<h1 className="text-base font-semibold text-heading">Agent Settings</h1>
 
-				<div className="rounded-lg border border-zinc-200/90 bg-white/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]">
+				<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
 					<div className="flex items-center justify-between gap-4">
 						<div className="min-w-0">
 							<h2 className="text-sm font-semibold text-heading">
@@ -106,11 +106,11 @@ export default function AgentSettingsPage() {
 								void handleToggle();
 							}}
 							className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-								visualization ? 'bg-[#76b900]' : 'bg-zinc-300 dark:bg-zinc-700'
+								visualization ? 'bg-action' : 'bg-zinc-200 dark:bg-zinc-700'
 							}`}
 						>
 							<span
-								className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+								className={`inline-block h-5 w-5 transform rounded-full bg-surface-default shadow transition-transform ${
 									visualization ? 'translate-x-5' : 'translate-x-0.5'
 								}`}
 							/>
@@ -118,7 +118,7 @@ export default function AgentSettingsPage() {
 					</div>
 				</div>
 
-				<div className="rounded-lg border border-zinc-200/90 bg-white/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]">
+				<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
 					<form
 						className="flex items-center justify-between gap-4"
 						onSubmit={(e) => {
@@ -152,7 +152,7 @@ export default function AgentSettingsPage() {
 								disabled={savingTimeout}
 								aria-invalid={!draftValid}
 								onChange={(e) => setTimeoutDraft(e.target.value)}
-								className="h-9 w-24 rounded-md border border-zinc-300 bg-white px-3 text-sm text-body outline-none transition-colors focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-disabled aria-[invalid=true]:border-red-500 dark:border-zinc-700 dark:bg-zinc-900 dark:disabled:bg-zinc-800/50"
+								className="h-9 w-24 rounded-md border border-zinc-200 bg-surface-default px-3 text-sm text-body outline-none transition-colors focus:border-action focus:ring-2 focus:ring-action/30 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-disabled aria-[invalid=true]:border-error dark:border-zinc-700 dark:bg-zinc-900 dark:disabled:bg-zinc-800/50"
 							/>
 							<Button
 								theme={ButtonTheme.Primary}

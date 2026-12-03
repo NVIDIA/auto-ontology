@@ -60,7 +60,7 @@ export const ConnectionInfoCard = ({
 	const ssoFederationOn = databricks?.sso_federation === true;
 
 	return (
-		<article className="flex h-fit flex-col rounded-lg border border-zinc-200/90 bg-white shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950">
+		<article className="flex h-fit flex-col rounded-lg border border-zinc-200/90 bg-surface-default shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950">
 			<header className="flex w-full items-center justify-between gap-2 px-4 py-5">
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Database} className="h-5 w-5 shrink-0 text-body" />
@@ -104,7 +104,7 @@ export const ConnectionInfoCard = ({
 								onSsoFederationChange(connection.database_name, target.checked)
 							}
 							data-testid={`sso-federation-${connection.database_name}`}
-							className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-zinc-300 accent-[#76b900] disabled:cursor-default dark:border-zinc-700"
+							className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-zinc-200 accent-action disabled:cursor-default dark:border-zinc-700"
 						/>
 						<span className="min-w-0">
 							<span className="block text-xs font-semibold text-heading">

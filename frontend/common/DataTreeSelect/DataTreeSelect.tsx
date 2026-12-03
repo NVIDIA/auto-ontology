@@ -352,7 +352,7 @@ export const DataTreeSelect = ({
 					}
 				}}
 				onChange={onSelectionChange}
-				className={`h-4 w-4 cursor-pointer border-zinc-300 text-[#76b900] focus:ring-[#76b900]/40 dark:border-zinc-700 ${
+				className={`h-4 w-4 cursor-pointer border-zinc-200 text-action focus:ring-action/40 dark:border-zinc-700 ${
 					singleSelect ? '' : 'rounded'
 				}`}
 			/>
@@ -386,7 +386,7 @@ export const DataTreeSelect = ({
 		<div
 			className={
 				framed
-					? 'rounded-lg border border-zinc-200/90 bg-white/90 p-2 dark:border-zinc-700/90 dark:bg-zinc-950/40'
+					? 'rounded-lg border border-zinc-200/90 bg-surface-default/90 p-2 dark:border-zinc-700/90 dark:bg-zinc-950/40'
 					: ''
 			}
 		>

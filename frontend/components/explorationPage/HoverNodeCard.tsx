@@ -26,7 +26,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 			// Read-only preview: pointer-events-none so it never intercepts hover/click
 			// on the graph beneath it. Actionable links only live in the click card.
 			style={{ left: x, top: y }}
-			className="pointer-events-none absolute z-30 w-[min(25rem,calc(100%-2rem))] rounded-lg border border-zinc-200 bg-white p-3 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+			className="pointer-events-none absolute z-30 w-[min(25rem,calc(100%-2rem))] rounded-lg border border-zinc-200 bg-surface-default p-3 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
 		>
 			<div className="flex items-start gap-2">
 				<Icon
@@ -36,7 +36,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 							: catalogNodeInfo[node.nodeType].icon
 					}
 					className={`mt-0.5 h-5 w-5 shrink-0 ${
-						isSemantic ? 'text-obj-term' : 'text-[#31b9c5]'
+						isSemantic ? 'text-obj-term' : 'text-obj-term'
 					}`}
 				/>
 				<div className="min-w-0 flex-1">

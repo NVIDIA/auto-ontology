@@ -14,7 +14,7 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { InvitationKind } from '@/enums/invitation';
 
 const inputClass =
-	'w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-700 dark:bg-zinc-900';
+	'w-full rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
@@ -69,7 +69,7 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 	};
 
 	return (
-		<div className="flex h-full w-full items-center justify-center bg-white p-6 dark:bg-zinc-950">
+		<div className="flex h-full w-full items-center justify-center bg-surface-default p-6 dark:bg-zinc-950">
 			<div className="flex w-full max-w-sm flex-col items-center gap-6">
 				<div className="flex items-center gap-2">
 					<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />

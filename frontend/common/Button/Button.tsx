@@ -8,27 +8,27 @@ import { ButtonTheme, Size } from '@/enums/button';
 
 const themeClasses: Record<ButtonTheme, string> = {
 	[ButtonTheme.Primary]:
-		'border border-transparent bg-[#76b900] text-light hover:bg-[#5e9400] disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
+		'border border-transparent bg-action text-light hover:bg-action-dark-hover disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
 	[ButtonTheme.Secondary]:
-		'border border-zinc-300 bg-white text-body hover:border-[#76b900] hover:bg-[#76b900]/10 hover:text-[#5e9400] dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:border-transparent disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
+		'border border-zinc-200 bg-surface-default text-body hover:border-action hover:bg-action-light-hover hover:text-action-fill dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:border-transparent disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
 	[ButtonTheme.Outline]:
-		'border border-[#76b900] bg-white text-[#5e9400] hover:bg-[#5e9400] hover:text-light dark:bg-zinc-900 disabled:border-zinc-300 disabled:bg-transparent disabled:text-disabled dark:disabled:border-zinc-700',
+		'border border-action bg-surface-default text-action-fill hover:bg-action-dark-hover hover:text-light dark:bg-zinc-900 disabled:border-zinc-200 disabled:bg-transparent disabled:text-disabled dark:disabled:border-zinc-700',
 	[ButtonTheme.Danger]:
-		'border border-transparent bg-red-600 text-light hover:bg-red-700 disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
+		'border border-transparent bg-error text-light hover:bg-error disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
 	[ButtonTheme.DangerOutline]:
-		'border border-red-500 bg-white text-error hover:bg-red-600 hover:text-light dark:border-error dark:bg-zinc-900 dark:hover:bg-error disabled:border-zinc-300 disabled:bg-white disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
+		'border border-error bg-surface-default text-error hover:bg-error hover:text-light dark:border-error dark:bg-zinc-900 dark:hover:bg-error disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
 	[ButtonTheme.DangerSubtle]:
-		'border border-red-300 bg-white text-error hover:bg-red-50 dark:border-error-bg dark:bg-zinc-900 dark:hover:bg-error-bg disabled:border-zinc-300 disabled:bg-white disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
+		'border border-error bg-surface-default text-error hover:bg-error-bg dark:border-error-bg dark:bg-zinc-900 dark:hover:bg-error-bg disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
 	[ButtonTheme.Minimal]:
-		'border border-transparent bg-transparent text-body hover:bg-[#76b900]/10 hover:text-[#5e9400] dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
+		'border border-transparent bg-transparent text-body hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.Icon]:
-		'border border-transparent bg-transparent text-secondary hover:bg-[#76b900]/10 hover:text-[#5e9400] dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
+		'border border-transparent bg-transparent text-secondary hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.IconNeutral]:
 		'border border-transparent bg-transparent text-secondary hover:bg-zinc-100 hover:text-body dark:hover:bg-zinc-700 disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.IconDanger]:
 		'border border-transparent bg-transparent text-secondary hover:text-error disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.Soft]:
-		'border border-[#76b900]/40 bg-white text-[#4d7a00] hover:bg-[#76b900]/10 dark:bg-zinc-900 dark:text-action dark:hover:bg-action-light-hover disabled:border-zinc-300 disabled:bg-white disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
+		'border border-action/40 bg-surface-default text-action-fill hover:bg-action-light-hover dark:bg-zinc-900 dark:text-action dark:hover:bg-action-light-hover disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
 };
 
 const sizeClasses: Record<Size, string> = {
