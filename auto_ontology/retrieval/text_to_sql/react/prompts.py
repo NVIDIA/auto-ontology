@@ -153,7 +153,17 @@ _PREDICT_WHEN = """
 
 If the question asks what will happen (a future value, a likelihood, churn, \
 the next purchase), do not write SQL: retrieve the entity and the tables that \
-record its history, then call predict."""
+record its history, then call predict. Never estimate a forecast from history \
+with SQL.
+
+The one exception is a forecast already computed and stored (a saved score or \
+result from a named producer or run): retrieve its result table and use \
+run_sql to read the stored rows, filtered by the requested producer, entity, \
+and forecast window, using the catalog's keys. Return the stored values \
+without calling predict, even if the forecast window is in the future.
+
+For a definition or metadata about a forecast, use retrieve with \
+purpose=information and answer in words when catalog answers are enabled."""
 
 
 def custom_prompts_section(
