@@ -228,6 +228,124 @@ def test_a_filtered_result_with_rows_is_accepted_without_probes(
     assert not ctx.empty_result_checked
 
 
+def test_a_count_over_no_rows_shows_the_stored_values(ctx: ToolContext) -> None:
+    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert observation.startswith(
+        "Not accepted yet. The query's aggregates returned only NULL or a zero "
+        "count, as they do over 0 rows."
+    )
+    assert "They are stored as numbers: compare without quotes." in observation
+    assert "If that is the right answer, submit this version again." in observation
+    assert loop.submit(ctx, sql)[0] == "Accepted."
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["(COUNT(*))", "((COUNT(*)))", "(COUNT(*) FILTER (WHERE status = 'OPEN'))"],
+)
+def test_a_parenthesized_count_over_no_rows_is_held_back(
+    ctx: ToolContext, output: str
+) -> None:
+    observation, submission = loop.submit(
+        ctx, f"SELECT {output} AS n FROM sales_orders WHERE site_id = '1'"
+    )
+
+    assert submission is None
+    assert observation.startswith(
+        "Not accepted yet. The query's aggregates returned only NULL or a zero count"
+    )
+
+
+def test_the_same_query_again_keeps_the_result_it_was_held_back_with(
+    ctx: ToolContext,
+) -> None:
+    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    ctx.cost_status = lambda: "BUDGET: 1 coin left."
+    ctx.can_run_queries = lambda: True
+    assert loop.submit(ctx, sql)[1] is None
+    # The first run used the last query the budget allowed.
+    ctx.can_run_queries = lambda: False
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert submission.db_response.result == ['[{"n":0}]']
+    assert len(_executed(ctx)) == 1
+
+
+def test_the_same_query_routed_to_another_database_runs_there(
+    ctx: ToolContext,
+) -> None:
+    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    shop = ctx.connectors[0]
+    other = SQLiteConnector(
+        SCRIPT + "INSERT INTO sales_orders VALUES (13, '1', 'OPEN', 5);"
+    )
+    other.database_name = "other"
+    ctx.connectors.append(other)
+    ctx.database_name = "shop"
+    assert loop.submit(ctx, sql)[1] is None
+    ctx.database_name = "other"
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert submission.db_response.result == ['[{"n":1}]']
+    assert len(other.executed) == 1
+    assert ctx.submitted_database == "other"
+    assert shop.executed
+
+
+def test_a_null_sum_over_no_rows_is_held_back(ctx: ToolContext) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT SUM(amount) AS total, COUNT(order_id) AS n FROM sales_orders "
+        "WHERE status = 'CANCELLED'",
+    )
+
+    assert submission is None
+    assert "Stored values: 'OPEN', 'SHIPPED'." in observation
+
+
+def test_a_filtered_count_over_no_rows_is_held_back(ctx: ToolContext) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) FILTER (WHERE status = 'OPEN') AS n FROM sales_orders "
+        "WHERE site_id = '1'",
+    )
+
+    assert submission is None
+    assert "They are stored as numbers: compare without quotes." in observation
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM sales_orders WHERE site_id = 1",
+        "SELECT SUM(amount) - SUM(amount) FROM sales_orders WHERE site_id = 1",
+        "SELECT site_id, COUNT(*) FROM sales_orders WHERE status = 'OPEN' "
+        "GROUP BY site_id",
+        "SELECT MAX(NULL) FROM sales_orders",
+        "SELECT COALESCE(COUNT(*), 0) FROM sales_orders WHERE site_id = '1'",
+    ],
+    ids=["nonzero-count", "zero-sum", "grouped", "no-filter", "coalesced-count"],
+)
+def test_an_aggregate_that_may_have_read_rows_is_accepted(
+    ctx: ToolContext, sql: str
+) -> None:
+    observation, _ = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert len(_executed(ctx)) == 1
+    assert not ctx.empty_result_checked
+
+
 SITES_WITHOUT_ORDERS = (
     "SELECT COUNT(*) AS n FROM sites s "
     "LEFT JOIN sales_orders o ON o.site_id = s.site_id "

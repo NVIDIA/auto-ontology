@@ -11,6 +11,7 @@ import os
 import time
 
 from auto_ontology.dal.terms import fetch_fallback_term_names_for_database
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.attribute_descriptions import describe_column_attributes
 from auto_ontology.semantic.bridge_tables import build_bridge_tables_sql_attributes
 from auto_ontology.semantic.cancellation import is_cancelled
@@ -133,11 +134,15 @@ def _run_semantic_compilation(
 
     later_stage = "term family resolution"
     try:
-        logger.info("=" * 60)
-        logger.info("Resolving term families…")
-        logger.info("=" * 60)
-        family_count = resolve_term_families(database_name, embedder)
-        logger.info("Term families found: %d", family_count)
+        family_count = 0
+        if is_flag_enabled("term_families_enabled"):
+            logger.info("=" * 60)
+            logger.info("Resolving term families…")
+            logger.info("=" * 60)
+            family_count = resolve_term_families(database_name, embedder)
+            logger.info("Term families found: %d", family_count)
+        else:
+            logger.info("Skipping term families — term_families_enabled is off")
 
         later_stage = "extension-table resolution"
         # Must precede FK resolution, which would otherwise link the demoted
@@ -165,29 +170,47 @@ def _run_semantic_compilation(
         logger.info("Unmatched FK columns attached: %d", unmatched_count)
 
         later_stage = "SqlAttribute suggestion"
-        from auto_ontology.semantic.sql_attribute_suggester import (
-            suggest_sql_attributes,
-        )
+        attr_count = 0
+        if is_flag_enabled("sql_attributes_from_history_enabled"):
+            from auto_ontology.semantic.sql_attribute_suggester import (
+                suggest_sql_attributes,
+            )
 
-        logger.info("=" * 60)
-        logger.info("Suggesting SqlAttributes from query history…")
-        logger.info("=" * 60)
-        attr_count = suggest_sql_attributes(database_name)
-        logger.info("New SqlAttribute nodes written: %d", attr_count)
+            logger.info("=" * 60)
+            logger.info("Suggesting SqlAttributes from query history…")
+            logger.info("=" * 60)
+            attr_count = suggest_sql_attributes(database_name)
+            logger.info("New SqlAttribute nodes written: %d", attr_count)
+        else:
+            logger.info(
+                "Skipping SqlAttributes from query history — "
+                "sql_attributes_from_history_enabled is off"
+            )
 
         later_stage = "bridge-table SqlAttribute construction"
-        logger.info("=" * 60)
-        logger.info("Building bridge tables sql attributes")
-        logger.info("=" * 60)
-        bridge_table_count = build_bridge_tables_sql_attributes(database_name)
-        logger.info("Bridge tables built: %d", bridge_table_count)
+        bridge_table_count = 0
+        if is_flag_enabled("bridge_tables_enabled"):
+            logger.info("=" * 60)
+            logger.info("Building bridge tables sql attributes")
+            logger.info("=" * 60)
+            bridge_table_count = build_bridge_tables_sql_attributes(database_name)
+            logger.info("Bridge tables built: %d", bridge_table_count)
+        else:
+            logger.info("Skipping bridge tables — bridge_tables_enabled is off")
 
         later_stage = "ColumnAttribute description"
-        logger.info("=" * 60)
-        logger.info("Describing ColumnAttributes…")
-        logger.info("=" * 60)
-        described_count = describe_column_attributes(database_name)
-        logger.info("ColumnAttributes described: %d", described_count)
+        described_count = 0
+        if is_flag_enabled("description_generation_enabled"):
+            logger.info("=" * 60)
+            logger.info("Describing ColumnAttributes…")
+            logger.info("=" * 60)
+            described_count = describe_column_attributes(database_name)
+            logger.info("ColumnAttributes described: %d", described_count)
+        else:
+            logger.info(
+                "Skipping ColumnAttribute descriptions — "
+                "description_generation_enabled is off"
+            )
     except Exception as later_error:
         if table_failure is not None:
             logger.exception(

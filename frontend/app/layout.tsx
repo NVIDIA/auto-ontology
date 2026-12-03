@@ -19,6 +19,7 @@ import { BreadcrumbProvider } from '@/contexts/BreadcrumbContext';
 import { QueryProvider } from '@/contexts/QueryProvider';
 import { getCurrentSession } from '@/auth/auth-guards';
 import { Role } from '@/enums/auth';
+import { getAnalysisFlags } from '@/lib/server/analysisFlags';
 import { connectionQueries } from '@/lib/queries/connections';
 import { tagQueries } from '@/lib/queries/tags';
 import { zoneQueries } from '@/lib/queries/zones';
@@ -97,6 +98,11 @@ export default async function RootLayout({
 	const showAppChrome = Boolean(session) && !isLoginOrOauthPath(pathname);
 	// Only read where `showAppChrome` holds, which is where there is a session.
 	const userId = session?.user.id ?? '';
+	// The Analysis page has nothing to show when neither kind of analysis is on.
+	const analysisFlags = showAppChrome ? await getAnalysisFlags() : null;
+	const showAnalysis = analysisFlags
+		? analysisFlags.customAnalysisEnabled || analysisFlags.pqlAnalysisEnabled
+		: true;
 
 	return (
 		<html
@@ -118,7 +124,7 @@ export default async function RootLayout({
 								<BreadcrumbProvider>
 									<AppTopBar version={appVersion} />
 									<div className="flex min-h-0 flex-1">
-										<NavRail isAdmin={isAdmin} />
+										<NavRail isAdmin={isAdmin} showAnalysis={showAnalysis} />
 										<div className="min-w-0 flex-1">{children}</div>
 									</div>
 								</BreadcrumbProvider>

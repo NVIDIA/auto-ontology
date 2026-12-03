@@ -469,6 +469,41 @@ def test_unknown_kinds_search_everything() -> None:
     assert len(tool.resolve_kinds(["nonsense"])) == len(tool.resolve_kinds(None))
 
 
+def _custom_analysis_flag(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+    monkeypatch.setattr(
+        tool, "is_flag_enabled", lambda key: on and key == "custom_analysis_enabled"
+    )
+
+
+def test_saved_analyses_are_searched_when_the_flag_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _custom_analysis_flag(monkeypatch, True)
+
+    assert tool.Labels.CUSTOM_ANALYSIS in tool.resolve_kinds(None)
+    assert tool.resolve_kinds(["analysis"]) == [tool.Labels.CUSTOM_ANALYSIS]
+
+
+def test_saved_analyses_are_never_searched_when_the_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _custom_analysis_flag(monkeypatch, False)
+
+    assert tool.Labels.CUSTOM_ANALYSIS not in tool.resolve_kinds(None)
+    assert tool.Labels.CUSTOM_ANALYSIS not in tool.resolve_kinds(["analysis", "term"])
+
+
+def test_asking_only_for_analyses_with_the_flag_off_searches_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _custom_analysis_flag(monkeypatch, False)
+
+    labels = tool.resolve_kinds(["analysis"])
+
+    assert labels
+    assert tool.Labels.CUSTOM_ANALYSIS not in labels
+
+
 _OPAQUE_TABLE = {
     "schema_name": "crm",
     "name": "customers",

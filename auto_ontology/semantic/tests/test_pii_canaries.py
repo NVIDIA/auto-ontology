@@ -130,7 +130,19 @@ def _compile(
         stack.enter_context(patch(f"{_MODULE}.pii_tagged_column_ids", pii_lookup))
         for name, mock in {**prompts, **sinks}.items():
             stack.enter_context(patch(f"{_MODULE}.{name}", mock))
-        process_table(TABLE, _ctx(), domain_summary=None, database_name="canary_db")
+        process_table(
+            TABLE,
+            _ctx(),
+            domain_summary=None,
+            database_name="canary_db",
+            probe_distinct_values=True,
+            profile_uniqueness=True,
+            capture_sample_values=True,
+            detect_date_formats=True,
+            probe_key_values=True,
+            mark_junction_tables=True,
+            generate_descriptions=True,
+        )
     return {**prompts, **sinks}
 
 

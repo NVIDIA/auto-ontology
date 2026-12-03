@@ -12,7 +12,7 @@ The history: these tables lived in `public` and every backend statement reached
 them unqualified, which worked only because the role's `search_path` resolved
 there. Moving them to `frontend` broke all fifteen statements at once — and
 mostly broke them *silently*, since the call sites catch their own exceptions.
-`is_semantic_compilation_enabled()` began returning False (so semantic
+`is_flag_enabled("semantic_compilation_enabled")` began returning False (so semantic
 compilation just stopped running), and acronyms and custom prompts began
 returning empty. Nothing crashed. The only evidence was one ERROR line in the
 ingestion log.
@@ -87,8 +87,8 @@ def test_no_unqualified_prisma_table_references() -> None:
     [
         "auto_ontology/server/chat/conversation_dal.py",
         "auto_ontology/server/chat/settings_dal.py",
-        # The `configurations` reader that ingestion_service/config.py delegates
-        # to; it owns the SQL, so it is the file that has to qualify.
+        # The `configurations` reader; it owns the SQL, so it is the file that
+        # has to qualify.
         "auto_ontology/infra/feature_flags.py",
     ],
 )

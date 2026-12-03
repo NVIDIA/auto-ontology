@@ -153,9 +153,18 @@ const DesignIcon = ({ name, active }: { name: DesignIconName; active: boolean })
 // animation: the width, the row highlight, the label and the icon's hover then
 // all change in the same frame. An animated width would show the icon's hover
 // first and the rest of the row only as it caught up.
-export const NavRail = ({ isAdmin = false }: { isAdmin?: boolean }) => {
+export const NavRail = ({
+	isAdmin = false,
+	showAnalysis = true,
+}: {
+	isAdmin?: boolean;
+	/** False when no kind of analysis is enabled, so the page is not offered. */
+	showAnalysis?: boolean;
+}) => {
 	const pathname = usePathname();
-	const visibleItems = navItems.filter((item) => !item.adminOnly || isAdmin);
+	const visibleItems = navItems.filter(
+		(item) => (!item.adminOnly || isAdmin) && (showAnalysis || item.href !== '/analysis'),
+	);
 
 	const renderItem = (item: NavItem) => {
 		const isActive = pathname.startsWith(item.href);

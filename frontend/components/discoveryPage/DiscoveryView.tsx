@@ -35,7 +35,7 @@ import {
 } from '@/constants/search';
 import { ButtonTheme, Size } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
-import { TextMatchOption } from '@/enums/search';
+import { TextMatchOption, type SearchObjectType } from '@/enums/search';
 import { notifyRulesChanged } from '@/hooks/useRulesChanged';
 import type { DiscoveryFilters, DiscoverySearch } from '@/types/discovery';
 import type { RuleTagDraft } from '@/types/rules';
@@ -160,6 +160,7 @@ export type DiscoveryViewProps = {
 	 * alone cannot tell apart from no navigation at all.
 	 */
 	handoverId?: string;
+	hiddenSearchTypes?: readonly SearchObjectType[];
 };
 
 /**
@@ -176,7 +177,11 @@ export type DiscoveryViewProps = {
  * from the dialog. It is applied in the initial state rather than by an effect,
  * so there is no first paint with the term in the field and nothing beneath it.
  */
-export const DiscoveryView = ({ initialQuery = '', handoverId = '' }: DiscoveryViewProps) => {
+export const DiscoveryView = ({
+	initialQuery = '',
+	handoverId = '',
+	hiddenSearchTypes = [],
+}: DiscoveryViewProps) => {
 	const [query, setQuery] = useState(initialQuery);
 	const [filters, setFilters] = useState<DiscoveryFilters>(DEFAULT_DISCOVERY_FILTERS);
 	const [applied, setApplied] = useState<DiscoverySearch | null>(() =>
@@ -388,6 +393,7 @@ export const DiscoveryView = ({ initialQuery = '', handoverId = '' }: DiscoveryV
 							filters={filters}
 							onChange={setFilters}
 							onReset={() => setFilters(DEFAULT_DISCOVERY_FILTERS)}
+							hiddenTypes={hiddenSearchTypes}
 						/>
 					}
 				>

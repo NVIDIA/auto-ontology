@@ -31,6 +31,7 @@ export type DiscoveryFiltersPanelProps = {
 	filters: DiscoveryFilters;
 	onChange: (filters: DiscoveryFilters) => void;
 	onReset: () => void;
+	hiddenTypes?: readonly SearchObjectType[];
 };
 
 /**
@@ -131,11 +132,13 @@ const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
 const ObjectsFilter = ({
 	selected,
 	onChange,
+	types,
 }: {
 	selected: SearchObjectType[] | null;
 	onChange: (selected: SearchObjectType[] | null) => void;
+	types: readonly SearchObjectType[];
 }) => {
-	const effective = selected ?? SEARCH_TYPE_TAB_ORDER;
+	const effective = selected ?? types;
 	const allSelected = selected === null;
 
 	const toggleType = (type: SearchObjectType) => {
@@ -143,7 +146,7 @@ const ObjectsFilter = ({
 			? effective.filter((item) => item !== type)
 			: [...effective, type];
 
-		onChange(SEARCH_TYPE_TAB_ORDER.every((item) => next.includes(item)) ? null : next);
+		onChange(types.every((item) => next.includes(item)) ? null : next);
 	};
 
 	return (
@@ -182,7 +185,7 @@ const ObjectsFilter = ({
 							{bulkActionLabel(allSelected)}
 						</Button>
 					</div>
-					{SEARCH_TYPE_TAB_ORDER.map((type) => {
+					{types.map((type) => {
 						const checked = effective.includes(type);
 						return (
 							<label
@@ -385,8 +388,10 @@ export const DiscoveryFiltersPanel = ({
 	filters,
 	onChange,
 	onReset,
+	hiddenTypes = [],
 }: DiscoveryFiltersPanelProps) => {
 	const changedCount = changedDiscoveryFilterCount(filters);
+	const types = SEARCH_TYPE_TAB_ORDER.filter((type) => !hiddenTypes.includes(type));
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
@@ -415,6 +420,7 @@ export const DiscoveryFiltersPanel = ({
 					<ObjectsFilter
 						selected={filters.objects}
 						onChange={(objects) => onChange({ ...filters, objects })}
+						types={types}
 					/>
 				</FilterRow>
 				<FilterRow icon={IconName.Tag} title="Tags" changed={filters.tags !== null}>

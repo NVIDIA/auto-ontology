@@ -25,7 +25,12 @@ import { pqlAnalyses } from '@/api/pqlAnalyses';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { DEFAULT_PAGE_SIZE, useInfiniteList } from '@/hooks/useInfiniteList';
 
-export type AnalysisViewProps = Record<string, never>;
+export type AnalysisViewProps = {
+	/** The `custom_analysis_enabled` flag: SQL analyses. */
+	customAnalysisEnabled: boolean;
+	/** The `kumo_prediction_enabled` flag: PQL analyses. */
+	pqlAnalysisEnabled: boolean;
+};
 
 type AnalysisMode = 'sql' | 'pql';
 
@@ -60,17 +65,27 @@ const getLoadingSkeletonCount = () =>
 		),
 	);
 
-export const AnalysisView = () => {
+export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: AnalysisViewProps) => {
 	const searchParams = useSearchParams();
 	const focusId = searchParams.get('focus');
-	const urlMode: AnalysisMode = searchParams.get('mode') === 'pql' ? 'pql' : 'sql';
+	// With only one kind on there is only one mode, whatever the URL asks for.
+	const urlMode: AnalysisMode = !customAnalysisEnabled
+		? 'pql'
+		: !pqlAnalysisEnabled
+			? 'sql'
+			: searchParams.get('mode') === 'pql'
+				? 'pql'
+				: 'sql';
 	const [tabOverride, setTabOverride] = useState<AnalysisMode | null>(null);
 	const [focusSeen, setFocusSeen] = useState<string | null>(null);
 	if (focusId !== focusSeen) {
 		setFocusSeen(focusId);
 		setTabOverride(null);
 	}
-	const mode: AnalysisMode = tabOverride ?? urlMode;
+	// A remembered tab only applies while both kinds are on. Otherwise the
+	// override can keep loading PQL after that flag was turned off.
+	const bothEnabled = customAnalysisEnabled && pqlAnalysisEnabled;
+	const mode: AnalysisMode = bothEnabled ? (tabOverride ?? urlMode) : urlMode;
 	const setMode = (next: AnalysisMode) => setTabOverride(next);
 	const [searchQuery, setSearchQuery] = useState('');
 	const debouncedSearchQuery = useDebouncedValue(searchQuery.trim(), 1000);
@@ -350,22 +365,24 @@ export const AnalysisView = () => {
 				<h1 className="text-xl font-semibold text-heading">
 					{isPql ? 'PQL Analyses' : 'Custom Analyses'}
 				</h1>
-				<div className="ml-4 flex items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
-					<SelectButton
-						theme={SelectButtonTheme.Switcher}
-						selected={mode === 'sql'}
-						onClick={() => setMode('sql')}
-					>
-						SQL
-					</SelectButton>
-					<SelectButton
-						theme={SelectButtonTheme.Switcher}
-						selected={mode === 'pql'}
-						onClick={() => setMode('pql')}
-					>
-						PQL
-					</SelectButton>
-				</div>
+				{customAnalysisEnabled && pqlAnalysisEnabled && (
+					<div className="ml-4 flex items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
+						<SelectButton
+							theme={SelectButtonTheme.Switcher}
+							selected={mode === 'sql'}
+							onClick={() => setMode('sql')}
+						>
+							SQL
+						</SelectButton>
+						<SelectButton
+							theme={SelectButtonTheme.Switcher}
+							selected={mode === 'pql'}
+							onClick={() => setMode('pql')}
+						>
+							PQL
+						</SelectButton>
+					</div>
+				)}
 				<div className="ml-auto">
 					<Button
 						theme={ButtonTheme.Primary}
