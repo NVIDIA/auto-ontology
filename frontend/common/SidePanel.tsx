@@ -126,7 +126,9 @@ export const CatalogTagCreationContext = createContext<{
 	track: (delta: number, session: number) => void;
 	/** The open edit session, as a number that changes each time one starts or ends. */
 	session: () => number;
-}>({ track: () => {}, session: () => 0 });
+	/** A save is running, so the tag selection must not change: the save has already read it. */
+	saving: boolean;
+}>({ track: () => {}, session: () => 0, saving: false });
 
 const PanelBlock = ({
 	title,
@@ -369,7 +371,7 @@ const CatalogTagsEditor = ({
 	onChange: (id: string, value: string[]) => void;
 }) => {
 	const queryClient = useQueryClient();
-	const { track: trackCreation, session } = useContext(CatalogTagCreationContext);
+	const { track: trackCreation, session, saving } = useContext(CatalogTagCreationContext);
 	// The field opens the picker too, by pressing the plus button the picker hangs from.
 	const plusRef = useRef<HTMLButtonElement>(null);
 	const fieldRef = useRef<HTMLDivElement>(null);
@@ -395,6 +397,7 @@ const CatalogTagsEditor = ({
 
 	// A tag added goes to the end, so the card reads in the order they were picked.
 	const apply = (next: ComposerTagChip[]) => {
+		if (saving) return;
 		tagsRef.current = next;
 		setTags(next);
 		onChange(
@@ -442,6 +445,7 @@ const CatalogTagsEditor = ({
 					onAdd={(tag) => apply([...tags, tag])}
 					onRemove={(tag) => apply(tags.filter((item) => item.id !== tag.id))}
 					onCreate={create}
+					disabled={saving}
 				/>
 			}
 		>
@@ -451,9 +455,12 @@ const CatalogTagsEditor = ({
 				role="button"
 				tabIndex={0}
 				aria-label="Add tags"
-				onClick={() => plusRef.current?.click()}
+				aria-disabled={saving || undefined}
+				onClick={() => {
+					if (!saving) plusRef.current?.click();
+				}}
 				onKeyDown={(event) => {
-					if (event.key === 'Enter' || event.key === ' ') {
+					if (!saving && (event.key === 'Enter' || event.key === ' ')) {
 						event.preventDefault();
 						plusRef.current?.click();
 					}

@@ -151,8 +151,8 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 		className={`${CARD_SURFACE} flex flex-col gap-2 p-5`}
 		data-testid={`table-card-${table.name}`}
 	>
-		<div className="flex items-center gap-5">
-			<div className="flex min-w-0 flex-1 items-center gap-1">
+		<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+			<div className="flex min-w-40 flex-1 items-center gap-1">
 				<Icon
 					name={IconName.Table}
 					className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
@@ -165,7 +165,7 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 					{table.description_certified === true ? 'Certified' : 'Not certified'}
 				</span>
 			</div>
-			<div className="flex shrink-0 items-center gap-3">
+			<div className="flex flex-wrap items-center gap-3">
 				<TagsRow tags={table.tags ?? []} />
 				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
 					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
@@ -196,8 +196,8 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
 			data-testid={`table-edit-card-${table.name}`}
 		>
-			<div className="flex items-center gap-5">
-				<div className="flex min-w-0 flex-1 items-center gap-1">
+			<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+				<div className="flex min-w-40 flex-1 items-center gap-1">
 					<Icon
 						name={IconName.Table}
 						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
@@ -206,8 +206,11 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 						{table.name}
 					</span>
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
+					<span className="sr-only">
+						{table.description_certified === true ? 'Certified' : 'Not certified'}
+					</span>
 				</div>
-				<div className="flex shrink-0 items-center gap-3">
+				<div className="flex flex-wrap items-center gap-3">
 					<TagsRow
 						tags={tags}
 						editor={

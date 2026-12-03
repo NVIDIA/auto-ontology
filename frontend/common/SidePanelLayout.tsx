@@ -105,21 +105,24 @@ const DragBar = ({
 	onResize: (width: number) => void;
 	getStartWidth: () => number;
 }) => {
-	const drag = useRef<{ startX: number; startWidth: number } | null>(null);
+	const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const clamp = (w: number) => Math.min(maxWidth, Math.max(minWidth, w));
 
 	const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
 		e.preventDefault();
+		// A second finger must not take over a drag that is under way.
+		if (drag.current != null) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
-		drag.current = { startX: e.clientX, startWidth: getStartWidth() };
+		drag.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: getStartWidth() };
 		setDragging(true);
 	};
 	const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-		if (drag.current == null) return;
+		if (drag.current == null || drag.current.pointerId !== e.pointerId) return;
 		onResize(clamp(drag.current.startWidth + e.clientX - drag.current.startX));
 	};
 	const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+		if (drag.current != null && drag.current.pointerId !== e.pointerId) return;
 		drag.current = null;
 		setDragging(false);
 		if (e.currentTarget.hasPointerCapture(e.pointerId)) {

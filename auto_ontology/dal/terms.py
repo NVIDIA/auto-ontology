@@ -251,7 +251,9 @@ def _order_by(sort_by: str, descending: bool, table_ids: list[str] | None) -> li
     return ordering
 
 
-def _attribute_counts(table_ids: list[str] | None):
+def _attribute_counts(
+    table_ids: list[str] | None,
+) -> tuple[Any, Any, Any, Any]:
     """Per-term scalar subqueries: the column and sql attributes a Term has.
 
     Returns ``(column_total, column_certified, sql_total, sql_certified)``.
@@ -261,7 +263,9 @@ def _attribute_counts(table_ids: list[str] | None):
     applies, as :func:`_certification` describes.
     """
 
-    def counts(link_table, attribute_table, extra=None):
+    def counts(
+        link_table: Any, attribute_table: Any, extra: Any | None = None
+    ) -> tuple[Any, Any]:
         conditions = [
             link_table.c.term_id == s.term.c.id,
             link_table.c.attribute_id == attribute_table.c.id,
@@ -1028,7 +1032,7 @@ def _term_zone_rows(path_join, term_filter):
     )
 
 
-def _zone_paths():
+def _zone_paths() -> tuple[Any, Any]:
     """The two joins that reach a Zone from a Term: through its column attributes, and through its sql attributes."""
     column_path = (
         s.term.join(
