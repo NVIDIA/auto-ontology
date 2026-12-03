@@ -316,6 +316,11 @@ call runs with that user's permissions.
 | Answerability | `check_answerable`: does the ontology cover this question     |
 | Questions     | `ask_question`: the answer, the SQL, and the rows             |
 
+Administrators can open **Settings → MCP** to copy the deployment's MCP endpoint
+or OpenAPI JSON URL and try the HTTP operations behind a tool. The tester saves
+request parameters and responses in the current browser for the signed-in account.
+Clear an operation beside its request button, or clear all debug records from the tool list.
+
 Run the server against your deployment:
 
 ```bash
@@ -351,6 +356,10 @@ Restart the client after editing its config, then sign in when it prompts.
 Sign-in, configuration, and troubleshooting are in [docs/mcp.md](./docs/mcp.md).
 
 ### Agent skills
+
+Open **Settings → Skills** to browse the bundled files, download a complete skill
+ZIP, and view installation guidance for your agent. Returning to the page
+restores the selected file, directory expansion, and reading position.
 
 Three skills teach a coding agent to work with Auto Ontology. Start at
 [AGENTS.md](./AGENTS.md).

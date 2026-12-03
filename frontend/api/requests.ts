@@ -75,6 +75,18 @@ const normalizeQueryParams = (params: QueryParams): QueryParams => {
 };
 
 export const requests = {
+	getPublicResource: <T>(path: string, signal: AbortSignal) =>
+		axios.get<T>(path, { signal }).then(responseBody),
+	/** Keep HTTP status and the original body for the OpenAPI tester. */
+	inspect: (url: string, method: 'get' | 'post', body: string | undefined, signal: AbortSignal) =>
+		api.request<string>({
+			url,
+			method,
+			data: body,
+			signal,
+			responseType: 'text',
+			validateStatus: () => true,
+		}),
 	get: <OutputType>(url: string, params: QueryParams = {}, abortController?: AbortController) => {
 		return api
 			.get<OutputType>(url, {

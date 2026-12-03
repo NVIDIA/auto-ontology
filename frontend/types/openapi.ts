@@ -74,3 +74,25 @@ export type OpenApiHttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete' | 'h
 
 /** The `openapi` export of an `app/api/**\/openapi.ts` module. */
 export type OpenApiRoute = Partial<Record<OpenApiHttpMethod, OpenApiOperation>>;
+
+/** Fields the OpenAPI tester reads from the published document. */
+export type OpenApiDocument = {
+	paths: Record<string, Partial<Record<OpenApiHttpMethod, PublishedOpenApiOperation>>>;
+	components?: { schemas?: Record<string, unknown> };
+};
+
+export type PublishedOpenApiOperation = {
+	operationId?: string;
+	description?: string;
+	summary?: string;
+	parameters?: {
+		name: string;
+		in: string;
+		required?: boolean;
+		description?: string;
+	}[];
+	requestBody?: {
+		required?: boolean;
+		content?: Record<string, { schema?: { $ref?: string } }>;
+	};
+};

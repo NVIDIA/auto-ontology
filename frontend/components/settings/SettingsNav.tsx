@@ -37,7 +37,7 @@ const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 };
 
 function rowClassName(selected: boolean) {
-	return `flex min-h-9 items-center rounded-lg px-3 text-sm no-underline transition-colors ${
+	return `flex min-h-9 items-center min-w-0 wrap-anywhere rounded-lg px-1 sm:px-3 text-sm no-underline transition-colors ${
 		selected
 			? 'bg-action-light-hover font-semibold text-heading shadow-sm ring-1 ring-action/30'
 			: 'text-heading hover:bg-zinc-100/90 dark:hover:bg-zinc-800/70'
@@ -71,12 +71,14 @@ export const SettingsNav = ({ connectionsEnvManaged }: SettingsNavProps) => {
 		SSO_NAV_ITEM,
 		SEMANTIC_COMPILATION_NAV_ITEM,
 		AGENT_SETTINGS_NAV_ITEM,
+		{ label: 'MCP', href: '/settings/mcp' },
+		{ label: 'Skills', href: '/settings/skills' },
 		IMPORT_EXPORT_NAV_ITEM,
 	);
 
 	return (
 		<nav
-			className="flex min-h-0 flex-1 flex-col gap-y-1 overflow-y-auto px-3 py-2 sm:px-4"
+			className="flex min-h-0 flex-1 flex-col gap-y-1 overflow-y-auto px-1 py-2 sm:px-4"
 			aria-label="Settings sections"
 		>
 			{items.map((item) => {

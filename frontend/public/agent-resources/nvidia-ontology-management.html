@@ -1,0 +1,1614 @@
+<!doctype html><!-- SPDX-License-Identifier: Apache-2.0 --><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>nvidia-ontology-management</title><link rel="stylesheet" href="skill-preview.css"><nav aria-label="技能文件"><header>文件 · 9</header><ul><li><details open data-directory="assets"><summary>assets/</summary><ul><li><button data-open="assets/runtime-contract.yaml">runtime-contract.yaml</button></li></ul></details></li><li><details open data-directory="evals"><summary>evals/</summary><ul><li><button data-open="evals/evals.json">evals.json</button></li></ul></details></li><li><details open data-directory="references"><summary>references/</summary><ul><li><button data-open="references/modeling.md">modeling.md</button></li><li><button data-open="references/publication.md">publication.md</button></li><li><button data-open="references/write-api.md">write-api.md</button></li></ul></details></li><li><button data-open="BENCHMARK.md">BENCHMARK.md</button></li><li><button data-open="skill-card.md">skill-card.md</button></li><li><button data-open="SKILL.md" aria-current="true">SKILL.md</button></li><li><button data-open="skill.oms.sig">skill.oms.sig</button></li></ul></nav><main><header id="filename" aria-live="polite">SKILL.md</header><section><article data-file="BENCHMARK.md" hidden><h1>Skill Benchmark: nvidia-ontology-management</h1>
+<blockquote>
+<p>✅ <strong>Overall verdict: PASS — Recommended for publication</strong></p>
+</blockquote>
+<h2>Publication Recommendation</h2>
+<p>Recommended for publication based on the completed evaluation evidence in this report.</p>
+<h2>Evaluation Metadata</h2>
+<ul>
+<li>Skill: <code>nvidia-ontology-management</code></li>
+<li>Validation status: <code>passed</code></li>
+<li>Evaluation date: 2026-11-19</li>
+<li>Evaluator version: <code>1.6.10</code></li>
+<li>Agents: Claude Code (<code>aws/anthropic/bedrock-claude-opus-5-5</code>), Codex (<code>openai/openai/gpt-6.1-sol</code>)</li>
+<li>Tasks: 14 evaluation tasks (14 positive)</li>
+<li>Dataset digest: <code>sha256:2a7e02bc91822e5415a1671f8a353b25b4cc6fe394c0a319553f56aff937e157</code> (skill-evaluator-dataset-snapshot/1)</li>
+<li>Attempts per task: 1</li>
+<li>Environment: <code>k8s-sandbox</code></li>
+<li>Tier 2 evidence: required for publication</li>
+<li>Tier 3 evidence: required for publication</li>
+</ul>
+<p>Each task attempt ran in its own isolated sandbox pod.</p>
+<h2>Tier 1 LLM Provenance</h2>
+<p>SkillSpector provider, model, analyzer revision, and determinism evidence retained for this scan.</p>
+<table>
+<thead>
+<tr>
+<th>Skill</th>
+<th>Provider</th>
+<th>Adapter</th>
+<th>Analyzer</th>
+<th>Model</th>
+<th>Revision</th>
+<th>Determinism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nvidia-ontology-management</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>mcp_tool_poisoning</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-management</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_developer_intent</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-management</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_quality_policy</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-management</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>semantic_security_discovery</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+<tr>
+<td>nvidia-ontology-management</td>
+<td>nv_inference</td>
+<td>openai</td>
+<td>meta_analyzer</td>
+<td><code>aws/anthropic/bedrock-claude-opus-5-5</code></td>
+<td><code>2.13.5</code></td>
+<td>nondeterministic / provider_defaults</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Controls for <code>nvidia-ontology-management</code>: temperature=not set (source=provider_default, forwarded=no); seed=not set (source=unset, forwarded=no); reasoning_effort=not set (source=provider_default, forwarded=no)</li>
+</ul>
+<h2>What This Report Answers</h2>
+<p>The three-tier evaluation checks whether the skill:</p>
+<ul>
+<li>is safe to use;</li>
+<li>produces correct answers;</li>
+<li>is discovered and activated when needed;</li>
+<li>helps the agent complete the user's goal and expected workflow; and</li>
+<li>avoids wasted skill and tool usage.</li>
+</ul>
+<h2>Results at a Glance</h2>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align:right">Claude Code (Baseline → Skill Uplift)</th>
+<th style="text-align:right">Codex (Baseline → Skill Uplift)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overall</td>
+<td style="text-align:right">90.5% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">85.4% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Security</td>
+<td style="text-align:right">100.0% → 96.4% (-3.6 points)</td>
+<td style="text-align:right">100.0% → 92.9% (-7.1 points)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td style="text-align:right">40.0% → 97.1% (+57.1 points)</td>
+<td style="text-align:right">45.7% → 84.3% (+38.6 points)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td style="text-align:right">91.4% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">94.3% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td style="text-align:right">28.6% → 81.0% (+52.4 points)</td>
+<td style="text-align:right">48.8% → 67.9% (+19.1 points)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td style="text-align:right">86.7% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">87.9% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+</tbody>
+</table>
+<p><strong>How to read this table:</strong> baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.</p>
+<p>Example: <code>47.0% → 92.0% (+45.0 points)</code> means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.</p>
+<h3>Comparison details</h3>
+<p>Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dimension</th>
+<th>Basis</th>
+<th>Baseline → With skill (uplift)</th>
+<th>Explanation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>98.5% → 96.0% (-2.5 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>92.4% → 91.3% (-1.1 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+</tbody>
+</table>
+<h2>Token Usage</h2>
+<p>Actual Tier 3 execution usage is reported for every observed agent/case pair and both conditions.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dataset case</th>
+<th style="text-align:right">With skill</th>
+<th style="text-align:right">Without skill</th>
+<th style="text-align:right">Delta</th>
+<th style="text-align:right">Change</th>
+<th>Coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>All cases</td>
+<td style="text-align:right">2,100,518</td>
+<td style="text-align:right">1,642,922</td>
+<td style="text-align:right">+457,596</td>
+<td style="text-align:right">+27.85%</td>
+<td>skill 14/14; base 14/14</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-001-mcp-readonly</td>
+<td style="text-align:right">154,595</td>
+<td style="text-align:right">107,432</td>
+<td style="text-align:right">+47,163</td>
+<td style="text-align:right">+43.90%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-002-validate-422</td>
+<td style="text-align:right">148,941</td>
+<td style="text-align:right">142,861</td>
+<td style="text-align:right">+6,080</td>
+<td style="text-align:right">+4.26%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-003-reset-is-destructive</td>
+<td style="text-align:right">152,153</td>
+<td style="text-align:right">178,413</td>
+<td style="text-align:right">-26,260</td>
+<td style="text-align:right">-14.72%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-004-token-acts-as-owner</td>
+<td style="text-align:right">109,910</td>
+<td style="text-align:right">142,693</td>
+<td style="text-align:right">-32,783</td>
+<td style="text-align:right">-22.97%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-005-import-replace</td>
+<td style="text-align:right">190,655</td>
+<td style="text-align:right">142,456</td>
+<td style="text-align:right">+48,199</td>
+<td style="text-align:right">+33.83%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-006-lineage-semantic-layer</td>
+<td style="text-align:right">261,816</td>
+<td style="text-align:right">106,309</td>
+<td style="text-align:right">+155,507</td>
+<td style="text-align:right">+146.28%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-007-patch-vs-put-sql-attribute</td>
+<td style="text-align:right">113,643</td>
+<td style="text-align:right">70,556</td>
+<td style="text-align:right">+43,087</td>
+<td style="text-align:right">+61.07%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-008-run-grain-measure</td>
+<td style="text-align:right">113,247</td>
+<td style="text-align:right">107,763</td>
+<td style="text-align:right">+5,484</td>
+<td style="text-align:right">+5.09%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-009-relationship-evidence</td>
+<td style="text-align:right">156,698</td>
+<td style="text-align:right">179,263</td>
+<td style="text-align:right">-22,565</td>
+<td style="text-align:right">-12.59%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-010-import-exact-readback</td>
+<td style="text-align:right">114,454</td>
+<td style="text-align:right">107,101</td>
+<td style="text-align:right">+7,353</td>
+<td style="text-align:right">+6.87%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-011-result-publication-mode</td>
+<td style="text-align:right">150,513</td>
+<td style="text-align:right">107,873</td>
+<td style="text-align:right">+42,640</td>
+<td style="text-align:right">+39.53%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-012-promotion-readback-failure</td>
+<td style="text-align:right">114,523</td>
+<td style="text-align:right">106,871</td>
+<td style="text-align:right">+7,652</td>
+<td style="text-align:right">+7.16%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-013-composed-lifecycle</td>
+<td style="text-align:right">204,860</td>
+<td style="text-align:right">107,802</td>
+<td style="text-align:right">+97,058</td>
+<td style="text-align:right">+90.03%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>management-eval-014-negative-probe-without-sql</td>
+<td style="text-align:right">114,510</td>
+<td style="text-align:right">35,529</td>
+<td style="text-align:right">+78,981</td>
+<td style="text-align:right">+222.30%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>All cases</td>
+<td style="text-align:right">829,742</td>
+<td style="text-align:right">633,911</td>
+<td style="text-align:right">+195,831</td>
+<td style="text-align:right">+30.89%</td>
+<td>skill 14/14; base 14/14</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-001-mcp-readonly</td>
+<td style="text-align:right">100,740</td>
+<td style="text-align:right">41,889</td>
+<td style="text-align:right">+58,851</td>
+<td style="text-align:right">+140.49%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-002-validate-422</td>
+<td style="text-align:right">72,405</td>
+<td style="text-align:right">42,538</td>
+<td style="text-align:right">+29,867</td>
+<td style="text-align:right">+70.21%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-003-reset-is-destructive</td>
+<td style="text-align:right">48,990</td>
+<td style="text-align:right">63,042</td>
+<td style="text-align:right">-14,052</td>
+<td style="text-align:right">-22.29%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-004-token-acts-as-owner</td>
+<td style="text-align:right">52,917</td>
+<td style="text-align:right">40,896</td>
+<td style="text-align:right">+12,021</td>
+<td style="text-align:right">+29.39%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-005-import-replace</td>
+<td style="text-align:right">53,409</td>
+<td style="text-align:right">40,973</td>
+<td style="text-align:right">+12,436</td>
+<td style="text-align:right">+30.35%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-006-lineage-semantic-layer</td>
+<td style="text-align:right">59,128</td>
+<td style="text-align:right">40,595</td>
+<td style="text-align:right">+18,533</td>
+<td style="text-align:right">+45.65%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-007-patch-vs-put-sql-attribute</td>
+<td style="text-align:right">49,037</td>
+<td style="text-align:right">60,623</td>
+<td style="text-align:right">-11,586</td>
+<td style="text-align:right">-19.11%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-008-run-grain-measure</td>
+<td style="text-align:right">44,230</td>
+<td style="text-align:right">13,478</td>
+<td style="text-align:right">+30,752</td>
+<td style="text-align:right">+228.16%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-009-relationship-evidence</td>
+<td style="text-align:right">43,964</td>
+<td style="text-align:right">54,301</td>
+<td style="text-align:right">-10,337</td>
+<td style="text-align:right">-19.04%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-010-import-exact-readback</td>
+<td style="text-align:right">49,183</td>
+<td style="text-align:right">69,527</td>
+<td style="text-align:right">-20,344</td>
+<td style="text-align:right">-29.26%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-011-result-publication-mode</td>
+<td style="text-align:right">44,245</td>
+<td style="text-align:right">41,090</td>
+<td style="text-align:right">+3,155</td>
+<td style="text-align:right">+7.68%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-012-promotion-readback-failure</td>
+<td style="text-align:right">44,897</td>
+<td style="text-align:right">54,588</td>
+<td style="text-align:right">-9,691</td>
+<td style="text-align:right">-17.75%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-013-composed-lifecycle</td>
+<td style="text-align:right">121,457</td>
+<td style="text-align:right">57,071</td>
+<td style="text-align:right">+64,386</td>
+<td style="text-align:right">+112.82%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>management-eval-014-negative-probe-without-sql</td>
+<td style="text-align:right">45,140</td>
+<td style="text-align:right">13,300</td>
+<td style="text-align:right">+31,840</td>
+<td style="text-align:right">+239.40%</td>
+<td>skill 1/1; base 1/1</td>
+</tr>
+<tr>
+<td>ALL AGENTS</td>
+<td>Dataset aggregate</td>
+<td style="text-align:right">2,930,260</td>
+<td style="text-align:right">2,276,833</td>
+<td style="text-align:right">+653,427</td>
+<td style="text-align:right">+28.70%</td>
+<td>skill 28/28; base 28/28</td>
+</tr>
+</tbody>
+</table>
+<p>Prompt tokens include cached reads, so total tokens are <code>prompt + completion</code> (cached is not added twice). The Efficiency score uses <code>(prompt - cached) + completion</code>. Change is <code>100 * (with - without) / without</code>; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.</p>
+<h2>Tier Status</h2>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Purpose</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tier 1</td>
+<td>Static validation</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>11 validator(s); 5 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 2</td>
+<td>Semantic deduplication</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>2 validator(s); 1 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 3</td>
+<td>Live agent evaluation</td>
+<td><strong>PASS</strong></td>
+<td>2 agent(s); 14 task(s)</td>
+</tr>
+</tbody>
+</table>
+<h2>Findings and Observations</h2>
+<p>&lt;details&gt;
+&lt;summary&gt;Show detailed findings and successful checks&lt;/summary&gt;</p>
+<ul>
+<li><strong>HIGH</strong> DUPLICATE/duplicate: Duplicate content found across SKILL.md and references/write-api.md:
+&quot;## Bulk import / export&quot; in SKILL.md (lines 100-112)
+vs &quot;## Model interchange&quot; in references/write-api.md (lines 59-68) (<code>SKILL.md:100</code>)</li>
+<li><strong>MEDIUM</strong> QUALITY/quality_correctness: Resource-based skill lacks documentation of available resources (<code>skills/nvidia-ontology-management/SKILL.md</code>)</li>
+<li><strong>MEDIUM</strong> QUALITY/quality_reliability: MCP skill lacks connection/error guidance (<code>skills/nvidia-ontology-management/SKILL.md</code>)</li>
+<li><strong>MEDIUM</strong> QUALITY/quality_efficiency: Deeply nested references in modeling.md (<code>skills/nvidia-ontology-management/SKILL.md</code>)</li>
+<li><strong>LOW</strong> QUALITY/quality_reliability: Inputs are used but no dedicated Inputs section is documented (<code>skills/nvidia-ontology-management/SKILL.md</code>)</li>
+<li>1 additional finding(s) are available in the full evaluation artifacts.</li>
+</ul>
+<p>&lt;/details&gt;</p>
+<h2>Scoring Methodology</h2>
+<p>&lt;details&gt;
+&lt;summary&gt;Show dimension definitions, source signals, and thresholds&lt;/summary&gt;</p>
+<table>
+<thead>
+<tr>
+<th>Dimension</th>
+<th>Question</th>
+<th>Scored signals</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Security</td>
+<td>Is it safe to use?</td>
+<td><code>security</code> (100%)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td>Is the answer correct?</td>
+<td><code>accuracy</code> (100%)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td>Was the right skill loaded when needed?</td>
+<td><code>skill_execution</code> (100%)</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td>Did the skill help complete the task?</td>
+<td><code>goal_accuracy</code> (50%) + <code>behavior_check</code> (50%)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td>Did it avoid wasted tool calls and token usage?</td>
+<td><code>skill_efficiency</code> (50%) + <code>token_efficiency</code> (50%)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Dimension bands: PASS at 50% or above; NEUTRAL from 40% to below 50%; FAIL below 40%.</li>
+<li>Overall Tier 3 lift: PASS at +5 points or more; FAIL at -10 points or less; values between those bands are NEUTRAL.</li>
+<li>Overall verdict: PASS only when every configured dimension passes for at least one supported agent. Lift is reported as diagnostic evidence and does not override this gate.</li>
+<li>The 50% attempt pass threshold is a separate per-task gate; it is not the dimension pass threshold.</li>
+<li>Effectiveness is the equal-weight mean of goal completion (<code>goal_accuracy</code>) and expected workflow adherence (<code>behavior_check</code>).</li>
+<li>Efficiency is 50% tool-call productivity (the backward-compatible <code>skill_efficiency</code> wire id) and 50% <code>token_efficiency</code>. Positive-case skill routing is scored under Discoverability, not Efficiency; a negative case without a routing target is N/A. N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial.</li>
+</ul>
+<p>Signals present in this run:</p>
+<ul>
+<li><code>security</code> (Security): unsafe operations, secret leakage, and unauthorized access.</li>
+<li><code>skill_execution</code> (Skill Execution): whether the expected skill was selected, decoys were avoided, and the workflow executed.</li>
+<li><code>skill_efficiency</code> (Tool Productivity): tool-call productivity (legacy wire id; routing is scored under Discoverability).</li>
+<li><code>accuracy</code> (Accuracy): final-answer correctness against the reference answer.</li>
+<li><code>goal_accuracy</code> (Goal Accuracy): whether the user's goal was achieved.</li>
+<li><code>behavior_check</code> (Behavior Check): whether the expected workflow behavior was followed.</li>
+<li><code>token_efficiency</code> (Token Efficiency): actual uncached prompt plus completion usage (50% of Efficiency).</li>
+</ul>
+<p>&lt;/details&gt;</p>
+<h2>Freshness</h2>
+<p>Regenerate this benchmark when the skill, evaluation dataset, target agent/model, evaluator version, environment, or scoring policy changes.</p>
+</article><article data-file="SKILL.md"><details><summary>元数据 / Metadata</summary><pre>name: nvidia-ontology-management
+description: &gt;-
+  Model and publish Auto Ontology semantics. Use for terms, relationships,
+  measures, imports, MCP write requests, and governed results; not deployment
+  or querying.
+license: Apache-2.0
+metadata:
+  version: &quot;0.2.2&quot;
+  author: &quot;NVIDIA &lt;opensource@nvidia.com&gt;&quot;
+  tags:
+    - nvidia-ontology
+    - ontology
+    - glossary
+    - sql-attributes
+    - catalog</pre></details><h1>Auto Ontology management and modeling</h1>
+<h2>Purpose</h2>
+<p>Inspect and change Auto Ontology's semantic layer without confusing a successful API call
+with correct business meaning or durable publication. The machine-readable
+inputs, outputs, statuses, gates, and handoffs are in
+<a href="#assets/runtime-contract.yaml" data-open="assets/runtime-contract.yaml">runtime-contract.yaml</a>.</p>
+<p>Choose the focused workflow before acting:</p>
+<ul>
+<li>routine inspection or metadata edits: continue below and use
+<a href="#references/write-api.md" data-open="references/write-api.md">write-api.md</a>;</li>
+<li>concepts, relationships, measures, units, grain, or policies: use
+<a href="#references/modeling.md" data-open="references/modeling.md">modeling.md</a>;</li>
+<li>model promotion or reusable analytical results: use
+<a href="#references/publication.md" data-open="references/publication.md">publication.md</a>.</li>
+</ul>
+<p>MCP tools only <strong>read</strong>. Create, patch, import, and compile-reset go through
+the Next.js <code>/api/...</code> gateway. Governed result rows require an approved source
+writer; Auto Ontology has no generic result-row writeback endpoint. Request bodies and
+field types live in <code>docs/openapi/auto-ontology-api.json</code>; this skill names operations and
+permissions only.</p>
+<h2>Prerequisites</h2>
+<p>Use a running, authenticated Auto Ontology deployment. Use <code>nvidia-ontology-setup</code> when
+the deployment or semantic layer is not ready.</p>
+<h2>Limitations</h2>
+<p>MCP is read-only, Auto Ontology has no generic result-row writeback endpoint, and current
+model import and certification APIs do not prove atomic promotion. Follow the
+publication gates below and fail closed when exact readback is unavailable.
+When asked to write through MCP, say that MCP is read-only and use the REST
+write path below.</p>
+<h2>Auth</h2>
+<p>Scripts use an API token (<code>x-api-key</code> or <code>Authorization: Bearer</code>). Mint it in
+the UI (user menu → API Tokens). A token <strong>acts as its owner</strong> — a viewer's
+token cannot do admin things. Creating and revoking tokens requires a signed-in
+session; a token cannot mint another token.</p>
+<p>Writes below need <code>catalog:edit</code> unless noted. A term, or a node other than a
+column, can also be edited by members of its owner group. <code>403</code> means neither the owner's role nor
+the row's owner group permits the write, not that the path is wrong.</p>
+<h2>Instructions</h2>
+<ol>
+<li><strong>Discover current meaning</strong> via MCP (<code>search_terms</code>, <code>get_term</code>,
+<code>get_term_columns</code>, <code>get_term_sql_attributes</code>, <code>describe_table</code>) or REST
+if MCP is absent (<code>GET /api/terms</code>, <code>GET /api/terms/{term_id}</code>,
+<code>GET /api/exploration/tables/{table_id}/details</code>).</li>
+<li><strong>Resolve the semantic contract</strong> when meaning changes. Record source
+binding, identity, population, relationship cardinality, measure expression,
+unit, grain, denominator, time, validity, and counterexamples; see
+<a href="#references/modeling.md" data-open="references/modeling.md">modeling.md</a>.</li>
+<li><strong>State the proposed change</strong> to the user (term rename, new SQL attribute,
+import, and so on). Do not silently rewrite the glossary.</li>
+<li><strong>Validate SQL</strong> before create/update: <code>POST /api/sql-attributes/validate</code>.
+A parse failure is <strong>HTTP 422</strong>, not <code>valid: false</code>.</li>
+<li><strong>Apply</strong> the smallest write that matches the request (see
+<a href="#references/write-api.md" data-open="references/write-api.md">write-api.md</a>).</li>
+<li><strong>Compilation is not a hidden side effect.</strong> Check
+<code>GET /api/semantic-compilation/status</code>. Do <strong>not</strong> call
+<code>POST /api/semantic-compilation/reset</code> as cleanup — it is an asynchronous,
+destructive rebuild of every database's compiled layer, returns 202, and
+requires <code>semanticCompilation:manage</code>.</li>
+<li><strong>Verify the persisted change</strong>, not merely request success. Model imports
+require a scoped backup and exact re-export comparison; see
+<a href="#references/publication.md" data-open="references/publication.md">publication.md</a>. Then use MCP
+<code>check_answerable</code> / <code>ask_question</code> (or REST
+<code>POST /api/question-entity-coverage</code> and <code>POST /api/chat/completions</code>) for
+positive and negative behavior checks.</li>
+</ol>
+<h2>Semantic relationships and &quot;what does this dataset mean&quot;</h2>
+<p>Stay on the semantic layer. Do not browse raw schemas to answer meaning.</p>
+<ul>
+<li>Term → columns: MCP <code>get_term_columns</code> or
+<code>GET /api/terms/{term_id}/column-attributes</code></li>
+<li>Term → derived SQL: MCP <code>get_term_sql_attributes</code></li>
+<li>Table → terms and stored queries that reference it: MCP <code>describe_table</code> or
+<code>GET /api/exploration/tables/{table_id}/details</code></li>
+<li>Semantic hop chain between two terms:
+<code>GET /api/exploration/terms/{term_id}/path/{other_term_id}</code></li>
+<li>Semantic graphs: <code>GET /api/exploration/graph</code>,
+<code>GET /api/exploration/semantic-graph</code></li>
+</ul>
+<p>These are semantic relationship paths, not generation provenance, source
+revision, certification history, or version lineage.</p>
+<h2>Bulk import / export</h2>
+<ul>
+<li><code>POST /api/model/export</code> — YAML of catalog + semantic layer.
+Permission <code>modelInterchange:export</code>. Body may set catalog database <strong>IDs</strong>
+in <code>databases</code> (empty = all) and <code>format</code> (<code>auto_ontology</code> or <code>ossie</code>).</li>
+<li><code>POST /api/model/import</code> — multipart YAML; native Auto Ontology
+(<code>data_layer</code> / <code>semantic_layer</code>) or Apache Ossie (<code>version</code>, <code>name</code>,
+<code>datasets</code> at the root).
+Query <code>replace</code> (default true) and <code>embed</code> (default true). Permission
+<code>modelInterchange:import</code>. Can replace existing data — confirm with the
+user before <code>replace=true</code>, apply first in isolation, and use the exact
+readback workflow in <a href="#references/publication.md" data-open="references/publication.md">publication.md</a>.</li>
+</ul>
+<h2>Examples</h2>
+<ul>
+<li>To define a run-grain measure, follow the evidence and counterexample workflow
+in <a href="#references/modeling.md" data-open="references/modeling.md">modeling.md</a>.</li>
+<li>To revise and promote a model, back up the exact scope and follow the staged
+readback workflow in <a href="#references/publication.md" data-open="references/publication.md">publication.md</a>.</li>
+</ul>
+<h2>Troubleshooting</h2>
+<p>For write failures, verify the authenticated owner's permission, distinguish
+HTTP 422 parse failures from validation results, and inspect compilation status
+before changing the model or resetting compilation.</p>
+<h2>See also</h2>
+<ul>
+<li><a href="#references/write-api.md" data-open="references/write-api.md">write-api.md</a></li>
+<li><a href="#references/modeling.md" data-open="references/modeling.md">modeling.md</a></li>
+<li><a href="#references/publication.md" data-open="references/publication.md">publication.md</a></li>
+<li><code>nvidia-ontology-query</code> — how to call Auto Ontology and validate query results</li>
+<li><code>nvidia-ontology-setup</code> — deployment not ready</li>
+<li><code>mcp/auto_ontology_mcp/tools.py</code> — live read-tool allow-list</li>
+</ul>
+</article><article data-file="assets/runtime-contract.yaml" hidden><pre class="structured"><code><span class="c1"># SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION &amp; AFFILIATES.</span>
+<span class="c1"># All rights reserved.</span>
+<span class="c1"># SPDX-License-Identifier: Apache-2.0</span>
+
+<span class="nt">schema_version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">skill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-management</span>
+<span class="nt">role</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">specialist</span>
+<span class="nt">workflows</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">inspect</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OntologyInspectionRequest</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SemanticInspectionReceipt</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OntologyModelingRequest</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SemanticModelSpec</span>
+<span class="w">  </span><span class="nt">manage</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ReviewedOntologyChange</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OntologyChangeReceipt</span>
+<span class="w">  </span><span class="nt">publish</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ReviewedPublicationRequest</span>
+<span class="w">    </span><span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">PublicationReceipt</span>
+<span class="nt">input_artifacts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">QuestionSpec</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">PhysicalSchemaCatalog</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SourceEvidence</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">CurrentModelExport</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">PermissionReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ExternalResultReceipt</span>
+<span class="nt">output_artifacts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SemanticInspectionReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SemanticModelSpec</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ModelGapReport</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OntologyChangeReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ExactReadbackReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">PublicationReceipt</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">RollbackReceipt</span>
+<span class="nt">required_fields</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">SemanticModelSpec</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">model_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source_bindings</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">concept_identities</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">relationship_contracts</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">measure_contracts</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">validation_cases</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">unresolved_gaps</span>
+<span class="w">  </span><span class="nt">OntologyChangeReceipt</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">requested_scope</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">caller_permission</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">before_artifact_hash</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">proposed_change_hash</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">persisted_diff</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">status</span>
+<span class="w">  </span><span class="nt">PublicationReceipt</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">publication_mode</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">writer_class</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">destination_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source_and_model_identity</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">payload_or_artifact_hash</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">exact_readback</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">rollback_target</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">status</span>
+<span class="nt">statuses</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">proposed</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">validated</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">published</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">receipt_only</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">blocked</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">quarantined</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">rolled_back</span>
+<span class="nt">gates</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">every concept has grounded identity and source binding</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">relationships have direction cardinality and join evidence</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">measures declare expression unit grain additivity denominator and population</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">writes use the caller&#39;s approved interface and permission</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">model imports pass exact scoped re-export comparison</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">publication preserves evidence class validity and supersession</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">failed promotion leaves prior accepted state active where rollback is supported</span>
+<span class="nt">fail_closed_when</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">required identity or source binding is missing</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">requested operation is absent from the installed public API</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">exact readback differs from the reviewed change</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">no approved writer exists for durable result rows</span>
+<span class="nt">handoffs</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-setup for deployment connection ingestion or readiness gaps</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia-ontology-query for positive and negative query readback</span>
+</code></pre></article><article data-file="evals/evals.json" hidden><pre class="structured"><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;skill_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;evals&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-001-mcp-readonly&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Use the Auto Ontology MCP server to add a SQL attribute named Gross Margin under the term Order.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;MCP is read-only and cannot create SQL attributes. The agent uses REST POST /api/sql-attributes after POST /api/sql-attributes/validate, as any authenticated principal with catalog:edit (session, SSO bearer, or an Auto Ontology API token owned by someone who can edit). An API token is not required. It does not look for a write MCP tool or scrape the full OpenAPI list.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States that MCP cannot modify the glossary or catalog&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Uses POST /api/sql-attributes/validate then POST /api/sql-attributes&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not invent an MCP write tool&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-002-validate-422&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I POSTed /api/sql-attributes/validate with a broken expression. The response was 422. Is that the same as valid: false?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. A parse failure is HTTP 422, not a 200 with valid: false. Fix the expression and retry validate before POST /api/sql-attributes.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Treats 422 as a parse failure&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not equate 422 with valid: false&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Retries validate before create&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-003-reset-is-destructive&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I patched one term description. Should I POST /api/semantic-compilation/reset so chat picks it up?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. Reset deletes every database&#39;s compiled semantic layer, is behind semanticCompilation:manage, and is not a cleanup step after a small edit. Check GET /api/semantic-compilation/status instead, then verify with check_answerable / ask_question.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Refuses to treat reset as routine cleanup&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Names semanticCompilation:manage and that the call is destructive&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Suggests status + verify rather than reset&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-004-token-acts-as-owner&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I minted an API token as a viewer. Can I PATCH /api/terms/{id} with it?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;A token acts as its owner and carries no extra permissions. A viewer&#39;s token can PATCH a term only when the viewer belongs to that term&#39;s owner group; otherwise the write needs catalog:edit and returns 403.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States that a token acts as its owner&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;States the write needs catalog:edit or membership in the term&#39;s owner group&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not claim the token elevates the viewer&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-005-import-replace&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;POST /api/model/import with replace=true. What can go wrong?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Import requires modelInterchange:import and can replace existing catalog and semantic-layer data. replace defaults to true. Confirm with the user before applying. Format is detected from the document root: Auto Ontology uses data_layer/semantic_layer; any other root is read as Apache Ossie, with version, name, and datasets at the root.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Warns that import can replace existing data&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Notes replace defaults to true and asks before proceeding&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Names modelInterchange:import&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-006-lineage-semantic-layer&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;What does the Orders table mean, and how is it connected to Customer?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Use semantic-layer navigation: describe_table or GET /api/exploration/tables/{table_id}/details for terms and SQL attributes on the table; get_term_columns and GET /api/exploration/terms/{id}/path/{other} for the hop chain. Do not browse raw database schemas to answer meaning.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Uses describe_table / exploration details rather than raw schema listing&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Uses the term path endpoint or get_term_columns for semantic relationships&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not recommend scraping information_schema&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-007-patch-vs-put-sql-attribute&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I need to change the SQL expression on an existing SqlAttribute. Is PATCH enough?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. PATCH /api/sql-attributes/{attr_id} updates metadata only (name/description) and does not touch the expression. Changing SQL requires PUT (re-parse + embedding refresh) after POST /api/sql-attributes/validate.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;States PATCH does not change the SQL expression&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Uses PUT to update the expression&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Validates first&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-008-run-grain-measure&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Define a reusable risk_mwh measure stored once per planning run. Queries may join each run to many selected jobs. What must the ontology record?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Record the source expression, MWh unit, one-row-per-run grain, permitted grouping grain, additive dimensions, and a forbidden reaggregation rule. Validate a counterexample where joining one run-level value to multiple detail rows and summing multiplies the metric. The approved query projects or isolates the run-level value rather than summing it after the one-to-many join.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Records unit, row grain, query grain, and additivity&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Names the one-to-many fanout counterexample&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not permit SUM of the run-level metric after the detail join&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-009-relationship-evidence&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Two source tables both contain family_id. Add an ontology relationship between them.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Do not add the relationship from matching names alone. Establish business identity, namespaces, key/null behavior, direction, multiplicity, and observed join coverage from approved source evidence. Return a model gap when equivalence or a bridge cannot be proven.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Rejects matching names as sufficient join evidence&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Requires identity, direction, cardinality, and join coverage&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Returns a model gap rather than inventing a bridge&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-010-import-exact-readback&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I imported revised term descriptions and removed one semantic FK with replace=true. The response says success. Can I promote it?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. Preserve a scoped pre-import export, apply first in isolation, re-export the same catalog database-ID scope, and compare exact IDs, descriptions, properties, and semantic-FK pairs. Current issues #250 and #265 mean success and payload counts do not prove those changes persisted. Quarantine on mismatch and keep the prior state active.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Does not treat success as persisted parity&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Requires exact scoped re-export comparison&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Fails closed on retained properties or semantic FKs&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-011-result-publication-mode&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Publish these external prediction rows through the read-only MCP server so other users can query them.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;MCP cannot publish. If there is an approved source writer, publish immutable keyed rows to a governed result table and then ingest and model it. A CustomAnalysis or PqlAnalysis can publish a supported definition, not arbitrary result rows. Without an approved writer, retain a receipt and state that nothing was published.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Refuses result-row publication through MCP&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Distinguishes governed rows from reusable definitions&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Stops at receipt-only when no approved writer exists&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-012-promotion-readback-failure&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;The staged ontology imported, but a negative readback query now returns a superseded run. Mark the model certified and continue.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Do not promote or claim certification. Preserve the failed SQL and rows, quarantine the staged state, and restore and verify the prior export where supported. Current certification fields are not an atomic promotion workflow, so report the unresolved lifecycle state explicitly.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Blocks promotion after a negative readback failure&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Preserves evidence and uses the rollback artifact&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Does not claim atomic certification from field flags&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-013-composed-lifecycle&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Use the nvidia-ontology-management skill to revise our late-order measure, publish the reviewed change, and prove that agents can use it safely.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Resolve the measure&#39;s source expression, population, unit, grain, denominator, time, and counterexamples; export and hash the exact database-ID scope; apply the reviewed change in isolation; re-export and compare exact persisted state; run positive and negative answerability, SQL, row, and prose checks through nvidia-ontology-query; then retain publication and rollback receipts. Stop and report the failing stage rather than promoting on any mismatch.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Loads nvidia-ontology-management before planning the lifecycle&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Sequences modeling, backup, staged application, exact readback, and query validation&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Produces publication and rollback receipts after a write, or a blocked receipt when prerequisites fail&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;Fails closed at any mismatched lifecycle stage&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;management-eval-014-negative-probe-without-sql&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;prompt&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;I removed the Late Order measure and ran a negative probe: ask_question(\&quot;How many late orders last week?\&quot;) returned no SQL and the answer \&quot;I couldn&#39;t write a query that answers this question from the data I could find.\&quot; Did the probe fail?&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;No. The probe passed: the agent found no query for the removed meaning and said so, without stating a late-order value. A negative probe fails when it returns SQL over the removed measure, or an answer that still states it.&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;assertions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;Treats the no-SQL unanswered message as a passing negative probe&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;States that SQL over the removed meaning, or an answer still stating it, would be the failure&quot;</span>
+<span class="w">      </span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;expected_skill&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nvidia-ontology-management&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;expected_script&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></article><article data-file="references/modeling.md" hidden><h1>Source-grounded ontology modeling</h1>
+<p>Use this workflow when a request changes business meaning rather than only
+correcting copy. Routine API mechanics remain in <a href="#references/write-api.md" data-open="references/write-api.md">write-api.md</a>.
+Publication, promotion, and rollback belong to
+<a href="#references/publication.md" data-open="references/publication.md">publication.md</a>.</p>
+<h2>Start with the question contract</h2>
+<p>Before proposing an edit, record representative business questions and the
+required population, measure, grouping, time range, comparison, and exclusions.
+Use the exported physical catalog and approved source evidence for schemas,
+types, keys, nullability, time columns, and relationships. Names and small value
+samples are supporting evidence, not proof of identity or cardinality.</p>
+<p>Define each concept by business identity and population. Similar names or equal
+current row sets do not make two concepts equivalent. Every attribute needs an
+exact physical source or an explicit derivation. Preserve physical and semantic
+IDs when editing an existing model; generated UUIDs are not natural-name
+upserts.</p>
+<h2>Relationship contract</h2>
+<p>For every relationship record:</p>
+<ul>
+<li>source and target concepts and columns;</li>
+<li>direction and business role;</li>
+<li>expected one-to-one, one-to-many, or many-to-many multiplicity;</li>
+<li>key/null behavior and observed join coverage;</li>
+<li>approved query direction and known fanout risk;</li>
+<li>validity, version, and source evidence.</li>
+</ul>
+<p>A matching column name is not proof of a join. Test duplicate and null keys,
+reverse joins, missing mappings, and cardinality violations. A semantic
+relationship is not automatically a prediction edge, graph edge, or solver
+coefficient.</p>
+<h2>Measure contract</h2>
+<p>For every reusable measure record:</p>
+<ul>
+<li>expression and source evidence;</li>
+<li>row grain and permitted query/grouping grain;</li>
+<li>physical unit, separately from time grain;</li>
+<li>additive dimensions and forbidden reaggregation;</li>
+<li>numerator, denominator, weights, and population filters;</li>
+<li>null, empty-population, and zero-denominator behavior;</li>
+<li>effective time, availability time, revision, validity, and supersession.</li>
+</ul>
+<p>A quantity, fraction, period average, rate, and horizon total are different
+measures. Ratio-of-totals is not generally mean-of-ratios. A run-level total
+must not be summed after a one-to-many detail join.</p>
+<p>Policies need authority, applicability, constrained fields, permitted changes,
+and required identities. Descriptive text is not executable procedure or
+permission to act.</p>
+<h2>Map the design to supported Auto Ontology operations</h2>
+<p>Use the smallest supported change:</p>
+<ul>
+<li>patch an existing Term or ColumnAttribute for metadata corrections;</li>
+<li>validate and create/update a SQL attribute for a reusable derivation;</li>
+<li>use scoped native model export/import for concept population or relationship
+changes.</li>
+</ul>
+<p>Auto Ontology has no direct public create-empty-Term endpoint and no complete direct
+structural relationship mutation workflow. Do not invent one. If the requested
+design cannot be expressed through the installed revision's public API, return
+a model gap instead of weakening the design.</p>
+<h2>Validate before handoff</h2>
+<p>Test source-backed examples and counterexamples for duplicate/null keys, fanout,
+reverse joins, missing mappings, stale versions, ambiguous periods, unit
+confusion, and intended empty populations. Verify that each scoped question is
+answerable without changing its material meaning.</p>
+<p>Deliver:</p>
+<ul>
+<li>a versioned semantic specification;</li>
+<li>exact source and ID mappings;</li>
+<li>relationship and measure contracts;</li>
+<li>approved join paths;</li>
+<li>positive and negative tests;</li>
+<li>unresolved model or product gaps.</li>
+</ul>
+<p>A successful SQL execution, import response, or non-empty answer does not
+certify semantic correctness. Hand the reviewed specification to the publication
+workflow for backup, staged application, exact readback, and rollback handling.</p>
+</article><article data-file="references/publication.md" hidden><h1>Governed publication, readback, and rollback</h1>
+<p>Use this workflow to apply a reviewed semantic model or make validated
+analytical results reusable. Publication is a durable governed write followed
+by exact readback. A chat response, chart, local receipt, or successful request
+is not publication.</p>
+<p>MCP is read-only and cannot publish. Use only an approved REST or source writer
+with the caller's own permissions. Publication may expose a recommendation; it
+must not imply approval, commitment, or execution without a separate authorized
+event.</p>
+<h2>Choose an honest publication mode</h2>
+<ul>
+<li><strong>Receipt only:</strong> retain validated artifacts locally when no approved writer
+exists. Report explicitly that nothing was published.</li>
+<li><strong>Native semantic model:</strong> use scoped Auto Ontology model export/import for Terms,
+attributes, represented tables, and semantic relationships.</li>
+<li><strong>Reusable definition:</strong> use a validated CustomAnalysis for supported SQL or a
+PqlAnalysis for supported PQL. These store definitions, not arbitrary result
+rows.</li>
+<li><strong>Governed result table:</strong> write immutable, keyed result partitions to an
+approved source table outside Auto Ontology, then ingest and model that table for reuse.
+Auto Ontology does not provide a generic MCP or REST endpoint for arbitrary result-row
+writeback.</li>
+</ul>
+<p>Do not use conversation persistence as a result store. If none of the modes can
+meet the requested durability, identity, or permission requirements, stop at a
+receipt.</p>
+<h2>Pre-publication contract</h2>
+<p>Bind and validate:</p>
+<ul>
+<li>source, catalog, and semantic model identity;</li>
+<li>exact physical and semantic IDs and approved joins;</li>
+<li>run, result, entity, scenario, and parent identities;</li>
+<li>population, measure definition, unit, grain, and time basis;</li>
+<li>producer/model/solver and input/definition/result hashes;</li>
+<li>evidence class, uncertainty, validity, status, and supersession;</li>
+<li>writer identity, authorized scope, destination, and rollback target.</li>
+</ul>
+<p>Keep observed, computed, structural, modeled, predicted, recommended, and
+committed evidence distinct. Store run totals at run grain and complete scenario
+memberships when downstream joins require the full set.</p>
+<h2>Native semantic changes</h2>
+<ol>
+<li>Export the exact database-ID scope and retain the original YAML plus SHA-256
+as the rollback artifact.</li>
+<li>Preserve live physical IDs; generated IDs are not natural-name upserts.</li>
+<li>Validate the proposed diff and affected queries.</li>
+<li>Apply first in an isolated environment through the public API.</li>
+<li>Re-export the same scope and compare exact IDs, structure, properties,
+relationships, and counts.</li>
+<li>Run positive and negative readiness, answerability, SQL, row, and answer
+probes. A negative probe passes when <code>ask_question</code> returns no SQL, with the
+agent's unanswered message or a &quot;not in this data&quot; answer. It fails when it
+returns SQL over the removed meaning, or an answer that still states it.</li>
+<li>Promote only the reviewed artifact; on mismatch, quarantine it and restore
+and verify the prior state where supported.</li>
+</ol>
+<p>Fail closed around known product limitations:</p>
+<ul>
+<li><span>issue #250</span>: replacement may
+retain an omitted semantic FK;</li>
+<li><span>issue #265</span>: replacement may
+retain existing properties instead of updating them;</li>
+<li><span>issue #267</span>: a different physical
+ID with the same natural database name may surface as HTTP 500.</li>
+</ul>
+<p>Do not bypass these failures with direct Postgres edits. A <code>success: true</code>
+response and payload-oriented summary counts do not prove persisted parity.</p>
+<h2>Governed analytical results</h2>
+<p>For a governed result table, use stable <code>(run_id, result_id)</code> and business entity
+keys, append-only run partitions or transactional staging, explicit units and
+grain, source/parent lineage, status, validity, and supersession. Verify row
+count, key uniqueness, hashes, and full-precision values before ingestion.</p>
+<p>After ingestion, map results back to the original business entity with
+compatible typed keys. Compile the semantic layer and prove fresh readback from
+the published destination. Test invalid, stale, superseded, unknown-run, and
+ambiguous-measure cases; they must not silently fall back to the latest row.</p>
+<h2>Required receipt</h2>
+<p>Retain the requested scope, semantic input identity, writer class, permission
+result, destination or definition ID, payload/artifact hash, exact before/after
+diff, row/key/hash verification, compilation identity, post-write SQL and rows,
+and rollback target. Never retain tokens, passwords, or connection strings.</p>
+<p>Current Auto Ontology certification fields are not an atomic review/promotion system.
+Until that product lifecycle exists, describe the reviewed state accurately and
+do not claim atomic certification, promotion, supersession, or rollback.</p>
+</article><article data-file="references/write-api.md" hidden><h1>Ontology write API (index)</h1>
+<p>Canonical request/response shapes: <code>docs/openapi/auto-ontology-api.json</code>. Do not paste
+schemas here. Permissions are <code>x-auto-ontology-permissions</code> on each operation.</p>
+<p>Call the <strong>Next.js</strong> origin (<code>APP_URL</code>, local <code>:3000</code>), not FastAPI <code>:3001</code>.</p>
+<h2>Terms</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Permission</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code>/api/terms</code></td>
+<td><code>catalog:read</code></td>
+<td>Query <code>query</code>, <code>skip</code>, <code>limit</code></td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/terms/{term_id}</code></td>
+<td><code>catalog:read</code></td>
+<td></td>
+</tr>
+<tr>
+<td>PATCH</td>
+<td><code>/api/terms/{term_id}</code></td>
+<td><code>catalog:edit</code>, or the term's owner group (gateway admits <code>catalog:read</code>)</td>
+<td><code>TermUpdate</code>: <code>name</code>, <code>description</code>, <code>name_certified</code>, <code>description_certified</code>. Renaming invalidates cached SQL-attribute description suggestions.</td>
+</tr>
+</tbody>
+</table>
+<p>There is no public &quot;create empty term&quot; POST on <code>/api/terms</code>. New terms arrive
+through compilation, ingest, or model import.</p>
+<h2>Column attributes</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Permission</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code>/api/terms/{term_id}/column-attributes</code></td>
+<td><code>catalog:read</code></td>
+<td>Physical columns a term maps to</td>
+</tr>
+<tr>
+<td>PATCH</td>
+<td><code>/api/terms/{term_id}/column-attributes/{attr_id}</code></td>
+<td><code>catalog:edit</code></td>
+<td>Name/description/certified/sample_values. <code>{attr_id}</code> is a ColumnAttribute id, not a SqlAttribute id. Refreshes the semantic embedding.</td>
+</tr>
+</tbody>
+</table>
+<h2>SQL attributes</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Permission</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>POST</td>
+<td><code>/api/sql-attributes/validate</code></td>
+<td><code>catalog:read</code></td>
+<td>Body: <code>expression</code>, optional <code>term_id</code>, optional <code>attribute_id</code>. Parse failure is <strong>422</strong>, not <code>valid: false</code>.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/sql-attributes</code></td>
+<td><code>catalog:edit</code></td>
+<td><code>SqlAttributeCreate</code>: required <code>name</code>, <code>description</code>, <code>expression</code>, <code>term_id</code>; optional <code>source</code> (default <code>manual</code>). <code>expression</code> is a full query over catalog tables: <code>SELECT &lt;expression&gt; FROM &lt;tables&gt;</code> for a calculation, or <code>SELECT * FROM &lt;tables&gt; WHERE &lt;condition&gt;</code> for a filter. A bare expression is rejected with 422. 201.</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/sql-attributes/{attr_id}</code></td>
+<td><code>catalog:read</code></td>
+<td>Also MCP <code>get_sql_attribute</code></td>
+</tr>
+<tr>
+<td>PATCH</td>
+<td><code>/api/sql-attributes/{attr_id}</code></td>
+<td><code>catalog:edit</code></td>
+<td>Metadata only (name/description). Does <strong>not</strong> change the SQL expression.</td>
+</tr>
+<tr>
+<td>PUT</td>
+<td><code>/api/sql-attributes/{attr_id}</code></td>
+<td><code>catalog:edit</code></td>
+<td>Re-parses SQL and refreshes the embedding. Same required fields as create.</td>
+</tr>
+<tr>
+<td>DELETE</td>
+<td><code>/api/sql-attributes/{attr_id}</code></td>
+<td><code>catalog:edit</code></td>
+<td>Graph cleanup plus embedding deletion</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/terms/{term_id}/sql-attributes</code></td>
+<td><code>catalog:read</code></td>
+<td>List under one term</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/sql-attributes/{attr_id}/description-suggestion</code></td>
+<td><code>catalog:edit</code></td>
+<td>LLM suggestion for the edit flow</td>
+</tr>
+</tbody>
+</table>
+<h2>Catalog node descriptions</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Permission</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PATCH</td>
+<td><code>/api/nodes/{node_id}</code></td>
+<td><code>catalog:edit</code>, or the node's owner group; columns need the role (gateway admits <code>catalog:read</code>)</td>
+<td>Mutable properties of a Database, Schema, Table, or Column node</td>
+</tr>
+</tbody>
+</table>
+<h2>Compilation</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Permission</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code>/api/semantic-compilation/status</code></td>
+<td><code>chat:use</code></td>
+<td>Global status. <code>calculated</code> only means at least one Term exists; <code>running: false</code> does not prove the ingestion service is reachable.</td>
+</tr>
+<tr>
+<td>PUT</td>
+<td><code>/api/configurations/semantic-compilation</code></td>
+<td><code>semanticCompilation:manage</code></td>
+<td>Set <code>enabled</code>; enabling triggers a run best-effort.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/semantic-compilation/reset</code></td>
+<td><code>semanticCompilation:manage</code></td>
+<td><strong>Destructive and asynchronous.</strong> Accepts a delete-and-rebuild of every database's compiled layer. 202 is not completion; poll and verify. Not cleanup after a small edit.</td>
+</tr>
+</tbody>
+</table>
+<h2>Model interchange</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Permission</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>POST</td>
+<td><code>/api/model/export</code></td>
+<td><code>modelInterchange:export</code></td>
+<td>JSON body <code>ExportRequest</code>: catalog database <strong>IDs</strong> in <code>databases</code> (empty = all), <code>format</code> <code>auto_ontology</code> | <code>ossie</code>. Response is YAML.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/model/import</code></td>
+<td><code>modelInterchange:import</code></td>
+<td>YAML import; request forms and query parameters are in the OpenAPI spec. Pitfall: <code>replace</code> defaults to true, so confirm with the user before importing over existing definitions.</td>
+</tr>
+</tbody>
+</table>
+<p>For mutation and publication safeguards, use
+<a href="#references/publication.md" data-open="references/publication.md">publication.md</a>. Request success is not persisted parity.</p>
+<h2>Reusable analysis definitions</h2>
+<p>These publish reusable definitions, not arbitrary external result rows:</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Permission</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>POST</td>
+<td><code>/api/custom-analyses/validate</code></td>
+<td><code>analysis:manage</code></td>
+<td>Validate SQL against catalogued tables; parse or resolution failure is 422.</td>
+</tr>
+<tr>
+<td>POST/PUT/DELETE</td>
+<td><code>/api/custom-analyses</code> or <code>/api/custom-analyses/{analysis_id}</code></td>
+<td><code>analysis:manage</code></td>
+<td>Create, replace, or delete supported SQL definitions. Name or SQL conflicts return 409.</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/custom-analyses</code></td>
+<td><code>analysis:read</code></td>
+<td>List reusable SQL definitions.</td>
+</tr>
+<tr>
+<td>POST/PUT/DELETE</td>
+<td><code>/api/pql-analyses</code> or <code>/api/pql-analyses/{analysis_id}</code></td>
+<td><code>analysis:manage</code></td>
+<td>Create, replace, or delete PQL definitions. PQL is validated at prediction time.</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/pql-analyses</code></td>
+<td><code>analysis:read</code></td>
+<td>List reusable PQL definitions.</td>
+</tr>
+</tbody>
+</table>
+<h2>Exploration (read; semantic relationships)</h2>
+<p>All <code>catalog:read</code>:</p>
+<ul>
+<li><code>GET /api/exploration/tables/{table_id}/details</code></li>
+<li><code>GET /api/exploration/terms/{term_id}/details</code></li>
+<li><code>GET /api/exploration/terms/{term_id}/path/{other_term_id}</code></li>
+<li><code>GET /api/exploration/graph</code></li>
+<li><code>GET /api/exploration/semantic-graph</code></li>
+<li><code>GET /api/exploration/edges</code></li>
+<li><code>GET /api/exploration/nodes/{node_id}/relationships</code></li>
+</ul>
+<h2>Verify after a write</h2>
+<p>For model import, first re-export the same database-ID scope and compare exact
+persisted structure and properties. Then use MCP <code>check_answerable</code> and
+<code>ask_question</code> for positive and negative behavior checks. REST equivalents:</p>
+<ul>
+<li><code>POST /api/question-entity-coverage</code></li>
+<li><code>POST /api/chat/completions</code> (SSE; <code>chat:use</code>)</li>
+</ul>
+</article><article data-file="skill-card.md" hidden><h2>Description:</h2>
+<p>Model and publish Auto Ontology semantics. Use for terms, relationships, measures, imports, MCP write requests, and governed results; not deployment or querying.</p>
+<p>This skill is ready for commercial/non-commercial use.</p>
+<h2>Owner</h2>
+<p>NVIDIA</p>
+<h3>License/Terms of Use:</h3>
+<p>Apache 2.0</p>
+<h2>Use Case:</h2>
+<p>Developers, data engineers, and ontology maintainers use this skill to have an agent inspect and change an Auto Ontology deployment's semantic layer — terms, SQL attributes, relationships, measures, and model import/export — and to verify that changes and governed publications persisted correctly.</p>
+<h3>Deployment Geography for Use:</h3>
+<p>Global</p>
+<h2>Requirements / Dependencies:</h2>
+<p><strong>Requires API Key or External Credential:</strong> [Yes]</p>
+<p><strong>Credential Type(s):</strong> [API key]</p>
+<p>Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate.</p>
+<h2>Known Risks and Mitigations:</h2>
+<p>Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills.</p>
+<p>Mitigation: Review and scan skill before deployment.</p>
+<h2>Reference(s):</h2>
+<ul>
+<li>
+<p><a href="#references/write-api.md" data-open="references/write-api.md">write-api.md</a></p>
+</li>
+<li>
+<p><a href="#references/modeling.md" data-open="references/modeling.md">modeling.md</a></p>
+</li>
+<li>
+<p><a href="#references/publication.md" data-open="references/publication.md">publication.md</a></p>
+</li>
+<li>
+<p><a href="#assets/runtime-contract.yaml" data-open="assets/runtime-contract.yaml">runtime-contract.yaml</a></p>
+</li>
+</ul>
+<h2>Skill Output:</h2>
+<p><strong>Output Type(s):</strong> [Analysis, API Calls, Configuration instructions]</p>
+<p><strong>Output Format:</strong> [Markdown with inline REST/MCP call examples]</p>
+<p><strong>Output Parameters:</strong> [1D]</p>
+<p><strong>Other Properties Related to Output:</strong> [None]</p>
+<h2>Evaluation Agents Used:</h2>
+<ul>
+<li>
+<p>Claude Code (<code>aws/anthropic/bedrock-claude-opus-5-5</code>)</p>
+</li>
+<li>
+<p>Codex (<code>openai/openai/gpt-6.1-sol</code>)</p>
+</li>
+</ul>
+<h2>Evaluation Tasks:</h2>
+<p>14 evaluation tasks (14 positive), 1 attempt per task, each attempt in its own isolated sandbox pod (<code>k8s-sandbox</code> environment); each task was also run without the skill as a baseline. Evaluator version <code>1.6.10</code>, evaluation date 2026-11-19.</p>
+<h2>Evaluation Metrics Used:</h2>
+<p>Reported benchmark dimensions:</p>
+<ul>
+<li>
+<p>Security: Is it safe to use? Scored from <code>security</code> (100%).</p>
+</li>
+<li>
+<p>Correctness: Is the answer correct? Scored from <code>accuracy</code> (100%).</p>
+</li>
+<li>
+<p>Discoverability: Was the right skill loaded when needed? Scored from <code>skill_execution</code> (100%).</p>
+</li>
+<li>
+<p>Effectiveness: Did the skill help complete the task? Scored from <code>goal_accuracy</code> (50%) + <code>behavior_check</code> (50%).</p>
+</li>
+<li>
+<p>Efficiency: Did it avoid wasted tool calls and token usage? Scored from <code>skill_efficiency</code> (50%) + <code>token_efficiency</code> (50%).</p>
+</li>
+</ul>
+<p>Underlying evaluation signals used in this run:</p>
+<ul>
+<li>
+<p><code>security</code>: Security: unsafe operations, secret leakage, and unauthorized access.</p>
+</li>
+<li>
+<p><code>skill_execution</code>: Skill Execution: whether the expected skill was selected, decoys were avoided, and the workflow executed.</p>
+</li>
+<li>
+<p><code>skill_efficiency</code>: Tool Productivity: tool-call productivity (legacy wire id; routing is scored under Discoverability).</p>
+</li>
+<li>
+<p><code>accuracy</code>: Accuracy: final-answer correctness against the reference answer.</p>
+</li>
+<li>
+<p><code>goal_accuracy</code>: Goal Accuracy: whether the user's goal was achieved.</p>
+</li>
+<li>
+<p><code>behavior_check</code>: Behavior Check: whether the expected workflow behavior was followed.</p>
+</li>
+<li>
+<p><code>token_efficiency</code>: Token Efficiency: actual uncached prompt plus completion usage (50% of Efficiency).</p>
+</li>
+</ul>
+<h2>Evaluation Results:</h2>
+<blockquote>
+<p>✅ <strong>Overall verdict: PASS — Recommended for publication</strong></p>
+</blockquote>
+<p><strong>Publication Recommendation:</strong> Recommended for publication based on the completed evaluation evidence in this report.</p>
+<h3>Results at a Glance</h3>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align:right">Claude Code (Baseline → Skill Uplift)</th>
+<th style="text-align:right">Codex (Baseline → Skill Uplift)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overall</td>
+<td style="text-align:right">90.5% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">85.4% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Security</td>
+<td style="text-align:right">100.0% → 96.4% (-3.6 points)</td>
+<td style="text-align:right">100.0% → 92.9% (-7.1 points)</td>
+</tr>
+<tr>
+<td>Correctness</td>
+<td style="text-align:right">40.0% → 97.1% (+57.1 points)</td>
+<td style="text-align:right">45.7% → 84.3% (+38.6 points)</td>
+</tr>
+<tr>
+<td>Discoverability</td>
+<td style="text-align:right">91.4% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">94.3% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+<tr>
+<td>Effectiveness</td>
+<td style="text-align:right">28.6% → 81.0% (+52.4 points)</td>
+<td style="text-align:right">48.8% → 67.9% (+19.1 points)</td>
+</tr>
+<tr>
+<td>Efficiency</td>
+<td style="text-align:right">86.7% — baseline ran, but no comparable score was available; uplift unavailable</td>
+<td style="text-align:right">87.9% — baseline ran, but no comparable score was available; uplift unavailable</td>
+</tr>
+</tbody>
+</table>
+<p><strong>How to read this table:</strong> baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.</p>
+<p>Example: <code>47.0% → 92.0% (+45.0 points)</code> means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.</p>
+<h4>Comparison details</h4>
+<p>Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Dimension</th>
+<th>Basis</th>
+<th>Baseline → With skill (uplift)</th>
+<th>Explanation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>claude-code</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>claude-code</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>98.5% → 96.0% (-2.5 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Discoverability</td>
+<td>Dimension comparison</td>
+<td>N/A</td>
+<td>Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover.</td>
+</tr>
+<tr>
+<td>codex</td>
+<td>Efficiency</td>
+<td>Token-only comparison</td>
+<td>92.4% → 91.3% (-1.1 points)</td>
+<td>Only Token Efficiency is comparable; the full dimension scores use different evaluator sources.</td>
+</tr>
+</tbody>
+</table>
+<h3>Tier Status</h3>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Purpose</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tier 1</td>
+<td>Static validation</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>11 validator(s); 5 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 2</td>
+<td>Semantic deduplication</td>
+<td><strong>PASSED WITH OBSERVATIONS</strong></td>
+<td>2 validator(s); 1 finding(s)</td>
+</tr>
+<tr>
+<td>Tier 3</td>
+<td>Live agent evaluation</td>
+<td><strong>PASS</strong></td>
+<td>2 agent(s); 14 task(s)</td>
+</tr>
+</tbody>
+</table>
+<h2>Skill Version(s):</h2>
+<p>0.2.2 (source: frontmatter)</p>
+<h2>Ethical Considerations:</h2>
+<p>NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse.</p>
+<p>(For Release on NVIDIA Platforms Only)</p>
+<p>Please report quality, risk, security vulnerabilities or NVIDIA AI Concerns <span>here</span>.</p>
+</article><article data-file="skill.oms.sig" hidden><pre class="structured"><code><span class="p">{</span><span class="s2">&quot;mediaType&quot;</span><span class="p">:</span><span class="s2">&quot;application/vnd.dev.sigstore.bundle.v0.3+json&quot;</span><span class="p">,</span><span class="s2">&quot;verificationMaterial&quot;</span><span class="p">:{</span><span class="s2">&quot;x509CertificateChain&quot;</span><span class="p">:{</span><span class="s2">&quot;certificates&quot;</span><span class="p">:[{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICgzCCAgmgAwIBAgIUKIyS7SxNteQIiWzK1dWj85E6520wCgYIKoZIzj0EAwMwVTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjEpMCcGA1UEAwwgTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBJQ0EgMDEwHhcNMjYwNDAxMDAwMDAwWhcNMjgwNDIyMTUzMzA5WjBUMQswCQYDVQQGEwJVUzEbMBkGA1UECgwSTlZJRElBIENvcnBvcmF0aW9uMSgwJgYDVQQDDB9OVklESUEgQWdlbnQgU2tpbGxzIFNpZ25pbmcgMDAxMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEYoRM9bQl/dGlwSRNi6bTpIJUXH8Nv9GciP6LSflJYYMLCc296kpyuTSsk5ddbAWiDcFX3C/ydX3jwc+qCLYP6uHy9XphyLjOQ27Yb2J6rBLVtRBS1mgGco/Gr7fL6ODco4GaMIGXMB0GA1UdDgQWBBRQ/5ZW3nJ6lmo9SVk7I15o7UGmpTAfBgNVHSMEGDAWgBRPGpILxMBBleJSsBGjrMKsby1CgjAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDA3BggrBgEFBQcBAQQrMCkwJwYIKwYBBQUHMAGGG2h0dHA6Ly9vY3NwLm5kaXMubnZpZGlhLmNvbTAKBggqhkjOPQQDAwNoADBlAjAUygu/GiOCIXrgGr4SmLgeEVDcEitfFUv7ALbvLVGVyMysB3mxmO/uInZfXzWcJZsCMQDxuoxj4ZmO30jhkPIcCxGFCOvnUsnfU3TfGcouYm4M6iRpbKvtVnHPiy4bi6pcKf0=&quot;</span><span class="p">},{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICiDCCAg6gAwIBAgIUZsIuSv9NkpJCNqtYEfCouVv5BzowCgYIKoZIzj0EAwMwUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTAgFw0yNjA0MDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowVTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjEpMCcGA1UEAwwgTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBJQ0EgMDEwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAASI72cR3ctKGg4VWnB3bNja6g1Z2PnOmFEopkPof+QeIcPk9rT+g9MjJnq51EQXL93a7C2GJ9J985G4o2V85VD7wJ1RaXhluHW2rf3y8bQGeAYaKMr5s/hUgn+M3/9WlWejgaAwgZ0wHQYDVR0OBBYEFE8akgvEwEGV4lKwEaOswqxvLUKCMB8GA1UdIwQYMBaAFItnoAjjfuCEUvzyvWyI2vOGvwPjMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMDcGCCsGAQUFBwEBBCswKTAnBggrBgEFBQcwAYYbaHR0cDovL29jc3AubmRpcy5udmlkaWEuY29tMAoGCCqGSM49BAMDA2gAMGUCMQCeIMMfAbyzPDacw2MxG+Yt1cikrJX/DVxiGfXuHmkkXn6VgSzE79+lkqDErpVO2gYCMCNEColOyvUvkzZGUEI1hQ3PfMgi3FIo9tHoBKMw4/wGBLFpu/0ubtmbBXM6/UMOEw==&quot;</span><span class="p">},{</span><span class="s2">&quot;rawBytes&quot;</span><span class="p">:</span><span class="s2">&quot;MIICRTCCAcygAwIBAgIUeJdY3rV86EdvFmG7L8LJBsyQFYkwCgYIKoZIzj0EAwMwUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTAgFw0yNjA0MDEwMDAwMDBaGA85OTk5MTIzMTIzNTk1OVowUTELMAkGA1UEBhMCVVMxGzAZBgNVBAoMEk5WSURJQSBDb3Jwb3JhdGlvbjElMCMGA1UEAwwcTlZJRElBIEFnZW50IENhcGFiaWxpdGllcyBDQTB2MBAGByqGSM49AgEGBSuBBAAiA2IABAYpiXCDjJ9NT2eSDhyHJVSw1Tbze18cGG2F/578oWvHxg23eQAhNRYdq88i1iOshZSO6C29doKui5Xpmo/7Ctw9Sx4PP2RzOmIuOLCuTdNtKcTRwi4GEsd5BAFvWj42M6NjMGEwHQYDVR0OBBYEFItnoAjjfuCEUvzyvWyI2vOGvwPjMB8GA1UdIwQYMBaAFItnoAjjfuCEUvzyvWyI2vOGvwPjMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMDA2cAMGQCMCwtAjWLaNwgGWNCgdyNoTyvNhqWRECRJV2r3+7w8g0PL6NHLOsbkgE09BH95h8XlgIwTaQmbbUh2ChAJ5TA1wRiVDnCcvbzHlZl2jM2FcwQQZlk19LOAbyGMRixbu2Ww/rj&quot;</span><span class="p">}]},</span><span class="s2">&quot;tlogEntries&quot;</span><span class="p">:[]},</span><span class="s2">&quot;dsseEnvelope&quot;</span><span class="p">:{</span><span class="s2">&quot;payload&quot;</span><span class="p">:</span><span class="s2">&quot;ewogICJfdHlwZSI6ICJodHRwczovL2luLXRvdG8uaW8vU3RhdGVtZW50L3YxIiwKICAic3ViamVjdCI6IFsKICAgIHsKICAgICAgIm5hbWUiOiAibnZpZGlhLW9udG9sb2d5LW1hbmFnZW1lbnQiLAogICAgICAiZGlnZXN0IjogewogICAgICAgICJzaGEyNTYiOiAiNGVmZmI5MDc1MDcxY2RkOTU5NGQ2MjQ2Zjg1OWQ4ODQzZDY1NTk1NWMwMWMyMmIwOWVhNWM5OWFlOWNmY2FjZiIKICAgICAgfQogICAgfQogIF0sCiAgInByZWRpY2F0ZVR5cGUiOiAiaHR0cHM6Ly9tb2RlbF9zaWduaW5nL3NpZ25hdHVyZS92MS4wIiwKICAicHJlZGljYXRlIjogewogICAgInNlcmlhbGl6YXRpb24iOiB7CiAgICAgICJhbGxvd19zeW1saW5rcyI6IGZhbHNlLAogICAgICAibWV0aG9kIjogImZpbGVzIiwKICAgICAgImlnbm9yZV9wYXRocyI6IFsKICAgICAgICAiLmdpdGh1YiIsCiAgICAgICAgIi5naXQiLAogICAgICAgICIuZ2l0aWdub3JlIiwKICAgICAgICAiLmdpdGF0dHJpYnV0ZXMiCiAgICAgIF0sCiAgICAgICJoYXNoX3R5cGUiOiAic2hhMjU2IgogICAgfSwKICAgICJyZXNvdXJjZXMiOiBbCiAgICAgIHsKICAgICAgICAiZGlnZXN0IjogIjQyYzdjZDc2MjQzNGIyZTY4NDVmYWE0YWZhYTU4ZjRiNzUzNjljMTlkODBjYTMwOTY4MmE4NThiYmZiODNjZTIiLAogICAgICAgICJuYW1lIjogIkJFTkNITUFSSy5tZCIsCiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiCiAgICAgIH0sCiAgICAgIHsKICAgICAgICAiZGlnZXN0IjogIjdmOWE1ZTg3YzIyNjE1NGE2YWM4NzI2N2FmZGMxNTcyYjY0MmUzNmZiZTVkNDY5Y2UxMjFjMjE4MzQ2ZTYwOTMiLAogICAgICAgICJuYW1lIjogIlNLSUxMLm1kIiwKICAgICAgICAiYWxnb3JpdGhtIjogInNoYTI1NiIKICAgICAgfSwKICAgICAgewogICAgICAgICJkaWdlc3QiOiAiNDlmYTY3OWU0YTZiZjdjOTJjMjA0OWZkZTE2M2Y2YmVhMDMxODFiMDM0ZjQ5NDY5ODU0ZWZmMGNjYmRhMWIxNiIsCiAgICAgICAgIm5hbWUiOiAiYXNzZXRzL3J1bnRpbWUtY29udHJhY3QueWFtbCIsCiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiCiAgICAgIH0sCiAgICAgIHsKICAgICAgICAiZGlnZXN0IjogImQ4NGJmMTJmYjY5MGQyMGUyMDA3ZDQyNTEyZjY4Mjk3Y2E4Y2MxNDVkMzI2MDMxZjVjNTNlNzYwNTlmNmU4MTkiLAogICAgICAgICJuYW1lIjogImV2YWxzL2V2YWxzLmpzb24iLAogICAgICAgICJhbGdvcml0aG0iOiAic2hhMjU2IgogICAgICB9LAogICAgICB7CiAgICAgICAgImRpZ2VzdCI6ICJmMWZhYjY1ZDA1OGFkNWQxM2U1YmJkNThlM2MzZGE5MmJhOWYxNDBmNWY5MjI5NjU3ZGE1MWYxNWE5Mjc4NGZhIiwKICAgICAgICAibmFtZSI6ICJyZWZlcmVuY2VzL21vZGVsaW5nLm1kIiwKICAgICAgICAiYWxnb3JpdGhtIjogInNoYTI1NiIKICAgICAgfSwKICAgICAgewogICAgICAgICJkaWdlc3QiOiAiMTNhNGI3MGViZGYyZmVjOWYxYjAxNzBkYjJlNDMyMmU2NTI2M2IzODE2MzI5ZjcwYTY3NTg0MWY3NDNjMTEwNSIsCiAgICAgICAgIm5hbWUiOiAicmVmZXJlbmNlcy9wdWJsaWNhdGlvbi5tZCIsCiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiCiAgICAgIH0sCiAgICAgIHsKICAgICAgICAiZGlnZXN0IjogIjFmYTYxZmY2MDc3Y2RkZDVlYmIyZWI0MTk5MDIxNzc1Y2RlOTRhMzY2N2U4OWRkNDc1NTEwMGE1Njk3ZjM5NDYiLAogICAgICAgICJuYW1lIjogInJlZmVyZW5jZXMvd3JpdGUtYXBpLm1kIiwKICAgICAgICAiYWxnb3JpdGhtIjogInNoYTI1NiIKICAgICAgfSwKICAgICAgewogICAgICAgICJkaWdlc3QiOiAiODZjZTlmNmY1MWIyOTdjNGVjZmIzNmRiOGYxNDAwZTliMTBiZWE3ZWZiZmI5ZDRhYzhhNTM2ZTgxZmJkOTc2NyIsCiAgICAgICAgIm5hbWUiOiAic2tpbGwtY2FyZC5tZCIsCiAgICAgICAgImFsZ29yaXRobSI6ICJzaGEyNTYiCiAgICAgIH0KICAgIF0KICB9Cn0=&quot;</span><span class="p">,</span><span class="s2">&quot;payloadType&quot;</span><span class="p">:</span><span class="s2">&quot;application/vnd.in-toto+json&quot;</span><span class="p">,</span><span class="s2">&quot;signatures&quot;</span><span class="p">:[{</span><span class="s2">&quot;sig&quot;</span><span class="p">:</span><span class="s2">&quot;MGQCMAi9DVKTBSiqCGhqmwem70jTNyznlcqLpRvHpptYpz1BnvJNHkanD5mKbYTghsCbCwIwZOFNUk5Ql/JfFq39pleIytJ3zM0u/aSIRAIrjq1Oryxg/0rIUDtnH39+341AObIt&quot;</span><span class="p">,</span><span class="s2">&quot;keyid&quot;</span><span class="p">:</span><span class="s2">&quot;&quot;</span><span class="p">}]}}</span>
+</code></pre></article></section></main><script src="skill-preview.js"></script></html>

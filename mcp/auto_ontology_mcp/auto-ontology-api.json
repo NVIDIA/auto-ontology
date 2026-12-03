@@ -6171,7 +6171,7 @@
     },
     "/api/sql-attributes": {
       "post": {
-        "description": "Creating a SqlAttribute is a catalog edit and requires catalog:edit, the same\npermission PATCH /api/nodes/{node_id} uses. A viewer does not have it.",
+        "description": "Creating a SqlAttribute requires catalog:edit.",
         "operationId": "post_api_sql_attributes",
         "requestBody": {
           "content": {
