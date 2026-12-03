@@ -87,8 +87,12 @@ def _statement_text(
     try:
         tokens = Dialect.get_or_raise(dialect).tokenize(sql)
     except Exception as error:  # noqa: BLE001 - any tokenizer failure
-        # The SQL itself is not logged: it can hold filter values.
-        logger.debug("Probe SQL did not tokenize (%s); checking it as written", error)
+        # Only the error type is logged: the SQL and the tokenizer's message,
+        # which quotes it, can hold filter values.
+        logger.debug(
+            "Probe SQL did not tokenize (%s); checking it as written",
+            type(error).__name__,
+        )
         return sql
     parts: list[str] = []
     for token in tokens:
