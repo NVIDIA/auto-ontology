@@ -10,15 +10,14 @@ import { Text } from '@/common/Text';
 // grow: one oversized value (a description that ended up in a name field, say)
 // would otherwise take over the whole chip list.
 const LABEL_BASE =
-	'inline-flex min-w-0 max-w-[min(24rem,100%)] items-center overflow-hidden rounded-full border px-3 py-1 text-xs font-medium';
+	'inline-flex min-w-0 max-w-[min(24rem,100%)] items-center overflow-hidden rounded-full border px-3 py-1 text-xs font-semibold';
 const LABEL_GREEN =
-	'border-[#76b900]/40 bg-[#76b900]/10 text-[#4d7a00] dark:border-[#76b900]/30 dark:bg-[#76b900]/15 dark:text-[#a3d63a]';
+	'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action';
 const LABEL_GREEN_HOVER =
-	'hover:border-[#76b900]/70 hover:bg-[#76b900]/20 hover:text-[#3d6200] dark:hover:border-[#76b900]/60 dark:hover:bg-[#76b900]/25 dark:hover:text-[#b6e05a]';
-const LABEL_NEUTRAL =
-	'border-zinc-200 bg-zinc-100 text-body dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300';
+	'hover:border-action/70 hover:bg-action-selected hover:text-action-fill-hover dark:hover:border-action/60 dark:hover:bg-action-selected dark:hover:text-action-fill-hover';
+const LABEL_NEUTRAL = 'border-zinc-200 bg-zinc-100 text-body dark:border-zinc-700 dark:bg-zinc-800';
 const LABEL_MUTED =
-	'border-zinc-200 bg-zinc-100 text-secondary dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500';
+	'border-zinc-200 bg-zinc-100 text-secondary dark:border-zinc-700 dark:bg-zinc-800';
 
 function zoneLabelStyle(color: string): CSSProperties {
 	return { backgroundColor: `${color}26`, color, borderColor: `${color}60` };
@@ -86,7 +85,7 @@ export const Label = ({ label, onClick, color, muted = false, onRemove }: LabelP
 					onClick={onRemove}
 					aria-label={`Remove ${label}`}
 					title={`Remove ${label}`}
-					className="-mr-1 ml-1.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/10 dark:hover:bg-white/15"
+					className="-mr-1 ml-1.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/10 dark:hover:bg-surface-default/15"
 				>
 					<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
 						<path

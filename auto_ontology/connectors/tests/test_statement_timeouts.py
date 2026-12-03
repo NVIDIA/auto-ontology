@@ -176,8 +176,8 @@ def test_kyuubi_timeouts_are_statement_timeouts() -> None:
 @pytest.mark.parametrize(
     ("elapsed_s", "points_at"),
     [
-        (None, "Agent Settings"),
-        (300.4, "Agent Settings"),
+        (None, "Settings > Management"),
+        (300.4, "Settings > Management"),
         # Cancelled at 10s under a 300s cap: the warehouse's own limit fired.
         (10.0, "database or warehouse"),
     ],
@@ -188,7 +188,7 @@ def test_timeout_message_names_the_limit_that_fired(
     message = str(StatementTimeout(300, elapsed_s=elapsed_s))
 
     assert points_at in message
-    if points_at != "Agent Settings":
+    if points_at != "Settings > Management":
         assert "will not help" in message
 
 

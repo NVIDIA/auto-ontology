@@ -67,7 +67,7 @@ def execute_chat_sql(
 
     A user is waiting on the answer and the pipeline allows one stream at a
     time, so a runaway query would pin the slot. The cap is *timeout_s*, or
-    when that is ``None`` the SQL Query Timeout from Settings > Agent Settings
+    when that is ``None`` the SQL Query Timeout from Settings > Management
     (30s unless an admin changed it, and always 30s without the frontend).
     Connecting and warehouse scheduling may sit outside it, so expect roughly
     the cap plus a couple of seconds of wall clock.

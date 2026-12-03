@@ -52,18 +52,18 @@ def _reply(*calls: dict) -> AIMessage:
     return AIMessage(content="", tool_calls=list(calls))
 
 
-def test_result_checks_are_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_result_checks_are_enabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", raising=False)
     monkeypatch.delenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", raising=False)
 
-    assert not config.fanout_check_enabled()
-    assert not config.empty_result_check_enabled()
-
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "true")
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
-
     assert config.fanout_check_enabled()
     assert config.empty_result_check_enabled()
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "false")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "false")
+
+    assert not config.fanout_check_enabled()
+    assert not config.empty_result_check_enabled()
 
 
 def test_search_check_and_submit(ctx: ToolContext) -> None:
@@ -93,6 +93,59 @@ def test_search_check_and_submit(ctx: ToolContext) -> None:
     tool_results = [m.content for m in model.seen[-1] if isinstance(m, ToolMessage)]
     assert tool_results[0] == "TABLE orders (for revenue per active customer)"
     assert "ACTIVE" in tool_results[1]
+
+
+def test_submitting_the_query_run_sql_just_ran_does_not_run_it_again(
+    ctx: ToolContext,
+) -> None:
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=FINAL_SQL)),
+            _reply(call("submit", "2", sql=FINAL_SQL + ";", response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert result.reason == "submitted"
+    assert ctx.connectors[0].executed == [FINAL_SQL]
+    assert json.loads(result.submission.db_response.result[0]) == [
+        {"SUM(o.amount - o.discount)": 160.0}
+    ]
+
+
+def test_a_query_run_after_the_final_one_makes_submit_run_it_again(
+    ctx: ToolContext,
+) -> None:
+    other = "SELECT DISTINCT status FROM customers"
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=FINAL_SQL)),
+            _reply(call("run_sql", "2", sql=other)),
+            _reply(call("submit", "3", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert result.reason == "submitted"
+    assert ctx.connectors[0].executed == [FINAL_SQL, other, FINAL_SQL]
+
+
+def test_a_reused_result_matches_running_the_query(ctx: ToolContext) -> None:
+    ctx.numeric_type_alignment = True
+    run_sql_module.run_sql(ctx, FINAL_SQL)
+
+    _, submission = loop.submit(ctx, FINAL_SQL, response="x")
+    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0], record_numeric_kinds=True)
+
+    assert ctx.connectors[0].executed == [FINAL_SQL, FINAL_SQL]
+    reused = submission.db_response
+    assert reused.result == fresh.result
+    assert reused.numeric_kinds == fresh.numeric_kinds
+    assert reused.values_digest == fresh.values_digest
+    assert reused.statement == fresh.statement
+    assert reused.sql_correction == fresh.sql_correction
 
 
 def test_cost_status_follows_the_question_and_each_tool_result(
@@ -305,7 +358,7 @@ def test_value_anchors_and_sql_examples_follow_the_evidence(
 ) -> None:
     model = ScriptedModel([_reply(call("submit", "1", sql=FINAL_SQL, response="x"))])
 
-    loop.run_episode(
+    result = loop.run_episode(
         model,
         ctx,
         "q",
@@ -314,6 +367,8 @@ def test_value_anchors_and_sql_examples_follow_the_evidence(
         sql_examples=_EXAMPLES,
     )
 
+    assert result.reason == "submitted"
+    assert ctx.value_anchors_shown
     user = model.seen[0][1].content
     evidence_at = user.index("EVIDENCE\nrevenue is amount - discount")
     anchors_at = user.index("VERIFIED DATABASE VALUES")
@@ -337,6 +392,7 @@ def test_without_anchors_or_examples_the_user_message_is_unchanged(
 
     assert model.seen[0][1].content == prompts.user_message("q", None)
     assert model.seen[0][1].content == "QUESTION\nq\n"
+    assert not ctx.value_anchors_shown
 
 
 def test_row_counts_are_dropped_between_columns_of_one_table() -> None:
@@ -400,6 +456,7 @@ def test_a_prediction_episode_ignores_sql_shaping_inputs(ctx: ToolContext) -> No
 
     assert "OUTPUT SHAPE" not in model.seen[0][0].content
     assert model.seen[0][1].content == "QUESTION\nq\n"
+    assert not ctx.value_anchors_shown
 
 
 @pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle"])

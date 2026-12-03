@@ -159,7 +159,7 @@ The ontology answers six questions, each with its own element:
 
 **Generate:** the ingestion service builds a first draft from the source
 databases, and people refine it. Semantic compilation starts once you turn it
-on in **Settings → Semantic Compilation**.
+on in **Settings → Management**.
 
 - **Catalog ingest:** read tables, columns, keys, views, and query history; tag
   PII if you turn on PII detection; embed tables and columns in pgvector.
@@ -208,7 +208,7 @@ tool at a time:
   chart in Chat.
 
 No tool calls a language model except `predict`, which answers predictive
-questions when `KUMO_RFM_API_URL` is set; see [Predictions](#predictions). If
+questions when predictions are enabled; see [Predictions](#predictions). If
 the model reaches its tool-call limit without an accepted query, the agent
 reports that the question can't be answered from this data. The
 [Answer tool flow](./docs/architecture.md#answer-a-question) shows the loop,
@@ -454,7 +454,10 @@ variable.
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires
-one) and the agent routes predictive questions to KumoRFM.
+one) to point the agent at KumoRFM, then turn predictions on with the
+`kumo_prediction_enabled` feature flag, which is off by default: set
+`KUMO_PREDICTION_ENABLED=true` or a `configurations` row, which takes
+precedence. The URL alone does not enable predictions.
 KumoRFM runs at the endpoint you set, outside Auto Ontology: to answer, the
 agent sends it the rows of the tables its search turned up, up to
 `KUMO_MAX_TABLES` (20 by default). A prediction that exceeds its table,
