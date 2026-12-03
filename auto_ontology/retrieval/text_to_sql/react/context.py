@@ -108,6 +108,10 @@ class ToolContext:
     ``last_run`` is the latest ``run_sql`` call that returned rows, kept so a
     ``submit`` of the same SQL on the same connector takes its result instead
     of running the query a second time.
+
+    ``requirements`` is what the question states, read once on the first SQL
+    submission (``None`` until then); ``requirements_checked`` holds the queries
+    ``submit`` held back once for missing one of them.
     """
 
     connectors: list[SQLDatabase]
@@ -147,6 +151,8 @@ class ToolContext:
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
     last_run: SqlRun | None = None
+    requirements: list[Any] | None = None
+    requirements_checked: set[str] = field(default_factory=set)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:
