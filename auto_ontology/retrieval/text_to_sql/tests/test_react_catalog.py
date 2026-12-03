@@ -1457,6 +1457,28 @@ def test_a_stored_value_the_question_names_is_shown_with_its_spelling(
     assert ("t-customers", "status", "Churned") in ctx.shown_values
 
 
+def test_stored_values_survive_tables_that_fill_the_limit(
+    calls: dict,
+    stored_values: dict[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Tables that fit but use up the room, as a search over a large catalog
+    # returns: here one block of 950 characters under a limit of 1,000.
+    wide = ("TABLE crm.customers — wide\n" + "  column TEXT\n" * 80)[:950]
+    monkeypatch.setattr(tool, "_table_block", lambda *_: wide)
+    monkeypatch.setattr(tool, "_short_table_block", lambda *_: wide)
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "1000")
+    stored_values["exact"] = [_stored("status", "Churned")]
+    ctx = ToolContext(
+        connectors=[], database_name="shop", question="How many churned customers?"
+    )
+
+    text = tool.retrieve(ctx, "customers")
+
+    assert "- \"churned\": crm.customers.status = 'Churned'" in text
+    assert ("t-customers", "status", "Churned") in ctx.shown_values
+
+
 def test_a_near_miss_is_not_worded_as_an_equality(
     calls: dict, stored_values: dict[str, list[dict[str, Any]]]
 ) -> None:

@@ -924,9 +924,12 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         return {(table.get("schema_name"), table.get("name"))}
 
     # Most useful first, since the limit shortens or only names what comes
-    # last: certified definitions, new tables, the stored values the question
-    # names in them, how they join, other definitions that carry SQL, then
-    # tables seen before. Each block carries the tables it names.
+    # last: certified definitions, the stored values the question names, new
+    # tables, how they join, other definitions that carry SQL, then tables seen
+    # before. The values come ahead of the tables: they are a few short lines
+    # naming each column in full, while a search over a large catalog returns
+    # enough tables to fill the limit on their own. Each block carries the
+    # tables it names.
     new_blocks = {
         str(t["id"]): _table_block(t, matched.get(str(t["id"]), set()), False)
         for t in new_tables
@@ -943,7 +946,6 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
-    named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     values = (
         stored_value_lines(ctx, query, new_tables + revisited)
         if config.stored_values_enabled()
@@ -951,6 +953,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     )
     if values is not None:
         named.append((values.text, set().union(*(own(t) for t in values.tables))))
+    named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     join_routes = _join_lines(ctx, new_tables, table_ids)
     named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
     sibling_warnings = (
