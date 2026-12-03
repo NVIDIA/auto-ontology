@@ -264,10 +264,7 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
     text = tool.retrieve(ctx, "customer status")
 
     assert "TABLE crm.customers" in text
-    assert (
-        "status TEXT ← matches the query — values: 'ACTIVE', 'CHURNED', 'PENDING'"
-        in text
-    )
+    assert "status TEXT ← matches the query" in text
     assert (
         "JOIN crm.customers ↔ sales.orders: "
         "sales.orders.cust_ref = crm.customers.customer_id"
@@ -346,7 +343,7 @@ def test_the_dialect_is_the_connector_of_the_tables_database() -> None:
     assert tool._dialect(ToolContext(connectors=[]), "a") == ""
 
 
-def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
+def test_no_stored_values_of_a_column_are_shown() -> None:
     statuses = ["ACTIVE", "CHURNED", "PENDING", "PAUSED", "TRIAL", "BANNED", "CLOSED"]
     table = {
         **CUSTOMERS,
@@ -355,8 +352,8 @@ def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
 
     text = tool._table_block(table, set(), seen_before=False)
 
-    assert "values: " + ", ".join(repr(s) for s in statuses[:5]) in text
-    assert "BANNED" not in text
+    assert "values:" not in text
+    assert not any(status in text for status in statuses)
 
 
 def test_a_long_description_is_clipped() -> None:
@@ -423,8 +420,7 @@ def test_a_table_already_shown_is_not_repeated_in_full(calls: dict) -> None:
     text = tool.retrieve(ctx, "customer status")
 
     assert text == (
-        "TABLE crm.customers (shown earlier; matched columns only)\n"
-        "  status TEXT — values: 'ACTIVE', 'CHURNED', 'PENDING'"
+        "TABLE crm.customers (shown earlier; matched columns only)\n  status TEXT"
     )
 
 
@@ -558,10 +554,7 @@ def test_an_attribute_brings_back_its_columns_table(calls: dict) -> None:
     text = tool.retrieve(_ctx(), "customer status")
 
     assert "TABLE crm.customers" in text
-    assert (
-        "status TEXT ← matches the query — values: 'ACTIVE', 'CHURNED', 'PENDING'"
-        in text
-    )
+    assert "status TEXT ← matches the query" in text
     assert "ATTRIBUTE" not in text
 
 
@@ -893,10 +886,7 @@ def test_a_table_the_limit_cut_comes_back_in_full(
 
     assert "TABLE crm.customers" not in cut
     assert "shown earlier" not in again
-    assert (
-        "status TEXT ← matches the query — values: 'ACTIVE', 'CHURNED', 'PENDING'"
-        in again
-    )
+    assert "status TEXT ← matches the query" in again
 
 
 def test_a_table_too_long_for_the_limit_is_shown_short(

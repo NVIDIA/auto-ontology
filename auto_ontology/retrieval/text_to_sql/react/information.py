@@ -206,8 +206,6 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
     details = []
     if column.get("description"):
         details.append(_clip(column["description"], _DESCRIPTION_CHARS))
-    if column.get("sample_values"):
-        details.append(f"values: {_clip(column['sample_values'], _DESCRIPTION_CHARS)}")
     return line + (f" — {'; '.join(details)}" if details else "")
 
 

@@ -116,8 +116,6 @@ _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
 _MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
-_MAX_SAMPLE_VALUES = 5
-
 # A word the model most likely copied from a schema rather than wrote in
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.
 _IDENTIFIER_RE = re.compile(r"^(?=.*[_\-\d]|.+[A-Z]).+$")
@@ -444,15 +442,6 @@ def _clip(text: Any, limit: int) -> str:
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
-def _sample_values(values: Any) -> str:
-    if not values:
-        return ""
-    if isinstance(values, str):
-        values = [values]
-    shown = [repr(v) for v in list(values)[:_MAX_SAMPLE_VALUES]]
-    return ", ".join(shown)
-
-
 #: Tags a column the search matched, so a table that shows every column still
 #: says which of them the question is about -- opaque names give no other hint.
 _MATCH_MARK = " ← matches the query"
@@ -500,8 +489,6 @@ def _column_line(
         details.append(
             _described(column["description"], column.get("description_certified"))
         )
-    if samples := _sample_values(column.get("sample_values")):
-        details.append(f"values: {samples}")
     if column.get("format"):
         details.append(f"format: {column['format']}")
     if column.get("semantic_fk"):

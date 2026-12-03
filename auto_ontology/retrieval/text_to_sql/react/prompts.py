@@ -38,7 +38,7 @@ and purpose=information (an empty query lists every table, or every term with \
 kinds=["term"]), then submit with sql empty and the answer in response.
 
 Anything that needs values stored in the data (a count, a total, a list of \
-values, which rows) needs SQL, since retrieve shows only samples. If unsure, write \
+values, which rows) needs SQL, since retrieve shows no stored values. If unsure, write \
 SQL.
 
 In an information answer, use the exact table, column and definition names retrieve \
