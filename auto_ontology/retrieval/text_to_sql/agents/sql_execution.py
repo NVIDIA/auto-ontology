@@ -5,8 +5,10 @@
 """Run SQL through an injected DB connector and package the result."""
 
 import logging
-import re
 from typing import Any, Optional
+
+import sqlglot
+from sqlglot import exp
 
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.numeric_types import (
@@ -48,9 +50,47 @@ class QueryResponse:
 
 
 def _sanitize_sql_for_dialect(sql: str, dialect: str) -> str:
-    """Strip invalid schema qualifiers for dialects that don't use them."""
-    if (dialect or "").lower() == "sqlite":
-        return re.sub(r"\bPUBLIC\.", "", sql, flags=re.IGNORECASE)
+    """Strip invalid schema qualifiers for dialects that don't use them.
+
+    For sqlite, sqlglot only *locates* a ``public`` schema on table and column
+    references; that span is cut out of the original text, which is never
+    regenerated. So a string literal such as ``'Public. Library'`` is left
+    alone, and so is everything else in the statement: regenerating it would
+    also rewrite expressions (sqlite's generator turns ``CAST(x AS DATE)`` into
+    ``DATE(x)``, which returns a different value). A statement sqlglot cannot
+    parse, or parses only as an opaque command, is returned as written: the
+    qualifier left in place makes sqlite report an error, where a text
+    substitution could rewrite a literal and silently return other rows.
+    """
+    if (dialect or "").lower() != "sqlite":
+        return sql
+
+    try:
+        statements = sqlglot.parse(sql, read="sqlite")
+    except sqlglot.errors.SqlglotError:
+        return sql
+    if any(s is None or isinstance(s, exp.Command) for s in statements):
+        return sql
+    cuts: set[tuple[int, int]] = set()
+    for statement in statements:
+        for node in statement.find_all(exp.Table, exp.Column):
+            for part in ("catalog", "db"):
+                qualifier = node.args.get(part)
+                if not isinstance(qualifier, exp.Identifier):
+                    continue
+                if qualifier.name.lower() != "public":
+                    continue
+                start, end = qualifier.meta.get("start"), qualifier.meta.get("end")
+                if start is None or end is None:
+                    return sql
+                # The span runs through the dot after the qualifier, and any
+                # whitespace after it: ``public . t`` becomes ``t``.
+                stop = sql.index(".", end + 1) + 1
+                while stop < len(sql) and sql[stop].isspace():
+                    stop += 1
+                cuts.add((start, stop))
+    for start, stop in sorted(cuts, reverse=True):
+        sql = sql[:start] + sql[stop:]
     return sql
 
 
