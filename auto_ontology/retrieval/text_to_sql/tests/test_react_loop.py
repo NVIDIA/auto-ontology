@@ -1368,6 +1368,20 @@ def test_with_the_record_off_a_citation_sent_anyway_is_neither_kept_nor_refused(
     assert previewed_ctx.unread_refused == ()
 
 
+@pytest.mark.usefixtures("read_first")
+def test_a_sql_episode_ignores_a_citation_it_was_not_offered(
+    ctx: ToolContext,
+) -> None:
+    """The same submission without it is the comparison, whatever that does."""
+    plain, _ = loop.submit(ctx, "SELECT name FROM customers")
+
+    observation, _ = loop.submit(ctx, "SELECT name FROM customers", cited=["c1#15"])
+
+    assert observation == plain
+    assert ctx.citations is None
+    assert ctx.unread_refused == ()
+
+
 @pytest.mark.usefixtures("citations_on")
 def test_with_the_read_first_switch_off_nothing_cited_is_refused(
     previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch

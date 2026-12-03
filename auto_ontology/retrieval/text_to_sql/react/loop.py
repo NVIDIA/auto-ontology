@@ -132,9 +132,12 @@ def submit(
     # Before the checks, so that a submission recorded at any of the exits
     # below carries what it claimed; every attempt overwrites it, one citing
     # nothing included, since the submission that stands is the last one made.
-    # Behind the switch as well as out of the schema: a model can still send
-    # an argument it was not offered.
-    if config.citations_recorded():
+    # Under the same two conditions that put cited in the schema: a model can
+    # still send an argument it was not offered, and a SQL episode has no turn
+    # a citation could name.
+    if config.citations_recorded() and prompts.conversation_answers_offered(
+        ctx.conversation_answers
+    ):
         ctx.citations = citations(ctx, cited) if cited else None
         if refusal := unread_refusal(ctx):
             return refusal, None
