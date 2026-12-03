@@ -34,18 +34,28 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _run_sql,
 )
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
-from auto_ontology.retrieval.text_to_sql.react import config, prompts
+from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.conversation import conversation
+from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    conversation,
+    read_turn,
+)
+from auto_ontology.retrieval.text_to_sql.react.empty_result import (
+    empty_result_rejection,
+)
 from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
 from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
+from auto_ontology.retrieval.text_to_sql.react.requirements import (
+    requirements_rejection,
+)
 from auto_ontology.utils.llm_invoke import invoke_with_retry
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     check_query,
     connector_for,
+    join_fanouts,
     no_database_error,
     run_sql,
 )
@@ -54,6 +64,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_CONSECUTIVE_NUDGES = 2
 _TRAJECTORY_TEXT_CHARS = 2000
+_REPEATED_CALL = "You already made this exact call; its result is above."
 
 
 @dataclass
@@ -103,6 +114,10 @@ def submit(
     A failed submission is an observation, not the end of the episode: the
     model sees why and can fix it. When the caller's budget can no longer pay
     for a query, the query is accepted after the schema checks without running.
+    The first 0-row result from a filtered query comes back with its filters
+    checked against the stored values (:mod:`.empty_result`), and the first
+    query that does not show a requirement the question states comes back
+    before it runs (:mod:`.requirements`).
     """
     sql = (sql or "").strip().rstrip(";")
     if not sql:
@@ -130,6 +145,11 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
+    fanouts = join_fanouts(ctx, connector, check.statement)
+    if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
+        return refusal, None
+    if refusal := requirements_rejection(ctx, check.statement, resubmit):
+        return refusal, None
     if not _can_run_queries(ctx):
         # Running it would be refused, and a refusal is not a wrong query.
         unrun = QueryResponse(result=[], sliced=False)
@@ -149,7 +169,12 @@ def submit(
             f"Not accepted. The query only runs as rewritten here; {resubmit} "
             f"instead:\n{db_response.sql_correction}"
         ), None
-    submission = Submission(sql, (response or "").strip(), assumptions, db_response)
+    if rejection := empty_result_rejection(
+        ctx, connector, check.statement, db_response, resubmit
+    ):
+        return rejection, None
+    response = (response or "").strip()
+    submission = Submission(sql, response, assumptions, db_response)
     ctx.submitted_database = getattr(connector, "database_name", None)
     return "Accepted.", submission
 
@@ -218,6 +243,8 @@ def _submit_draft(
     """Submit the latest drafted query when the budget ended the episode."""
     if not draft:
         return None
+    # The model gets no turn to resend a draft that is sent back.
+    ctx.last_answer_attempt = True
     observation, submission = submit(ctx, draft)
     trajectory.append({"role": "draft_submission", "content": observation})
     if submission is None:
@@ -228,6 +255,14 @@ def _submit_draft(
 def _with_cost_status(ctx: ToolContext, text: str) -> str:
     status = ctx.cost_status() if ctx.cost_status else None
     return f"{text}\n\n{status}" if status else text
+
+
+def _ask_user(ctx: ToolContext, question: str) -> str:
+    if question in ctx.answered_questions:
+        return _REPEATED_CALL
+    reply = ctx.ask_user(question)
+    ctx.answered_questions.add(question)
+    return reply
 
 
 def _dispatch(
@@ -245,10 +280,14 @@ def _dispatch(
         ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose: (
             _retrieve(ctx, query, kinds, purpose)
         ),
+        ToolName.READ_TURN: lambda conversation="", turn=0: read_turn(
+            ctx, conversation, turn
+        ),
         ToolName.RUN_SQL: lambda sql="": run_sql(ctx, sql),
         ToolName.GREP: lambda page=0, pattern="", offset=0: grep(
             ctx, page, pattern, offset
         ),
+        ToolName.ASK_USER: lambda question: _ask_user(ctx, question),
     }
     try:
         if name not in offered:
@@ -263,7 +302,7 @@ def _dispatch(
         if name == ToolName.RUN_SQL and not config.submit_tool_enabled():
             args = {k: v for k, v in args.items() if k == "sql"}
         if name == ToolName.PREDICT:
-            return predict(ctx)
+            return predict(ctx, **args)
         return handlers[name](**args), None
     except TypeError as error:
         return f"Wrong arguments for {name}: {error}", None
@@ -290,7 +329,11 @@ def run_episode(
     offers both and lets the model choose. *custom_prompts* is the
     organization's sections from :func:`prompts.custom_prompts_section`.
     *sql_examples*, *value_anchors* and *shorten_answer* shape a SQL answer, so
-    a ``predict`` episode ignores them.
+    a ``predict`` episode ignores them. When *ctx* has ``ask_user`` and
+    :func:`config.ask_user_enabled` is on, a ``sql`` episode offers the
+    ``ask_user`` tool beside its own, except on the turns for the answer alone
+    (the last one, and those after the queries run out); each call of it
+    counts against the budget like any other.
     """
     # A predict episode ends with a prediction; a no-calculation episode
     # cannot write a query at all. Neither wants the dialect rules, the
@@ -325,11 +368,13 @@ def run_episode(
     trajectory: list[dict[str, Any]] = [
         {"role": m.type, "content": m.content} for m in messages
     ]
+    can_ask = ctx.ask_user is not None and config.ask_user_enabled()
     tools = prompts.tools_for(
         mode,
         calculation_answers=ctx.calculation_answers,
         information_answers=ctx.information_answers,
         conversation_answers=ctx.conversation_answers,
+        ask_user=can_ask,
     )
     offered = [t["function"]["name"] for t in tools]
     bound = llm.bind_tools(tools)
@@ -353,6 +398,7 @@ def run_episode(
                 calculation_answers=ctx.calculation_answers,
                 information_answers=ctx.information_answers,
                 conversation_answers=ctx.conversation_answers,
+                ask_user=can_ask,
             )
             offered = [t["function"]["name"] for t in tools]
             bound = llm.bind_tools(tools)
@@ -371,6 +417,7 @@ def run_episode(
                 calculation_answers=ctx.calculation_answers,
                 information_answers=ctx.information_answers,
                 conversation_answers=ctx.conversation_answers,
+                ask_user=can_ask,
             )
             offered = [t["function"]["name"] for t in tools]
             bound = llm.bind_tools(tools)
@@ -430,17 +477,17 @@ def run_episode(
                 # Past the budget a reply gets one answer attempt; each attempt
                 # can run SQL, so further ones in the same reply are refused.
                 observation, answer = (prompts.out_of_calls_for(mode), None)
-            elif key in made and not answers:
+            elif key in made and not answers and name != ToolName.ASK_USER:
                 # Counted though not run: otherwise a model that repeats one
                 # call never reaches the budget and the episode never ends.
+                # ask_user refuses its own repeats, and only once answered: a
+                # call that failed to reach the user must be able to retry.
                 calls += 1
-                observation, answer = (
-                    "You already made this exact call; its result is above.",
-                    None,
-                )
+                observation, answer = (_REPEATED_CALL, None)
             else:
                 if calls >= budget:
                     answered_over_budget = True
+                ctx.last_answer_attempt = calls >= budget
                 made.add(key)
                 calls += 1
                 observation, answer = _dispatch(ctx, name, args, offered)

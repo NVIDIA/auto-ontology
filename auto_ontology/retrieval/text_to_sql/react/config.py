@@ -132,6 +132,46 @@ def submit_tool_enabled() -> bool:
     return value in _TRUTHY or not value
 
 
+def fanout_check_enabled() -> bool:
+    """Whether fanout profiling, refusals and advisory notes are enabled.
+
+    Off by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=true`` turns all three on
+    so deployments can opt in or measure an evaluation arm.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_FANOUT_CHECK", "").strip().lower()
+    return value in _TRUTHY
+
+
+def empty_result_check_enabled() -> bool:
+    """Whether empty-result filter probes and their retry are enabled.
+
+    Off by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true`` turns on
+    probing and may consume another model turn.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "").strip().lower()
+    return value in _TRUTHY
+
+
+def requirements_check_enabled() -> bool:
+    """Whether ``submit`` checks the SQL against what the question states.
+
+    Off by default; ``TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK=true`` turns on one
+    extraction call per question and may consume another model turn.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "").strip().lower()
+    return value in _TRUTHY
+
+
+def answer_synthesis_enabled() -> bool:
+    """Whether final calculation prose is rewritten from the executed rows.
+
+    Off by default: the answer is the pre-execution draft until
+    ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true`` turns synthesis on.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "").strip().lower()
+    return value in _TRUTHY
+
+
 def grep_enabled() -> bool:
     """Whether a ``run_sql`` result too long to show is kept for ``grep``.
 
@@ -139,6 +179,16 @@ def grep_enabled() -> bool:
     is then saved as a page and the model gets a ``grep`` tool to search it.
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_GREP", "").strip().lower()
+    return value in _TRUTHY
+
+
+def ask_user_enabled() -> bool:
+    """Whether an episode whose caller can reach the user offers ``ask_user``.
+
+    Off by default. ``TEXT_TO_SQL_REACT_ASK_USER=true`` turns it on; the tool
+    is still offered only when the caller sets ``ToolContext.ask_user``.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ASK_USER", "").strip().lower()
     return value in _TRUTHY
 
 
