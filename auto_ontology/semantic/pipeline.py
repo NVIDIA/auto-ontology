@@ -16,9 +16,7 @@ from auto_ontology.dal.datasources import (
     fetch_table_context,
 )
 from auto_ontology.infra.feature_flags import (
-    is_distinct_value_probing_enabled,
-    is_semantic_fk_db_query_prevented,
-    is_table_sql_attribute_extraction_enabled,
+    is_flag_enabled,
 )
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
@@ -197,23 +195,40 @@ def compile_semantic_layer(
     # Read once per run, not once per table: the flag lives in Postgres and
     # tables are processed in parallel, so a per-table read would be hundreds
     # of connections and could also change mid-run.
-    is_probe_distinct_values = is_distinct_value_probing_enabled()
+    is_probe_distinct_values = is_flag_enabled("distinct_value_probing_enabled")
     if not is_probe_distinct_values:
         logger.info(
             "Distinct value probing is disabled in settings — sampling rows as "
             "usual, but skipping the per-column DISTINCT probes"
         )
-    is_probe_key_values = not is_semantic_fk_db_query_prevented()
+    is_probe_key_values = is_flag_enabled("semantic_fk_validation_enabled")
     if not is_probe_key_values:
         logger.info(
-            "PREVENT_SEMANTIC_FK_DB_QUERIES is set — skipping the key-value "
-            "probes semantic FK resolution would compare"
+            "semantic_fk_validation is off — skipping the key-value probes "
+            "semantic FK resolution would compare"
         )
-    is_extract_table_sql_attributes = is_table_sql_attribute_extraction_enabled()
+    is_extract_table_sql_attributes = is_flag_enabled("table_sql_attributes_enabled")
     if is_extract_table_sql_attributes:
         logger.info(
-            "ENABLE_TABLE_SQL_ATTRIBUTES is set — proposing SQL attributes from "
-            "each term's columns"
+            "table_sql_attributes is on — proposing SQL attributes from each "
+            "term's columns"
+        )
+
+    # Read once per run for the same reason as the flags above.
+    is_mark_junction_tables = is_flag_enabled("junction_tables_enabled")
+    if is_mark_junction_tables:
+        logger.info(
+            "junction_tables is on — marking tables the FK-detection call "
+            "classifies as junctions"
+        )
+    is_generate_descriptions = is_flag_enabled("description_generation_enabled")
+    is_profile_uniqueness = is_flag_enabled("data_profiling_enabled")
+    is_capture_sample_values = is_flag_enabled("columns_sample_values_enabled")
+    is_detect_date_formats = is_flag_enabled("date_time_format_detection_enabled")
+    if is_generate_descriptions:
+        logger.info(
+            "description_generation is on — writing LLM descriptions for "
+            "undocumented columns"
         )
 
     # Set the first time a table is dropped, so the "we are cancelling" line is
@@ -263,6 +278,11 @@ def compile_semantic_layer(
                 probe_distinct_values=is_probe_distinct_values,
                 probe_key_values=is_probe_key_values,
                 extract_table_sql_attributes=is_extract_table_sql_attributes,
+                mark_junction_tables=is_mark_junction_tables,
+                generate_descriptions=is_generate_descriptions,
+                profile_uniqueness=is_profile_uniqueness,
+                capture_sample_values=is_capture_sample_values,
+                detect_date_formats=is_detect_date_formats,
                 commit_slot=commit_slot,
             )
         except Exception:

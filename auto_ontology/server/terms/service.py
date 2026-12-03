@@ -31,6 +31,9 @@ def list_terms_page(
     search: str | None = None,
     skip: int = 0,
     limit: int | None = None,
+    filters: terms_dal.TermFilters | None = None,
+    sort_by: str = "name",
+    descending: bool = False,
 ) -> dict[str, Any]:
     """Assemble one page of the Terms list with its per-card count breakdowns.
 
@@ -54,6 +57,9 @@ def list_terms_page(
         data_ids_by_zone=data_ids_by_zone,
         skip=skip,
         limit=limit,
+        filters=filters,
+        sort_by=sort_by,
+        descending=descending,
     )
     # `terms` only holds every matching term when neither paging argument was
     # given — a `skip` alone (no `limit`) still returns a partial read, so it
@@ -62,7 +68,10 @@ def list_terms_page(
     page_term_ids = [term["id"] for term in terms] if paged else None
     total = (
         terms_dal.count_terms(
-            zone_ids=zone_ids, search=search, data_ids_by_zone=data_ids_by_zone
+            zone_ids=zone_ids,
+            search=search,
+            data_ids_by_zone=data_ids_by_zone,
+            filters=filters,
         )
         if paged
         else len(terms)

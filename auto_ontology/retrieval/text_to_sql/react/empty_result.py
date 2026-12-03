@@ -16,6 +16,12 @@ through :class:`ProbeExecutor`. One that matches nothing gets its stored
 values: those equal to the literal as text ignoring case, or a sample, or the
 stored range. The findings go back to the model as a rejected submission.
 
+An aggregate over no rows is checked the same way. ``COUNT(*)`` returns one
+row holding 0 and ``SUM`` one holding NULL, so a query whose every output is
+an aggregate, with no GROUP BY, is held back when its one row holds only
+NULLs and zero counts. A zero from anything but ``COUNT`` can come from rows,
+so it does not count.
+
 A query that groups but returns only aggregates, as ``SELECT COUNT(*) ...
 GROUP BY g HAVING COUNT(o.id) = 0`` does, returns one row per group that
 qualifies, so none when no group does: not the one row holding 0 a question
@@ -32,6 +38,7 @@ without probing because the model would get no turn to use the evidence.
 
 from __future__ import annotations
 
+import json
 import numbers
 from dataclasses import dataclass
 from typing import Any
@@ -80,6 +87,66 @@ def is_empty_result(db_response: QueryResponse) -> bool:
     )
 
 
+def is_aggregate_over_nothing(
+    statement: exp.Expression, db_response: QueryResponse
+) -> bool:
+    """Whether an all-aggregate query returned what it returns over no rows.
+
+    That is one row, each value NULL or the 0 of a bare ``COUNT``.
+    """
+    if not isinstance(statement, exp.Select) or statement.args.get("group"):
+        return False
+    outputs = [e.unalias() for e in statement.expressions]
+    if not outputs or not all(map(_aggregates_only, outputs)):
+        return False
+    try:
+        rows = json.loads("".join(db_response.result or []))
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    values = list(rows[0].values())
+    return len(values) == len(outputs) and all(
+        value is None
+        or (isinstance(_bare(output), exp.Count) and _is_number(value) and value == 0)
+        for output, value in zip(outputs, values)
+    )
+
+
+def _bare(output: exp.Expression) -> exp.Expression:
+    """*output* without parentheses, and the aggregate of ``AGG(...) FILTER (...)``."""
+    output = output.unnest()
+    return output.this.unnest() if isinstance(output, exp.Filter) else output
+
+
+def _aggregates_only(output: exp.Expression) -> bool:
+    """Whether *output* reads columns only through aggregates of this SELECT."""
+    if output.find(exp.Window, exp.Subquery, exp.Select):
+        return False
+    return output.find(exp.AggFunc) is not None and all(
+        # An aggregate's FILTER (WHERE ...) sits beside it, under exp.Filter.
+        column.find_ancestor(exp.AggFunc, exp.Filter) is not None
+        for column in output.find_all(exp.Column)
+    )
+
+
+def held_back_result(
+    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
+) -> QueryResponse | None:
+    """The result :func:`empty_result_rejection` held *statement* back with.
+
+    The same query submitted again to the same database is answered with it
+    rather than run again, which would cost another query, or be refused once
+    the budget is spent. Routed to another database, it runs there.
+    """
+    if statement is None:
+        return None
+    held = ctx.empty_result_checked.get(statement.sql())
+    if held is None or held[0] is not connector:
+        return None
+    return held[1]
+
+
 def empty_result_rejection(
     ctx: ToolContext,
     connector: SQLDatabase,
@@ -90,27 +157,34 @@ def empty_result_rejection(
     """Why an empty result from a filtered query is not accepted yet, or ``None``.
 
     ``None`` on the last answer attempt, for a result with rows, a query without
-    WHERE or HAVING, and a query this already rejected once.
+    WHERE or HAVING, and a query this already rejected once. An aggregate over
+    no rows counts as an empty result when the query has a WHERE.
     """
     if not config.empty_result_check_enabled() or ctx.last_answer_attempt:
         return None
-    if (
-        statement is None
-        or not is_empty_result(db_response)
-        or not any(statement.find_all(exp.Where, exp.Having))
+    if statement is None:
+        return None
+    if is_empty_result(db_response) and any(statement.find_all(exp.Where, exp.Having)):
+        outcome = "The query returned 0 rows"
+        again = f"If 0 rows is the right answer, {resubmit} again."
+    elif any(statement.find_all(exp.Where)) and is_aggregate_over_nothing(
+        statement, db_response
     ):
+        outcome = (
+            "The query's aggregates returned only NULL or a zero count, as they "
+            "do over 0 rows"
+        )
+        again = f"If that is the right answer, {resubmit} again."
+    else:
         return None
     query = statement.sql()
     if query in ctx.empty_result_checked:
         return None
-    ctx.empty_result_checked.add(query)
+    ctx.empty_result_checked[query] = (connector, db_response)
     dialect = getattr(connector, "dialect", None) or None
-    again = (
-        _grouped_scalar_note(statement, dialect)
-        + f"If 0 rows is the right answer, {resubmit} again."
-    )
+    again = _grouped_scalar_note(statement, dialect) + again
     if ctx.cost_status is not None or ctx.can_run_queries is not None:
-        return _unchecked("queries here are charged, so none were run", again)
+        return _unchecked(outcome, "queries here are charged, so none were run", again)
     filters = literal_filters(statement, catalog_for(ctx, connector))
     probed = [f for f in filters if f.table is not None][:_MAX_FILTERS]
     not_checked = [
@@ -125,9 +199,10 @@ def empty_result_rejection(
             if not_checked
             else "no filter compares a column with a value"
         )
-        return _unchecked(reason, again)
+        return _unchecked(outcome, reason, again)
     if getattr(connector, "supports_statement_timeout", False) is not True:
         return _unchecked(
+            outcome,
             "the connector cannot cap probe statements in time",
             again,
         )
@@ -140,13 +215,13 @@ def empty_result_rejection(
     lines = [_probe(executor, f, f.table, dialect) for f in probed if f.table]
     if not any(entry["ok"] for entry in executor.log):
         reason = next((e["error"] for e in executor.log if e["error"]), "no probe ran")
-        return _unchecked(f"the probes failed: {reason}", again)
+        return _unchecked(outcome, f"the probes failed: {reason}", again)
     if not_checked:
         lines.append(f"- Not checked: {'; '.join(not_checked)}")
     return (
-        "Not accepted yet. The query returned 0 rows. A filter value that does "
-        "not match how the data stores it also returns 0 rows, so each filter "
-        "was run alone against its table:\n"
+        f"Not accepted yet. {outcome}. A filter value that does not match how "
+        "the data stores it also matches 0 rows, so each filter was run alone "
+        "against its table:\n"
         + "\n".join(lines)
         + f"\nFix the query if a filter is wrong. {again}"
     )
@@ -169,22 +244,11 @@ def _grouped_scalar_note(statement: exp.Expression, dialect: str | None) -> str:
     )
 
 
-def _aggregates_only(output: exp.Expression) -> bool:
-    """Whether *output* reads columns only through aggregates of this SELECT."""
-    if output.find(exp.Window, exp.Subquery, exp.Select):
-        return False
-    return output.find(exp.AggFunc) is not None and all(
-        # An aggregate's FILTER (WHERE ...) sits beside it, under exp.Filter.
-        column.find_ancestor(exp.AggFunc, exp.Filter) is not None
-        for column in output.find_all(exp.Column)
-    )
-
-
-def _unchecked(reason: str, again: str) -> str:
+def _unchecked(outcome: str, reason: str, again: str) -> str:
     return (
-        "Not accepted yet. The query returned 0 rows, and its filter values "
-        f"could not be checked against the stored values ({reason}). Check them "
-        f"with run_sql (SELECT DISTINCT <column> ...). {again}"
+        f"Not accepted yet. {outcome}, and its filter values could not be "
+        f"checked against the stored values ({reason}). Check them with run_sql "
+        f"(SELECT DISTINCT <column> ...). {again}"
     )
 
 

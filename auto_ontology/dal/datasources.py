@@ -103,6 +103,9 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             s.catalog_database.c.id,
             s.catalog_database.c.name,
             s.catalog_database.c.owner_id,
+            s.catalog_database.c.dialect,
+            s.catalog_database.c.created,
+            s.catalog_database.c.pulled,
             func.count(s.catalog_schema.c.id).label("schema_count"),
         )
         .select_from(
@@ -115,6 +118,9 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             s.catalog_database.c.id,
             s.catalog_database.c.name,
             s.catalog_database.c.owner_id,
+            s.catalog_database.c.dialect,
+            s.catalog_database.c.created,
+            s.catalog_database.c.pulled,
         )
         .order_by(s.catalog_database.c.name)
     )
@@ -134,6 +140,9 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             # Kept in the shape because callers read the key.
             "description": None,
             "owner_id": r["owner_id"],
+            "dialect": r["dialect"],
+            "created": r["created"],
+            "pulled": r["pulled"],
             "num_of_schemas": int(r["schema_count"]),
             "schemas": [],
         }
@@ -163,6 +172,8 @@ def fetch_schemas_for_database(
             s.catalog_schema.c.id,
             s.catalog_schema.c.name.label("schema_name"),
             s.catalog_schema.c.owner_id,
+            s.catalog_schema.c.description,
+            s.catalog_schema.c.created,
             func.count(s.catalog_table.c.id).label("tables_count"),
         )
         .select_from(
@@ -175,6 +186,8 @@ def fetch_schemas_for_database(
             s.catalog_schema.c.id,
             s.catalog_schema.c.name,
             s.catalog_schema.c.owner_id,
+            s.catalog_schema.c.description,
+            s.catalog_schema.c.created,
         )
         .order_by(s.catalog_schema.c.name)
     )
@@ -195,8 +208,9 @@ def fetch_schemas_for_database(
             {
                 "id": r["id"],
                 "schema_name": r["schema_name"],
-                "description": None,
+                "description": r["description"],
                 "owner_id": r["owner_id"],
+                "created": r["created"],
                 "tables_count": int(r["tables_count"]),
             }
             for r in rows

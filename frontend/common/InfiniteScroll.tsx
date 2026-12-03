@@ -6,7 +6,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
-import { Spinner } from '@nvidia/foundations-react-core';
+import { Spinner } from '@/common/Spinner';
 
 import { Button } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -101,7 +101,7 @@ export const InfiniteScroll = ({
 			)}
 			{error != null && (
 				<div className="flex flex-col items-center gap-2 py-4">
-					<p className="text-sm text-red-600 dark:text-red-300">{error}</p>
+					<p className="text-sm text-error-text">{error}</p>
 					<Button
 						theme={ButtonTheme.Secondary}
 						size={Size.SMALL}

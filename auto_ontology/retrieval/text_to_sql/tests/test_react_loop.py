@@ -50,18 +50,18 @@ def _reply(*calls: dict) -> AIMessage:
     return AIMessage(content="", tool_calls=list(calls))
 
 
-def test_result_checks_are_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_result_checks_are_enabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", raising=False)
     monkeypatch.delenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", raising=False)
 
-    assert not config.fanout_check_enabled()
-    assert not config.empty_result_check_enabled()
-
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "true")
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
-
     assert config.fanout_check_enabled()
     assert config.empty_result_check_enabled()
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "false")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "false")
+
+    assert not config.fanout_check_enabled()
+    assert not config.empty_result_check_enabled()
 
 
 def test_search_check_and_submit(ctx: ToolContext) -> None:
