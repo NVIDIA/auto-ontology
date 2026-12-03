@@ -414,3 +414,23 @@ def test_a_limit_inside_a_literal_still_gets_a_limit_clause() -> None:
         "SELECT 1 FROM t WHERE plan = 'no limit'", 5, "postgres"
     )
     assert bounded.endswith("LIMIT 5")
+
+
+def test_a_mysql_executable_comment_is_still_checked() -> None:
+    # MySQL runs the contents of /*! ... */, so it is not a comment to drop.
+    sql = "SELECT 1 LIMIT 1 /*! INTO OUTFILE '/tmp/probe.txt' */"
+    assert not executor_module.is_read_only_select(sql, "mysql")
+
+
+def test_a_trailing_line_comment_does_not_swallow_the_added_limit() -> None:
+    import sqlite3
+
+    bounded = executor_module._ensure_limit(
+        "SELECT value FROM t WHERE status = 'Update pending' -- note", 2, "sqlite"
+    )
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE t (value INTEGER, status TEXT)")
+        db.executemany(
+            "INSERT INTO t VALUES (?, 'Update pending')", [(i,) for i in range(5)]
+        )
+        assert len(db.execute(bounded).fetchall()) == 2

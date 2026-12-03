@@ -68,23 +68,34 @@ _STRING_TOKENS = frozenset(
 )
 
 
-def _statement_text(sql: str, dialect: Optional[str] = None) -> str:
-    """*sql* as the checks below should see it: literals emptied, comments gone.
+def _statement_text(
+    sql: str, dialect: Optional[str] = None, *, keep_comments: bool = True
+) -> str:
+    """*sql* as the checks below should see it, with string literals emptied.
 
     The keyword, ``;`` and ``LIMIT`` checks are about the statement, not the
     values it compares against. Probes are built from the submitted query's own
     filter values, so ``status = 'Update pending'`` must not read as an UPDATE,
     nor ``note = 'a;b'`` as two statements. Tokenizing (rather than masking
-    quotes by hand) keeps a quote inside a comment from hiding real code. When
-    *sql* does not tokenize, it is checked as written.
+    quotes by hand) keeps a quote inside a comment from hiding real code.
+
+    Comments are kept by default, so the read-only check still sees them:
+    MySQL runs the contents of a ``/*! ... */`` comment. Only the LIMIT check
+    drops them, since a ``limit`` in a comment is not a LIMIT clause. When *sql*
+    does not tokenize, it is checked as written.
     """
     try:
         tokens = Dialect.get_or_raise(dialect).tokenize(sql)
-    except Exception:  # noqa: BLE001 - any tokenizer failure: check the raw text
+    except Exception as error:  # noqa: BLE001 - any tokenizer failure
+        # The SQL itself is not logged: it can hold filter values.
+        logger.debug("Probe SQL did not tokenize (%s); checking it as written", error)
         return sql
-    return " ".join(
-        "''" if token.token_type in _STRING_TOKENS else token.text for token in tokens
-    )
+    parts: list[str] = []
+    for token in tokens:
+        parts.append("''" if token.token_type in _STRING_TOKENS else token.text)
+        if keep_comments:
+            parts.extend(token.comments)
+    return " ".join(parts)
 
 
 def is_read_only_select(sql: str, dialect: Optional[str] = None) -> bool:
@@ -112,12 +123,13 @@ def is_read_only_select(sql: str, dialect: Optional[str] = None) -> bool:
 def _ensure_limit(sql: str, max_rows: int, dialect: Optional[str] = None) -> str:
     """Append ``LIMIT max_rows`` when the query has no explicit LIMIT.
 
-    A ``limit`` inside a literal or a comment is not a LIMIT clause.
+    A ``limit`` inside a literal or a comment is not a LIMIT clause. The clause
+    goes on a new line, so a trailing ``--`` comment cannot swallow it.
     """
     stripped = sql.strip().rstrip(";").strip()
-    if _LIMIT_RE.search(_statement_text(stripped, dialect)):
+    if _LIMIT_RE.search(_statement_text(stripped, dialect, keep_comments=False)):
         return stripped
-    return f"{stripped} LIMIT {max_rows}"
+    return f"{stripped}\nLIMIT {max_rows}"
 
 
 @dataclass
