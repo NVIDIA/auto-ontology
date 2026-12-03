@@ -76,13 +76,15 @@ export const TagPicker = ({
 		if (creating) return;
 		setCreating(true);
 		setError(null);
-		const result = await onCreate(query.trim());
+		const submitted = query.trim();
+		const result = await onCreate(submitted);
 		setCreating(false);
 		if (result.error != null) {
 			setError(result.error);
 			return;
 		}
-		setQuery('');
+		// Typing while the tag was being made is a new search, which must stay.
+		setQuery((current) => (current.trim() === submitted ? '' : current));
 	};
 
 	return (
@@ -177,7 +179,6 @@ export const TagPicker = ({
 							<div key={tag.id} className="flex items-center px-4 py-1">
 								<button
 									type="button"
-									role="menuitem"
 									onClick={() => onAdd(tag)}
 									className={`${PILL} cursor-pointer transition-colors hover:bg-[#4f8a00] hover:text-white dark:hover:bg-[#8ad21a] dark:hover:text-[#18181b]`}
 								>
@@ -188,7 +189,6 @@ export const TagPicker = ({
 						{offerCreate ? (
 							<button
 								type="button"
-								role="menuitem"
 								disabled={creating}
 								onClick={() => void create()}
 								className="flex w-full items-center gap-1 bg-[var(--color-surface-text-edit)] px-3 dark:bg-[#232a35] py-1 text-left text-sm text-[#3172c6] transition-colors enabled:hover:text-[#0a95ff] disabled:text-[#8d9096] dark:text-[#589bf2] dark:enabled:hover:text-[#80bfff] dark:disabled:text-[#8a8a94]"

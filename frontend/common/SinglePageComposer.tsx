@@ -203,7 +203,9 @@ const CatalogCard = ({
 }) => (
 	<section
 		id={id}
-		className="overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+		// No overflow clipping: tooltips inside the card (a certification badge near the edge) must
+		// be able to extend past it.
+		className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
 	>
 		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] px-2 py-1 dark:border-[#2e2e33]">
 			{icon ? (
@@ -1467,8 +1469,9 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 						[started]: Math.max(0, (held[started] ?? 0) + delta),
 					})),
 				session: () => editSessionRef.current,
+				saving,
 			}),
-			[],
+			[saving],
 		);
 
 		// Reset the save error when an *externally* controlled `isEditingMode` prop

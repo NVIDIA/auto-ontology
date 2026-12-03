@@ -8,32 +8,18 @@ import { useState } from 'react';
 
 import { EditActions } from '@/components/dataPage/CatalogListParts';
 import { Icon, IconName } from '@/common/icons';
-import type { CatalogToolbarProps } from '@/types/dataConnectors';
 import { InputsSearch } from '@/common/InputsSearch';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
 import { SortMenu, TOOLBAR_BUTTON } from '@/common/SortMenu';
-import type { SortDirection } from '@/types/sortMenu';
 import { TermSortKey, TermsViewMode } from '@/enums/termsListing';
 import { EMPTY_TERM_FILTERS, hasActiveFilters } from '@/lib/termsListing';
-import type { TermFilterOption, TermFilterOptions, TermFilters } from '@/types/termsListing';
-
-type TermsToolbarProps = {
-	searchQuery: string;
-	onSearchChange: (value: string) => void;
-	filters: TermFilters;
-	onFiltersChange: (filters: TermFilters) => void;
-	filterOptions: TermFilterOptions;
-	sortBy: TermSortKey;
-	direction: SortDirection;
-	onSortChange: (sortBy: TermSortKey, direction: SortDirection) => void;
-	viewMode: TermsViewMode;
-	onViewModeChange: (mode: TermsViewMode) => void;
-	/** Shows the Edit button when given. */
-	onEdit?: CatalogToolbarProps['onEdit'];
-	/** Edit mode: Discard and Save replace Edit. */
-	editing?: CatalogToolbarProps['editing'];
-};
+import type {
+	TermFilterOption,
+	TermFilterOptions,
+	TermFilters,
+	TermsToolbarProps,
+} from '@/types/termsListing';
 
 const SORT_OPTIONS = [
 	{ key: TermSortKey.Name, label: 'Name' },

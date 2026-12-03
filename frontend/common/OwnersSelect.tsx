@@ -75,6 +75,16 @@ const OwnerItem = ({
 	</button>
 );
 
+// Moves focus between the option buttons of a listbox, as Up and Down do in the
+// listbox pattern; the browser scrolls the focused option into view.
+const moveOptionFocus = (list: HTMLElement, from: Element | null, step: 1 | -1) => {
+	const options = Array.from(list.querySelectorAll<HTMLElement>('[role="option"]'));
+	if (options.length === 0) return;
+	const index = from == null ? -1 : options.indexOf(from as HTMLElement);
+	const next = index === -1 ? (step === 1 ? 0 : options.length - 1) : index + step;
+	options[Math.min(options.length - 1, Math.max(0, next))]?.focus();
+};
+
 const OwnersMenu = ({
 	owners,
 	value,
@@ -94,7 +104,7 @@ const OwnersMenu = ({
 	const firstMatch = showUnassigned ? '' : (users[0]?.id ?? groups[0]?.id);
 
 	return (
-		<div className="flex max-h-80 flex-col">
+		<div data-owners-menu className="flex max-h-80 flex-col">
 			{/* "Search" row, with the design's 1px divider under it. */}
 			<div className="flex shrink-0 items-center justify-between border-b border-zinc-200 py-1 pr-2 pl-4 dark:border-zinc-800">
 				<input
@@ -111,6 +121,13 @@ const OwnersMenu = ({
 						) {
 							event.preventDefault();
 							onSelect(firstMatch);
+						}
+						if (event.key === 'ArrowDown') {
+							event.preventDefault();
+							const list = event.currentTarget
+								.closest('[data-owners-menu]')
+								?.querySelector<HTMLElement>('[role="listbox"]');
+							if (list != null) moveOptionFocus(list, null, 1);
 						}
 					}}
 					placeholder="Search"
@@ -131,7 +148,20 @@ const OwnersMenu = ({
 					</button>
 				)}
 			</div>
-			<div role="listbox" aria-label="Owner" className="min-h-0 overflow-y-auto pb-1.5">
+			<div
+				role="listbox"
+				aria-label="Owner"
+				className="min-h-0 overflow-y-auto pb-1.5"
+				onKeyDown={(event) => {
+					if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+					event.preventDefault();
+					moveOptionFocus(
+						event.currentTarget,
+						document.activeElement,
+						event.key === 'ArrowDown' ? 1 : -1,
+					);
+				}}
+			>
 				{(showUnassigned || users.length > 0) && (
 					<>
 						<SectionHeading>Users</SectionHeading>

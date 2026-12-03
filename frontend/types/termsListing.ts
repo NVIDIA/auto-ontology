@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { CertificationStatus } from '@/enums/certification';
+import type { TermSortKey, TermsViewMode } from '@/enums/termsListing';
+import type { CatalogToolbarProps } from '@/types/dataConnectors';
+import type { SortDirection } from '@/types/sortMenu';
 import type { TagChip } from '@/types/tags';
 import type { Owner } from '@/types/owners';
 import type { Term } from '@/types/terms';
@@ -53,4 +56,22 @@ export type TermStatValues = {
 	columnAttributes: number;
 	sqlAttributes: number;
 	relatedTerms: number;
+};
+
+/** The glossary toolbar: search, Filter By, sort, view switch and the edit buttons. */
+export type TermsToolbarProps = {
+	searchQuery: string;
+	onSearchChange: (value: string) => void;
+	filters: TermFilters;
+	onFiltersChange: (filters: TermFilters) => void;
+	filterOptions: TermFilterOptions;
+	sortBy: TermSortKey;
+	direction: SortDirection;
+	onSortChange: (sortBy: TermSortKey, direction: SortDirection) => void;
+	viewMode: TermsViewMode;
+	onViewModeChange: (mode: TermsViewMode) => void;
+	/** Shows the Edit button when given. */
+	onEdit?: CatalogToolbarProps['onEdit'];
+	/** Edit mode: Discard and Save replace Edit. */
+	editing?: CatalogToolbarProps['editing'];
 };

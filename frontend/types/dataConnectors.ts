@@ -59,6 +59,56 @@ export type CanEditSchema = (schema: Schema) => boolean;
 /** What edit mode can change on a schema. */
 export type SchemaEdit = { description?: string; owner_id?: string | null };
 
+/** One schema as a read-only card. */
+export type SchemaCardProps = {
+	databaseId: string;
+	schema: Schema;
+	owners: Owner[];
+	/** Edit mode: a read-only card stays put, so leaving does not drop another card's draft. */
+	disabled?: boolean;
+};
+
+/** One schema in edit mode: the description and owner can change. */
+export type SchemaEditCardProps = {
+	schema: Schema;
+	owners: Owner[];
+	draft: SchemaEdit;
+	onChange: (patch: SchemaEdit) => void;
+	/** True while a save is pending, so a change cannot slip in behind it. */
+	disabled: boolean;
+};
+
+/** The list layout: one row per schema, same fields as the card. */
+export type SchemaListProps = {
+	databaseId: string;
+	schemas: Schema[];
+	owners: Owner[];
+	/** Set in edit mode: the drafts and how to change one; the list stays a list. */
+	edit?: {
+		drafts: Record<string, SchemaEdit>;
+		canEdit: (schema: Schema) => boolean;
+		onChange: (schema: Schema, patch: SchemaEdit) => void;
+		disabled: boolean;
+	};
+};
+
+/** The pencil beside a table's tags: opens the tag picker, which edits the card's draft. */
+export type TableTagsEditorProps = {
+	tableId: string;
+	tags: TagChip[];
+	onChange: (tags: TagChip[]) => void;
+	disabled: boolean;
+};
+
+/** What the page shares with its tag editors so a tag made mid-edit lands on the right draft. */
+export type TagCreationContextValue = {
+	track: (delta: number, session: number) => void;
+	/** Which edit session is open, as a number that changes each time one starts or ends. */
+	session: () => number;
+	/** Puts a tag on a table's draft, whatever that draft holds by now. */
+	addTag: (tableId: string, tag: TagChip) => void;
+};
+
 /** What edit mode can change on a table: its owner, and (in the card view) its description. */
 export type TableEdit = {
 	owner_id?: string | null;

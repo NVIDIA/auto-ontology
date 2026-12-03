@@ -11,24 +11,8 @@ import {
 	useState,
 	type KeyboardEvent,
 	type PointerEvent,
-	type ReactNode,
 } from 'react';
-
-export type SidePanelLayoutProps = {
-	panel: ReactNode;
-	children: ReactNode;
-	panelAriaLabel?: string;
-	expandAriaLabel?: string;
-	collapseAriaLabel?: string;
-	className?: string;
-	defaultCollapsed?: boolean;
-	expandedWidthClass?: string;
-	collapsedWidthClass?: string;
-	/** Adds the design system's drag bar on the panel's right edge to resize it. */
-	resizable?: boolean;
-	minWidth?: number;
-	maxWidth?: number;
-};
+import type { SidePanelLayoutProps } from '@/types/sidePanelLayout';
 
 // The design system's side panel colors: page background and the divider the
 // panel draws against the page and under its header.
@@ -52,6 +36,7 @@ const CollapseButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
+		data-side-panel-toggle
 		className="flex size-6 shrink-0 items-center justify-center rounded text-[#2b3036] focus-visible:outline-2 focus-visible:outline-[#76b900] dark:text-[#f0f0f3]"
 	>
 		<span
@@ -69,6 +54,7 @@ const ExpandButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: 
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
+		data-side-panel-toggle
 		className="flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-[#76b900]"
 	>
 		<img
@@ -103,21 +89,24 @@ const DragBar = ({
 	onResize: (width: number) => void;
 	getStartWidth: () => number;
 }) => {
-	const drag = useRef<{ startX: number; startWidth: number } | null>(null);
+	const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const clamp = (w: number) => Math.min(maxWidth, Math.max(minWidth, w));
 
 	const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
 		e.preventDefault();
+		// A second finger must not take over a drag that is under way.
+		if (drag.current != null) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
-		drag.current = { startX: e.clientX, startWidth: getStartWidth() };
+		drag.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: getStartWidth() };
 		setDragging(true);
 	};
 	const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-		if (drag.current == null) return;
+		if (drag.current == null || drag.current.pointerId !== e.pointerId) return;
 		onResize(clamp(drag.current.startWidth + e.clientX - drag.current.startX));
 	};
 	const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+		if (drag.current != null && drag.current.pointerId !== e.pointerId) return;
 		drag.current = null;
 		setDragging(false);
 		if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -175,7 +164,12 @@ export const SidePanelLayout = ({
 	maxWidth = 480,
 }: SidePanelLayoutProps) => {
 	const [collapsed, setCollapsed] = useState(defaultCollapsed);
-	const toggleCollapsed = useCallback(() => setCollapsed((c) => !c), []);
+	// Activating a toggle unmounts it for the opposite one, so focus follows it.
+	const focusToggleRef = useRef(false);
+	const toggleCollapsed = useCallback(() => {
+		focusToggleRef.current = true;
+		setCollapsed((c) => !c);
+	}, []);
 	// Null until the user drags, so the panel keeps its class width until then.
 	const [width, setWidth] = useState<number | null>(null);
 	const asideRef = useRef<HTMLElement>(null);
@@ -188,6 +182,11 @@ export const SidePanelLayout = ({
 		observer.observe(aside);
 		return () => observer.disconnect();
 	}, [resizable, collapsed]);
+	useEffect(() => {
+		if (!focusToggleRef.current) return;
+		focusToggleRef.current = false;
+		asideRef.current?.querySelector<HTMLButtonElement>('[data-side-panel-toggle]')?.focus();
+	}, [collapsed]);
 	const getStartWidth = useCallback(() => asideRef.current?.offsetWidth ?? minWidth, [minWidth]);
 
 	const expandedWidth = width == null ? expandedWidthClass : '';

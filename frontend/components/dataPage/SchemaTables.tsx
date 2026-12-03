@@ -39,6 +39,8 @@ import type {
 	TableEdit,
 	TableEditCardProps,
 	TableListProps,
+	TableTagsEditorProps,
+	TagCreationContextValue,
 } from '@/types/dataConnectors';
 import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
@@ -67,26 +69,14 @@ const tablePath = (databaseId: string, schemaId: string, table: Table): string =
  * How a tags editor tells the page that a tag is being made: `+1` when it starts and `-1` when it
  * ends. Save waits for none to be pending, so a tag cannot land on a draft a save is about to clear.
  */
-const TagCreationContext = createContext<{
-	track: (delta: number, session: number) => void;
-	/** Which edit session is open, as a number that changes each time one starts or ends. */
-	session: () => number;
-	/** Puts a tag on a table's draft, whatever that draft holds by now. */
-	addTag: (tableId: string, tag: TagChip) => void;
-}>({ track: () => {}, session: () => 0, addTag: () => {} });
+const TagCreationContext = createContext<TagCreationContextValue>({
+	track: () => {},
+	session: () => 0,
+	addTag: () => {},
+});
 
 /** The pencil beside a table's tags: opens the tag picker, which edits the card's draft. */
-const TableTagsEditor = ({
-	tableId,
-	tags,
-	onChange,
-	disabled,
-}: {
-	tableId: string;
-	tags: TagChip[];
-	onChange: (tags: TagChip[]) => void;
-	disabled: boolean;
-}) => {
+const TableTagsEditor = ({ tableId, tags, onChange, disabled }: TableTagsEditorProps) => {
 	const queryClient = useQueryClient();
 	const { track: trackCreation, session, addTag } = useContext(TagCreationContext);
 	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
@@ -151,8 +141,8 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 		className={`${CARD_SURFACE} flex flex-col gap-2 p-5`}
 		data-testid={`table-card-${table.name}`}
 	>
-		<div className="flex items-center gap-5">
-			<div className="flex min-w-0 flex-1 items-center gap-1">
+		<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+			<div className="flex min-w-40 flex-1 items-center gap-1">
 				<Icon
 					name={IconName.Table}
 					className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
@@ -165,7 +155,7 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 					{table.description_certified === true ? 'Certified' : 'Not certified'}
 				</span>
 			</div>
-			<div className="flex shrink-0 items-center gap-3">
+			<div className="flex flex-wrap items-center gap-3">
 				<TagsRow tags={table.tags ?? []} />
 				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
 					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
@@ -196,8 +186,8 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
 			data-testid={`table-edit-card-${table.name}`}
 		>
-			<div className="flex items-center gap-5">
-				<div className="flex min-w-0 flex-1 items-center gap-1">
+			<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+				<div className="flex min-w-40 flex-1 items-center gap-1">
 					<Icon
 						name={IconName.Table}
 						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
@@ -206,8 +196,11 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 						{table.name}
 					</span>
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
+					<span className="sr-only">
+						{table.description_certified === true ? 'Certified' : 'Not certified'}
+					</span>
 				</div>
-				<div className="flex shrink-0 items-center gap-3">
+				<div className="flex flex-wrap items-center gap-3">
 					<TagsRow
 						tags={tags}
 						editor={

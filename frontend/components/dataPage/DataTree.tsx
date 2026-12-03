@@ -142,8 +142,11 @@ export type DataTreeProps = {
 	onTreeDataUpdated?: (databases: Database[]) => void;
 };
 
-// Each tree level steps 16px in from its parent, as the design system draws it.
-const INDENT_PX = 16;
+// Each tree level steps 16px in from its parent, as the design system draws it. Whole class
+// names, so Tailwind finds them; the tree is at most six levels deep (root to skeleton).
+const INDENT_CLASSES = ['pl-0', 'pl-4', 'pl-8', 'pl-12', 'pl-16', 'pl-20'] as const;
+const indentClass = (depth: number): string =>
+	INDENT_CLASSES[Math.min(depth, INDENT_CLASSES.length - 1)];
 
 // A row is the expand arrow plus a pill holding the node's icon and name. The
 // two are separate targets with their own hover: the arrow only expands and
@@ -172,7 +175,7 @@ const TREE_ICON_MASK: Partial<Record<IconName, string>> = {
 	[IconName.Column]: '[mask-image:url(/side-panel/column.svg)]',
 };
 
-function TreeIcon({ icon, title }: { icon: IconName; title?: string }) {
+const TreeIcon = ({ icon, title }: { icon: IconName; title?: string }) => {
 	const mask = TREE_ICON_MASK[icon];
 	// Views and materialized views have no design library icon yet, so they
 	// keep the app's own, centered in the same 24px slot.
@@ -187,16 +190,15 @@ function TreeIcon({ icon, title }: { icon: IconName; title?: string }) {
 			<Icon name={icon} className="size-4" />
 		</span>
 	);
-}
+};
 
 /** Placeholder for a branch whose children are still being read. */
-function TreeSkeletonRow({ depth }: { depth: number }) {
+const TreeSkeletonRow = ({ depth }: { depth: number }) => {
 	return (
 		<div
 			role="status"
 			aria-label="Loading"
-			className="flex h-8 items-center gap-1 py-0.5"
-			style={{ paddingLeft: depth * INDENT_PX }}
+			className={`flex h-8 items-center gap-1 py-0.5 ${indentClass(depth)}`}
 		>
 			<span className="size-6 shrink-0" aria-hidden />
 			<span className="flex w-44 min-w-0 animate-pulse items-center gap-1 py-1 pr-1 pl-px">
@@ -220,9 +222,9 @@ function TreeSkeletonRow({ depth }: { depth: number }) {
 			</span>
 		</div>
 	);
-}
+};
 
-function Row({
+const Row = ({
 	depth,
 	open,
 	onToggle,
@@ -250,10 +252,7 @@ function Row({
 	href?: string;
 	/** Branch rows: opens the node when its pill is clicked. */
 	onActivate?: () => void;
-}) {
-	// The indent is a runtime value per depth, so it cannot be a class.
-	const style = { paddingLeft: depth * INDENT_PX };
-
+}) => {
 	// Leaves keep an empty arrow slot so their icons line up under a sibling
 	// branch's icon, as in the design.
 	const arrow = hasChildren ? (
@@ -284,7 +283,7 @@ function Row({
 	);
 
 	return (
-		<div className={ROW_CLASS} style={style}>
+		<div className={`${ROW_CLASS} ${indentClass(depth)}`}>
 			{arrow}
 			{href && !hasChildren ? (
 				<Link
@@ -307,9 +306,9 @@ function Row({
 			)}
 		</div>
 	);
-}
+};
 
-function ColumnBlock({
+const ColumnBlock = ({
 	depth,
 	column,
 	columnFocusPath,
@@ -321,7 +320,7 @@ function ColumnBlock({
 	columnFocusPath: string;
 	selectedId?: string;
 	pathBase: string;
-}) {
+}) => {
 	return (
 		<div>
 			<Row
@@ -335,9 +334,9 @@ function ColumnBlock({
 			/>
 		</div>
 	);
-}
+};
 
-function TableBlock({
+const TableBlock = ({
 	depth,
 	table,
 	tableFocusPath,
@@ -355,7 +354,7 @@ function TableBlock({
 	selectedId?: string;
 	pathBase: string;
 	onLoadColumns: (tableCompoundId: string) => Promise<void>;
-}) {
+}) => {
 	const router = useRouter();
 	const focusInsideTable = focusIsInsideSubtree(tableFocusPath, selectedId);
 	const [open, setOpen] = useOpenBranch(tableFocusPath, focusInsideTable, selectedId, false);
@@ -426,9 +425,9 @@ function TableBlock({
 				: null}
 		</div>
 	);
-}
+};
 
-function SchemaBlock({
+const SchemaBlock = ({
 	depth,
 	databaseId,
 	schema,
@@ -444,7 +443,7 @@ function SchemaBlock({
 	pathBase: string;
 	onLoadColumns: (tableCompoundId: string) => Promise<void>;
 	onLoadTables: (schemaCompoundId: string) => Promise<void>;
-}) {
+}) => {
 	const router = useRouter();
 	const schemaFocusPath = `${databaseId}|${schema.id}`;
 	const schemaLoadRef = schemaFocusPath;
@@ -517,9 +516,9 @@ function SchemaBlock({
 				: null}
 		</div>
 	);
-}
+};
 
-function DatabaseBlock({
+const DatabaseBlock = ({
 	depth,
 	database,
 	selectedId,
@@ -535,7 +534,7 @@ function DatabaseBlock({
 	onLoadColumns: (tableCompoundId: string) => Promise<void>;
 	onLoadSchemas: (dbId: string) => Promise<boolean>;
 	onLoadTables: (schemaCompoundId: string) => Promise<void>;
-}) {
+}) => {
 	const router = useRouter();
 	const focusInsideDatabase = focusIsInsideSubtree(database.id, selectedId);
 	const [open, setOpen] = useOpenBranch(database.id, focusInsideDatabase, selectedId, false);
@@ -605,7 +604,7 @@ function DatabaseBlock({
 				: null}
 		</div>
 	);
-}
+};
 
 // Open-state key for the root; no catalog id can collide with it.
 const ALL_DATA_NODE_ID = '__all_data__';
@@ -615,7 +614,7 @@ const ALL_DATA_NODE_ID = '__all_data__';
  * hangs one level under it. Its label opens that page; its arrow folds the
  * whole catalog away.
  */
-function AllDataBlock({
+const AllDataBlock = ({
 	selectedId,
 	pathBase,
 	hasDatabases,
@@ -625,7 +624,7 @@ function AllDataBlock({
 	pathBase: string;
 	hasDatabases: boolean;
 	children: ReactNode;
-}) {
+}) => {
 	const router = useRouter();
 	// Every catalog node is below the root, so any focus keeps it open.
 	const [open, setOpen] = useOpenBranch(ALL_DATA_NODE_ID, selectedId != null, selectedId, true);
@@ -648,7 +647,7 @@ function AllDataBlock({
 			{open ? children : null}
 		</div>
 	);
-}
+};
 
 export function DataTree({
 	initialDatabases,

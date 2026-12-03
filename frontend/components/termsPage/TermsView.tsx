@@ -1306,6 +1306,24 @@ export const TermsView = () => {
 				);
 				continue;
 			}
+			// Tags go first: attaching or detaching one is authorised by the term's current
+			// owner, so writing the owner change first could lock the editor out of the
+			// tag change it started with.
+			let tagsFailed = false;
+			if (draft.tags !== undefined) {
+				const { error: tagError, tags } = await syncTags({
+					type: TagItemType.Term,
+					itemId: termId,
+					current: term.tags ?? [],
+					nextIds: draft.tags.map((tag) => tag.id),
+				});
+				patchTerm(termId, { tags });
+				if (tagError != null) {
+					tagsFailed = true;
+					failed[termId] = { tags: draft.tags };
+					messages.push(`${term.name}: ${tagError}`);
+				}
+			}
 			const patch: { description?: string; owner_id?: string | null } = {};
 			if (draft.description !== undefined && draft.description !== (term.description ?? '')) {
 				patch.description = draft.description;
@@ -1318,7 +1336,8 @@ export const TermsView = () => {
 			if (Object.keys(patch).length > 0) {
 				const res = await termsApi.update(termId, patch);
 				if (res.error) {
-					failed[termId] = draft;
+					// Keep what did not save; tags that did save are no longer a draft.
+					failed[termId] = tagsFailed ? draft : { ...draft, tags: undefined };
 					messages.push(`${term.name}: ${res.message ?? 'Failed to update term'}`);
 					continue;
 				}
@@ -1327,23 +1346,12 @@ export const TermsView = () => {
 					owner_id: res.data.owner_id,
 				});
 			}
-			if (draft.tags !== undefined) {
-				const { error: tagError, tags } = await syncTags({
-					type: TagItemType.Term,
-					itemId: termId,
-					current: term.tags ?? [],
-					nextIds: draft.tags.map((tag) => tag.id),
-				});
-				patchTerm(termId, { tags });
-				if (tagError != null) {
-					failed[termId] = { tags: draft.tags };
-					messages.push(`${term.name}: ${tagError}`);
-				}
-			}
 		}
 		setSavingDrafts(false);
 		if (messages.length === 0) {
 			stopListEditing();
+			// A saved tag or owner may no longer match the filters that are applied.
+			reloadTerms();
 			return;
 		}
 		setDrafts(failed);
