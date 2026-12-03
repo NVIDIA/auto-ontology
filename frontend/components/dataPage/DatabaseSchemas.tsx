@@ -18,8 +18,14 @@ import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { searchSchemas } from '@/lib/data/schema-list';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
-import type { DatabaseSchemasProps, SchemaEdit } from '@/types/dataConnectors';
-import { OwnerPermission, type Owner } from '@/types/owners';
+import type {
+	DatabaseSchemasProps,
+	SchemaCardProps,
+	SchemaEdit,
+	SchemaEditCardProps,
+	SchemaListProps,
+} from '@/types/dataConnectors';
+import { OwnerPermission } from '@/types/owners';
 import type { Schema } from '@/types/datasources';
 import {
 	CatalogToolbar,
@@ -51,18 +57,7 @@ const SchemaStats = ({ schema }: { schema: Schema }) => (
 );
 
 /** One schema as a card: its name and owner, then how many tables it holds. */
-const SchemaCard = ({
-	databaseId,
-	schema,
-	owners,
-	disabled = false,
-}: {
-	databaseId: string;
-	schema: Schema;
-	owners: Owner[];
-	/** Edit mode: a read-only card stays put, so leaving does not drop another card's draft. */
-	disabled?: boolean;
-}) => {
+const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCardProps) => {
 	const className = `${CARD_SURFACE} flex flex-col gap-2 p-5`;
 	const testId = `schema-card-${schema.schema_name}`;
 	const content = (
@@ -101,20 +96,7 @@ const SchemaCard = ({
 };
 
 /** One schema in edit mode: the description and owner can change. */
-const SchemaEditCard = ({
-	schema,
-	owners,
-	draft,
-	onChange,
-	disabled,
-}: {
-	schema: Schema;
-	owners: Owner[];
-	draft: SchemaEdit;
-	onChange: (patch: SchemaEdit) => void;
-	/** True while a save is pending, so a change cannot slip in behind it. */
-	disabled: boolean;
-}) => {
+const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEditCardProps) => {
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : schema.owner_id;
 	const description = draft.description ?? schema.description ?? '';
 	return (
@@ -159,23 +141,7 @@ const SchemaEditCard = ({
 };
 
 /** The list layout: one row per schema, same fields as the card. */
-const SchemaList = ({
-	databaseId,
-	schemas,
-	owners,
-	edit,
-}: {
-	databaseId: string;
-	schemas: Schema[];
-	owners: Owner[];
-	/** Set in edit mode: the drafts and how to change one; the list stays a list. */
-	edit?: {
-		drafts: Record<string, SchemaEdit>;
-		canEdit: (schema: Schema) => boolean;
-		onChange: (schema: Schema, patch: SchemaEdit) => void;
-		disabled: boolean;
-	};
-}) => (
+const SchemaList = ({ databaseId, schemas, owners, edit }: SchemaListProps) => (
 	<div className={TABLE_FRAME}>
 		<table className="w-full border-collapse text-sm">
 			<thead>

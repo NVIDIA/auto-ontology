@@ -39,6 +39,8 @@ import type {
 	TableEdit,
 	TableEditCardProps,
 	TableListProps,
+	TableTagsEditorProps,
+	TagCreationContextValue,
 } from '@/types/dataConnectors';
 import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
@@ -67,26 +69,14 @@ const tablePath = (databaseId: string, schemaId: string, table: Table): string =
  * How a tags editor tells the page that a tag is being made: `+1` when it starts and `-1` when it
  * ends. Save waits for none to be pending, so a tag cannot land on a draft a save is about to clear.
  */
-const TagCreationContext = createContext<{
-	track: (delta: number, session: number) => void;
-	/** Which edit session is open, as a number that changes each time one starts or ends. */
-	session: () => number;
-	/** Puts a tag on a table's draft, whatever that draft holds by now. */
-	addTag: (tableId: string, tag: TagChip) => void;
-}>({ track: () => {}, session: () => 0, addTag: () => {} });
+const TagCreationContext = createContext<TagCreationContextValue>({
+	track: () => {},
+	session: () => 0,
+	addTag: () => {},
+});
 
 /** The pencil beside a table's tags: opens the tag picker, which edits the card's draft. */
-const TableTagsEditor = ({
-	tableId,
-	tags,
-	onChange,
-	disabled,
-}: {
-	tableId: string;
-	tags: TagChip[];
-	onChange: (tags: TagChip[]) => void;
-	disabled: boolean;
-}) => {
+const TableTagsEditor = ({ tableId, tags, onChange, disabled }: TableTagsEditorProps) => {
 	const queryClient = useQueryClient();
 	const { track: trackCreation, session, addTag } = useContext(TagCreationContext);
 	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());

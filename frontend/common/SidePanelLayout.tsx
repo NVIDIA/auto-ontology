@@ -11,24 +11,8 @@ import {
 	useState,
 	type KeyboardEvent,
 	type PointerEvent,
-	type ReactNode,
 } from 'react';
-
-export type SidePanelLayoutProps = {
-	panel: ReactNode;
-	children: ReactNode;
-	panelAriaLabel?: string;
-	expandAriaLabel?: string;
-	collapseAriaLabel?: string;
-	className?: string;
-	defaultCollapsed?: boolean;
-	expandedWidthClass?: string;
-	collapsedWidthClass?: string;
-	/** Adds the design system's drag bar on the panel's right edge to resize it. */
-	resizable?: boolean;
-	minWidth?: number;
-	maxWidth?: number;
-};
+import type { SidePanelLayoutProps } from '@/types/sidePanelLayout';
 
 // The design system's side panel colors: page background and the divider the
 // panel draws against the page and under its header.
