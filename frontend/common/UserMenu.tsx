@@ -78,6 +78,8 @@ export const UserMenu = ({ version }: { version?: string }) => {
 
 	return (
 		<Popover
+			// Return focus to the avatar button when the menu closes.
+			restoreFocus
 			// The Mode list is portaled out of this panel, so a press in it would
 			// otherwise count as outside and close the menu before the click lands.
 			ignorePress={isInModeList}
