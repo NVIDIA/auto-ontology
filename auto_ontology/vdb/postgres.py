@@ -30,6 +30,12 @@ logger = logging.getLogger(__name__)
 
 _DATABASE_METADATA_COLUMN = "database_name"
 _LABEL_METADATA_COLUMN = "label"
+#: Metadata key tagging every staged row with the ingest attempt -- one
+#: ``run_ingest`` call -- that wrote it. The staging collection is shared
+#: by every run on a database; the tag is what makes a run's staged rows
+#: its own, so a publish can move exactly its own set and a discard can
+#: drop exactly its own rows, whatever else is staged alongside.
+INGEST_ATTEMPT_METADATA_KEY = "ingest_attempt"
 #: ``PGVectorStore``'s default, which ``_get_store`` does not override.
 _CONTENT_COLUMN = "content"
 
@@ -428,8 +434,15 @@ class PostgresVDB:
         )
         return inserted
 
-    def delete_by_database(self, database_name: str) -> list[str]:
+    def delete_by_database(
+        self, database_name: str, *, attempt: str | None = None
+    ) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
+
+        With *attempt*, only the rows that ingest attempt staged are
+        deleted -- the discard one run makes of its own staged rows must
+        not take a concurrent run's rows out of the shared staging
+        collection with them.
 
         Returns the list of deleted row IDs (empty if the table doesn't exist
         or no rows match).
@@ -446,6 +459,8 @@ class PostgresVDB:
         filter: dict[str, Any] = {
             _DATABASE_METADATA_COLUMN: database_name,
         }
+        if attempt is not None:
+            filter[INGEST_ATTEMPT_METADATA_KEY] = attempt
 
         existing = store.get(
             where=filter,
@@ -457,6 +472,184 @@ class PostgresVDB:
 
         store.delete(filter=filter)
         return ids
+
+    def publish_from(
+        self,
+        staging: "PostgresVDB",
+        expected: int | None = None,
+        *,
+        attempt: str | None = None,
+    ) -> int:
+        """Replace this database's rows with the ones staged in *staging*.
+
+        One transaction: delete this database's live rows, copy the staged
+        rows in, then clear them from staging — so a reader sees the old
+        index or the new one, never a mix, and a failure part-way leaves the
+        old index in place. Publishes for the same database are serialized
+        on an advisory lock, so two of them cannot interleave into a live
+        index holding both runs' rows. Returns the number of rows
+        published.
+
+        Both stores must be bound to the same database and the same
+        Postgres: the copy is a single statement against both tables, and
+        the staged rows it moves are this database's only.
+
+        When *attempt* is given, the copy moves only that ingest attempt's
+        rows and the staging clear removes only those rows. The staging
+        collection is shared by every run on this database, and a count
+        alone cannot tell one run's rows from another's: two runs that
+        stage the same number of rows are indistinguishable to it, so
+        without the attempt filter the swap can install the other run's
+        set -- complete, and the wrong rows entirely -- while this run
+        reports success. The attempt tag is the ownership check: a run
+        publishes the rows it staged, identified as its own, or fails.
+
+        When *expected* is given, the copy must move exactly that many rows
+        or the transaction rolls back and the publish raises. Even scoped
+        to an attempt, what staging holds at publish time may be less
+        than the calling run wrote -- a reset swept the collection, or a
+        chunk write never landed -- and the caller's own count cannot see
+        the shortfall, so without this check the swap would install a
+        partial index while the run still reports success.
+
+        Rows staged before attempt tagging existed carry no tag: no
+        publish or discard scoped to an attempt will ever match them,
+        and only a reset of the data layer removes them.
+        """
+        database_name = self.database_name
+        if not database_name:
+            raise ValueError("publish_from requires a database-bound store")
+        if staging.database_name != database_name:
+            raise ValueError(
+                "publish_from requires the staging store for the same database"
+            )
+
+        # Creates the live table on a first publish, when nothing has ever
+        # been written to it.
+        self._get_store()
+        if not staging._table_exists():
+            if expected:
+                raise RuntimeError(
+                    "PostgresVDB.publish_from: no staging table for database "
+                    f"{database_name}, expected {expected} staged row(s); "
+                    "refusing to publish"
+                )
+            return 0
+
+        live_table = sql.Identifier(self.schema_name, self.collection_name)
+        staging_table = sql.Identifier(staging.schema_name, staging.collection_name)
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                # Serialize publishes for one database. Under READ
+                # COMMITTED, a second publish's DELETE can miss the rows
+                # a still-uncommitted first publish is inserting, so both
+                # swaps would commit and the live index would end up
+                # holding both runs' rows while both report success. The
+                # advisory lock is held to commit, so publishes for this
+                # database queue instead of interleaving; other databases
+                # hash to other locks and are unaffected.
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (database_name,),
+                )
+                columns = self._shared_columns(cur, staging)
+                if not columns:
+                    if expected:
+                        raise RuntimeError(
+                            "PostgresVDB.publish_from: no columns shared with "
+                            f"staging for database {database_name}, expected "
+                            f"{expected} staged row(s); refusing to publish"
+                        )
+                    return 0
+                column_list = sql.SQL(", ").join(
+                    sql.Identifier(name) for name in columns
+                )
+                database_column = sql.Identifier(_DATABASE_METADATA_COLUMN)
+                # With an attempt, both the copy and the staging clear are
+                # scoped to that attempt's rows: the rest of staging is
+                # other runs' work, not this publish's to move or remove.
+                attempt_filter = sql.SQL("")
+                attempt_params: tuple[str, ...] = ()
+                if attempt is not None:
+                    attempt_filter = sql.SQL(
+                        " AND langchain_metadata ->> {} = %s"
+                    ).format(sql.Literal(INGEST_ATTEMPT_METADATA_KEY))
+                    attempt_params = (attempt,)
+                cur.execute(
+                    sql.SQL("DELETE FROM {table} WHERE {database} = %s").format(
+                        table=live_table, database=database_column
+                    ),
+                    (database_name,),
+                )
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {live} ({columns}) "
+                        "SELECT {columns} FROM {staging} "
+                        "WHERE {database} = %s"
+                    ).format(
+                        live=live_table,
+                        staging=staging_table,
+                        columns=column_list,
+                        database=database_column,
+                    )
+                    + attempt_filter,
+                    (database_name, *attempt_params),
+                )
+                published = cur.rowcount
+                if expected is not None and published != expected:
+                    # Staging held more or fewer rows than the caller
+                    # wrote — a concurrent run shares the collection.
+                    # Raising here rolls the whole swap back: the live
+                    # rows the DELETE above removed are restored, and the
+                    # staged rows stay staged.
+                    raise RuntimeError(
+                        "PostgresVDB.publish_from: copied "
+                        f"{published} staged row(s) for database "
+                        f"{database_name}, expected {expected}; the staged "
+                        "set is not the caller's complete index, so the "
+                        "publish was rolled back"
+                    )
+                cur.execute(
+                    sql.SQL("DELETE FROM {table} WHERE {database} = %s").format(
+                        table=staging_table, database=database_column
+                    )
+                    + attempt_filter,
+                    (database_name, *attempt_params),
+                )
+            conn.commit()
+
+        logger.info(
+            "PostgresVDB.publish_from: published %d rows for database %s "
+            "from %s into %s",
+            published,
+            database_name,
+            staging.collection_name,
+            self.collection_name,
+        )
+        return published
+
+    def _shared_columns(self, cur: Any, staging: "PostgresVDB") -> list[str]:
+        """Columns both this store's table and *staging*'s carry, in this
+        table's order — the set an ``INSERT ... SELECT`` can copy."""
+
+        def _columns(schema_name: str, table_name: str) -> list[str]:
+            cur.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = %s AND table_name = %s
+                ORDER BY ordinal_position
+                """,
+                (schema_name, table_name),
+            )
+            return [row[0] for row in cur.fetchall()]
+
+        staged = set(_columns(staging.schema_name, staging.collection_name))
+        return [
+            name
+            for name in _columns(self.schema_name, self.collection_name)
+            if name in staged
+        ]
 
     def delete_all(self) -> int:
         """Delete every row in the collection.

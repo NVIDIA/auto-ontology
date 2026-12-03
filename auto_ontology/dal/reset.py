@@ -32,11 +32,13 @@ from sqlalchemy import delete, select, union
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.vdb import (
+    DATA_VDB_STAGING_COLLECTION,
     get_conversation_semantic_vdb,
     get_conversation_vdb,
     get_data_vdb,
     get_one_hop_path_vdb,
     get_semantic_vdb,
+    get_vdb,
 )
 
 logger = logging.getLogger(__name__)
@@ -371,10 +373,14 @@ def _delete_data_vectors(database_name: str | None) -> int:
     """The non-transactional half — see :func:`_delete_semantic_vectors`.
 
     Covers every data-tier collection: the catalog's, the conversation turns',
-    and the conversation graph's nodes and paths. Their rows are swept by the
-    cascade off ``catalog_database``, but vectors are not foreign keys and
-    nothing removes them implicitly -- a collection left out here would keep
-    answering searches for rows that are gone.
+    the conversation graph's nodes and paths, and the ingest staging
+    collection. Their rows are swept by the cascade off ``catalog_database``,
+    but vectors are not foreign keys and nothing removes them implicitly --
+    a collection left out here would keep answering searches for rows that
+    are gone. Staging is swept for a different reason: nothing searches it,
+    but rows a killed ingest left behind would otherwise sit there for the
+    life of the database, and a reset is the one moment no ingest is
+    supposed to be mid-flight.
     """
     data_deleted = 0
     for vdb in (
@@ -382,6 +388,7 @@ def _delete_data_vectors(database_name: str | None) -> int:
         get_conversation_vdb(),
         get_conversation_semantic_vdb(),
         get_one_hop_path_vdb(),
+        get_vdb(collection_name=DATA_VDB_STAGING_COLLECTION),
     ):
         if database_name is None:
             data_deleted += vdb.delete_all()

@@ -10,6 +10,14 @@ from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.vdb.postgres import PostgresVDB
 
 DATA_VDB_COLLECTION: str = "data_objects_layer"
+
+#: Where a catalog refresh stages its replacement rows while they embed.
+#:
+#: Nothing searches this collection. ``run_ingest`` writes the new index here
+#: and publishes it into :data:`DATA_VDB_COLLECTION` only once every expected
+#: row is in, so a refresh that fails part-way leaves the live index serving
+#: the previous run's rows instead of a partial replacement.
+DATA_VDB_STAGING_COLLECTION: str = f"{DATA_VDB_COLLECTION}_staging"
 SEMANTIC_VDB_COLLECTION: str = "semantic_layer"
 
 #: Chat transcripts, one vector per question/answer pair.

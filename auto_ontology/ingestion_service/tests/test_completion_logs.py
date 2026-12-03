@@ -21,6 +21,7 @@ import logging
 import threading
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler
@@ -72,7 +73,9 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
     monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
-    monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
+    monkeypatch.setattr(
+        mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pd.DataFrame()
+    )
     monkeypatch.setattr(
         mod, "batch_embed_chunks", lambda rows, params, label="": iter(())
     )
@@ -140,7 +143,7 @@ def test_run_ingest_tags_persisted_columns_before_embedding(
     def embedding_rows(**_kwargs: Any) -> Any:
         def build(pair: Any) -> Any:
             order.append("embedding")
-            return pair
+            return pd.DataFrame()
 
         return build
 
