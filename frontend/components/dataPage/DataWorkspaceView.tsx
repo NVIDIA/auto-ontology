@@ -41,6 +41,7 @@ import {
 	patchNodeInTree,
 } from '@/lib/data/datasource-tree-merge';
 import { datasources } from '@/api/datasources';
+import { launchConfetti } from '@/lib/confetti';
 
 export type DataWorkspaceViewProps = Record<string, never>;
 
@@ -122,6 +123,8 @@ export function DataWorkspaceView() {
 	const [certError, setCertError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 
+	// Certifying saves immediately, but the confetti waits for Save; Cancel drops it.
+	const celebrateOnSaveRef = useRef(false);
 	const databasesRef = useRef<Database[]>([]);
 	const [treeDatabases, setTreeDatabases] = useState<Database[]>([]);
 	const [treeDataEpoch, setTreeDataEpoch] = useState(0);
@@ -422,6 +425,7 @@ export function DataWorkspaceView() {
 				return;
 			}
 			setCertError(null);
+			celebrateOnSaveRef.current = certified;
 			applyNodePatch(focusedEntityId, { description_certified: certified });
 		},
 		[applyNodePatch, focusedEntityId],
@@ -437,6 +441,7 @@ export function DataWorkspaceView() {
 				return;
 			}
 			setCertError(null);
+			celebrateOnSaveRef.current = certified;
 			applyNodePatch(rowId, { description_certified: certified });
 		},
 		[applyNodePatch],
@@ -579,6 +584,13 @@ export function DataWorkspaceView() {
 						treeDataEpoch={treeDataEpoch}
 						getSinglePage={getSinglePage}
 						onPatchEdits={handleSave}
+						onSave={() => {
+							if (celebrateOnSaveRef.current) launchConfetti();
+							celebrateOnSaveRef.current = false;
+						}}
+						onCancel={() => {
+							celebrateOnSaveRef.current = false;
+						}}
 						onDataTableRowClick={handleDataTableRowClick}
 						onCertificationChange={handleCertificationChange}
 						onDataTableCertificationChange={handleChildCertificationChange}
