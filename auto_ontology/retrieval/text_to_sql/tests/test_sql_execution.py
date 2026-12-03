@@ -123,6 +123,13 @@ def test_sqlite_connector_preserves_duplicate_column_values_through_run_sql(
             "SELECT * FROM public.users WHERE email LIKE '%@public.example.org'",
             "SELECT * FROM users WHERE email LIKE '%@public.example.org'",
         ),
+        # Only the qualifier is removed; the rest is not regenerated, which
+        # would turn the cast into DATE(...) and change the value returned.
+        (
+            "SELECT CAST('2024-01-02' AS DATE) AS d FROM public.t",
+            "SELECT CAST('2024-01-02' AS DATE) AS d FROM t",
+        ),
+        ('SELECT * FROM "public" . t -- public.t', "SELECT * FROM t -- public.t"),
     ],
 )
 def test_sqlite_strips_the_public_schema_but_not_literals(

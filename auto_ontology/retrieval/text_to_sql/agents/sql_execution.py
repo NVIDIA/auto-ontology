@@ -53,33 +53,47 @@ class QueryResponse:
 def _sanitize_sql_for_dialect(sql: str, dialect: str) -> str:
     """Strip invalid schema qualifiers for dialects that don't use them.
 
-    For sqlite, a ``public`` schema is dropped from table and column references
-    in the parsed statement, so a string literal such as ``'Public. Library'``
-    or ``'%@public.example.org'`` is never rewritten. *sql* comes back as given
-    when there is nothing to strip, and the text substitution is kept for a
-    statement sqlglot cannot parse.
+    For sqlite, sqlglot only *locates* a ``public`` schema on table and column
+    references; that span is cut out of the original text, which is never
+    regenerated. So a string literal such as ``'Public. Library'`` is left
+    alone, and so is everything else in the statement: regenerating it would
+    also rewrite expressions (sqlite's generator turns ``CAST(x AS DATE)`` into
+    ``DATE(x)``, which returns a different value). A statement sqlglot cannot
+    parse, or parses only as an opaque command, keeps the text substitution.
     """
     if (dialect or "").lower() != "sqlite":
         return sql
+
+    def substituted() -> str:
+        return re.sub(r"\bPUBLIC\.", "", sql, flags=re.IGNORECASE)
+
     try:
         statements = sqlglot.parse(sql, read="sqlite")
     except sqlglot.errors.SqlglotError:
-        return re.sub(r"\bPUBLIC\.", "", sql, flags=re.IGNORECASE)
-    changed = False
+        return substituted()
+    if any(s is None or isinstance(s, exp.Command) for s in statements):
+        return substituted()
+    cuts: set[tuple[int, int]] = set()
     for statement in statements:
-        if statement is None:
-            continue
         for node in statement.find_all(exp.Table, exp.Column):
             for part in ("catalog", "db"):
                 qualifier = node.args.get(part)
-                if qualifier is not None and qualifier.name.lower() == "public":
-                    node.set(part, None)
-                    changed = True
-    if not changed:
-        return sql
-    return "; ".join(
-        statement.sql(dialect="sqlite") for statement in statements if statement
-    )
+                if not isinstance(qualifier, exp.Identifier):
+                    continue
+                if qualifier.name.lower() != "public":
+                    continue
+                start, end = qualifier.meta.get("start"), qualifier.meta.get("end")
+                if start is None or end is None:
+                    return substituted()
+                # The span runs through the dot after the qualifier, and any
+                # whitespace after it: ``public . t`` becomes ``t``.
+                stop = sql.index(".", end + 1) + 1
+                while stop < len(sql) and sql[stop].isspace():
+                    stop += 1
+                cuts.add((start, stop))
+    for start, stop in sorted(cuts, reverse=True):
+        sql = sql[:start] + sql[stop:]
+    return sql
 
 
 def _sql_correction_for(
