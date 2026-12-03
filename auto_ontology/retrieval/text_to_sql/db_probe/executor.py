@@ -30,6 +30,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
+
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.retrieval.text_to_sql.db_probe.config import (
@@ -49,12 +52,50 @@ _FORBIDDEN = re.compile(
 )
 _LIMIT_RE = re.compile(r"\blimit\b", re.IGNORECASE)
 
+_STRING_TOKENS = frozenset(
+    getattr(TokenType, name)
+    for name in (
+        "STRING",
+        "NATIONAL_STRING",
+        "RAW_STRING",
+        "HEREDOC_STRING",
+        "BIT_STRING",
+        "HEX_STRING",
+        "BYTE_STRING",
+        "UNICODE_STRING",
+    )
+    if hasattr(TokenType, name)
+)
 
-def is_read_only_select(sql: str) -> bool:
-    """Return ``True`` only for a single, side-effect-free ``SELECT``/``WITH`` query."""
+
+def _statement_text(sql: str, dialect: Optional[str] = None) -> str:
+    """*sql* as the checks below should see it: literals emptied, comments gone.
+
+    The keyword, ``;`` and ``LIMIT`` checks are about the statement, not the
+    values it compares against. Probes are built from the submitted query's own
+    filter values, so ``status = 'Update pending'`` must not read as an UPDATE,
+    nor ``note = 'a;b'`` as two statements. Tokenizing (rather than masking
+    quotes by hand) keeps a quote inside a comment from hiding real code. When
+    *sql* does not tokenize, it is checked as written.
+    """
+    try:
+        tokens = Dialect.get_or_raise(dialect).tokenize(sql)
+    except Exception:  # noqa: BLE001 - any tokenizer failure: check the raw text
+        return sql
+    return " ".join(
+        "''" if token.token_type in _STRING_TOKENS else token.text for token in tokens
+    )
+
+
+def is_read_only_select(sql: str, dialect: Optional[str] = None) -> bool:
+    """Return ``True`` only for a single, side-effect-free ``SELECT``/``WITH`` query.
+
+    *dialect* is the sqlglot dialect the statement is written in; it decides
+    what counts as a string literal (backslash escapes, dollar quoting).
+    """
     if not sql:
         return False
-    stripped = sql.strip().rstrip(";").strip()
+    stripped = _statement_text(sql, dialect).strip().rstrip(";").strip()
     if not stripped:
         return False
     # Reject multi-statement payloads (anything with an interior ';').
@@ -68,10 +109,13 @@ def is_read_only_select(sql: str) -> bool:
     return True
 
 
-def _ensure_limit(sql: str, max_rows: int) -> str:
-    """Append ``LIMIT max_rows`` when the query has no explicit LIMIT."""
+def _ensure_limit(sql: str, max_rows: int, dialect: Optional[str] = None) -> str:
+    """Append ``LIMIT max_rows`` when the query has no explicit LIMIT.
+
+    A ``limit`` inside a literal or a comment is not a LIMIT clause.
+    """
     stripped = sql.strip().rstrip(";").strip()
-    if _LIMIT_RE.search(stripped):
+    if _LIMIT_RE.search(_statement_text(stripped, dialect)):
         return stripped
     return f"{stripped} LIMIT {max_rows}"
 
@@ -157,13 +201,14 @@ class ProbeExecutor:
             self.log.append(entry)
             return entry
 
-        if not is_read_only_select(sql):
+        dialect = getattr(self.connector, "dialect", None)
+        if not is_read_only_select(sql, dialect):
             entry["error"] = "rejected: not a single read-only SELECT"
             logger.warning("Probe rejected (not read-only): %s", sql)
             self.log.append(entry)
             return entry
 
-        bounded_sql = _ensure_limit(sql, self.max_rows)
+        bounded_sql = _ensure_limit(sql, self.max_rows, dialect)
         entry["sql"] = bounded_sql
         self.calls += 1
 

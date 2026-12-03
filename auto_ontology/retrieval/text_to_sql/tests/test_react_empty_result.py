@@ -376,3 +376,41 @@ def test_a_final_run_sql_is_told_to_run_again(
     )
 
     assert "run this version with final=true again" in observation
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # Probes are built from the submitted query's own filter values.
+        "SELECT 1 FROM orders WHERE status = 'Update pending' LIMIT 1",
+        "SELECT DISTINCT category AS value FROM products "
+        "WHERE category IN ('drop shipping') LIMIT 6",
+        "SELECT 1 FROM t WHERE note = 'a;b' LIMIT 1",
+    ],
+)
+def test_a_keyword_or_semicolon_inside_a_literal_does_not_reject_a_probe(
+    sql: str,
+) -> None:
+    assert executor_module.is_read_only_select(sql, "postgres")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1; DROP TABLE t",
+        "DELETE FROM t",
+        "SELECT * INTO x FROM t",
+        # A quote inside a comment must not hide the statement after it.
+        "SELECT 1 -- '\n; DELETE FROM t; --'",
+        "SELECT 1 /* ' */ ; DROP TABLE t",
+    ],
+)
+def test_a_writing_or_multi_statement_probe_is_still_rejected(sql: str) -> None:
+    assert not executor_module.is_read_only_select(sql, "postgres")
+
+
+def test_a_limit_inside_a_literal_still_gets_a_limit_clause() -> None:
+    bounded = executor_module._ensure_limit(
+        "SELECT 1 FROM t WHERE plan = 'no limit'", 5, "postgres"
+    )
+    assert bounded.endswith("LIMIT 5")
