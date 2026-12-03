@@ -42,6 +42,7 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
+    held_back_result,
 )
 from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
@@ -150,25 +151,30 @@ def submit(
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
-    if not _can_run_queries(ctx):
-        # Running it would be refused, and a refusal is not a wrong query.
-        unrun = QueryResponse(result=[], sliced=False)
-        submission = Submission(sql, (response or "").strip(), assumptions, unrun)
-        ctx.submitted_database = getattr(connector, "database_name", None)
-        return "Accepted without running it: no budget left for a query.", submission
-    db_response = _run_sql(
-        sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
-    )
-    if db_response.error:
-        return (
-            f"Not accepted. The database returned an error: {db_response.error}",
-            None,
+    db_response = held_back_result(ctx, connector, check.statement)
+    if db_response is None:
+        if not _can_run_queries(ctx):
+            # Running it would be refused, and a refusal is not a wrong query.
+            unrun = QueryResponse(result=[], sliced=False)
+            submission = Submission(sql, (response or "").strip(), assumptions, unrun)
+            ctx.submitted_database = getattr(connector, "database_name", None)
+            return (
+                "Accepted without running it: no budget left for a query.",
+                submission,
+            )
+        db_response = _run_sql(
+            sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
         )
-    if db_response.sql_correction:
-        return (
-            f"Not accepted. The query only runs as rewritten here; {resubmit} "
-            f"instead:\n{db_response.sql_correction}"
-        ), None
+        if db_response.error:
+            return (
+                f"Not accepted. The database returned an error: {db_response.error}",
+                None,
+            )
+        if db_response.sql_correction:
+            return (
+                f"Not accepted. The query only runs as rewritten here; {resubmit} "
+                f"instead:\n{db_response.sql_correction}"
+            ), None
     if rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
     ):
