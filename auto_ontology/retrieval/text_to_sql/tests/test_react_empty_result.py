@@ -278,6 +278,30 @@ def test_the_same_query_again_keeps_the_result_it_was_held_back_with(
     assert len(_executed(ctx)) == 1
 
 
+def test_the_same_query_routed_to_another_database_runs_there(
+    ctx: ToolContext,
+) -> None:
+    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    shop = ctx.connectors[0]
+    other = SQLiteConnector(
+        SCRIPT + "INSERT INTO sales_orders VALUES (13, '1', 'OPEN', 5);"
+    )
+    other.database_name = "other"
+    ctx.connectors.append(other)
+    ctx.database_name = "shop"
+    assert loop.submit(ctx, sql)[1] is None
+    ctx.database_name = "other"
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert submission.db_response.result == ['[{"n":1}]']
+    assert len(other.executed) == 1
+    assert ctx.submitted_database == "other"
+    assert shop.executed
+
+
 def test_a_null_sum_over_no_rows_is_held_back(ctx: ToolContext) -> None:
     observation, submission = loop.submit(
         ctx,

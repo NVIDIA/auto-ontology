@@ -151,7 +151,7 @@ def submit(
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
-    db_response = held_back_result(ctx, check.statement)
+    db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
         if not _can_run_queries(ctx):
             # Running it would be refused, and a refusal is not a wrong query.

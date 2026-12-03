@@ -81,9 +81,9 @@ class ToolContext:
     again is refused, while a question whose call failed can be asked again.
 
     ``empty_result_checked`` holds the queries ``submit`` held back once for
-    an empty result to check their filters, with the result; the same query is
-    accepted next with that result, and a query on the last answer attempt is
-    accepted without checking.
+    an empty result to check their filters, with the connector and result; the
+    same query is accepted next, with that result on the same connector, and a
+    query on the last answer attempt is accepted without checking.
 
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
