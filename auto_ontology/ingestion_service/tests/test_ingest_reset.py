@@ -222,3 +222,68 @@ def test_a_connection_recreated_after_a_delete_is_ingested_after_it(
         "ingest order_c start",
         "ingest order_c end",
     ]
+
+
+def test_a_recreation_does_not_authorise_an_ingest_requested_while_deleted(
+    ordering: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order from review: an ingest runs; the connection is deleted; a
+    scheduled pass asks to ingest it from a stale connector list; then the
+    connection is re-created. The stale request must still be skipped."""
+    import threading
+
+    import auto_ontology.ingestion_service.ingest as mod
+
+    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(mod, "get_connectors", lambda: [_Named("order_d")])
+    monkeypatch.setattr(mod, "replay_rules", lambda _source: None)
+
+    first = threading.Thread(target=mod.run_ingest, args=(_Named("order_d"),))
+    first.start()
+    assert ordering["ingest_started"].wait(5)
+    mod.trigger_delete_ingest("order_d")
+    stale = threading.Thread(target=mod.run_ingest, args=(_Named("order_d"),))
+    stale.start()
+    # Let the stale request take its ticket before the re-creation does.
+    for _ in range(100):
+        if mod._turns._next.get("order_d") == 3:
+            break
+        threading.Event().wait(0.01)
+    mod.trigger_ingest({"database": "order_d"})
+
+    ordering["release_ingest"].set()
+    first.join(5)
+    stale.join(5)
+    for _ in range(100):
+        if ordering["events"].count("ingest order_d end") == 2:
+            break
+        threading.Event().wait(0.05)
+    assert ordering["events"] == [
+        "ingest order_d start",
+        "ingest order_d end",
+        "delete order_d",
+        "ingest order_d start",
+        "ingest order_d end",
+    ]
+
+
+def test_a_request_whose_thread_does_not_start_does_not_block_the_queue(
+    ordering: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import auto_ontology.ingestion_service.ingest as mod
+
+    def refuse(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            mod.trigger_delete_ingest("order_e")
+
+    ordering["release_ingest"].set()
+    done = threading.Thread(target=mod.run_ingest, args=(_Named("order_e"),))
+    done.start()
+    done.join(5)
+    assert not done.is_alive()

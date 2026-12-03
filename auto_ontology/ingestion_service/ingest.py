@@ -100,12 +100,30 @@ class _Turns:
         self._condition = threading.Condition()
         self._next: dict[str, int] = {}
         self._serving: dict[str, int] = {}
+        self._abandoned: dict[str, set[int]] = {}
 
     def take(self, key: str) -> int:
         with self._condition:
             ticket = self._next.get(key, 0)
             self._next[key] = ticket + 1
             return ticket
+
+    def abandon(self, key: str, ticket: int) -> None:
+        """Give up a ticket whose operation will never run (its thread did not start).
+
+        Without this the queue would wait for it forever, and every later
+        ingest or delete of the database would hang behind it.
+        """
+        with self._condition:
+            self._abandoned.setdefault(key, set()).add(ticket)
+            self._skip_abandoned(key)
+
+    def _skip_abandoned(self, key: str) -> None:
+        abandoned = self._abandoned.get(key, set())
+        while self._serving.get(key, 0) in abandoned:
+            abandoned.discard(self._serving.get(key, 0))
+            self._serving[key] = self._serving.get(key, 0) + 1
+        self._condition.notify_all()
 
     @contextmanager
     def turn(self, key: str, ticket: int) -> Iterator[None]:
@@ -116,7 +134,7 @@ class _Turns:
         finally:
             with self._condition:
                 self._serving[key] = ticket + 1
-                self._condition.notify_all()
+                self._skip_abandoned(key)
 
 
 _turns = _Turns()
@@ -124,6 +142,10 @@ _turns = _Turns()
 # requested, cleared when an ingest is requested for a new connection, so the
 # latest request wins: a scheduled pass that loaded its connectors before the
 # delete skips the database instead of ingesting it back.
+#
+# Read when a request takes its ticket, not when it runs: by then a newer
+# ingest request may have cleared the mark, and it must not authorise a
+# request that was made while the database was deleted.
 _deleted: set[str] = set()
 _deleted_lock = threading.Lock()
 
@@ -132,29 +154,48 @@ def _key(database_name: str | None) -> str:
     return str(database_name or "").strip().casefold()
 
 
-def _ingest_unless_deleted(connector: SQLDatabase) -> None:
+def _request(key: str, *, deleted: bool | None = None) -> tuple[int, bool]:
+    """Take a ticket for *key*, optionally setting its deleted mark first.
+
+    Returns the ticket and whether the database was marked deleted when it
+    was taken. Both happen under one lock, so no request can slip in between.
+    """
     with _deleted_lock:
-        deleted = _key(connector.database_name) in _deleted
-    if deleted:
-        logger.info(
-            "Data ingestion skipped for database %s: its connection was deleted",
-            connector.database_name,
-        )
-        return
-    _ingest(connector)
+        if deleted is True:
+            _deleted.add(key)
+        elif deleted is False:
+            _deleted.discard(key)
+        return _turns.take(key), key in _deleted
+
+
+def _start(name: str, key: str, ticket: int, target: Any) -> None:
+    """Start *target* on a daemon thread, giving the ticket up if it cannot start."""
+    try:
+        threading.Thread(target=target, daemon=True, name=name).start()
+    except BaseException:
+        _turns.abandon(key, ticket)
+        raise
 
 
 def run_ingest(connector: SQLDatabase) -> None:
     """Ingest *connector*'s database once every earlier ingest or delete of it is done.
 
     See :func:`_ingest` for what an ingest does, and :class:`_Turns` for why
-    the wait.
+    the wait. Skipped when the database's connection was deleted at the time
+    of the call: a scheduled pass that loaded its connectors before the delete.
     """
     if connector is None:
         raise ValueError("Connector is not set")
     key = _key(connector.database_name)
-    with _turns.turn(key, _turns.take(key)):
-        _ingest_unless_deleted(connector)
+    ticket, deleted = _request(key)
+    with _turns.turn(key, ticket):
+        if deleted:
+            logger.info(
+                "Data ingestion skipped for database %s: its connection was deleted",
+                connector.database_name,
+            )
+            return
+        _ingest(connector)
 
 
 def _ingest(connector: SQLDatabase) -> None:
@@ -246,9 +287,8 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     """Run ingest for a newly created connection without blocking the caller."""
     database_name = str(connection.get("database") or "")
     key = _key(database_name)
-    with _deleted_lock:
-        _deleted.discard(key)
-    ticket = _turns.take(key)
+    # A new connection: the latest request is no longer a delete.
+    ticket, _ = _request(key, deleted=False)
 
     def _run() -> None:
         with _turns.turn(key, ticket):
@@ -275,7 +315,7 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                     database_name,
                 )
                 return
-            _ingest_unless_deleted(connector)
+            _ingest(connector)
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
             # connection asks for an ingest without asking for a compilation
@@ -291,11 +331,7 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                 database_name,
             )
 
-    threading.Thread(
-        target=_run,
-        daemon=True,
-        name=f"ingest-{database_name}",
-    ).start()
+    _start(f"ingest-{database_name}", key, ticket, _run)
 
 
 def trigger_delete_ingest(database_name: str | None = None) -> None:
@@ -306,9 +342,7 @@ def trigger_delete_ingest(database_name: str | None = None) -> None:
     the database back.
     """
     key = _key(database_name)
-    with _deleted_lock:
-        _deleted.add(key)
-    ticket = _turns.take(key)
+    ticket, _ = _request(key, deleted=True)
 
     def _run() -> None:
         with _turns.turn(key, ticket):
@@ -320,11 +354,7 @@ def trigger_delete_ingest(database_name: str | None = None) -> None:
                     database_name,
                 )
 
-    threading.Thread(
-        target=_run,
-        daemon=True,
-        name=f"delete-ingest-{database_name}",
-    ).start()
+    _start(f"delete-ingest-{database_name}", key, ticket, _run)
 
 
 # How long to wait for an in-flight compilation pass to stop before resetting
