@@ -62,8 +62,10 @@
 	},
 	"pnpm": {
 		"overrides": {
+			"cross-spawn": "^7.1.0",
 			"deepmerge-ts": "^8.0.2",
 			"dompurify": "^3.4.16",
+			"effect": "^3.22.1",
 			"sharp": "^0.35.5"
 		}
 	}
