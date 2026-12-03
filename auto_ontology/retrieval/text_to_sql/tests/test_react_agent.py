@@ -308,6 +308,24 @@ def test_a_run_that_kept_no_record_leaves_none(
     assert "react_unread_refused" not in result["path_state"]
 
 
+def test_a_record_from_the_turn_before_is_not_reported_as_this_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "budget_exhausted")
+    )
+    state = _state()
+    state["path_state"] |= {
+        "react_citations": {"cited": ("c1#14",)},
+        "react_unread_refused": ["c1#14"],
+    }
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert "react_citations" not in result["path_state"]
+    assert "react_unread_refused" not in result["path_state"]
+
+
 def test_no_answer_is_reported_as_unconstructable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -136,7 +136,10 @@ class ReactSQLAgent(BaseAgent):
         path_state["react_end_reason"] = result.reason
         # What the answer said it rests on, sorted against what was shown.
         # Beside the trajectory rather than in it: the trajectory is what the
-        # model saw, and this is what was made of it afterwards.
+        # model saw, and this is what was made of it afterwards. Cleared first:
+        # path_state arrives from the turn before, and its record is not this one's.
+        path_state.pop("react_citations", None)
+        path_state.pop("react_unread_refused", None)
         if ctx.citations is not None:
             path_state["react_citations"] = asdict(ctx.citations)
         if ctx.unread_refused:
