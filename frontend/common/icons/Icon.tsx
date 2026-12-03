@@ -43,6 +43,7 @@ import CodeBracketSvg from './svg/code-bracket.svg';
 import LightningSvg from './svg/lightning.svg';
 import DiscoverySvg from './svg/discovery.svg';
 import FilterSvg from './svg/filter.svg';
+import FilterFilledSvg from './svg/filter-filled.svg';
 import SnowflakeSvg from './svg/snowflake.svg';
 import ViewCardSvg from './svg/view-card.svg';
 import ViewListSvg from './svg/view-list.svg';
@@ -71,6 +72,8 @@ import EditSvg from './svg/edit.svg';
 import ExcelSvg from './svg/excel.svg';
 import SearchSvg from './svg/search.svg';
 import CloseXSvg from './svg/close-x.svg';
+import ZoneSvg from './svg/zone.svg';
+import AttributesSvg from './svg/attributes.svg';
 
 export enum IconName {
 	Close = 'close',
@@ -112,6 +115,7 @@ export enum IconName {
 	Lightning = 'lightning',
 	Discovery = 'discovery',
 	Filter = 'filter',
+	FilterFilled = 'filter-filled',
 	Snowflake = 'snowflake',
 	ViewCard = 'view-card',
 	ViewList = 'view-list',
@@ -146,6 +150,9 @@ export enum IconName {
 	Excel = 'excel',
 	Search = 'search',
 	CloseX = 'close-x',
+	/** The design system's "AO-IL System / Zone" and "AO-IL System / Attributes". */
+	Zone = 'zone',
+	Attributes = 'attributes',
 }
 
 const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
@@ -188,6 +195,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Lightning]: LightningSvg,
 	[IconName.Discovery]: DiscoverySvg,
 	[IconName.Filter]: FilterSvg,
+	[IconName.FilterFilled]: FilterFilledSvg,
 	[IconName.Snowflake]: SnowflakeSvg,
 	[IconName.ViewCard]: ViewCardSvg,
 	[IconName.ViewList]: ViewListSvg,
@@ -216,6 +224,8 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Excel]: ExcelSvg,
 	[IconName.Search]: SearchSvg,
 	[IconName.CloseX]: CloseXSvg,
+	[IconName.Zone]: ZoneSvg,
+	[IconName.Attributes]: AttributesSvg,
 };
 
 export type IconProps = SVGProps<SVGSVGElement> & {

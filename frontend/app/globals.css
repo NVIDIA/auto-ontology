@@ -166,7 +166,7 @@
 /* User menu (AO-IL Dropdown Menus): Background/Default, Grey 100 – Headers, Grey 200 – Divider.
    Plain custom properties, not @theme ones, so they are always emitted. */
 :root {
-	--color-menu-surface: #ffffff;
+	--color-menu-surface: var(--color-surface-default);
 	--color-menu-header: #f4f4f5;
 	--color-menu-divider: #e9eaea;
 }
@@ -212,7 +212,7 @@
 	--color-shadow-key: rgb(0 0 0 / 0.36);
 	--color-shadow-menu: rgb(0 0 0 / 0.6);
 
-	--color-menu-surface: #202026;
+	--color-menu-surface: var(--color-surface-default);
 	--color-menu-header: #27272e;
 	--color-menu-divider: #3a3a43;
 	--color-shadow-backdrop: rgb(0 0 0 / 0.24);

@@ -4,10 +4,12 @@
 
 'use client';
 
-import type { MouseEvent } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
+import { Text } from '@/common/Text';
+import type { TagChip } from '@/types/tags';
 import { Spinner } from '@/common/Spinner';
 import { ConnectorView } from '@/enums/connectorList';
 import type {
@@ -16,6 +18,43 @@ import type {
 	StatBoxProps,
 	ToolbarIconButtonProps,
 } from '@/types/dataConnectors';
+
+/**
+ * The surface of a clickable card: a Grey 200 stroke, a menu shadow on hover, and in dark mode a
+ * lighter fill and stroke on hover or focus. `group` lets a child (the stat boxes) follow the fill.
+ */
+export const CARD_SURFACE =
+	'group rounded-lg border border-[#e9eaea] bg-white transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[var(--color-surface-default)] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[var(--color-surface-default)]';
+
+/** "AO-IL Tags": a tag as a pill, in the design system's action colours. */
+export const TagPill = ({ tag }: { tag: TagChip }) => (
+	<span className="inline-flex h-6 max-w-full min-w-0 shrink items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[var(--color-action)]">
+		<Text text={tag.name} />
+	</span>
+);
+
+/**
+ * "Tags in Cards": the tag icon, the "Tags" label, then one pill each. Read-only it is left out
+ * when there are none; in edit mode `editor` (the pencil that opens the tag picker) follows the
+ * pills and the row always shows.
+ */
+export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) =>
+	tags.length > 0 || editor != null ? (
+		<div className="flex items-center gap-2">
+			<div className="flex items-center gap-1">
+				<Icon name={IconName.Tag} className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]" />
+				<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">
+					Tags
+				</span>
+			</div>
+			<div className="flex items-start gap-1">
+				{tags.map((tag) => (
+					<TagPill key={tag.id} tag={tag} />
+				))}
+				{editor}
+			</div>
+		</div>
+	) : null;
 
 /** "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right. */
 export const TABLE_HEADER_CELL =
@@ -63,6 +102,38 @@ const SaveButton = ({ editing }: { editing: NonNullable<CatalogToolbarProps['edi
 	);
 };
 
+/** Edit, or Discard and Save while editing: the design's edit-mode buttons, shared by every list page. */
+export const EditActions = ({
+	onEdit,
+	editing,
+}: Pick<CatalogToolbarProps, 'onEdit' | 'editing'>) => (
+	<>
+		{editing ? (
+			<>
+				{/* "Discard" and "Save" from the design's edit mode. */}
+				<button
+					type="button"
+					onClick={editing.onDiscard}
+					disabled={editing.saving}
+					className="inline-flex h-9 items-center rounded-lg border border-[#ea0027] px-4 text-sm text-[#d92b48] transition-colors enabled:hover:bg-[#ea0027] enabled:hover:text-white disabled:border-[#e9eaea] disabled:text-[#8d9096] dark:border-[#f12c2c] dark:text-[#fb6262] dark:enabled:hover:bg-[#f12c2c] dark:enabled:hover:text-[#1b1b1d] dark:disabled:border-[#3a3a43] dark:disabled:text-[#8a8a94]"
+				>
+					Discard
+				</button>
+				<SaveButton editing={editing} />
+			</>
+		) : onEdit ? (
+			<button
+				type="button"
+				onClick={onEdit}
+				className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] pr-4 pl-2 text-sm text-white transition-colors hover:bg-[var(--color-action-fill-hover)] dark:bg-[#8ad21a] dark:text-[#202026] dark:hover:bg-[var(--color-action-fill-hover)]"
+			>
+				<Icon name={IconName.Edit} className="h-6 w-6" />
+				Edit
+			</button>
+		) : null}
+	</>
+);
+
 /** Search, the card/list switch and Download: the toolbar of every catalog list page. */
 export const CatalogToolbar = ({
 	query,
@@ -106,29 +177,7 @@ export const CatalogToolbar = ({
 					Download
 				</button>
 			) : null}
-			{editing ? (
-				<>
-					{/* "Discard" and "Save" from the design's edit mode. */}
-					<button
-						type="button"
-						onClick={editing.onDiscard}
-						disabled={editing.saving}
-						className="inline-flex h-9 items-center rounded-lg border border-[#ea0027] px-4 text-sm text-[#d92b48] transition-colors enabled:hover:bg-[#ea0027] enabled:hover:text-white disabled:border-[#e9eaea] disabled:text-[#8d9096] dark:border-[#f12c2c] dark:text-[#fb6262] dark:enabled:hover:bg-[#f12c2c] dark:enabled:hover:text-[#1b1b1d] dark:disabled:border-[#3a3a43] dark:disabled:text-[#8a8a94]"
-					>
-						Discard
-					</button>
-					<SaveButton editing={editing} />
-				</>
-			) : onEdit ? (
-				<button
-					type="button"
-					onClick={onEdit}
-					className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] pr-4 pl-2 text-sm text-white transition-colors hover:bg-[var(--color-action-fill-hover)] dark:bg-[#8ad21a] dark:text-[#202026] dark:hover:bg-[var(--color-action-fill-hover)]"
-				>
-					<Icon name={IconName.Edit} className="h-6 w-6" />
-					Edit
-				</button>
-			) : null}
+			<EditActions onEdit={onEdit} editing={editing} />
 		</div>
 	</div>
 );
@@ -143,7 +192,7 @@ export const RangeFooter = ({ count }: { count: number }) => (
 
 /** A labelled value box, as in the design's data card ("Tables", "Added", "Columns"). */
 export const StatBox = ({ icon, label, children }: StatBoxProps) => (
-	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] dark:group-hover:bg-[#27272e] dark:group-focus-visible:bg-[#27272e]">
+	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] dark:group-hover:bg-[var(--color-surface-default)] dark:group-focus-visible:bg-[var(--color-surface-default)]">
 		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
 			<Icon name={icon} className="h-6 w-6" />
 			{label}

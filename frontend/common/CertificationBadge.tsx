@@ -93,8 +93,24 @@ export const CertificationBadge = ({
 	const title = CERTIFICATION_LABEL[status];
 
 	if (iconOnly) {
+		// Named, so only a hover on this icon shows the tooltip: a plain `group` would
+		// answer to any enclosing card or row that is one too.
+		const tooltip = (
+			<span
+				aria-hidden
+				className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs font-medium text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover/cert:opacity-100 group-focus-visible/cert:opacity-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+			>
+				{title}
+			</span>
+		);
+
 		if (decorative) {
-			return <AoCertificationIcon status={status} className={className} />;
+			return (
+				<span className={`group/cert relative inline-flex shrink-0 ${className}`}>
+					<AoCertificationIcon status={status} />
+					{tooltip}
+				</span>
+			);
 		}
 
 		return (
@@ -105,15 +121,10 @@ export const CertificationBadge = ({
 				// mouse, which on its own the badge answers by taking focus to
 				// reveal its tooltip.
 				tabIndex={focusable ? 0 : undefined}
-				className={`group relative inline-flex shrink-0 rounded outline-none focus-visible:ring-2 focus-visible:ring-[#76b900]/50 ${className}`}
+				className={`group/cert relative inline-flex shrink-0 rounded outline-none focus-visible:ring-2 focus-visible:ring-[#76b900]/50 ${className}`}
 			>
 				<AoCertificationIcon status={status} />
-				<span
-					aria-hidden
-					className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs font-medium text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-				>
-					{title}
-				</span>
+				{tooltip}
 			</span>
 		);
 	}

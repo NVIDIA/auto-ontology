@@ -109,14 +109,15 @@ export const TagPicker = ({
 					/>
 				</button>
 			)}
-			panelClassName="w-[406px] max-w-[calc(100vw-32px)] overflow-hidden !border-0 !shadow-menu"
+			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
+			panelClassName="w-[406px] max-w-[calc(100vw-32px)] overflow-hidden"
 		>
 			{() => (
 				<div role="dialog" aria-label="Add tags">
 					{/* The picked tags: two rows and the padding above and below them, scrolling inside
 					    when there are more, with the scroll bar always showing. Just the label while empty. */}
 					<div
-						className={`flex shrink-0 flex-wrap border-b border-[#e9eaea] bg-[var(--color-action-light-hover)] text-sm text-[#76b900] dark:border-[#2e2e33] dark:text-[#8ad21a] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d3d4d6] dark:[&::-webkit-scrollbar-thumb]:bg-[#52525c] ${
+						className={`flex shrink-0 flex-wrap border-b border-[#e9eaea] bg-[#f4f4f5] text-sm text-[#171b20] dark:border-[#3a3a43] dark:bg-[#27272e] dark:text-[#f0f0f3] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d3d4d6] dark:[&::-webkit-scrollbar-thumb]:bg-[#52525c] ${
 							selected.length === 0
 								? 'h-11 items-center px-3 py-1'
 								: 'h-[72px] content-start gap-1 overflow-y-auto px-4 py-2.5'
@@ -147,7 +148,7 @@ export const TagPicker = ({
 							))
 						)}
 					</div>
-					<div className="border-b border-[#e9eaea] px-3 py-2 dark:border-[#2e2e33]">
+					<div className="border-b border-[#e9eaea] px-3 py-2 dark:border-[#3a3a43]">
 						<InputsSearch
 							value={query}
 							onChange={(next) => {
@@ -162,6 +163,7 @@ export const TagPicker = ({
 								event.preventDefault();
 								if (offerCreate) void create();
 							}}
+							className="w-full dark:!border-[#3a3a43] dark:!bg-[var(--color-menu-surface)]"
 							autoFocus
 						/>
 					</div>
@@ -184,11 +186,11 @@ export const TagPicker = ({
 								role="menuitem"
 								disabled={creating}
 								onClick={() => void create()}
-								className="flex w-full items-center gap-1 bg-[var(--color-surface-text-edit)] px-3 py-1 text-left text-sm text-[#3172c6] transition-colors enabled:hover:text-[#0a95ff] disabled:text-[#8d9096] dark:text-[#589bf2] dark:enabled:hover:text-[#80bfff] dark:disabled:text-[#8a8a94]"
+								className="flex w-full items-center gap-1 bg-[var(--color-surface-text-edit)] px-3 dark:bg-[#232a35] py-1 text-left text-sm text-[#3172c6] transition-colors enabled:hover:text-[#0a95ff] disabled:text-[#8d9096] dark:text-[#589bf2] dark:enabled:hover:text-[#80bfff] dark:disabled:text-[#8a8a94]"
 							>
 								<Icon name={IconName.AddPlus} className="h-6 w-6 shrink-0" />
 								<span className="min-w-0 truncate">
-									{query.trim()} (Create Tag)
+									{query.trim()} (Create Tag- Max. 25 Characters)
 								</span>
 							</button>
 						) : null}
@@ -237,7 +239,7 @@ export const TagPicker = ({
 						href="/settings/tags"
 						target="_blank"
 						rel="noopener noreferrer"
-						className="flex items-center gap-1 border-t border-[#e9eaea] px-3 py-2 text-sm text-[#3172c6] transition-colors hover:bg-[var(--color-surface-text-edit)] hover:text-[#0a95ff] dark:border-[#2e2e33] dark:text-[#589bf2] dark:hover:text-[#80bfff]"
+						className="flex items-center gap-1 border-t border-[#e9eaea] px-3 py-2 text-sm text-[#3172c6] transition-colors hover:bg-[var(--color-surface-text-edit)] hover:text-[#0a95ff] dark:border-[#3a3a43] dark:hover:bg-[#232a35] dark:text-[#589bf2] dark:hover:text-[#80bfff]"
 					>
 						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 						Manage Tags

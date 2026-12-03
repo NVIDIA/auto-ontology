@@ -4,7 +4,14 @@
 
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+	PaginationArrowButton,
+	PaginationItemRangeText,
+	PaginationNavigationGroup,
+	PaginationPageList,
+	PaginationRoot,
+} from '@nvidia/foundations-react-core';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -17,19 +24,13 @@ import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { SkeletonCard } from '@/common/Skeleton';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
-import { InputsSearch } from '@/common/InputsSearch';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
 import { termsApi } from '@/api/terms';
 import { sqlAttributesApi } from '@/api/sqlAttributes';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { DEFAULT_PAGE_SIZE, useInfiniteList } from '@/hooks/useInfiniteList';
 import { type ComposerEditValue } from '@/common/SinglePageComposer';
 import { entitySidePanel } from '@/common/SidePanel';
-import { Label } from '@/common/Label';
-import { CertificationBadge } from '@/common/CertificationBadge';
 import { ComposerColumnType, ComposerSectionKind } from '@/enums/datasources';
-import { CertificationStatus } from '@/enums/certification';
 import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { TagItemType } from '@/enums/tags';
 import { ToastVariant } from '@/enums/toast';
@@ -42,15 +43,24 @@ import {
 	syncTags,
 } from '@/lib/tags';
 import { sampleValuesEditable, sampleValuesReadOnlyHint } from '@/lib/column-types';
-import { canEditEntity, changedOwnerId, entityOwnerSection, findOwner } from '@/lib/owners';
+import { canEditEntity, changedOwnerId, entityOwnerSection } from '@/lib/owners';
 import { fetchOwnerDirectory, ownerQueries } from '@/lib/queries/owners';
 import { OwnerPermission } from '@/types/owners';
 import { useSession } from '@/auth/auth-client';
+import type { SortDirection } from '@/common/SortMenu';
+import { CertificationStatus } from '@/enums/certification';
+import { TermSortKey, TermsViewMode } from '@/enums/termsListing';
+import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
+import { EMPTY_TERM_FILTERS, hasActiveFilters, sortByOwner } from '@/lib/termsListing';
+import { tagQueries } from '@/lib/queries/tags';
+import type { TermDraft, TermFilters, TermsEditing } from '@/types/termsListing';
+import { TermCard } from './TermCard';
+import { TermEditCard } from './TermEditCard';
+import { TermsTable } from './TermsTable';
+import { TermsToolbar, type TermFilterOptions } from './TermsToolbar';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import { SqlEditor } from '@/common/SqlBlock';
 import { Toast } from '@/common/Toast';
-import { OwnerLabel } from '@/common/OwnerLabel';
-import type { Owner } from '@/types/owners';
 import type { ColumnAttribute, SqlAttribute, Term, TermCount, TermDetail } from '@/types/terms';
 
 const termFocusTrail = ({
@@ -79,19 +89,6 @@ const termFocusTrail = ({
 	return [term];
 };
 
-type TermCardProps = {
-	term: Term;
-	owners: Owner[];
-	columnAttributeCount: number;
-	sqlAttributeCount: number;
-	relatedCount: number;
-	certificationStatus: CertificationStatus;
-	onClick: (term: Term) => void;
-};
-
-/** How many tag chips a card shows before the rest collapse to a count. */
-const CARD_TAG_LIMIT = 2;
-
 type SqlAttributeDeleteTarget = {
 	id: string;
 	name: string;
@@ -116,152 +113,6 @@ export const TermsLoadingSkeleton = () => (
 	</div>
 );
 
-const TermCard = ({
-	term,
-	owners,
-	columnAttributeCount,
-	sqlAttributeCount,
-	relatedCount,
-	certificationStatus,
-	onClick,
-}: TermCardProps) => {
-	const tags = term.tags ?? [];
-	const shownTags = tags.slice(0, CARD_TAG_LIMIT);
-	const hiddenTagCount = tags.length - shownTags.length;
-	return (
-		<li
-			role="button"
-			tabIndex={0}
-			onClick={() => onClick(term)}
-			onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onClick(term)}
-			className="cursor-pointer rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow hover:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b]"
-		>
-			{/* Card header */}
-			<div className="flex items-start justify-between gap-3">
-				<div className="min-w-0 space-y-0.5">
-					<div className="flex min-w-0 items-center gap-2">
-						<Icon
-							name={IconName.Terms}
-							className="h-4 w-4 shrink-0 text-body dark:text-zinc-300"
-						/>
-						<Text as="h2" text={term.name} variant={TextVariant.CardTitle} fill />
-					</div>
-					{term.synonyms && term.synonyms.length > 0 && (
-						<Text
-							as="p"
-							text={term.synonyms.join(', ')}
-							variant={TextVariant.Caption}
-						/>
-					)}
-				</div>
-				<div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-					<span className="inline-flex items-center gap-1 text-sm font-semibold text-heading dark:text-zinc-100">
-						<Icon name={IconName.Tag} className="h-6 w-6" />
-						Tags
-					</span>
-					{shownTags.length === 0 ? (
-						<span className="text-sm text-[#B3B4B7]">None</span>
-					) : (
-						shownTags.map((tag) => <Label key={tag.id} label={tag.name} />)
-					)}
-					{hiddenTagCount > 0 ? (
-						<span className="text-xs text-secondary dark:text-zinc-400">
-							+{hiddenTagCount}
-						</span>
-					) : null}
-					<OwnerLabel owner={findOwner(owners, term.owner_id)} />
-					<CertificationBadge status={certificationStatus} />
-				</div>
-			</div>
-
-			<div className="mt-2">
-				{term.description != null && term.description.trim() !== '' ? (
-					<Text as="p" text={term.description} lines={3} variant={TextVariant.Body} />
-				) : (
-					<p className="text-sm italic text-secondary dark:text-zinc-500">
-						No Description Available
-					</p>
-				)}
-			</div>
-
-			{/* Four-column section */}
-			<div className="mt-4 grid grid-cols-4 gap-0 overflow-hidden rounded-xl border border-[#e9eaea] dark:border-[#2e2e33]">
-				{/* Column Attributes */}
-				<div className="border-r border-[#e9eaea] dark:border-[#2e2e33]">
-					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
-						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							Column Attributes
-						</span>
-					</div>
-					<div className="flex items-center">
-						<span className="flex w-full items-center justify-between px-4 py-3 text-sm text-body dark:text-zinc-300">
-							<span>Column Attributes</span>
-							<span className="ml-1.5 font-medium text-heading dark:text-zinc-100">
-								{columnAttributeCount}
-							</span>
-						</span>
-					</div>
-				</div>
-
-				{/* SQL Attributes */}
-				<div className="border-r border-[#e9eaea] dark:border-[#2e2e33]">
-					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
-						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							SQL Attributes
-						</span>
-					</div>
-					<div className="flex items-center">
-						<span className="flex w-full items-center justify-between px-4 py-3 text-sm text-body dark:text-zinc-300">
-							<span>SQL Attributes</span>
-							<span className="ml-1.5 font-medium text-heading dark:text-zinc-100">
-								{sqlAttributeCount}
-							</span>
-						</span>
-					</div>
-				</div>
-
-				{/* Related Terms */}
-				<div className="border-r border-[#e9eaea] dark:border-[#2e2e33]">
-					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
-						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							Related Terms
-						</span>
-					</div>
-					<div className="flex items-center justify-between px-4 py-3 text-sm text-body dark:text-zinc-300">
-						<span>Related Terms</span>
-						<span className="font-medium text-heading dark:text-zinc-100">
-							{relatedCount}
-						</span>
-					</div>
-				</div>
-
-				{/* Zones */}
-				<div>
-					<div className="border-b border-[#e9eaea] px-4 py-2.5 dark:border-[#2e2e33]">
-						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							Zones
-						</span>
-					</div>
-					<div className="flex flex-wrap items-center gap-1.5 px-4 py-3">
-						{term.zones.length > 0 ? (
-							term.zones.map((zone) => (
-								<Label
-									key={zone.id}
-									label={zone.name}
-									color={zone.color}
-									muted={!zone.enabled}
-								/>
-							))
-						) : (
-							<span className="text-sm text-secondary dark:text-zinc-400">-</span>
-						)}
-					</div>
-				</div>
-			</div>
-		</li>
-	);
-};
-
 /**
  * Per-card badge numbers, keyed by term id. The list endpoint sends them
  * alongside each page and only for that page's terms, so they accumulate as
@@ -272,6 +123,9 @@ type TermBadgeCounts = {
 	sqlAttributes: Map<string, number>;
 	related: Map<string, number>;
 };
+
+/** Rows on a page of the table view. */
+const TABLE_PAGE_SIZE = 17;
 
 const EMPTY_BADGE_COUNTS: TermBadgeCounts = {
 	columnAttributes: new Map(),
@@ -308,16 +162,31 @@ export const TermsView = () => {
 	const [badgeCounts, setBadgeCounts] = useState<TermBadgeCounts>(EMPTY_BADGE_COUNTS);
 	const [hasLoadedTerms, setHasLoadedTerms] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
+	const [viewMode, setViewMode] = useState<TermsViewMode>(TermsViewMode.Card);
+	const [filters, setFilters] = useState<TermFilters>(EMPTY_TERM_FILTERS);
+	const [sortBy, setSortBy] = useState<TermSortKey>(TermSortKey.Name);
+	const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+	const [listEditing, setListEditing] = useState(false);
+	const [drafts, setDrafts] = useState<Record<string, TermDraft>>({});
+	const [savingDrafts, setSavingDrafts] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
 	const debouncedSearchQuery = useDebouncedValue(searchQuery.trim(), 1000);
 	// Read inside `fetchTermsPage` to tell a response for a query that has
 	// since been superseded apart from one that still describes what's on
 	// screen — `useInfiniteList` already discards a stale `items`/`total`
 	// response by its own request id, but the badge counts below are a side
 	// effect of that same callback and need the same guard applied by hand.
-	const debouncedSearchQueryRef = useRef(debouncedSearchQuery);
+	// Owner names live outside the terms store, so the server cannot order by
+	// them: it returns name order and the loaded pages are re-ordered below.
+	const serverSort = sortBy === TermSortKey.Owner ? TermSortKey.Name : sortBy;
+	const listingKey = JSON.stringify([debouncedSearchQuery, filters, serverSort, sortDirection]);
+	const listingKeyRef = useRef(listingKey);
+	// The table view is paged. Another search, filter or order starts it over at page one.
+	const [tablePageState, setTablePageState] = useState({ key: listingKey, page: 1 });
+	const tablePage = tablePageState.key === listingKey ? tablePageState.page : 1;
 	useEffect(() => {
-		debouncedSearchQueryRef.current = debouncedSearchQuery;
-	}, [debouncedSearchQuery]);
+		listingKeyRef.current = listingKey;
+	}, [listingKey]);
 	/**
 	 * The focused term as the single-term endpoint returned it. A term opened by
 	 * link isn't necessarily on the pages the list has loaded, so the detail
@@ -394,9 +263,17 @@ export const TermsView = () => {
 	const fetchTermsPage = useCallback(
 		async (skip: number, limit: number) => {
 			const query = debouncedSearchQuery;
+			const requestKey = JSON.stringify([query, filters, serverSort, sortDirection]);
+			// The table reads the window its page covers; the cards read from the top and go on.
+			const offset = viewMode === TermsViewMode.Table ? (tablePage - 1) * TABLE_PAGE_SIZE : 0;
 			const res = await termsApi.list({
 				...(query ? { query } : {}),
-				skip,
+				sortBy: serverSort,
+				descending: sortDirection === 'desc',
+				filterOwnerIds: filters.ownerIds,
+				filterCertifications: filters.certifications,
+				filterTagIds: filters.tagIds,
+				skip: skip + offset,
 				limit,
 			});
 			if (res.error) return { error: res.message ?? 'Failed to load terms' };
@@ -406,7 +283,7 @@ export const TermsView = () => {
 			// request id; the badge counts have no such guard of their own, so a
 			// stale response merged in here would show counts for a search that
 			// is no longer on screen.
-			if (debouncedSearchQueryRef.current === query) {
+			if (listingKeyRef.current === requestKey) {
 				setBadgeCounts((held) => {
 					const base = skip === 0 ? EMPTY_BADGE_COUNTS : held;
 					return {
@@ -422,7 +299,7 @@ export const TermsView = () => {
 			setHasLoadedTerms(true);
 			return { items: res.terms ?? [], total: res.total ?? 0 };
 		},
-		[debouncedSearchQuery],
+		[debouncedSearchQuery, filters, serverSort, sortDirection, viewMode, tablePage],
 	);
 
 	const {
@@ -433,11 +310,37 @@ export const TermsView = () => {
 		error,
 		hasMore: hasMoreTerms,
 		loadMore: loadMoreTerms,
+		total: totalTerms,
 		reload: reloadTerms,
 	} = useInfiniteList(fetchTermsPage, {
-		pageSize: DEFAULT_PAGE_SIZE,
+		pageSize: viewMode === TermsViewMode.Table ? TABLE_PAGE_SIZE : DEFAULT_PAGE_SIZE,
 		itemKey: (term) => term.id,
 	});
+
+	// The server filters and orders the whole list. Only Owner is ordered here,
+	// over the pages loaded so far, because the owner names are not stored with the terms.
+	const visibleTerms = useMemo(
+		() => (sortBy === TermSortKey.Owner ? sortByOwner(terms, owners, sortDirection) : terms),
+		[terms, sortBy, sortDirection, owners],
+	);
+
+	const { data: tagList = [] } = useQuery(tagQueries.vocabulary());
+
+	// The choices come from the whole vocabularies, not the loaded terms, so
+	// a choice never disappears from the menu because it has been applied.
+	const filterOptions = useMemo<TermFilterOptions>(
+		() => ({
+			tags: tagList.map((tag) => ({ value: tag.id, label: tag.name })),
+			owners: owners
+				.map((owner) => ({ value: owner.id, label: owner.name, owner }))
+				.sort((a, b) => a.label.localeCompare(b.label)),
+			certifications: Object.values(CertificationStatus).map((status) => ({
+				value: status,
+				label: CERTIFICATION_LABEL[status],
+			})),
+		}),
+		[tagList, owners],
+	);
 
 	/**
 	 * Applies a saved change to both copies of a term: the card in the list
@@ -1364,6 +1267,79 @@ export const TermsView = () => {
 		user: actor,
 		permission: { catalog: ['edit'] },
 	});
+	const canEditTerm = (term: Term): boolean =>
+		canEditEntity({
+			user: actor,
+			permission: { catalog: ['edit'] },
+			ownerId: term.owner_id,
+			owners,
+		});
+	const changeDraft = (term: Term, patch: TermDraft) => {
+		setDrafts((prev) => ({ ...prev, [term.id]: { ...prev[term.id], ...patch } }));
+	};
+	const stopListEditing = () => {
+		setListEditing(false);
+		setDrafts({});
+		setSaveError(null);
+	};
+	/** Saves every edited term; a term that fails keeps its draft so nothing typed is lost. */
+	const saveDrafts = async () => {
+		setSavingDrafts(true);
+		setSaveError(null);
+		const failed: Record<string, TermDraft> = {};
+		const messages: string[] = [];
+		for (const [termId, draft] of Object.entries(drafts)) {
+			const term = terms.find((item) => item.id === termId);
+			if (term == null) continue;
+			const patch: { description?: string; owner_id?: string | null } = {};
+			if (draft.description !== undefined && draft.description !== (term.description ?? '')) {
+				patch.description = draft.description;
+			}
+			const nextOwner =
+				draft.owner_id === undefined
+					? undefined
+					: changedOwnerId(draft.owner_id, term.owner_id);
+			if (nextOwner !== undefined) patch.owner_id = nextOwner;
+			if (Object.keys(patch).length > 0) {
+				const res = await termsApi.update(termId, patch);
+				if (res.error) {
+					failed[termId] = draft;
+					messages.push(`${term.name}: ${res.message ?? 'Failed to update term'}`);
+					continue;
+				}
+				patchTerm(termId, {
+					description: res.data.description,
+					owner_id: res.data.owner_id,
+				});
+			}
+			if (draft.tags !== undefined) {
+				const { error: tagError, tags } = await syncTags({
+					type: TagItemType.Term,
+					itemId: termId,
+					current: term.tags ?? [],
+					nextIds: draft.tags.map((tag) => tag.id),
+				});
+				patchTerm(termId, { tags });
+				if (tagError != null) {
+					failed[termId] = { tags: draft.tags };
+					messages.push(`${term.name}: ${tagError}`);
+				}
+			}
+		}
+		setSavingDrafts(false);
+		if (messages.length === 0) {
+			stopListEditing();
+			return;
+		}
+		setDrafts(failed);
+		setSaveError(messages.join(' '));
+	};
+	const listEdit: TermsEditing = {
+		drafts,
+		canEdit: canEditTerm,
+		onChange: changeDraft,
+		disabled: savingDrafts,
+	};
 	const canEditFocusedTerm = canEditEntity({
 		user: actor,
 		permission: { catalog: ['edit'] },
@@ -1686,40 +1662,64 @@ export const TermsView = () => {
 		);
 	}
 
+	const filtering = hasActiveFilters(filters);
 	const showNoResults =
-		!loading && error == null && terms.length === 0 && Boolean(debouncedSearchQuery);
+		!loading &&
+		error == null &&
+		terms.length === 0 &&
+		(Boolean(debouncedSearchQuery) || filtering);
 
 	return (
 		<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
-			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
-				<Icon name={IconName.Terms} className="h-5 w-5 text-body dark:text-zinc-300" />
-				<h1 className="text-lg font-semibold tracking-tight text-heading dark:text-zinc-100">
-					Business Glossary
-				</h1>
-			</header>
+			{/* The toolbar stays put while the list scrolls beneath it. */}
+			{hasLoadedTerms && (
+				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-6 pt-6 dark:border-[#2e2e33] dark:bg-[#121214]">
+					<TermsToolbar
+						searchQuery={searchQuery}
+						onSearchChange={setSearchQuery}
+						filters={filters}
+						onFiltersChange={setFilters}
+						filterOptions={filterOptions}
+						sortBy={sortBy}
+						direction={sortDirection}
+						onSortChange={(nextSortBy, nextDirection) => {
+							setSortBy(nextSortBy);
+							setSortDirection(nextDirection);
+						}}
+						viewMode={viewMode}
+						onViewModeChange={setViewMode}
+						onEdit={canEditCatalog ? () => setListEditing(true) : undefined}
+						editing={
+							listEditing
+								? {
+										onDiscard: stopListEditing,
+										onSave: () => void saveDrafts(),
+										saving: savingDrafts,
+										canSave: Object.keys(drafts).length > 0,
+									}
+								: undefined
+						}
+					/>
+					{saveError != null && (
+						<p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">
+							{saveError}
+						</p>
+					)}
+				</div>
+			)}
 
 			<InfiniteScroll
-				className={`flex-1 bg-[#f5f7f9] px-6 py-6 dark:bg-[#121214] ${
+				className={`min-h-0 flex-1 bg-[#f5f7f9] px-6 py-6 dark:bg-[#121214] ${
 					showNoResults ? 'flex flex-col' : ''
 				}`}
 				onLoadMore={loadMoreTerms}
 				isLoading={loadingMoreTerms}
-				hasMore={hasMoreTerms}
+				hasMore={hasMoreTerms && viewMode !== TermsViewMode.Table}
 				// Only a failed *first* page is shown below — a failed later page
 				// keeps the cards already loaded and gets its own retry control
 				// instead (see `error` on `InfiniteScroll`).
 				error={terms.length > 0 ? error : null}
 			>
-				{hasLoadedTerms && (
-					<InputsSearch
-						value={searchQuery}
-						onChange={setSearchQuery}
-						placeholder="Search Terms…"
-						aria-label="Search terms"
-						className="mb-6 w-full"
-					/>
-				)}
-
 				{loading && <TermsLoadingSkeleton />}
 
 				{!loading && error != null && terms.length === 0 && (
@@ -1749,34 +1749,87 @@ export const TermsView = () => {
 				{showNoResults && (
 					<NoResults
 						className="flex-1"
-						message={`${debouncedSearchQuery} Term Not Found`}
+						message={
+							debouncedSearchQuery
+								? `'${debouncedSearchQuery}' Term Not Found`
+								: 'No Terms Match The Filters'
+						}
 					/>
 				)}
 
-				{!loading && error == null && terms.length === 0 && !debouncedSearchQuery && (
-					<EmptyState
-						illustration={<Placeholders.NoTerms />}
-						title="No Terms Created Yet"
-					/>
-				)}
+				{!loading &&
+					error == null &&
+					terms.length === 0 &&
+					!debouncedSearchQuery &&
+					!filtering && (
+						<EmptyState
+							illustration={<Placeholders.NoTerms />}
+							title="No Terms Created Yet"
+						/>
+					)}
 
-				{!loading && terms.length > 0 && (
+				{!loading && visibleTerms.length > 0 && viewMode === TermsViewMode.Card && (
 					<ul className="flex flex-col gap-4">
-						{terms.map((term) => (
-							<TermCard
-								key={term.id}
-								term={term}
-								owners={owners}
-								columnAttributeCount={
-									badgeCounts.columnAttributes.get(term.id) ?? 0
-								}
-								sqlAttributeCount={badgeCounts.sqlAttributes.get(term.id) ?? 0}
-								relatedCount={badgeCounts.related.get(term.id) ?? 0}
-								certificationStatus={term.certification}
-								onClick={handleCardClick}
-							/>
-						))}
+						{visibleTerms.map((term) => {
+							const stats = {
+								columnAttributes: badgeCounts.columnAttributes.get(term.id) ?? 0,
+								sqlAttributes: badgeCounts.sqlAttributes.get(term.id) ?? 0,
+								relatedTerms: badgeCounts.related.get(term.id) ?? 0,
+							};
+							return listEditing && canEditTerm(term) ? (
+								<TermEditCard
+									key={term.id}
+									term={term}
+									owners={owners}
+									stats={stats}
+									draft={drafts[term.id] ?? {}}
+									onChange={(patch) => changeDraft(term, patch)}
+									disabled={savingDrafts}
+								/>
+							) : (
+								<TermCard
+									key={term.id}
+									term={term}
+									owners={owners}
+									stats={stats}
+									onClick={handleCardClick}
+								/>
+							);
+						})}
 					</ul>
+				)}
+
+				{!loading && visibleTerms.length > 0 && viewMode === TermsViewMode.Table && (
+					<TermsTable
+						terms={visibleTerms}
+						owners={owners}
+						counts={badgeCounts}
+						edit={listEditing ? listEdit : undefined}
+					/>
+				)}
+
+				{!loading && visibleTerms.length > 0 && viewMode === TermsViewMode.Table && (
+					<PaginationRoot
+						totalItems={totalTerms}
+						pageSize={TABLE_PAGE_SIZE}
+						page={tablePage}
+						// A page change would drop the unsaved edits of the page being left.
+						onPageChange={(page) => {
+							if (!listEditing) setTablePageState({ key: listingKey, page });
+						}}
+						className={`mt-4 ${listEditing ? 'pointer-events-none opacity-50' : ''}`}
+					>
+						<PaginationNavigationGroup withTabs>
+							<PaginationArrowButton direction="previous" />
+							<PaginationPageList />
+							<PaginationArrowButton direction="next" />
+						</PaginationNavigationGroup>
+						<PaginationItemRangeText
+							rangeTextFormatFn={({ firstItemIndex, lastItemIndex, totalItems }) =>
+								`${firstItemIndex}-${lastItemIndex} out of ${totalItems}`
+							}
+						/>
+					</PaginationRoot>
 				)}
 			</InfiniteScroll>
 		</div>

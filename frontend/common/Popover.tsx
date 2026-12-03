@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { PopoverAlign } from '@/enums/popover';
 
 const DEFAULT_SURFACE =
-	'rounded-lg border border-zinc-200 bg-white shadow-lg dark:border-zinc-700 dark:bg-zinc-800';
+	'rounded-lg border border-zinc-200 bg-[var(--color-menu-surface)] shadow-lg dark:border-[#3a3a43]';
 
 /**
  * Open popovers, oldest first. Escape closes only the last one, so a popover

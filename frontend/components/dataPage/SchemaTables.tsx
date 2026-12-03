@@ -12,7 +12,6 @@ import {
 	useMemo,
 	useRef,
 	useState,
-	type ReactNode,
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -21,7 +20,6 @@ import { tagsApi } from '@/api/tags';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import { NoResults } from '@/common/EmptyState';
 import { TagOverflow } from '@/common/TagOverflow';
-import { Text } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { SkeletonCard } from '@/common/Skeleton';
@@ -53,6 +51,8 @@ import {
 	TABLE_FRAME,
 	TABLE_HEADER_CELL,
 	LinkRow,
+	CARD_SURFACE,
+	TagsRow,
 } from './CatalogListParts';
 
 const certificationOf = (table: Table): CertificationStatus =>
@@ -60,38 +60,8 @@ const certificationOf = (table: Table): CertificationStatus =>
 		? CertificationStatus.Certified
 		: CertificationStatus.Pending;
 
-/** "AO-IL Tags": a tag as a pill, in the design system's action colours. */
-const TagPill = ({ tag }: { tag: TagChip }) => (
-	<span className="inline-flex h-6 max-w-full min-w-0 shrink items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[var(--color-action)]">
-		<Text text={tag.name} />
-	</span>
-);
-
 const tablePath = (databaseId: string, schemaId: string, table: Table): string =>
 	catalogPathFromFocusId(`${databaseId}|${schemaId}|${table.id}`);
-
-/**
- * "Tags in Cards": the tag icon, the "Tags" label, then one pill each. Read-only
- * it is left out when there are none; in edit mode `editor` (the pencil that
- * opens the tag picker) follows the pills and the row always shows.
- */
-const TableTags = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) =>
-	tags.length > 0 || editor != null ? (
-		<div className="flex items-center gap-2">
-			<div className="flex items-center gap-1">
-				<Icon name={IconName.Tag} className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]" />
-				<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">
-					Tags
-				</span>
-			</div>
-			<div className="flex items-start gap-1">
-				{tags.map((tag) => (
-					<TagPill key={tag.id} tag={tag} />
-				))}
-				{editor}
-			</div>
-		</div>
-	) : null;
 
 /**
  * How a tags editor tells the page that a tag is being made: `+1` when it starts and `-1` when it
@@ -177,7 +147,7 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 		href={href}
 		onClick={blockNavigation ? (event) => event.preventDefault() : undefined}
 		aria-disabled={blockNavigation || undefined}
-		className="group flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[#27272e] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[#27272e]"
+		className={`${CARD_SURFACE} flex flex-col gap-2 p-5`}
 		data-testid={`table-card-${table.name}`}
 	>
 		<div className="flex items-center gap-5">
@@ -195,7 +165,7 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 				</span>
 			</div>
 			<div className="flex shrink-0 items-center gap-3">
-				<TableTags tags={table.tags ?? []} />
+				<TagsRow tags={table.tags ?? []} />
 				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
 					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
 				</span>
@@ -237,7 +207,7 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
 				</div>
 				<div className="flex shrink-0 items-center gap-3">
-					<TableTags
+					<TagsRow
 						tags={tags}
 						editor={
 							<TableTagsEditor

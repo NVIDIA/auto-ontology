@@ -29,6 +29,7 @@ import {
 	TABLE_FRAME,
 	TABLE_HEADER_CELL,
 	LinkRow,
+	CARD_SURFACE,
 } from './CatalogListParts';
 
 /** The design's date format for a schema's Added. */
@@ -61,7 +62,7 @@ const SchemaCard = ({
 }) => (
 	<Link
 		href={schemaPath(databaseId, schema)}
-		className="group flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[#27272e] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[#27272e]"
+		className={`${CARD_SURFACE} flex flex-col gap-2 p-5`}
 		data-testid={`schema-card-${schema.schema_name}`}
 	>
 		<div className="flex items-center gap-5">
