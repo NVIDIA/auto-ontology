@@ -1259,7 +1259,9 @@ def test_an_answer_citing_a_turn_it_did_not_read_is_refused_once(
     )
 
     assert submission is None
-    assert "c1#15, c1#99" in refused and "c1#14," not in refused
+    assert "You cite c1#15 without" in refused
+    assert "'c1#99' names no turn you were shown" in refused
+    assert "c1#14" not in refused
     assert previewed_ctx.unread_refused == ("c1#15", "c1#99")
 
     observation, submission = loop.submit(
@@ -1338,6 +1340,48 @@ def test_reading_the_turn_refused_is_what_lets_the_next_answer_through(
     assert observations[0].startswith("Not accepted. You cite c1#15")
     assert result.reason == "submitted"
     assert previewed_ctx.citations.read == ("c1#15",)
+
+
+@pytest.mark.usefixtures("read_first")
+def test_a_turn_refusal_reads_as_it_was_measured(
+    previewed_ctx: ToolContext,
+) -> None:
+    refused, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert refused == (
+        "Not accepted. You cite c1#15 without having read the whole turn. "
+        "Read each with read_turn, or take it out of cited, then submit again."
+    )
+
+
+@pytest.mark.usefixtures("read_first")
+def test_a_citation_naming_no_turn_is_told_the_format_not_sent_to_read(
+    previewed_ctx: ToolContext,
+) -> None:
+    """read_turn cannot open "conversation#29"; the way out is the format."""
+    refused, _ = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["conversation#29", "c1#15"]
+    )
+
+    previewed, unshown = refused.split(". 'conversation#29'")
+
+    assert "You cite c1#15 without having read the whole turn" in previewed
+    assert unshown.startswith(" names no turn you were shown")
+    assert "as in 7#29" in unshown
+
+
+@pytest.mark.usefixtures("read_first")
+def test_a_citation_sent_as_one_string_is_one_citation(
+    previewed_ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited="c1#14"
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations.cited == ("c1#14",)
+    assert previewed_ctx.citations.read == ("c1#14",)
 
 
 @pytest.mark.usefixtures("read_first")

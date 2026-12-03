@@ -452,13 +452,19 @@ def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
         return None
 
 
-def citations(ctx: ToolContext, cited: Sequence[str] | None) -> Citations:
+def citations(ctx: ToolContext, cited: Sequence[str] | str | None) -> Citations:
     """A submission's citations, sorted by what the episode actually showed.
 
     Checked, not enforced: see :func:`config.citations_recorded`. Every entry
     lands in exactly one group, so the record reads back against the answer
     without the reader having to repeat this work.
+
+    *cited* is the model's tool argument as sent. A lone string is taken as
+    one citation rather than iterated, which would cite its characters.
     """
+    if isinstance(cited, str):
+        cited = [cited]
+    cited = [str(text) for text in cited or ()]
     read: list[str] = []
     noted: list[str] = []
     unread: list[str] = []
@@ -487,9 +493,14 @@ def unread_refusal(ctx: ToolContext) -> str | None:
 
     Under :func:`config.citations_read_first`, the first submission that
     cites turns nothing shown supports -- neither read nor noted -- is
-    refused, naming them; any later one is accepted. The note is never named: it has no rest to read, and
-    when it was not shown there is nothing ``read_turn`` could open for it.
-    On the last answer attempt there is no turn left to read in.
+    refused, naming them; any later one is accepted. The note is never named:
+    it has no rest to read, and when it was not shown there is nothing
+    ``read_turn`` could open for it. On the last answer attempt there is no
+    turn left to read in.
+
+    A citation of nothing the episode showed -- a typo, an invented
+    transcript, an attribute name where its value belongs -- is told the
+    format instead: ``read_turn`` cannot open what it names.
     """
     record = ctx.citations
     if (
@@ -507,8 +518,19 @@ def unread_refusal(ctx: ToolContext) -> str | None:
     if not unopened:
         return None
     ctx.unread_refused = unopened
-    return (
-        f"Not accepted. You cite {', '.join(unopened)} without having read "
-        "the whole turn. Read each with read_turn, or take it out of cited, "
-        "then submit again."
-    )
+    previewed = [text for text in unopened if text in record.unread]
+    unshown = [text for text in unopened if text not in record.unread]
+    reasons = []
+    if previewed:
+        reasons.append(
+            f"You cite {', '.join(previewed)} without having read the whole "
+            "turn. Read each with read_turn, or take it out of cited"
+        )
+    if unshown:
+        reasons.append(
+            f"{', '.join(repr(text) for text in unshown)} names no turn you "
+            "were shown: a turn is cited as the conversation value of its tag, "
+            "#, and its n, as in 7#29, and the conversation note as note. "
+            "Correct it or take it out of cited"
+        )
+    return f"Not accepted. {'. '.join(reasons)}, then submit again."
