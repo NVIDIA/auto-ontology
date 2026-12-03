@@ -366,6 +366,7 @@ def test_value_anchors_and_sql_examples_follow_the_evidence(
     )
 
     assert result.reason == "submitted"
+    assert ctx.value_anchors_shown
     user = model.seen[0][1].content
     evidence_at = user.index("EVIDENCE\nrevenue is amount - discount")
     anchors_at = user.index("VERIFIED DATABASE VALUES")
@@ -389,6 +390,7 @@ def test_without_anchors_or_examples_the_user_message_is_unchanged(
 
     assert model.seen[0][1].content == prompts.user_message("q", None)
     assert model.seen[0][1].content == "QUESTION\nq\n"
+    assert not ctx.value_anchors_shown
 
 
 def test_row_counts_are_dropped_between_columns_of_one_table() -> None:
@@ -452,6 +454,7 @@ def test_a_prediction_episode_ignores_sql_shaping_inputs(ctx: ToolContext) -> No
 
     assert "OUTPUT SHAPE" not in model.seen[0][0].content
     assert model.seen[0][1].content == "QUESTION\nq\n"
+    assert not ctx.value_anchors_shown
 
 
 @pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle"])

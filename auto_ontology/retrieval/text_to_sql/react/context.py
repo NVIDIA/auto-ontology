@@ -153,6 +153,7 @@ class ToolContext:
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    value_anchors_shown: bool = False
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

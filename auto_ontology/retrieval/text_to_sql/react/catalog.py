@@ -435,6 +435,11 @@ def _with_own_descriptions(table: dict) -> dict:
     return {**table, "columns": columns}
 
 
+def _without_sample_values(table: dict) -> dict:
+    columns = [{**c, "sample_values": None} for c in table.get("columns") or []]
+    return {**table, "columns": columns}
+
+
 def _qualified(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
 
@@ -882,6 +887,8 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         str(t["id"]): _with_own_descriptions(_without_flagged_columns(t))
         for t in fetch_tables_by_ids(new_ids)
     }
+    if ctx.value_anchors_shown:
+        fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
     found = [
         fetched[tid]
         for tid in new_ids

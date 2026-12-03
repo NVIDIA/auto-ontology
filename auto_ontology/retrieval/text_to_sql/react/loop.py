@@ -373,6 +373,11 @@ def run_episode(
         system_prompt = f"{system_prompt}\n\n{dialect_rules}"
     if shorten_answer and writes_sql:
         system_prompt = f"{system_prompt}\n\n{prompts.SHORT_ANSWER_RULES}"
+    # Anchored, a phrase's stored spelling is already in the message; a column's
+    # sample values beside it would only compete with it as the value to filter on.
+    ctx.value_anchors_shown = bool(
+        writes_sql and prompts.value_anchors_section(value_anchors)
+    )
     user_message = prompts.user_message(
         question,
         evidence,

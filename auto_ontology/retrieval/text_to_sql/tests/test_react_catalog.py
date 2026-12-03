@@ -359,6 +359,20 @@ def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
     assert "BANNED" not in text
 
 
+def test_stored_values_are_left_out_when_the_question_has_value_anchors(
+    calls: dict,
+) -> None:
+    ctx = _ctx()
+    ctx.value_anchors_shown = True
+
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "TABLE crm.customers" in text
+    assert "status TEXT" in text
+    assert "values:" not in text
+    assert "ACTIVE" not in text
+
+
 def test_a_long_description_is_clipped() -> None:
     long = "word " * 60
     table = {
