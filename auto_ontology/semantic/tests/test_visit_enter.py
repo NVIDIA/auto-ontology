@@ -1145,6 +1145,57 @@ def test_process_table_rejects_insufficient_structural_junction_evidence(
     mock_mark.assert_not_called()
 
 
+def test_process_table_gives_not_useful_columns_no_attribute() -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "amount", "data_type": "numeric", "description": "Total."},
+            {"name": "junk", "data_type": "text", "description": "Not useful."},
+        ],
+        "fks": [],
+    }
+    decision = PotentialFkResult(not_useful_column_names=["junk"])
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=decision,
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ) as mock_specs,
+        patch("auto_ontology.semantic.visit_enter.set_not_useful_columns") as mock_set,
+    ):
+        process_table(table, ctx, domain_summary=None)
+
+    mock_set.assert_called_once_with("t1", {"junk"})
+    passed = [col["name"] for col in mock_specs.call_args.args[0]]
+    assert passed == ["amount"]
+
+
+def test_process_table_keeps_stored_flags_when_the_model_gave_no_answer() -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {"columns": [{"name": "amount", "data_type": "numeric"}], "fks": []}
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=PotentialFkResult(),
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+        patch("auto_ontology.semantic.visit_enter.set_not_useful_columns") as mock_set,
+    ):
+        process_table(table, ctx, domain_summary=None)
+
+    mock_set.assert_not_called()
+
+
 @patch("auto_ontology.semantic.visit_enter.merge_column_attribute")
 @patch("auto_ontology.semantic.visit_enter.upsert_table_term")
 @patch("auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys")

@@ -18,6 +18,18 @@ from typing import Any
 from auto_ontology.connectors.base import SQLDatabase
 
 
+@dataclass(frozen=True)
+class SqlRun:
+    """A query ``run_sql`` ran: its SQL as submitted, where, and the frame it got.
+
+    The frame is the connector's, before its columns are deduplicated.
+    """
+
+    sql: str
+    connector: SQLDatabase
+    frame: Any
+
+
 @dataclass
 class ToolContext:
     """Per-question inputs and memory for the ReAct tools.
@@ -33,6 +45,11 @@ class ToolContext:
     ``prediction_llm`` and ``custom_prompts`` are what ``predict`` hands
     KumoRFM: the question as the user asked it, not as the model rephrased it,
     and the organization's instructions and glossary the episode's model sees.
+
+    ``evidence`` is the question's clarifications as given. The names they and
+    the question quote are searched by name once, on the episode's first
+    ``retrieve``, which ``quoted_names_searched`` records: the model rewrites
+    them into its own search text and drops the quoting that made them exact.
 
     ``row_counts`` caches the SIMILAR-line counts for the episode;
     ``counts_left`` is how many more the current ``retrieve`` call may run.
@@ -89,6 +106,10 @@ class ToolContext:
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
 
+    ``last_run`` is the latest ``run_sql`` call that returned rows, kept so a
+    ``submit`` of the same SQL on the same connector takes its result instead
+    of running the query a second time.
+
     ``requirements`` is what the question states, read once on the first SQL
     submission (``None`` until then); ``requirements_checked`` holds the queries
     ``submit`` held back once for missing one of them.
@@ -103,11 +124,14 @@ class ToolContext:
     conversation_answers: bool = False
     conversation_retrieved: bool = False
     question: str = ""
+    evidence: str = ""
+    quoted_names_searched: bool = False
     prediction_llm: Any = None
     custom_prompts: str = ""
     seen_tables: dict[str, dict[str, Any]] = field(default_factory=dict)
     submitted_database: str | None = None
     joined_pairs: set[frozenset[str]] = field(default_factory=set)
+    deferred_join_pairs: dict[frozenset[str], int] = field(default_factory=dict)
     join_paths: list[dict[str, Any]] = field(default_factory=list)
     sibling_pairs: set[frozenset[str]] = field(default_factory=set)
     catalog_tables: list[dict[str, Any]] | None = None
@@ -127,8 +151,10 @@ class ToolContext:
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    value_anchors_shown: bool = False
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

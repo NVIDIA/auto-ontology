@@ -42,7 +42,9 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(
         visit_enter,
         "suggest_potential_foreign_keys",
-        lambda *_a, **_k: SimpleNamespace(suggestions=[], pk_column_names=[]),
+        lambda *_a, **_k: SimpleNamespace(
+            suggestions=[], pk_column_names=[], not_useful_column_names=None
+        ),
     )
     monkeypatch.setattr(
         visit_enter, "fill_missing_column_descriptions", lambda *_a, **_k: []

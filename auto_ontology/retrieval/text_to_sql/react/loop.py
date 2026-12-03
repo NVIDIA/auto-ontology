@@ -29,9 +29,11 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
+    response_for_frame,
 )
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
@@ -153,18 +155,22 @@ def submit(
         return refusal, None
     db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
-        if not _can_run_queries(ctx):
-            # Running it would be refused, and a refusal is not a wrong query.
-            unrun = QueryResponse(result=[], sliced=False)
-            submission = Submission(sql, (response or "").strip(), assumptions, unrun)
-            ctx.submitted_database = getattr(connector, "database_name", None)
-            return (
-                "Accepted without running it: no budget left for a query.",
-                submission,
+        db_response = _last_run_response(ctx, sql, connector)
+        if db_response is None:
+            if not _can_run_queries(ctx):
+                # Running it would be refused, and a refusal is not a wrong query.
+                unrun = QueryResponse(result=[], sliced=False)
+                submission = Submission(
+                    sql, (response or "").strip(), assumptions, unrun
+                )
+                ctx.submitted_database = getattr(connector, "database_name", None)
+                return (
+                    "Accepted without running it: no budget left for a query.",
+                    submission,
+                )
+            db_response = _run_sql(
+                sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
             )
-        db_response = _run_sql(
-            sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
-        )
         if db_response.error:
             return (
                 f"Not accepted. The database returned an error: {db_response.error}",
@@ -183,6 +189,22 @@ def submit(
     submission = Submission(sql, response, assumptions, db_response)
     ctx.submitted_database = getattr(connector, "database_name", None)
     return "Accepted.", submission
+
+
+def _last_run_response(
+    ctx: ToolContext, sql: str, connector: SQLDatabase
+) -> QueryResponse | None:
+    """The result of the latest ``run_sql`` when it ran this same *sql* here.
+
+    The model usually tests its final query with ``run_sql`` and then submits
+    it unchanged; running it again would only repeat the cost.
+    """
+    last = ctx.last_run
+    if last is None or last.sql != sql or last.connector is not connector:
+        return None
+    return response_for_frame(
+        sql, connector, last.frame, record_numeric_kinds=ctx.numeric_type_alignment
+    )
 
 
 def _clip(text: str, limit: int) -> str:
@@ -361,6 +383,11 @@ def run_episode(
         system_prompt = f"{system_prompt}\n\n{dialect_rules}"
     if shorten_answer and writes_sql:
         system_prompt = f"{system_prompt}\n\n{prompts.SHORT_ANSWER_RULES}"
+    # Anchored, a phrase's stored spelling is already in the message; a column's
+    # sample values beside it would only compete with it as the value to filter on.
+    ctx.value_anchors_shown = bool(
+        writes_sql and prompts.value_anchors_section(value_anchors)
+    )
     user_message = prompts.user_message(
         question,
         evidence,

@@ -103,6 +103,7 @@ class ReactSQLAgent(BaseAgent):
             information_answers=sources["information"],
             conversation_answers=sources["conversation"],
             question=get_standalone_question(state),
+            evidence=state.get("evidence") or "",
             prediction_llm=state.get("llm"),
             custom_prompts=state.get("custom_prompts") or "",
         )
