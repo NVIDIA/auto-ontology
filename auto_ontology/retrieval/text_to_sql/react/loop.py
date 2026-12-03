@@ -163,8 +163,13 @@ def submit(
     if not _can_run_queries(ctx):
         # Running it would be refused, and a refusal is not a wrong query.
         unrun = QueryResponse(result=[], sliced=False)
-        submission = Submission(sql, (response or "").strip(), assumptions, unrun)
+        snapshot = replayable.was_sent_back(ctx, check.statement)
+        submission = Submission(
+            sql, (response or "").strip(), assumptions, unrun, snapshot
+        )
         ctx.submitted_database = getattr(connector, "database_name", None)
+        if snapshot:
+            return replayable.ACCEPTED_AS_OBSERVATION, submission
         return "Accepted without running it: no budget left for a query.", submission
     db_response = _run_sql(
         sql, connector, record_numeric_kinds=ctx.numeric_type_alignment

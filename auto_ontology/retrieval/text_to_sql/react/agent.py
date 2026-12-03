@@ -157,6 +157,7 @@ class ReactSQLAgent(BaseAgent):
             }
 
         submission = result.submission
+        path_state["sql_is_snapshot"] = bool(submission and submission.snapshot)
         if submission is None:
             self.logger.info("ReAct episode ended without an answer: %s", result.reason)
             path_state["unconstructable_explanation"] = (
@@ -188,10 +189,6 @@ class ReactSQLAgent(BaseAgent):
                 path_state["relevant_tables"], ctx.submitted_database
             )
         path_state["sql_code"] = submission.sql
-        assumptions = submission.assumptions
-        if submission.snapshot:
-            path_state["sql_is_snapshot"] = True
-            assumptions = f"{assumptions}\n{_SNAPSHOT}".strip()
         analyses_used = custom_analyses_used(ctx, submission.sql, dialect)
         if answer_synthesis_enabled():
             # ``state["llm"]`` is the non-reasoning client (``text_to_sql.main``
@@ -205,7 +202,7 @@ class ReactSQLAgent(BaseAgent):
                 question=get_standalone_question(state),
                 sql=submission.sql,
                 draft=submission.response,
-                assumptions=assumptions,
+                assumptions=submission.assumptions,
                 result=submission.db_response.result,
                 sliced=bool(getattr(submission.db_response, "sliced", False)),
                 semantic_metadata={
@@ -216,6 +213,11 @@ class ReactSQLAgent(BaseAgent):
         else:
             # Off by default: the answer is what the model wrote at ``submit``.
             answer = submission.response or "Here is the result of the query."
+        assumptions = submission.assumptions
+        if submission.snapshot:
+            # Added here rather than asked of synthesis, which can drop it.
+            answer = f"{answer}\n\n{_SNAPSHOT}"
+            assumptions = f"{assumptions}\n{_SNAPSHOT}".strip()
         path_state["sql_generation_result"] = SQLGenerationModel(
             thought=assumptions or _NO_ASSUMPTIONS,
             sql_code=submission.sql,

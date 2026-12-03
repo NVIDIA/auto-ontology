@@ -50,7 +50,7 @@ def reads_data(statement: exp.Expression | None) -> bool | None:
         return None
     try:
         root = build_scope(statement)
-        return None if root is None else _scope_reads(root, 0)
+        return None if root is None else _Reader().scope_reads(root, 0)
     except sqlglot.errors.SqlglotError:
         return None
 
@@ -128,6 +128,11 @@ def snapshot_rejection(
     )
 
 
+def was_sent_back(ctx: ToolContext, statement: exp.Expression | None) -> bool:
+    """Whether :func:`snapshot_rejection` already sent *statement* back once."""
+    return statement is not None and statement.sql() in ctx.snapshot_checked
+
+
 def _is_nothing(value: Any) -> bool:
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return True
@@ -138,77 +143,125 @@ def _is_nothing(value: Any) -> bool:
         return str(value) == "<NA>"
 
 
-def _scope_reads(scope: Scope, depth: int) -> bool:
-    if depth > _MAX_DEPTH:
-        return True
-    if scope.union_scopes:
-        return any(_scope_reads(s, depth + 1) for s in scope.union_scopes)
-    select = scope.expression
-    if not isinstance(select, exp.Select):
-        return True
-    return any(
-        _reads(node, scope, depth) for node in [*select.expressions, *_filters(select)]
-    )
-
-
 def _filters(select: exp.Select) -> list[exp.Expression]:
-    """The WHERE, HAVING and join conditions of *select*."""
+    """The WHERE, HAVING and join conditions of *select*, USING keys as columns."""
     clauses = [select.args.get("where"), select.args.get("having")]
     conditions = [c.this for c in clauses if c is not None]
     for join in select.args.get("joins") or []:
         if join.args.get("on") is not None:
             conditions.append(join.args["on"])
+        for key in join.args.get("using") or []:
+            conditions.append(exp.column(key.name, table=join.this.alias_or_name))
     return conditions
 
 
-def _reads(node: exp.Expression, scope: Scope, depth: int) -> bool:
-    """Whether *node*, in *scope*, reads a column or the rows of a table."""
-    if node.find(exp.Subquery, exp.Select):
-        return True
-    sources = {
-        name.lower(): source for name, (_, source) in scope.selected_sources.items()
-    }
-    # An aggregate, a window or * depends on how many rows there are.
-    if node.find(exp.AggFunc, exp.Window, exp.Star) and any(
-        _reaches_table(source, depth) for source in sources.values()
-    ):
-        return True
-    for column in node.find_all(exp.Column):
-        name = column.table.lower() if column.table else ""
-        if not name and len(sources) == 1:
-            name = next(iter(sources))
-        source = sources.get(name)
-        if source is None:
+def _is_star(output: exp.Expression) -> bool:
+    return isinstance(output, exp.Star) or isinstance(output.this, exp.Star)
+
+
+class _Reader:
+    """Answers for one statement, each computed once: CTEs that read one
+    another several times would otherwise be followed once per path."""
+
+    def __init__(self) -> None:
+        self._known: dict[tuple[str, int, str], bool] = {}
+
+    def _once(self, key: tuple[str, int, str], depth: int, answer: Any) -> bool:
+        if depth > _MAX_DEPTH:
             return True
-        if isinstance(column.this, exp.Star) or not isinstance(source, Scope):
-            reads = _reaches_table(source, depth)
-        else:
-            reads = _output_reads(source, column.name, depth + 1)
-        if reads:
+        if key not in self._known:
+            # A scope met again while it is being followed, as in a recursive
+            # CTE, is read as reading the data.
+            self._known[key] = True
+            self._known[key] = answer()
+        return self._known[key]
+
+    def scope_reads(self, scope: Scope, depth: int) -> bool:
+        return self._once(
+            ("scope", id(scope), ""), depth, lambda: self._scope(scope, depth)
+        )
+
+    def _scope(self, scope: Scope, depth: int) -> bool:
+        if scope.union_scopes:
+            return any(self.scope_reads(s, depth + 1) for s in scope.union_scopes)
+        select = scope.expression
+        if not isinstance(select, exp.Select):
             return True
-    return False
+        return any(
+            self._reads(node, scope, depth)
+            for node in [*select.expressions, *_filters(select)]
+        )
 
+    def _reads(self, node: exp.Expression, scope: Scope, depth: int) -> bool:
+        """Whether *node*, in *scope*, reads a column or the rows of a table."""
+        own = list(node.walk(prune=lambda n: isinstance(n, (exp.Subquery, exp.Select))))
+        for nested in own:
+            if isinstance(nested, (exp.Subquery, exp.Select)):
+                inner = nested.this if isinstance(nested, exp.Subquery) else nested
+                found = [s for s in scope.subquery_scopes if s.expression is inner]
+                if not found or self.scope_reads(found[0], depth + 1):
+                    return True
+        own = [n for n in own if not isinstance(n, (exp.Subquery, exp.Select))]
+        sources = {
+            name.lower(): source for name, (_, source) in scope.selected_sources.items()
+        }
+        # An aggregate, a window or * depends on how many rows there are.
+        if any(isinstance(n, (exp.AggFunc, exp.Window, exp.Star)) for n in own) and any(
+            self.reaches_table(source, depth) for source in sources.values()
+        ):
+            return True
+        for column in own:
+            if not isinstance(column, exp.Column):
+                continue
+            name = column.table.lower() if column.table else ""
+            if not name and len(sources) == 1:
+                name = next(iter(sources))
+            source = sources.get(name)
+            if source is None:
+                return True
+            if isinstance(column.this, exp.Star) or not isinstance(source, Scope):
+                reads = self.reaches_table(source, depth)
+            else:
+                reads = self.output_reads(source, column.name, depth + 1)
+            if reads:
+                return True
+        return False
 
-def _reaches_table(source: Any, depth: int) -> bool:
-    """Whether *source* is, or selects from, a named table."""
-    if not isinstance(source, Scope):
-        return not (isinstance(source, exp.Table) and not source.name)
-    if depth > _MAX_DEPTH:
-        return True
-    inner = source.union_scopes or [s for _, s in source.selected_sources.values()]
-    return any(_reaches_table(s, depth + 1) for s in inner)
+    def reaches_table(self, source: Any, depth: int) -> bool:
+        """Whether *source* is, or selects from, a named table."""
+        if not isinstance(source, Scope):
+            return not (isinstance(source, exp.Table) and not source.name)
 
+        def answer() -> bool:
+            inner = source.union_scopes or [
+                s for _, s in source.selected_sources.values()
+            ]
+            return any(self.reaches_table(s, depth + 1) for s in inner)
 
-def _output_reads(scope: Scope, name: str, depth: int) -> bool:
-    """Whether the output *name* of *scope*, or the rows it keeps, read a table."""
-    select = scope.expression
-    if depth > _MAX_DEPTH or scope.union_scopes or not isinstance(select, exp.Select):
-        return _scope_reads(scope, depth)
-    for output in select.expressions:
-        if isinstance(output, exp.Star) or isinstance(output.this, exp.Star):
-            return _scope_reads(scope, depth)
-        if output.alias_or_name.lower() == name.lower():
-            return any(
-                _reads(node, scope, depth) for node in [output, *_filters(select)]
-            )
-    return True
+        return self._once(("table", id(source), ""), depth, answer)
+
+    def output_reads(self, scope: Scope, name: str, depth: int) -> bool:
+        """Whether the output *name* of *scope*, or the rows it keeps, read a table."""
+        return self._once(
+            ("output", id(scope), name.lower()),
+            depth,
+            lambda: self._output(scope, name.lower(), depth),
+        )
+
+    def _output(self, scope: Scope, name: str, depth: int) -> bool:
+        select = scope.expression
+        if scope.union_scopes or not isinstance(select, exp.Select):
+            return self.scope_reads(scope, depth)
+        outputs = select.expressions
+        if any(map(_is_star, outputs)):
+            return self.scope_reads(scope, depth)
+        # A column list, as in WITH v(a, b) AS (...), names the outputs in order.
+        names = [c.lower() for c in scope.outer_columns] or [
+            o.alias_or_name.lower() for o in outputs
+        ]
+        if name not in names or names.index(name) >= len(outputs):
+            return True
+        output = outputs[names.index(name)]
+        return any(
+            self._reads(node, scope, depth) for node in [output, *_filters(select)]
+        )

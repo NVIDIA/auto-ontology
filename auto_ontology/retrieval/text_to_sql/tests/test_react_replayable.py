@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import time
 
 import pytest
 import sqlglot
@@ -229,7 +230,11 @@ def test_disabling_empty_result_check_keeps_the_existing_submit_behavior(
         "WITH m AS (SELECT * FROM sales_orders) SELECT amount FROM m",
         "WITH m AS (SELECT NULL AS x FROM sites) SELECT COUNT(*) FROM m",
         "SELECT (SELECT MAX(amount) FROM sales_orders) AS top",
+        "SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM sales_orders WHERE amount > 0)",
         "SELECT 1 AS x UNION ALL SELECT amount FROM sales_orders",
+        "SELECT NULL AS x FROM sales_orders JOIN sites USING (site_id) LIMIT 1",
+        "WITH v(a, b) AS (SELECT amount AS b, NULL AS a FROM sales_orders) "
+        "SELECT a FROM v",
     ],
 )
 def test_a_result_that_reads_a_table(sql: str) -> None:
@@ -247,10 +252,41 @@ def test_a_result_that_reads_a_table(sql: str) -> None:
         "WITH v AS (SELECT NULL AS t) SELECT SUM(t) FROM v",
         "WITH unused AS (SELECT amount FROM sales_orders) SELECT NULL AS t",
         "SELECT 1 AS x UNION ALL SELECT 2",
+        "SELECT (SELECT NULL) AS total",
+        "WITH v(total, x) AS (SELECT NULL, amount FROM sales_orders) "
+        "SELECT total FROM v",
     ],
 )
 def test_a_result_that_reads_no_table(sql: str) -> None:
     assert replayable.reads_data(sqlglot.parse_one(sql, read="sqlite")) is False
+
+
+def test_ctes_that_read_one_another_twice_are_followed_once_each() -> None:
+    ctes = ["c0 AS (SELECT NULL AS x)"] + [
+        f"c{i} AS (SELECT COALESCE(a.x, b.x) AS x "
+        f"FROM c{i - 1} AS a CROSS JOIN c{i - 1} AS b)"
+        for i in range(1, 30)
+    ]
+    sql = f"WITH {', '.join(ctes)} SELECT x FROM c29"
+    started = time.monotonic()
+
+    assert replayable.reads_data(sqlglot.parse_one(sql)) is False
+    assert time.monotonic() - started < 5
+
+
+def test_a_repeat_accepted_without_running_it_keeps_the_snapshot_mark(
+    ctx: ToolContext,
+) -> None:
+    _probe(ctx)
+    snapshot = "SELECT CAST(NULL AS INTEGER) AS total_amount"
+    loop.submit(ctx, snapshot)
+    ctx.can_run_queries = lambda: False
+
+    observation, result = loop.submit(ctx, snapshot)
+
+    assert observation == replayable.ACCEPTED_AS_OBSERVATION
+    assert result is not None
+    assert result.snapshot
 
 
 @pytest.mark.parametrize(
