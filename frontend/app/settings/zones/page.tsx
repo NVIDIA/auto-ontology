@@ -172,7 +172,7 @@ const ZoneCard = ({
 	onToggleEnabled: (zone: Zone) => void;
 }) => (
 	<div
-		className={`rounded-lg border border-zinc-200/90 bg-white/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] transition-opacity dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06] ${zone.enabled ? '' : 'opacity-60'}`}
+		className={`rounded-lg border border-zinc-200/90 bg-surface-default/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] transition-opacity dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06] ${zone.enabled ? '' : 'opacity-60'}`}
 		style={{ borderTop: `4px solid ${zone.color ?? DEFAULT_ZONE_COLOR}` }}
 	>
 		<div className="flex items-start justify-between gap-4">
@@ -180,12 +180,12 @@ const ZoneCard = ({
 				<div className="flex items-center gap-2">
 					<Text as="h2" text={zone.name} variant={TextVariant.Heading} />
 					{!zone.enabled ? (
-						<span className="shrink-0 rounded-full bg-zinc-200 px-2 py-0.5 text-[10px] font-medium tracking-wide text-body uppercase dark:bg-zinc-700 dark:text-zinc-300">
+						<span className="shrink-0 rounded-full bg-zinc-200 px-2 py-0.5 text-xs font-semibold text-body uppercase dark:bg-zinc-700">
 							Disabled
 						</span>
 					) : null}
 				</div>
-				<p className="mt-1 text-xs text-secondary dark:text-zinc-400">{zone.label}</p>
+				<p className="mt-1 text-xs text-secondary">{zone.label}</p>
 			</div>
 			<div className="flex shrink-0 items-start gap-2">
 				{isAdmin ? (
@@ -227,7 +227,7 @@ const ZoneCard = ({
 				</div>
 			</div>
 		</div>
-		<p className="mt-3 text-sm text-body dark:text-zinc-300">
+		<p className="mt-3 text-sm text-body">
 			{zone.description?.trim() ? zone.description : 'No description'}
 		</p>
 	</div>
@@ -630,9 +630,7 @@ export default function ZonesSettingsPage() {
 		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
 			<div className="w-full space-y-5">
 				<div className="flex items-center gap-3">
-					<h1 className="text-base font-semibold text-heading dark:text-zinc-100">
-						Zones
-					</h1>
+					<h1 className="text-base font-semibold text-heading">Zones</h1>
 					<div className="ml-auto">
 						<Button
 							theme={ButtonTheme.Primary}
@@ -649,13 +647,13 @@ export default function ZonesSettingsPage() {
 				</div>
 
 				{error ? (
-					<div className="rounded-lg border border-red-200/90 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{error}
 					</div>
 				) : null}
 
 				{toggleError ? (
-					<div className="rounded-lg border border-red-200/90 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{toggleError}
 					</div>
 				) : null}
@@ -693,7 +691,7 @@ export default function ZonesSettingsPage() {
 						variant={EmptyStateVariant.Inline}
 						icon={IconName.Key}
 						title="No Zones Found"
-						className="rounded-lg border border-dashed border-zinc-300/90 bg-white/70 dark:border-zinc-600 dark:bg-zinc-900/30"
+						className="rounded-lg border border-dashed border-zinc-200 bg-surface-default/70 dark:border-zinc-700 dark:bg-zinc-900/30"
 					/>
 				)}
 			</div>
@@ -757,18 +755,18 @@ export default function ZonesSettingsPage() {
 					<>
 						<div className="flex items-end gap-3">
 							<div className="flex-1">
-								<label className="mb-1.5 block text-sm font-medium text-heading dark:text-zinc-100">
-									Name <span className="text-red-500">*</span>
+								<label className="mb-1.5 block text-sm font-semibold text-heading">
+									Name <span className="text-error-text">*</span>
 								</label>
 								<input
 									type="text"
 									value={name}
 									onChange={(e) => setName(e.target.value)}
 									placeholder="Zone Name"
-									className={`w-full rounded-lg border bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500 ${nameExists ? 'border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-500/30 dark:border-red-500 dark:focus:border-red-400 dark:focus:ring-red-400/30' : 'border-zinc-300 focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600'}`}
+									className={`w-full rounded-lg border bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${nameExists ? 'border-error focus:border-error focus:ring-2 focus:ring-error/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30' : 'border-zinc-200 focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700'}`}
 								/>
 								{nameExists ? (
-									<p className="mt-1 text-xs text-red-500 dark:text-red-400">
+									<p className="mt-1 text-xs text-error-text">
 										A zone with this name already exists
 									</p>
 								) : null}
@@ -781,7 +779,7 @@ export default function ZonesSettingsPage() {
 							/>
 						</div>
 						<div>
-							<label className="mb-1.5 block text-sm font-medium text-heading dark:text-zinc-100">
+							<label className="mb-1.5 block text-sm font-semibold text-heading">
 								Description
 							</label>
 							<textarea
@@ -789,15 +787,13 @@ export default function ZonesSettingsPage() {
 								onChange={(e) => setDescription(e.target.value)}
 								placeholder="Optional Description"
 								rows={3}
-								className="w-full resize-y rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500"
+								className="w-full resize-y rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 							/>
 						</div>
 					</>
 				) : (
 					<div className="space-y-3">
-						<p className="text-sm text-body dark:text-zinc-300">
-							Choose data to connect for this zone.
-						</p>
+						<p className="text-sm text-body">Choose data to connect for this zone.</p>
 						{treeLoading ? (
 							<div
 								className="min-h-[220px] py-4"

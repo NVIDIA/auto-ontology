@@ -74,7 +74,7 @@ const ChatHoverIcon = ({ theme }: { theme: Theme }) => {
 	return (
 		<span
 			className={`${TILE} hidden rounded group-hover:block group-hover/rail:rounded-r-none ${
-				dark ? 'bg-[rgba(138,210,26,0.12)]' : 'bg-[#f1f8e5]'
+				dark ? 'bg-action-light-hover' : 'bg-action-light-hover'
 			}`}
 		>
 			<img
@@ -164,12 +164,12 @@ export const NavRail = ({ isAdmin = false }: { isAdmin?: boolean }) => {
 		// green on hover, a stronger green for the current page. The tile carries
 		// its own color, so the two meet without doubling up.
 		const labelColor = isActive
-			? '[--r:8px] [--row:#ddedbf] bg-[#ddedbf] text-[#76b900] dark:[--row:rgba(138,210,26,0.28)] dark:bg-[rgba(138,210,26,0.28)] dark:text-[#8ad21a]'
-			: '[--r:4px] [--row:transparent] text-[#2b3036] group-hover:[--row:#f1f8e5] group-hover:bg-[#f1f8e5] group-hover:text-[#76b900] dark:text-[#f0f0f3] dark:group-hover:[--row:rgba(138,210,26,0.12)] dark:group-hover:bg-[rgba(138,210,26,0.12)] dark:group-hover:text-[#8ad21a]';
+			? '[--r:8px] [--row:#ddedbf] bg-action-selected text-action dark:[--row:rgba(138,210,26,0.28)] dark:bg-action-selected'
+			: '[--r:4px] [--row:transparent] text-body group-hover:[--row:#f1f8e5] group-hover:bg-action-light-hover group-hover:text-action dark:group-hover:[--row:rgba(138,210,26,0.12)] dark:group-hover:bg-action-light-hover';
 
 		const fallbackIconColor = isActive
-			? 'rounded-lg group-hover/rail:rounded-r-none bg-[#ddedbf] text-[#76b900] dark:bg-[rgba(138,210,26,0.28)] dark:text-[#8ad21a]'
-			: 'rounded group-hover/rail:rounded-r-none text-[#2b3036] group-hover:bg-[#f1f8e5] group-hover:text-[#76b900] dark:text-[#f0f0f3] dark:group-hover:bg-[rgba(138,210,26,0.12)] dark:group-hover:text-[#8ad21a]';
+			? 'rounded-lg group-hover/rail:rounded-r-none bg-action-selected text-action dark:bg-action-selected'
+			: 'rounded group-hover/rail:rounded-r-none text-body group-hover:bg-action-light-hover group-hover:text-action dark:group-hover:bg-action-light-hover';
 
 		return (
 			<Link
@@ -189,7 +189,7 @@ export const NavRail = ({ isAdmin = false }: { isAdmin?: boolean }) => {
 					</span>
 				)}
 				<span
-					className={`relative flex h-9 min-w-0 flex-1 items-center rounded-r-lg pr-3 text-sm leading-5 whitespace-nowrap ${labelColor}`}
+					className={`relative flex h-9 min-w-0 flex-1 items-center rounded-r-lg pr-3 text-sm whitespace-nowrap ${labelColor}`}
 				>
 					<span aria-hidden className={`${NOTCH} ${NOTCH_TOP}`} />
 					<span aria-hidden className={`${NOTCH} ${NOTCH_BOTTOM}`} />
@@ -200,8 +200,8 @@ export const NavRail = ({ isAdmin = false }: { isAdmin?: boolean }) => {
 	};
 
 	return (
-		<nav className="relative h-full w-[60px] shrink-0 border-r border-[#e9eaea] bg-white font-sf dark:border-[#2e2e33] dark:bg-[#18181b]">
-			<div className="group/rail absolute inset-y-0 left-0 flex w-full flex-col gap-3 overflow-hidden bg-white px-3 py-4 hover:z-30 hover:w-[148px] hover:shadow-[0_2px_6px_rgba(80,80,80,0.25)] dark:bg-[#18181b] dark:hover:shadow-[0_2px_6px_rgba(0,0,0,0.4)]">
+		<nav className="relative h-full w-[60px] shrink-0 border-r border-zinc-200 bg-surface-default dark:border-zinc-800 dark:bg-surface-default">
+			<div className="group/rail absolute inset-y-0 left-0 flex w-full flex-col gap-3 overflow-hidden bg-surface-default px-3 py-4 hover:z-30 hover:w-[148px] hover:shadow-[0_2px_6px_rgba(80,80,80,0.25)] dark:bg-surface-default dark:hover:shadow-[0_2px_6px_rgba(0,0,0,0.4)]">
 				{visibleItems.map(renderItem)}
 			</div>
 		</nav>

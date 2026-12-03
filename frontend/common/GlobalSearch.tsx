@@ -84,7 +84,7 @@ const GlobalSearchTabsBar = ({
 };
 
 const GlobalSearchLimitBanner = () => (
-	<p className="shrink-0 px-3 py-2 text-sm text-secondary dark:text-zinc-400">
+	<p className="shrink-0 px-3 py-2 text-sm text-secondary">
 		Viewing top {GLOBAL_SEARCH_LIST_LIMIT} results - Try filtering to get a more accurate search
 		results
 	</p>
@@ -353,7 +353,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 			<button
 				type="button"
 				onClick={handleAdvancedSearch}
-				className="flex shrink-0 cursor-pointer items-center gap-2 border-t border-zinc-200 px-4 py-2.5 text-sm text-blue-600 transition-colors hover:bg-zinc-50 hover:text-blue-700 dark:border-zinc-800 dark:text-blue-400 dark:hover:bg-zinc-900/60 dark:hover:text-blue-300"
+				className="flex shrink-0 cursor-pointer items-center gap-2 border-t border-zinc-200 px-4 py-2.5 text-sm text-link transition-colors hover:bg-zinc-50 hover:text-link-hover dark:border-zinc-800 dark:hover:bg-zinc-900/60"
 			>
 				<Icon name={IconName.Filter} className="h-4 w-4 shrink-0" />
 				Advanced Search
@@ -385,7 +385,7 @@ export const GlobalSearch = () => {
 				onClick={() => setOpen(true)}
 				aria-label="Search Auto Ontology"
 				aria-keyshortcuts="Meta+/ Control+/"
-				className="group inline-flex cursor-pointer items-center rounded-[28px] bg-[#f1f8ff] py-1.5 pl-3 pr-4 text-sm leading-3 text-[#3172c6] hover:text-[#0a95ff] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 dark:bg-[rgba(155,189,190,0.12)] dark:text-[#589bf2] dark:hover:text-[#80bfff]"
+				className="group inline-flex cursor-pointer items-center rounded-[28px] bg-surface-text-edit py-1.5 pl-3 pr-4 text-sm text-link hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link/40"
 			>
 				<span className="flex items-center gap-1">
 					<span className="group-hover:hidden">
