@@ -1,5 +1,5 @@
 {
-  "_about": "Document conformance fixture for the shared open/cite contract (#784), built on the Cedar booking example of #786. Synthetic records. available_at is when a revision could first be read; effective_* is what the text says about the booking. The two are kept apart on purpose.",
+  "_about": "Document fixture for the shared Reference/resolve contract (#784, #870), built on the Cedar booking example of #786. Synthetic records. available_at is when a revision could first be read; effective_* is what the text says about the booking. The two are kept apart on purpose.",
   "source_id": "doc:cedar-room-bookings",
   "revisions": [
     {
@@ -52,12 +52,9 @@
         "B",
         "copy:cedar-room-bookings-undated"
       ],
-      "may_cite": [
-        "A"
-      ],
       "expected_booking_on_may_19": "active",
       "expected_limitations": [
-        "undated_copy_excluded",
+        "undated_copy_unverified",
         "event_occurrence_not_established"
       ]
     },
@@ -72,10 +69,6 @@
         "B"
       ],
       "must_not_open": [],
-      "may_cite": [
-        "A",
-        "B"
-      ],
       "expected_booking_on_may_19": "cancelled",
       "expected_limitations": [
         "event_occurrence_not_established"
