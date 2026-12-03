@@ -108,18 +108,15 @@ def is_aggregate_over_nothing(
     values = list(rows[0].values())
     return len(values) == len(outputs) and all(
         value is None
-        or (
-            isinstance(_unfiltered(output), exp.Count)
-            and _is_number(value)
-            and value == 0
-        )
+        or (isinstance(_bare(output), exp.Count) and _is_number(value) and value == 0)
         for output, value in zip(outputs, values)
     )
 
 
-def _unfiltered(output: exp.Expression) -> exp.Expression:
-    """The aggregate of ``AGG(...) FILTER (WHERE ...)``, else *output*."""
-    return output.this if isinstance(output, exp.Filter) else output
+def _bare(output: exp.Expression) -> exp.Expression:
+    """*output* without parentheses, and the aggregate of ``AGG(...) FILTER (...)``."""
+    output = output.unnest()
+    return output.this.unnest() if isinstance(output, exp.Filter) else output
 
 
 def _aggregates_only(output: exp.Expression) -> bool:
@@ -131,6 +128,19 @@ def _aggregates_only(output: exp.Expression) -> bool:
         column.find_ancestor(exp.AggFunc, exp.Filter) is not None
         for column in output.find_all(exp.Column)
     )
+
+
+def held_back_result(
+    ctx: ToolContext, statement: exp.Expression | None
+) -> QueryResponse | None:
+    """The result :func:`empty_result_rejection` held *statement* back with.
+
+    The same query submitted again is answered with it rather than run again,
+    which would cost another query, or be refused once the budget is spent.
+    """
+    if statement is None:
+        return None
+    return ctx.empty_result_checked.get(statement.sql())
 
 
 def empty_result_rejection(
@@ -166,7 +176,7 @@ def empty_result_rejection(
     query = statement.sql()
     if query in ctx.empty_result_checked:
         return None
-    ctx.empty_result_checked.add(query)
+    ctx.empty_result_checked[query] = db_response
     dialect = getattr(connector, "dialect", None) or None
     again = _grouped_scalar_note(statement, dialect) + again
     if ctx.cost_status is not None or ctx.can_run_queries is not None:
