@@ -230,6 +230,18 @@ def test_a_search_matches_the_name_ignoring_case(prefix) -> None:
     assert count_tags(search=f"{prefix}-CUSTOM") == 1
 
 
+def test_a_search_matches_wildcards_literally(prefix) -> None:
+    """``_`` and ``%`` are what the user typed, not LIKE wildcards."""
+    create_tag(name=f"{prefix}-pii_v1")
+    create_tag(name=f"{prefix}-piiXv1")
+
+    found = list_tags(search=f"{prefix}-pii_v1")
+
+    assert [row["name"] for row in found] == [f"{prefix}-pii_v1"]
+    assert count_tags(search=f"{prefix}-pii_v1") == 1
+    assert count_tags(search=f"{prefix}-%") == 0
+
+
 def test_a_blank_search_filters_nothing(prefix) -> None:
     """A cleared search box sends an empty string, not a missing parameter."""
     create_tag(name=f"{prefix}-pii")
