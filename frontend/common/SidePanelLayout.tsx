@@ -52,6 +52,7 @@ const CollapseButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
+		data-side-panel-toggle
 		className="flex size-6 shrink-0 items-center justify-center rounded text-[#2b3036] focus-visible:outline-2 focus-visible:outline-[#76b900] dark:text-[#f0f0f3]"
 	>
 		<span
@@ -69,6 +70,7 @@ const ExpandButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: 
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
+		data-side-panel-toggle
 		className="flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-[#76b900]"
 	>
 		<img
@@ -175,7 +177,12 @@ export const SidePanelLayout = ({
 	maxWidth = 480,
 }: SidePanelLayoutProps) => {
 	const [collapsed, setCollapsed] = useState(defaultCollapsed);
-	const toggleCollapsed = useCallback(() => setCollapsed((c) => !c), []);
+	// Activating a toggle unmounts it for the opposite one, so focus follows it.
+	const focusToggleRef = useRef(false);
+	const toggleCollapsed = useCallback(() => {
+		focusToggleRef.current = true;
+		setCollapsed((c) => !c);
+	}, []);
 	// Null until the user drags, so the panel keeps its class width until then.
 	const [width, setWidth] = useState<number | null>(null);
 	const asideRef = useRef<HTMLElement>(null);
@@ -186,6 +193,11 @@ export const SidePanelLayout = ({
 			setInitialWidth(asideRef.current?.offsetWidth ?? null);
 		}
 	}, [resizable, collapsed, width]);
+	useEffect(() => {
+		if (!focusToggleRef.current) return;
+		focusToggleRef.current = false;
+		asideRef.current?.querySelector<HTMLButtonElement>('[data-side-panel-toggle]')?.focus();
+	}, [collapsed]);
 	const getStartWidth = useCallback(() => asideRef.current?.offsetWidth ?? minWidth, [minWidth]);
 
 	const expandedWidth = width == null ? expandedWidthClass : '';

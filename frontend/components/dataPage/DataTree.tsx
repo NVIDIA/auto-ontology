@@ -528,10 +528,9 @@ function DatabaseBlock({
 	const focusInsideDatabase = focusIsInsideSubtree(database.id, selectedId);
 	const [open, setOpen] = useOpenBranch(database.id, focusInsideDatabase, selectedId, false);
 	const [loadingSchemas, setLoadingSchemas] = useState(false);
-	// Once a load has finished (even empty or failed) keep the arrow, so
-	// collapsing and expanding the database retries it.
-	const [loadAttempted, setLoadAttempted] = useState(false);
-	const hasChildren = database.schemas.length > 0 || !open || loadAttempted;
+	// The arrow stays through the first load and after an empty or failed one,
+	// so the branch can always be collapsed, and expanding it again retries.
+	const hasChildren = true;
 	const syncDatabaseFocus = useCallback(() => {
 		router.replace(catalogPathFromFocusId(database.id, pathBase), { scroll: false });
 	}, [router, pathBase, database.id]);
@@ -552,10 +551,7 @@ function DatabaseBlock({
 			try {
 				await onLoadSchemas(database.id);
 			} finally {
-				if (!cancelled) {
-					setLoadingSchemas(false);
-					setLoadAttempted(true);
-				}
+				if (!cancelled) setLoadingSchemas(false);
 			}
 		})();
 		return () => {
