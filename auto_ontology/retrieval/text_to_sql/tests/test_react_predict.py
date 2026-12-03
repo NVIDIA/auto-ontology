@@ -483,8 +483,15 @@ def test_an_example_table_is_looked_up_in_the_episodes_database(
     monkeypatch.setattr(predict_module, "find_table_id_by_name", find)
     monkeypatch.setattr(
         predict_module,
-        "fetch_table_by_id",
-        lambda table_id: {"id": table_id, "name": "orders", "schema_name": "public"},
+        "fetch_tables_by_ids",
+        lambda ids: [
+            {
+                "id": ids[0],
+                "name": "orders",
+                "schema_name": "public",
+                "database_name": "shop",
+            }
+        ],
     )
     examples = [{"query": "PREDICT COUNT(ORDERS.*, 0, 30, days) FOR CUSTOMERS.ID=1"}]
 
@@ -510,3 +517,22 @@ def test_without_a_database_an_example_table_is_not_guessed(
 
     assert predict_module._with_example_tables(tables, examples) == tables
     assert seen == [None]
+
+
+def test_a_unique_match_outside_any_scope_keeps_its_own_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tables from two databases leave no scope; a name only one database has
+    must still be read through that database's connector, not the default."""
+    monkeypatch.setattr(predict_module, "find_table_id_by_name", lambda *_: "t3")
+    monkeypatch.setattr(
+        predict_module,
+        "fetch_tables_by_ids",
+        lambda ids: [{"id": "t3", "name": "orders", "database_name": "warehouse"}],
+    )
+    tables = [CUSTOMERS, {"id": "t9", "name": "items", "database_name": "other"}]
+    examples = [{"query": "PREDICT COUNT(ORDERS.*, 0, 30, days) FOR CUSTOMERS.ID=1"}]
+
+    enriched = predict_module._with_example_tables(tables, examples)
+
+    assert enriched[-1]["database_name"] == "warehouse"

@@ -21,7 +21,7 @@ from typing import Any
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.datasources import fetch_table_by_id, find_table_id_by_name
+from auto_ontology.dal.datasources import fetch_tables_by_ids, find_table_id_by_name
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
@@ -76,7 +76,8 @@ def _with_example_tables(
         if name.upper() in existing:
             continue
         table_id = find_table_id_by_name(name, database_name)
-        row = fetch_table_by_id(table_id) if table_id else None
+        rows = fetch_tables_by_ids([table_id]) if table_id else []
+        row = rows[0] if rows else None
         if not row or not row.get("name"):
             continue
         enriched.append(
@@ -87,8 +88,10 @@ def _with_example_tables(
                 "description": row.get("description") or "",
                 "pk": row.get("pk"),
                 "label": Labels.TABLE,
-                # Picks the connector the table is read through.
-                "database_name": database_name,
+                # Picks the connector the table is read through. Taken from the
+                # row, not the scope: with no database in scope, a name found
+                # in only one database still has to be read from that one.
+                "database_name": row.get("database_name") or database_name,
             }
         )
         existing.add(name.upper())
