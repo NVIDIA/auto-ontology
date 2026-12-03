@@ -37,12 +37,16 @@ def _quoted_identifier(name: str) -> str:
     them as they would in a worksheet: ``compute_wh`` for ``COMPUTE_WH``.
     Snowflake resolves such a plain name by upper-casing it, as it does for the
     ``database`` login parameter, but a quoted name is matched exactly, so
-    quoting it as typed named an object that does not exist. A plain name is
-    therefore quoted in upper case (quoted rather than bare so a reserved word
-    still works); anything else -- a name that needed quotes to be created --
-    is quoted as written.
+    quoting it as typed named an object that does not exist. So an all-lower-case
+    plain name is quoted in upper case (quoted rather than bare so a reserved
+    word still works). A name in mixed case is quoted as written, as before, so
+    a connection to an object created as ``"Analytics"`` keeps working. A name
+    wrapped in double quotes, ``"compute_wh"``, is used exactly, which is how to
+    name a lower-case object.
     """
-    if _UNQUOTED_IDENTIFIER.fullmatch(name):
+    if len(name) >= 2 and name.startswith('"') and name.endswith('"'):
+        name = name[1:-1].replace('""', '"')
+    elif _UNQUOTED_IDENTIFIER.fullmatch(name) and name == name.lower():
         name = name.upper()
     return '"' + name.replace('"', '""') + '"'
 

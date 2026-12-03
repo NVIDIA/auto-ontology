@@ -206,8 +206,12 @@ def test_columns_spell_out_the_scale_of_a_number(monkeypatch: MonkeyPatch) -> No
     [
         # Typed as in a worksheet: Snowflake resolves these by upper-casing.
         ("compute_wh", '"COMPUTE_WH"'),
-        ("Analytics", '"ANALYTICS"'),
         ("MY_DB$1", '"MY_DB$1"'),
+        # Mixed case is kept as written, which is what existing connections use.
+        ("Analytics", '"Analytics"'),
+        # Wrapped in double quotes: used exactly.
+        ('"compute_wh"', '"compute_wh"'),
+        ('"we""ird"', '"we""ird"'),
         # Only creatable quoted, so matched as written.
         ("my db", '"my db"'),
         ('we"ird', '"we""ird"'),
