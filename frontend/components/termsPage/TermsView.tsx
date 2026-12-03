@@ -35,6 +35,7 @@ import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { TagItemType } from '@/enums/tags';
 import { ToastVariant } from '@/enums/toast';
 import { attributeStatus } from '@/lib/certification';
+import { launchConfetti } from '@/lib/confetti';
 import {
 	TAGS_SECTION_ID,
 	entityTagsSection,
@@ -697,6 +698,14 @@ export const TermsView = () => {
 		return { error: false };
 	};
 
+	// Certifying saves immediately, but the confetti waits for the person to press
+	// Save; Cancel drops it. Tracks whether the last certification change was "certified".
+	const celebrateOnSaveRef = useRef(false);
+	const celebrateIfCertified = () => {
+		if (celebrateOnSaveRef.current) launchConfetti();
+		celebrateOnSaveRef.current = false;
+	};
+
 	const applyTermCertification = (termId: string, certification: CertificationStatus | null) => {
 		if (certification == null) return;
 		patchTerm(termId, { certification });
@@ -715,6 +724,7 @@ export const TermsView = () => {
 			return;
 		}
 		setWriteError(null);
+		celebrateOnSaveRef.current = certified;
 		patchTerm(focusId, {
 			name_certified: res.data.name_certified,
 			description_certified: res.data.description_certified,
@@ -735,6 +745,7 @@ export const TermsView = () => {
 			return;
 		}
 		setWriteError(null);
+		celebrateOnSaveRef.current = certified;
 		setColumnAttrs((prev) =>
 			prev.map((attr) =>
 				attr.id === focusedColAttr.id
@@ -757,6 +768,7 @@ export const TermsView = () => {
 			return;
 		}
 		setWriteError(null);
+		celebrateOnSaveRef.current = certified;
 		setSqlAttrs((prev) =>
 			prev.map((attr) => (attr.id === focusedSqlAttr.id ? res.data : attr)),
 		);
@@ -780,6 +792,7 @@ export const TermsView = () => {
 				return;
 			}
 			setWriteError(null);
+			celebrateOnSaveRef.current = certified;
 			setColumnAttrs((prev) =>
 				prev.map((attr) =>
 					attr.id === rowId ? { ...attr, certified: res.data.certified } : attr,
@@ -794,6 +807,7 @@ export const TermsView = () => {
 				return;
 			}
 			setWriteError(null);
+			celebrateOnSaveRef.current = certified;
 			setSqlAttrs((prev) => prev.map((attr) => (attr.id === rowId ? res.data : attr)));
 			applyTermCertification(res.data.term_id, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
@@ -1422,10 +1436,12 @@ export const TermsView = () => {
 						onSave={() => {
 							setSqlAttrEditing(false);
 							setSqlAttrEditError(null);
+							celebrateIfCertified();
 						}}
 						onCancel={() => {
 							setSqlAttrEditing(false);
 							setSqlAttrEditError(null);
+							celebrateOnSaveRef.current = false;
 						}}
 						onEditSql={(_sectionId, sql) => {
 							resetSqlEditModal();
@@ -1539,10 +1555,12 @@ export const TermsView = () => {
 						onSave={() => {
 							setColumnAttrEditing(false);
 							setColumnAttrEditError(null);
+							celebrateIfCertified();
 						}}
 						onCancel={() => {
 							setColumnAttrEditing(false);
 							setColumnAttrEditError(null);
+							celebrateOnSaveRef.current = false;
 						}}
 						onCertificationChange={handleColumnAttrCertificationChange}
 					/>
@@ -1604,9 +1622,11 @@ export const TermsView = () => {
 						onPatchEdits={handleTermEditSave}
 						onSave={() => {
 							setTermEditing(false);
+							celebrateIfCertified();
 						}}
 						onCancel={() => {
 							setTermEditing(false);
+							celebrateOnSaveRef.current = false;
 						}}
 						onDataTableRowClick={handleDataTableRowClick}
 						onCertificationChange={handleTermCertificationChange}
