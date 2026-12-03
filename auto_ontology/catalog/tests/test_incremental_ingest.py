@@ -149,6 +149,98 @@ def test_reingest_without_changes_is_a_no_op(source_db: str) -> None:
     assert after == before, f"re-ingest changed the catalog: {before} -> {after}"
 
 
+def test_catalog_refresh_keeps_curated_search_text(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.connectors.registry import create_connector
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.datasources import (
+        fetch_node_properties_by_id,
+        fetch_parent_table_id_for_column,
+        patch_catalog_node,
+    )
+    from auto_ontology.dal.session import store
+    from auto_ontology.dal.tags import PII_TAG_NAME, get_or_create_tag
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.server.datasources.service import update_node_properties
+    from auto_ontology.utils import embedding
+    from auto_ontology.utils.sample_values import parse_sample_values
+
+    table_description = "reviewed customer registry"
+    column_description = "certified display name"
+    sample = "manual example 456"
+    sensitive = "synthetic sensitive value"
+    params = embedding.EmbedParams("fixture", "http://example.invalid")
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: params)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: False)
+    monkeypatch.setattr(
+        embedding,
+        "embed_texts",
+        lambda texts, *_a, **_kw: [[0.25] * 2048 for _ in texts],
+    )
+
+    def indexed_text() -> dict[str, str]:
+        with psycopg.connect(_pg_dsn(os.environ["POSTGRES_DATABASE"])) as conn:
+            return dict(
+                conn.execute(
+                    "SELECT langchain_metadata ->> 'id', content "
+                    "FROM vdb.data_objects_layer WHERE database_name = %s",
+                    (source_db,),
+                ).fetchall()
+            )
+
+    with create_connector(_pg_dsn(source_db)) as connector:
+        ingest.run_ingest(connector)
+        name_id = catalog.column_property(source_db, "customer", "name", "id")
+        email_id = catalog.column_property(source_db, "customer", "email", "id")
+        table_id = fetch_parent_table_id_for_column(name_id)
+        assert table_id is not None
+        update_node_properties(table_id, {"description": table_description})
+        update_node_properties(
+            name_id, {"description": column_description, "sample_values": [sample]}
+        )
+        # A sample persisted before tagging must never enter the refreshed index.
+        patch_catalog_node(email_id, {"sample_values": [sensitive]})
+        pii_tag = get_or_create_tag(name=PII_TAG_NAME)
+        store().query_write(
+            s.tag_target.insert().values(tag_id=pii_tag["id"], column_id=email_id)
+        )
+        before = indexed_text()
+        assert table_description in before[table_id]
+        assert column_description in before[name_id] and sample in before[name_id]
+
+        ingest.run_ingest(connector)
+        after = indexed_text()
+        table = fetch_node_properties_by_id(table_id, "Table")
+        name = fetch_node_properties_by_id(name_id, "Column")
+        email = fetch_node_properties_by_id(email_id, "Column")
+
+    assert table is not None and table["description"] == table_description
+    assert name is not None and name["description"] == column_description
+    assert parse_sample_values(name["sample_values"]) == [sample]
+    assert email is not None and parse_sample_values(email["sample_values"]) == [
+        sensitive
+    ]
+    assert set(after) == set(before) and len(after) == 8
+    assert table_description in after[table_id]
+    assert (
+        column_description in after[table_id] and column_description in after[name_id]
+    )
+    assert sample in after[name_id]
+    assert sensitive not in after[email_id]
+
+    def fail_catalog_lookup(*_args):
+        raise RuntimeError("fixture: curated catalog lookup unavailable")
+
+    monkeypatch.setattr(
+        ingest, "fetch_tables_and_columns_by_node_ids", fail_catalog_lookup
+    )
+    with create_connector(_pg_dsn(source_db)) as connector:
+        with pytest.raises(RuntimeError, match="curated catalog lookup unavailable"):
+            ingest.run_ingest(connector)
+    assert indexed_text() == after
+
+
 def test_added_table_appears_with_its_columns(source_db: str) -> None:
     _ingest(source_db)
     _mutate(
