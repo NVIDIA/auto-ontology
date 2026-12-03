@@ -203,12 +203,14 @@ def conversation(ctx: ToolContext, query: str) -> str:
     limit = config.max_conversation_observation_chars()
     full = _full_turns(hits)
     blocks = []
+    note = None
     if hits.note:
         # Clear of the 120 _fit holds back for its own trailer, so the note is
         # never cut a second time -- once _fence has wrapped it, a cut there
         # takes the closing fence with it.
         room = max(limit - 200, 1)
-        blocks.append(_fence("conversation_note", "", hits.note, room))
+        note = _fence("conversation_note", "", hits.note, room)
+        blocks.append(note)
     # Said here, not only in the tool's description, because the description
     # is read once and far from the moment it matters. Ahead of the turns
     # rather than after them: _fit drops from the end, so a trailer would go
@@ -225,12 +227,16 @@ def conversation(ctx: ToolContext, query: str) -> str:
         whole = (hit.conversation_id, hit.turn_index) in full
         blocks.append(_turn_block(hit) if whole else _turn_line(hit))
     rendered = _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
-    _remember(ctx, hits, full, rendered)
+    _remember(ctx, hits, full, rendered, note)
     return rendered
 
 
 def _remember(
-    ctx: ToolContext, hits: SemanticHits, full: set[tuple[str, int]], rendered: str
+    ctx: ToolContext,
+    hits: SemanticHits,
+    full: set[tuple[str, int]],
+    rendered: str,
+    note: str | None,
 ) -> None:
     """Record what this search put in front of the model, and how much of it.
 
@@ -251,16 +257,21 @@ def _remember(
     states what was said and ends ``(turn 33)``, and an answer resting on
     that line and citing turn 33 is citing where the fact it was shown came
     from, which is support of a kind a bare question line is not.
+
+    *note* is the note block as rendered, or ``None`` when there was none. It
+    is matched as the observation's first block, never searched for by its
+    tag: a stored turn can contain ``<conversation_note>`` too, and ``_fence``
+    escapes only the closing tag of the block it wraps.
     """
-    if "<conversation_note>" in rendered:
+    if note is not None and rendered.startswith(note):
         # Both sets, unlike a turn: the note has no title tier to be named by
         # without being read. A note the room cut short still counts as read,
         # because what the model has of it is the opening of real prose and
         # not a heading that stands for prose it was never given.
-        note = Reference(NOTE, ctx.database_name, "")
-        ctx.shown.add(note)
-        ctx.received.add(note)
-        ctx.noted |= _noted(hits, rendered)
+        reference = Reference(NOTE, ctx.database_name, "")
+        ctx.shown.add(reference)
+        ctx.received.add(reference)
+        ctx.noted |= _noted(hits, note)
     for hit in hits.turns:
         if f"<turn{_turn_attributes(hit)}>" not in rendered:
             continue
@@ -276,8 +287,8 @@ def _remember(
 _NOTE_TURNS = re.compile(r"\(turns? (\d+(?:, \d+)*)\)")
 
 
-def _noted(hits: SemanticHits, rendered: str) -> set[Reference]:
-    """The turns the rendered note names, as references.
+def _noted(hits: SemanticHits, note: str) -> set[Reference]:
+    """The turns the rendered *note* block names, as references.
 
     Read off what survived rendering, like the rest of :func:`_remember`: a
     line the room cut is one the model never saw. A note line names its turns
@@ -285,9 +296,6 @@ def _noted(hits: SemanticHits, rendered: str) -> set[Reference]:
     only placed when every node behind the note is from one transcript;
     across several, nothing is noted and those citations stay unread.
     """
-    opened = rendered.find("<conversation_note>")
-    closed = rendered.find("</conversation_note>", opened)
-    text = rendered[opened : closed if closed >= 0 else len(rendered)]
     transcripts = {
         str(node["conversation_id"])
         for node in hits.nodes
@@ -298,7 +306,7 @@ def _noted(hits: SemanticHits, rendered: str) -> set[Reference]:
     (transcript,) = transcripts
     return {
         Reference(TURNS, transcript, number)
-        for group in _NOTE_TURNS.findall(text)
+        for group in _NOTE_TURNS.findall(note)
         for number in group.split(", ")
     }
 
