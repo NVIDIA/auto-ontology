@@ -11,7 +11,6 @@ export enum TermsViewMode {
 /** What the glossary's Sort By menu can order the terms by. */
 export enum TermSortKey {
 	Name = 'name',
-	Owner = 'owner',
 	Certification = 'certification',
 	ColumnAttributes = 'column_attributes',
 	SqlAttributes = 'sql_attributes',

@@ -23,7 +23,6 @@ import type {
 
 const SORT_OPTIONS = [
 	{ key: TermSortKey.Name, label: 'Name' },
-	{ key: TermSortKey.Owner, label: 'Owner' },
 	{ key: TermSortKey.Certification, label: 'Certification' },
 	{ key: TermSortKey.ColumnAttributes, label: 'Column Attributes' },
 	{ key: TermSortKey.SqlAttributes, label: 'SQL Attributes' },

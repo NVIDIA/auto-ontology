@@ -51,7 +51,7 @@ import type { SortDirection } from '@/types/sortMenu';
 import { CertificationStatus } from '@/enums/certification';
 import { TermSortKey, TermsViewMode } from '@/enums/termsListing';
 import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
-import { EMPTY_TERM_FILTERS, hasActiveFilters, sortByOwner } from '@/lib/termsListing';
+import { EMPTY_TERM_FILTERS, hasActiveFilters } from '@/lib/termsListing';
 import { tagQueries } from '@/lib/queries/tags';
 import type { TermDraft, TermFilters, TermsEditing } from '@/types/termsListing';
 import { TermCard } from './TermCard';
@@ -177,10 +177,7 @@ export const TermsView = () => {
 	// screen — `useInfiniteList` already discards a stale `items`/`total`
 	// response by its own request id, but the badge counts below are a side
 	// effect of that same callback and need the same guard applied by hand.
-	// Owner names live outside the terms store, so the server cannot order by
-	// them: it returns name order and the loaded pages are re-ordered below.
-	const serverSort = sortBy === TermSortKey.Owner ? TermSortKey.Name : sortBy;
-	const listingKey = JSON.stringify([debouncedSearchQuery, filters, serverSort, sortDirection]);
+	const listingKey = JSON.stringify([debouncedSearchQuery, filters, sortBy, sortDirection]);
 	// The table view is paged. Another search, filter or order starts it over at page one.
 	const [tablePageState, setTablePageState] = useState({ key: listingKey, page: 1 });
 	const tablePage = tablePageState.key === listingKey ? tablePageState.page : 1;
@@ -268,7 +265,7 @@ export const TermsView = () => {
 		async (skip: number, limit: number) => {
 			const query = debouncedSearchQuery;
 			const requestKey = JSON.stringify([
-				JSON.stringify([query, filters, serverSort, sortDirection]),
+				JSON.stringify([query, filters, sortBy, sortDirection]),
 				viewMode,
 				tablePage,
 			]);
@@ -276,7 +273,7 @@ export const TermsView = () => {
 			const offset = viewMode === TermsViewMode.Table ? (tablePage - 1) * TABLE_PAGE_SIZE : 0;
 			const res = await termsApi.list({
 				...(query ? { query } : {}),
-				sortBy: serverSort,
+				sortBy: sortBy,
 				descending: sortDirection === 'desc',
 				filterOwnerIds: filters.ownerIds,
 				filterCertifications: filters.certifications,
@@ -307,7 +304,7 @@ export const TermsView = () => {
 			setHasLoadedTerms(true);
 			return { items: res.terms ?? [], total: res.total ?? 0 };
 		},
-		[debouncedSearchQuery, filters, serverSort, sortDirection, viewMode, tablePage],
+		[debouncedSearchQuery, filters, sortBy, sortDirection, viewMode, tablePage],
 	);
 
 	const {
@@ -324,13 +321,6 @@ export const TermsView = () => {
 		pageSize: viewMode === TermsViewMode.Table ? TABLE_PAGE_SIZE : DEFAULT_PAGE_SIZE,
 		itemKey: (term) => term.id,
 	});
-
-	// The server filters and orders the whole list. Only Owner is ordered here,
-	// over the pages loaded so far, because the owner names are not stored with the terms.
-	const visibleTerms = useMemo(
-		() => (sortBy === TermSortKey.Owner ? sortByOwner(terms, owners, sortDirection) : terms),
-		[terms, sortBy, sortDirection, owners],
-	);
 
 	const { data: tagList = [] } = useQuery(tagQueries.vocabulary());
 
@@ -1712,7 +1702,7 @@ export const TermsView = () => {
 						viewMode={viewMode}
 						onViewModeChange={setViewMode}
 						onEdit={
-							canEditCatalog || visibleTerms.some(canEditTerm)
+							canEditCatalog || terms.some(canEditTerm)
 								? () => setListEditing(true)
 								: undefined
 						}
@@ -1795,9 +1785,9 @@ export const TermsView = () => {
 						/>
 					)}
 
-				{!loading && visibleTerms.length > 0 && viewMode === TermsViewMode.Card && (
+				{!loading && terms.length > 0 && viewMode === TermsViewMode.Card && (
 					<ul className="flex flex-col gap-4">
-						{visibleTerms.map((term) => {
+						{terms.map((term) => {
 							const stats = {
 								columnAttributes: badgeCounts.columnAttributes.get(term.id) ?? 0,
 								sqlAttributes: badgeCounts.sqlAttributes.get(term.id) ?? 0,
@@ -1826,16 +1816,16 @@ export const TermsView = () => {
 					</ul>
 				)}
 
-				{!loading && visibleTerms.length > 0 && viewMode === TermsViewMode.Table && (
+				{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
 					<TermsTable
-						terms={visibleTerms}
+						terms={terms}
 						owners={owners}
 						counts={badgeCounts}
 						edit={listEditing ? listEdit : undefined}
 					/>
 				)}
 
-				{!loading && visibleTerms.length > 0 && viewMode === TermsViewMode.Table && (
+				{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
 					<PaginationRoot
 						totalItems={totalTerms}
 						pageSize={TABLE_PAGE_SIZE}
