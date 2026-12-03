@@ -21,7 +21,7 @@ from typing import Any
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.datasources import fetch_table_by_name
+from auto_ontology.dal.datasources import fetch_table_by_id, find_table_id_by_name
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
@@ -45,13 +45,27 @@ def _pql_tables(pql: str) -> set[str]:
 
 
 def _with_example_tables(
-    tables: list[dict[str, Any]], examples: list[dict[str, str]]
+    tables: list[dict[str, Any]],
+    examples: list[dict[str, str]],
+    database_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """*tables* plus any table a PQL example references that is not among them.
 
     PQL generation is guided by the examples, so a table one of them names must
     be in the graph or the generated PQL cannot parse.
+
+    PQL examples are not tied to a database, so the name is looked up in the
+    episode's database -- *database_name*, or the one database every table
+    already in the graph belongs to -- and case-insensitively, as PQL writes
+    names upper-case. Looked up by name alone, a same-named table of another
+    database (whichever had the lower id) was read through this database's
+    connector. With no database to go by, a name that several databases share
+    is left out rather than guessed.
     """
+    if not database_name:
+        databases = {t.get("database_name") for t in tables}
+        if len(databases) == 1:
+            database_name = databases.pop() or None
     existing = {str(t.get("name") or "").upper() for t in tables}
     referenced: set[str] = set()
     for example in examples:
@@ -61,7 +75,8 @@ def _with_example_tables(
     for name in sorted(referenced):
         if name.upper() in existing:
             continue
-        row = fetch_table_by_name(name)
+        table_id = find_table_id_by_name(name, database_name)
+        row = fetch_table_by_id(table_id) if table_id else None
         if not row or not row.get("name"):
             continue
         enriched.append(
@@ -72,6 +87,8 @@ def _with_example_tables(
                 "description": row.get("description") or "",
                 "pk": row.get("pk"),
                 "label": Labels.TABLE,
+                # Picks the connector the table is read through.
+                "database_name": database_name,
             }
         )
         existing.add(name.upper())
@@ -213,7 +230,9 @@ def predict(
     from auto_ontology.retrieval.kumo.rag import fetch_pql_examples
 
     examples = fetch_pql_examples(get_semantic_objects_retriever(), ctx.question)
-    tables = _with_example_tables(list(ctx.seen_tables.values()), examples)
+    tables = _with_example_tables(
+        list(ctx.seen_tables.values()), examples, ctx.database_name
+    )
     connector = connector_for(ctx)
     try:
         context = build_prediction_context(

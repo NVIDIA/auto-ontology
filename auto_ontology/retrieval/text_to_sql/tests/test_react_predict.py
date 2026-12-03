@@ -467,3 +467,46 @@ def test_unsupported_origins_are_refused_before_graph_build(
     assert message in observation
     assert kumo_calls["build"] is None
     assert kumo_calls["run"] is None
+
+
+def test_an_example_table_is_looked_up_in_the_episodes_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PQL examples are not tied to a database. Looked up by name alone, a
+    same-named table of another database was read through this one's connector."""
+    lookups: list[tuple[str, str | None]] = []
+
+    def find(name: str, database_name: str | None = None) -> str | None:
+        lookups.append((name, database_name))
+        return "t2" if database_name == "shop" else None
+
+    monkeypatch.setattr(predict_module, "find_table_id_by_name", find)
+    monkeypatch.setattr(
+        predict_module,
+        "fetch_table_by_id",
+        lambda table_id: {"id": table_id, "name": "orders", "schema_name": "public"},
+    )
+    examples = [{"query": "PREDICT COUNT(ORDERS.*, 0, 30, days) FOR CUSTOMERS.ID=1"}]
+
+    tables = predict_module._with_example_tables([CUSTOMERS], examples)
+
+    assert lookups == [("ORDERS", "shop")]
+    assert tables[-1]["id"] == "t2"
+    assert tables[-1]["database_name"] == "shop"
+
+
+def test_without_a_database_an_example_table_is_not_guessed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str | None] = []
+
+    def find(name: str, database_name: str | None = None) -> str | None:
+        seen.append(database_name)
+        return None  # ambiguous across databases
+
+    monkeypatch.setattr(predict_module, "find_table_id_by_name", find)
+    tables = [CUSTOMERS, {"id": "t9", "name": "items", "database_name": "other"}]
+    examples = [{"query": "PREDICT COUNT(ORDERS.*, 0, 30, days) FOR CUSTOMERS.ID=1"}]
+
+    assert predict_module._with_example_tables(tables, examples) == tables
+    assert seen == [None]
