@@ -8,6 +8,9 @@ import logging
 import re
 from typing import Any, Optional
 
+import sqlglot
+from sqlglot import exp
+
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.numeric_types import (
     cast_jsonb_numeric_projections,
@@ -48,10 +51,35 @@ class QueryResponse:
 
 
 def _sanitize_sql_for_dialect(sql: str, dialect: str) -> str:
-    """Strip invalid schema qualifiers for dialects that don't use them."""
-    if (dialect or "").lower() == "sqlite":
+    """Strip invalid schema qualifiers for dialects that don't use them.
+
+    For sqlite, a ``public`` schema is dropped from table and column references
+    in the parsed statement, so a string literal such as ``'Public. Library'``
+    or ``'%@public.example.org'`` is never rewritten. *sql* comes back as given
+    when there is nothing to strip, and the text substitution is kept for a
+    statement sqlglot cannot parse.
+    """
+    if (dialect or "").lower() != "sqlite":
+        return sql
+    try:
+        statements = sqlglot.parse(sql, read="sqlite")
+    except sqlglot.errors.SqlglotError:
         return re.sub(r"\bPUBLIC\.", "", sql, flags=re.IGNORECASE)
-    return sql
+    changed = False
+    for statement in statements:
+        if statement is None:
+            continue
+        for node in statement.find_all(exp.Table, exp.Column):
+            for part in ("catalog", "db"):
+                qualifier = node.args.get(part)
+                if qualifier is not None and qualifier.name.lower() == "public":
+                    node.set(part, None)
+                    changed = True
+    if not changed:
+        return sql
+    return "; ".join(
+        statement.sql(dialect="sqlite") for statement in statements if statement
+    )
 
 
 def _sql_correction_for(

@@ -107,3 +107,30 @@ def test_sqlite_connector_preserves_duplicate_column_values_through_run_sql(
         ]
     finally:
         connector.close()
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT a FROM PUBLIC.t", "SELECT a FROM t"),
+        ("SELECT public.t.a FROM public.t", "SELECT t.a FROM t"),
+        # A literal is data: rewriting it changed which rows came back.
+        (
+            "SELECT name FROM venues WHERE kind = 'Public. Library'",
+            "SELECT name FROM venues WHERE kind = 'Public. Library'",
+        ),
+        (
+            "SELECT * FROM public.users WHERE email LIKE '%@public.example.org'",
+            "SELECT * FROM users WHERE email LIKE '%@public.example.org'",
+        ),
+    ],
+)
+def test_sqlite_strips_the_public_schema_but_not_literals(
+    sql: str, expected: str
+) -> None:
+    assert sql_execution._sanitize_sql_for_dialect(sql, "sqlite") == expected
+
+
+def test_other_dialects_keep_the_public_schema() -> None:
+    sql = "SELECT a FROM public.t"
+    assert sql_execution._sanitize_sql_for_dialect(sql, "postgres") == sql
