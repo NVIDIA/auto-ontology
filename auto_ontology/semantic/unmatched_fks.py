@@ -65,10 +65,10 @@ def attach_unmatched_fk_columns(
     written.
     """
     by_table: dict[str, set[str]] = defaultdict(set)
-    for row in find_unlinked_fk_columns(database_name):
-        table_id = row["table_id"]
-        if table_id not in excluded_table_ids:
-            by_table[table_id].add(row["name"])
+    for row in find_unlinked_fk_columns(
+        database_name, excluded_table_ids=excluded_table_ids
+    ):
+        by_table[row["table_id"]].add(row["name"])
     if not by_table:
         logger.info("attach_unmatched_fk_columns: no unmatched FK columns to attach")
         return 0

@@ -424,6 +424,90 @@ def test_table_term_writes_retry_a_deadlock(
         customers.result(timeout=15)
 
 
+def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal.attributes import (
+        find_column_attribute_by_column_id,
+        find_unlinked_fk_columns,
+        merge_column_attribute,
+    )
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.dal.terms import upsert_table_term
+    from auto_ontology.semantic import semantic_fk, unmatched_fks
+
+    def write_attributes(table: str, *columns: str) -> None:
+        table_id = world.tables[table]
+        term_name = f"{world.prefix}-{table}"
+        assert upsert_table_term(term_name, "", table_id) is not None
+        for column in columns:
+            assert (
+                merge_column_attribute(
+                    term_name=term_name,
+                    table_id=table_id,
+                    source_column=column,
+                    attr_name=f"{world.prefix}-{column}",
+                    datatype="text",
+                )
+                is not None
+            )
+
+    source = world.columns["orders.customer_id"]
+    backup = world.column("orders", "backup_customer_id", 4)
+    target = world.columns["customers.customer_id"]
+    _link(s.column__foreign_key, source_column_id=backup, target_column_id=target)
+    write_attributes("orders", "order_id", "total")
+    write_attributes("tags", "tag_id")
+    substitute = find_column_attribute_by_column_id(world.columns["tags.tag_id"])
+    assert substitute is not None
+
+    with pytest.raises(RuntimeError, match="later write failed"), write_transaction():
+        write_attributes("customers", "customer_id")
+        raise RuntimeError("later write failed")
+    assert find_column_attribute_by_column_id(target) is None
+
+    monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: object())
+    monkeypatch.setattr(semantic_fk, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(
+        semantic_fk,
+        "_resolve_via_vdb",
+        lambda col, *_: substitute if col["id"] == source else None,
+    )
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
+    failed_ids = frozenset({world.tables["customers"]})
+    semantic_fk.resolve_semantic_fks(world.prefix, excluded_table_ids=failed_ids)
+    unmatched_fks.attach_unmatched_fk_columns(
+        world.prefix, excluded_table_ids=failed_ids
+    )
+
+    # The source and backup must stay eligible even if inference would accept
+    # a substitute for one and unmatched attachment could consume the other.
+    assert {source, backup} <= {
+        row["id"] for row in find_unlinked_fk_columns(world.prefix)
+    }
+    healthy_fk = select(s.column__semantic_fk.c.attribute_id).where(
+        s.column__semantic_fk.c.column_id == world.columns["order_tag.tag_id"]
+    )
+    assert [row["attribute_id"] for row in store().query_read(healthy_fk)] == [
+        substitute
+    ]
+
+    with write_transaction():
+        write_attributes("customers", "customer_id", "name")
+    assert semantic_fk.resolve_semantic_fks(world.prefix) == 2
+    recovered = find_column_attribute_by_column_id(target)
+    assert recovered is not None
+    edges = select(
+        s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+    ).where(s.column__semantic_fk.c.column_id.in_([source, backup]))
+    assert {
+        row["column_id"]: row["attribute_id"] for row in store().query_read(edges)
+    } == {
+        source: recovered,
+        backup: recovered,
+    }
+
+
 def test_tables_without_term_scopes_to_one_database(world) -> None:
     """Unscoped means every database, not the default one.
 

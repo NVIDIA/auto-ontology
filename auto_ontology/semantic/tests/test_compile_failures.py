@@ -91,9 +91,15 @@ def test_fk_stages_skip_tables_that_failed_compilation(
         return ProcessTableResult()
 
     candidates = [
-        {"id": table["id"], "table_id": table["id"], "fk_target_col_id": "target"}
-        for table in tables
+        {
+            "id": "healthy",
+            "table_id": "healthy",
+            "fk_target_col_id": "target",
+            "name": "key",
+        }
     ]
+    resolve_candidates = MagicMock(return_value=candidates)
+    attach_candidates = MagicMock(return_value=candidates)
     attached: list[str] = []
 
     def attach_table(table_id: str, *_args: Any, **_kwargs: Any) -> int:
@@ -112,7 +118,7 @@ def test_fk_stages_skip_tables_that_failed_compilation(
     monkeypatch.setattr(
         compile_mod, "resolve_semantic_fks", semantic_fk.resolve_semantic_fks
     )
-    monkeypatch.setattr(semantic_fk, "find_unlinked_fk_columns", lambda _db: candidates)
+    monkeypatch.setattr(semantic_fk, "find_unlinked_fk_columns", resolve_candidates)
     monkeypatch.setattr(semantic_fk, "pii_tagged_column_ids", lambda _ids: set())
     monkeypatch.setattr(semantic_fk, "not_useful_column_ids", lambda _ids: set())
     monkeypatch.setattr(
@@ -128,16 +134,15 @@ def test_fk_stages_skip_tables_that_failed_compilation(
     )
     monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
     monkeypatch.setattr(unmatched_fks, "is_cancelled", lambda: False)
-    monkeypatch.setattr(
-        unmatched_fks,
-        "find_unlinked_fk_columns",
-        lambda _db: [{"table_id": table["id"], "name": "key"} for table in tables],
-    )
+    monkeypatch.setattr(unmatched_fks, "find_unlinked_fk_columns", attach_candidates)
     monkeypatch.setattr(unmatched_fks, "_attach_table", attach_table)
 
     with pytest.raises(TableCompilationError, match=r"sales\.orders"):
         compile_mod.run_semantic_compilation("wwi")
 
+    excluded = frozenset({"failed"})
+    resolve_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
+    attach_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
     write_edge.assert_called_once_with("healthy", "attr")
     assert attached == ["healthy"]
 
