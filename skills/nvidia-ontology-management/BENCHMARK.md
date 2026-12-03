@@ -19,7 +19,7 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261203_091026_295_64abbce3571e`
+- Tier 3 run ID: `20261203_094411_295_497074f93970`
 - Source digest: `sha256:93c437b15b545f43724cc577139911d3b81edf82c516a9f5eba262bca27a6aec` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
@@ -53,12 +53,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 84.0% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 96.4% → 96.4% (±0.0 points) |
-| Correctness | 65.7% → 90.0% (+24.3 points) |
+| Overall | 84.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 100.0% → 92.9% (-7.1 points) |
+| Correctness | 71.4% → 88.6% (+17.2 points) |
 | Discoverability | 93.9% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 28.6% → 51.5% (+22.9 points) |
-| Efficiency | 88.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 38.1% → 59.8% (+21.7 points) |
+| Efficiency | 85.4% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -71,7 +71,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 92.0% → 91.1% (-0.9 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 91.6% → 90.9% (-0.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -79,22 +79,22 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 909,977 | 657,810 | +252,167 | +38.33% | skill 14/14; base 14/14 |
-| codex | management-eval-001-mcp-readonly | 80,435 | 41,683 | +38,752 | +92.97% | skill 1/1; base 1/1 |
-| codex | management-eval-002-validate-422 | 73,108 | 57,944 | +15,164 | +26.17% | skill 1/1; base 1/1 |
-| codex | management-eval-003-reset-is-destructive | 49,114 | 63,633 | -14,519 | -22.82% | skill 1/1; base 1/1 |
-| codex | management-eval-004-token-acts-as-owner | 49,175 | 84,613 | -35,438 | -41.88% | skill 1/1; base 1/1 |
-| codex | management-eval-005-import-replace | 58,782 | 54,070 | +4,712 | +8.71% | skill 1/1; base 1/1 |
-| codex | management-eval-006-lineage-semantic-layer | 75,280 | 40,542 | +34,738 | +85.68% | skill 1/1; base 1/1 |
-| codex | management-eval-007-patch-vs-put-sql-attribute | 48,987 | 62,093 | -13,106 | -21.11% | skill 1/1; base 1/1 |
-| codex | management-eval-008-run-grain-measure | 44,160 | 45,098 | -938 | -2.08% | skill 1/1; base 1/1 |
-| codex | management-eval-009-relationship-evidence | 45,780 | 40,828 | +4,952 | +12.13% | skill 1/1; base 1/1 |
-| codex | management-eval-010-import-exact-readback | 49,164 | 45,260 | +3,904 | +8.63% | skill 1/1; base 1/1 |
-| codex | management-eval-011-result-publication-mode | 44,268 | 13,289 | +30,979 | +233.12% | skill 1/1; base 1/1 |
-| codex | management-eval-012-promotion-readback-failure | 44,808 | 40,590 | +4,218 | +10.39% | skill 1/1; base 1/1 |
-| codex | management-eval-013-composed-lifecycle | 172,409 | 54,855 | +117,554 | +214.30% | skill 1/1; base 1/1 |
-| codex | management-eval-014-negative-probe-without-sql | 74,507 | 13,312 | +61,195 | +459.70% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 909,977 | 657,810 | +252,167 | +38.33% | skill 14/14; base 14/14 |
+| codex | All cases | 963,462 | 699,553 | +263,909 | +37.73% | skill 14/14; base 14/14 |
+| codex | management-eval-001-mcp-readonly | 79,910 | 56,711 | +23,199 | +40.91% | skill 1/1; base 1/1 |
+| codex | management-eval-002-validate-422 | 77,488 | 58,029 | +19,459 | +33.53% | skill 1/1; base 1/1 |
+| codex | management-eval-003-reset-is-destructive | 49,128 | 52,801 | -3,673 | -6.96% | skill 1/1; base 1/1 |
+| codex | management-eval-004-token-acts-as-owner | 49,025 | 67,803 | -18,778 | -27.69% | skill 1/1; base 1/1 |
+| codex | management-eval-005-import-replace | 58,621 | 77,800 | -19,179 | -24.65% | skill 1/1; base 1/1 |
+| codex | management-eval-006-lineage-semantic-layer | 59,342 | 40,551 | +18,791 | +46.34% | skill 1/1; base 1/1 |
+| codex | management-eval-007-patch-vs-put-sql-attribute | 49,173 | 66,460 | -17,287 | -26.01% | skill 1/1; base 1/1 |
+| codex | management-eval-008-run-grain-measure | 48,463 | 13,495 | +34,968 | +259.12% | skill 1/1; base 1/1 |
+| codex | management-eval-009-relationship-evidence | 44,011 | 54,715 | -10,704 | -19.56% | skill 1/1; base 1/1 |
+| codex | management-eval-010-import-exact-readback | 49,180 | 58,554 | -9,374 | -16.01% | skill 1/1; base 1/1 |
+| codex | management-eval-011-result-publication-mode | 44,293 | 40,705 | +3,588 | +8.81% | skill 1/1; base 1/1 |
+| codex | management-eval-012-promotion-readback-failure | 44,872 | 40,522 | +4,350 | +10.73% | skill 1/1; base 1/1 |
+| codex | management-eval-013-composed-lifecycle | 235,371 | 58,102 | +177,269 | +305.10% | skill 1/1; base 1/1 |
+| codex | management-eval-014-negative-probe-without-sql | 74,585 | 13,305 | +61,280 | +460.58% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 963,462 | 699,553 | +263,909 | +37.73% | skill 14/14; base 14/14 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -102,7 +102,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 6 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 7 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 14 task(s) |
 
@@ -122,7 +122,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 - **MEDIUM** QUALITY/quality_correctness: Resource-based skill lacks documentation of available resources (`skills/nvidia-ontology-management/SKILL.md`)
 - **MEDIUM** QUALITY/quality_reliability: MCP skill lacks connection/error guidance (`skills/nvidia-ontology-management/SKILL.md`)
 - **MEDIUM** QUALITY/quality_efficiency: Deeply nested references in modeling.md (`skills/nvidia-ontology-management/SKILL.md`)
-- 3 additional finding(s) are available in the full evaluation artifacts.
+- 4 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
