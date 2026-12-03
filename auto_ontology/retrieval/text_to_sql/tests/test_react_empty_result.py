@@ -228,6 +228,227 @@ def test_a_filtered_result_with_rows_is_accepted_without_probes(
     assert not ctx.empty_result_checked
 
 
+def test_a_count_over_no_rows_shows_the_stored_values(ctx: ToolContext) -> None:
+    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert observation.startswith(
+        "Not accepted yet. The query's aggregates returned only NULL or a zero "
+        "count, as they do over 0 rows."
+    )
+    assert "They are stored as numbers: compare without quotes." in observation
+    assert "If that is the right answer, submit this version again." in observation
+    assert loop.submit(ctx, sql)[0] == "Accepted."
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["(COUNT(*))", "((COUNT(*)))", "(COUNT(*) FILTER (WHERE status = 'OPEN'))"],
+)
+def test_a_parenthesized_count_over_no_rows_is_held_back(
+    ctx: ToolContext, output: str
+) -> None:
+    observation, submission = loop.submit(
+        ctx, f"SELECT {output} AS n FROM sales_orders WHERE site_id = '1'"
+    )
+
+    assert submission is None
+    assert observation.startswith(
+        "Not accepted yet. The query's aggregates returned only NULL or a zero count"
+    )
+
+
+def test_the_same_query_again_keeps_the_result_it_was_held_back_with(
+    ctx: ToolContext,
+) -> None:
+    ctx.cost_status = lambda: "BUDGET: 1 coin left."
+    ctx.can_run_queries = lambda: True
+    assert loop.submit(ctx, TYPE_MISMATCH)[1] is None
+    # The first run used the last query the budget allowed.
+    ctx.can_run_queries = lambda: False
+
+    observation, submission = loop.submit(ctx, TYPE_MISMATCH)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert submission.db_response.result == ["[]"]
+    assert len(_executed(ctx)) == 1
+
+
+def test_a_zero_count_whose_filters_each_match_rows_is_accepted(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) AS n FROM sales_orders "
+        "WHERE status = 'SHIPPED' AND site_id = 2",
+    )
+
+    assert observation == "Accepted."
+    assert submission.db_response.result == ['[{"n":0}]']
+    assert not ctx.empty_result_checked
+
+
+def test_a_zero_count_is_accepted_where_queries_are_charged(
+    ctx: ToolContext,
+) -> None:
+    ctx.cost_status = lambda: "BUDGET: 5 coins left."
+    ctx.can_run_queries = lambda: True
+
+    observation, submission = loop.submit(
+        ctx, "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    )
+
+    assert observation == "Accepted."
+    assert submission.db_response.result == ['[{"n":0}]']
+    assert len(_executed(ctx)) == 1
+
+
+def test_a_zero_count_is_accepted_when_probes_cannot_be_capped(
+    ctx: ToolContext,
+) -> None:
+    ctx.connectors[0].supports_statement_timeout = False
+
+    observation, _ = loop.submit(
+        ctx, "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    )
+
+    assert observation == "Accepted."
+    assert len(_executed(ctx)) == 1
+
+
+def test_a_null_sum_with_a_wrong_case_literal_shows_the_stored_value(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx, "SELECT SUM(amount) AS total FROM sales_orders WHERE status = 'open'"
+    )
+
+    assert submission is None
+    assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
+
+
+def test_the_same_query_routed_to_another_database_runs_there(
+    ctx: ToolContext,
+) -> None:
+    sql = "SELECT COUNT(*) AS n FROM sales_orders WHERE site_id = '1'"
+    shop = ctx.connectors[0]
+    other = SQLiteConnector(
+        SCRIPT + "INSERT INTO sales_orders VALUES (13, '1', 'OPEN', 5);"
+    )
+    other.database_name = "other"
+    ctx.connectors.append(other)
+    ctx.database_name = "shop"
+    assert loop.submit(ctx, sql)[1] is None
+    ctx.database_name = "other"
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert submission.db_response.result == ['[{"n":1}]']
+    assert len(other.executed) == 1
+    assert ctx.submitted_database == "other"
+    assert shop.executed
+
+
+def test_a_null_sum_over_no_rows_is_held_back(ctx: ToolContext) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT SUM(amount) AS total, COUNT(order_id) AS n FROM sales_orders "
+        "WHERE status = 'CANCELLED'",
+    )
+
+    assert submission is None
+    assert "Stored values: 'OPEN', 'SHIPPED'." in observation
+
+
+def test_a_filtered_count_over_no_rows_is_held_back(ctx: ToolContext) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) FILTER (WHERE status = 'OPEN') AS n FROM sales_orders "
+        "WHERE site_id = '1'",
+    )
+
+    assert submission is None
+    assert "They are stored as numbers: compare without quotes." in observation
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM sales_orders WHERE site_id = 1",
+        "SELECT SUM(amount) - SUM(amount) FROM sales_orders WHERE site_id = 1",
+        "SELECT site_id, COUNT(*) FROM sales_orders WHERE status = 'OPEN' "
+        "GROUP BY site_id",
+        "SELECT MAX(NULL) FROM sales_orders",
+        "SELECT COALESCE(COUNT(*), 0) FROM sales_orders WHERE site_id = '1'",
+    ],
+    ids=["nonzero-count", "zero-sum", "grouped", "no-filter", "coalesced-count"],
+)
+def test_an_aggregate_that_may_have_read_rows_is_accepted(
+    ctx: ToolContext, sql: str
+) -> None:
+    observation, _ = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert len(_executed(ctx)) == 1
+    assert not ctx.empty_result_checked
+
+
+SITES_WITHOUT_ORDERS = (
+    "SELECT COUNT(*) AS n FROM sites s "
+    "LEFT JOIN sales_orders o ON o.site_id = s.site_id "
+    "GROUP BY s.site_id HAVING COUNT(o.order_id) = 0"
+)
+
+
+def test_a_grouped_count_with_no_groups_is_told_it_is_not_one_row(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(ctx, SITES_WITHOUT_ORDERS)
+
+    assert submission is None
+    assert (
+        "It groups by s.site_id but returns only aggregates, so it returns one "
+        "row per group that qualifies, and none when no group does."
+    ) in observation
+    assert "SELECT COUNT(*) FROM (<this query>) AS g" in observation
+
+    rewrapped = f"SELECT COUNT(*) AS n FROM ({SITES_WITHOUT_ORDERS}) AS g"
+    observation, submission = loop.submit(ctx, rewrapped)
+    assert observation == "Accepted."
+    assert submission.db_response.result == ['[{"n":0}]']
+
+
+def test_an_aggregate_filter_column_still_counts_as_aggregated(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT COUNT(*) FILTER (WHERE status = 'OPEN') AS n FROM sales_orders "
+        "GROUP BY site_id HAVING COUNT(*) > 5",
+    )
+
+    assert submission is None
+    assert "It groups by site_id but returns only aggregates" in observation
+
+
+def test_a_grouped_query_returning_its_key_gets_no_shape_note(
+    ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        ctx,
+        "SELECT site_id, COUNT(*) AS n FROM sales_orders "
+        "GROUP BY site_id HAVING COUNT(*) > 5",
+    )
+
+    assert submission is None
+    assert "returns only aggregates" not in observation
+
+
 def test_without_evidence_the_rejection_says_the_filters_were_not_checked(
     ctx: ToolContext,
 ) -> None:

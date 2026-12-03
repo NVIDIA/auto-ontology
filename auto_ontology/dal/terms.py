@@ -26,7 +26,7 @@ previous version of this code had two copies of it that drifted:
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy import (
     String,
@@ -129,6 +129,7 @@ def _semantic_terms(
     data_ids_by_zone: dict[str, set[str]] | None = None,
     *,
     term_id: str | None = None,
+    filters: TermFilters | None = None,
 ):
     """The predicate list every read of the visible Term set applies.
 
@@ -151,27 +152,120 @@ def _semantic_terms(
             search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         )
         conditions.append(s.term.c.name.ilike(f"%{needle}%", escape="\\"))
+    if filters is not None:
+        conditions.extend(
+            _filter_conditions(filters, _scope_table_ids(zone_ids, data_ids_by_zone))
+        )
     return conditions
 
 
-def _certification(table_ids: list[str] | None):
-    """A Term's aggregate certification: ``certified``, ``partial`` or ``pending``.
+class TermFilters(TypedDict, total=False):
+    """The Filter By choices of the Terms list. Each group narrows; within one, any value matches.
 
-    The single definition of the rollup — the list cards, the detail page and
-    the certification writes all project this, so the three cannot disagree.
-
-    The flags are the Term's own two booleans plus one per column and sql
-    attribute. Because the Term's two are always present the set is never empty,
-    and a Term with no attributes is decided by them alone.
-
-    When *table_ids* is given, each attribute count applies the same visibility
-    rule as the endpoint that lists those attributes — plain ``table_id``
-    membership for ColumnAttribute, all-or-nothing over the tables a
-    SqlAttribute's SQL touches — so the badge never reflects an attribute the
-    caller is not allowed to see.
+    ``zone_ids`` is a *user's* choice of zone chip, not the authorization
+    boundary — that is the separate ``zone_ids`` argument every read takes.
     """
 
-    def counts(link_table, attribute_table, extra=None):
+    zone_ids: list[str]
+    owner_ids: list[str]
+    certifications: list[str]
+    tag_ids: list[str]
+
+
+#: What the Terms list can be ordered by.
+TERM_SORT_KEYS = (
+    "name",
+    "certification",
+    "attributes",
+    "column_attributes",
+    "sql_attributes",
+    "related_terms",
+)
+
+#: Sorts that no ORDER BY can express, because the value is built from the graph in Python.
+_PYTHON_SORTS = ("related_terms",)
+
+_CERTIFICATION_RANK = {"pending": 0, "partial": 1, "certified": 2}
+
+
+def _filter_conditions(filters: TermFilters, table_ids: list[str] | None) -> list[Any]:
+    """Predicates for the Filter By choices; a missing or empty group adds none."""
+    conditions: list[Any] = []
+    if filters.get("zone_ids"):
+        column_path, sql_path = _zone_paths()
+        chosen = [s.zone.c.id.in_(list(filters["zone_ids"]))]
+        conditions.append(
+            s.term.c.id.in_(
+                select(s.term.c.id)
+                .select_from(column_path)
+                .where(*chosen)
+                .union(select(s.term.c.id).select_from(sql_path).where(*chosen))
+            )
+        )
+    if filters.get("owner_ids"):
+        conditions.append(s.term.c.owner_id.in_(list(filters["owner_ids"])))
+    if filters.get("certifications"):
+        conditions.append(
+            _certification(table_ids).in_(list(filters["certifications"]))
+        )
+    if filters.get("tag_ids"):
+        conditions.append(
+            s.term.c.id.in_(
+                select(s.tag_target.c.term_id).where(
+                    s.tag_target.c.term_id.isnot(None),
+                    s.tag_target.c.tag_id.in_(list(filters["tag_ids"])),
+                )
+            )
+        )
+    return conditions
+
+
+def _order_by(sort_by: str, descending: bool, table_ids: list[str] | None) -> list[Any]:
+    """The ORDER BY for a sort key. Name then id always close it, so pages never repeat or skip a term."""
+    if sort_by not in TERM_SORT_KEYS:
+        raise ValueError(
+            f"Unknown term sort {sort_by!r}; expected one of {TERM_SORT_KEYS}"
+        )
+    direction = (lambda column: column.desc()) if descending else (lambda c: c.asc())
+    ordering: list[Any] = []
+    if sort_by == "certification":
+        rank = case(
+            *(
+                (_certification(table_ids) == name, value)
+                for name, value in _CERTIFICATION_RANK.items()
+            ),
+            else_=0,
+        )
+        ordering.append(direction(rank))
+    elif sort_by == "attributes":
+        column_total, _, sql_total, _ = _attribute_counts(table_ids)
+        ordering.append(direction(column_total + sql_total))
+    elif sort_by == "column_attributes":
+        column_total, _, _, _ = _attribute_counts(table_ids)
+        ordering.append(direction(column_total))
+    elif sort_by == "sql_attributes":
+        _, _, sql_total, _ = _attribute_counts(table_ids)
+        ordering.append(direction(sql_total))
+    ordering.append(direction(func.lower(s.term.c.name)))
+    ordering.append(s.term.c.id)
+    return ordering
+
+
+def _attribute_counts(
+    table_ids: list[str] | None,
+) -> tuple[Any, Any, Any, Any]:
+    """Per-term scalar subqueries: the column and sql attributes a Term has.
+
+    Returns ``(column_total, column_certified, sql_total, sql_certified)``.
+    Shared by the certification rollup and the attribute-count sort, so the
+    order a viewer sees matches the totals the rollup is computed from. When
+    *table_ids* is given the visibility rule of the attribute list endpoints
+    applies, as :func:`_certification` describes.
+    """
+
+    def counts(
+        link_table: Any, attribute_table: Any, extra: Any | None = None
+    ) -> tuple[Any, Any]:
         conditions = [
             link_table.c.term_id == s.term.c.id,
             link_table.c.attribute_id == attribute_table.c.id,
@@ -222,6 +316,28 @@ def _certification(table_ids: list[str] | None):
         s.sql_attribute__term, s.sql_attribute, sql_visible
     )
 
+    return column_total, column_certified, sql_total, sql_certified
+
+
+def _certification(table_ids: list[str] | None):
+    """A Term's aggregate certification: ``certified``, ``partial`` or ``pending``.
+
+    The single definition of the rollup — the list cards, the detail page and
+    the certification writes all project this, so the three cannot disagree.
+
+    The flags are the Term's own two booleans plus one per column and sql
+    attribute. Because the Term's two are always present the set is never empty,
+    and a Term with no attributes is decided by them alone.
+
+    When *table_ids* is given, each attribute count applies the same visibility
+    rule as the endpoint that lists those attributes — plain ``table_id``
+    membership for ColumnAttribute, all-or-nothing over the tables a
+    SqlAttribute's SQL touches — so the badge never reflects an attribute the
+    caller is not allowed to see.
+    """
+    column_total, column_certified, sql_total, sql_certified = _attribute_counts(
+        table_ids
+    )
     own_certified = case((s.term.c.name_certified, 1), else_=0) + case(
         (s.term.c.description_certified, 1), else_=0
     )
@@ -635,6 +751,39 @@ def fetch_term_synonyms(attr_ids: list[str]) -> dict[str, list[str]]:
 # ---------------------------------------------------------------------------
 
 
+def _related_terms_page(
+    conditions: list[Any],
+    zone_ids: list[str] | None,
+    data_ids_by_zone: dict[str, set[str]] | None,
+    skip: int,
+    limit: int | None,
+    descending: bool,
+) -> list[str]:
+    """The ids on one page of the list ordered by how many terms each is related to.
+
+    Ties fall back to name then id, as every other sort does, so a page boundary
+    never repeats or skips a term.
+    """
+    rows = store().query_read(
+        select(s.term.c.id, func.lower(s.term.c.name).label("name")).where(*conditions)
+    )
+    if not rows:
+        return []
+    # Only the matching terms get a count; their neighbours are still resolved
+    # across the whole accessible graph, so the ranking is unchanged.
+    counts = {
+        row["term_id"]: row["count"]
+        for row in fetch_related_terms_counts(
+            zone_ids, [row["id"] for row in rows], data_ids_by_zone
+        )
+    }
+    ordered = sorted(rows, key=lambda row: row["id"])
+    ordered.sort(key=lambda row: row["name"], reverse=descending)
+    ordered.sort(key=lambda row: counts.get(row["id"], 0), reverse=descending)
+    end = None if limit is None else skip + limit
+    return [row["id"] for row in ordered[skip:end]]
+
+
 def fetch_all_terms(
     zone_ids: list[str] | None = None,
     search: str | None = None,
@@ -642,6 +791,9 @@ def fetch_all_terms(
     *,
     skip: int = 0,
     limit: int | None = None,
+    filters: TermFilters | None = None,
+    sort_by: str = "name",
+    descending: bool = False,
 ) -> list[dict[str, Any]]:
     """The glossary, paged.
 
@@ -655,9 +807,11 @@ def fetch_all_terms(
     renders chips, an owner and a badge from one response rather than a
     request per card. Tags are one query for the page, not one per term.
 
-    Ordered by name case-insensitively then by id — the id breaks ties between
-    same-named terms, without which a page boundary could repeat one and skip
-    another. Pair with ``count_terms`` for the total.
+    Ordered by *sort_by* (one of ``TERM_SORT_KEYS``),
+    reversed when *descending*, then by name and id — the id breaks ties
+    between same-named terms, without which a page boundary could repeat one
+    and skip another. *filters* narrows by zone, owner, certification and tag.
+    Pair with ``count_terms`` (same *filters*) for the total.
     """
     table_ids = _scope_table_ids(zone_ids, data_ids_by_zone)
     schema_names = (
@@ -674,6 +828,16 @@ def fetch_all_terms(
         .scalar_subquery()
     )
 
+    conditions = _semantic_terms(zone_ids, search, data_ids_by_zone, filters=filters)
+    page_order: list[str] | None = None
+    if sort_by in _PYTHON_SORTS:
+        # The order comes from the graph, not a column: rank every matching
+        # term, cut the page from that, then read just those rows.
+        page_order = _related_terms_page(
+            conditions, zone_ids, data_ids_by_zone, skip, limit, descending
+        )
+        conditions = [*conditions, s.term.c.id.in_(page_order)]
+
     statement = (
         select(
             s.term.c.name,
@@ -686,14 +850,22 @@ def fetch_all_terms(
             s.term.c.owner_id,
             _certification(table_ids).label("certification"),
         )
-        .where(*_semantic_terms(zone_ids, search, data_ids_by_zone))
-        .order_by(func.lower(s.term.c.name), s.term.c.id)
-        .offset(skip)
+        .where(*conditions)
+        .order_by(
+            *_order_by(
+                "name" if page_order is not None else sort_by, descending, table_ids
+            )
+        )
     )
-    if limit is not None:
-        statement = statement.limit(limit)
+    if page_order is None:
+        statement = statement.offset(skip)
+        if limit is not None:
+            statement = statement.limit(limit)
 
     terms = [dict(r) for r in store().query_read(statement)]
+    if page_order is not None:
+        position = {term_id: index for index, term_id in enumerate(page_order)}
+        terms.sort(key=lambda row: position[row["id"]])
     # Scoped to the rows just read, so paging does not resolve zones and tags
     # for the rest of the glossary on every page.
     term_ids = [row["id"] for row in terms]
@@ -710,11 +882,13 @@ def count_terms(
     zone_ids: list[str] | None = None,
     search: str | None = None,
     data_ids_by_zone: dict[str, set[str]] | None = None,
+    *,
+    filters: TermFilters | None = None,
 ) -> int:
     """The unpaged size of :func:`fetch_all_terms`, from the same filter."""
     rows = store().query_read(
         select(func.count(func.distinct(s.term.c.id)).label("total")).where(
-            *_semantic_terms(zone_ids, search, data_ids_by_zone)
+            *_semantic_terms(zone_ids, search, data_ids_by_zone, filters=filters)
         )
     )
     return int(rows[0]["total"]) if rows else 0
@@ -858,22 +1032,8 @@ def _term_zone_rows(path_join, term_filter):
     )
 
 
-def fetch_term_zones_map(
-    zone_ids: list[str] | None = None,
-    term_ids: list[str] | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    """``{term_id: [zone, ...]}``, resolving many terms in one pass.
-
-    The union of the two paths :func:`get_full_term_by_id` describes, so the
-    Terms list and the Exploration graph render chips without a request per
-    node — and, more to the point, agree with the detail page.
-
-    *term_ids* narrows the scan; it never widens access, which *zone_ids* alone
-    decides. An empty list means no terms, not all of them.
-    """
-    if term_ids is not None and not term_ids:
-        return {}
-
+def _zone_paths() -> tuple[Any, Any]:
+    """The two joins that reach a Zone from a Term: through its column attributes, and through its sql attributes."""
     column_path = (
         s.term.join(
             s.column_attribute__term,
@@ -910,6 +1070,26 @@ def fetch_term_zones_map(
         .join(s.zone_target, zone_covers_table())
         .join(s.zone, s.zone.c.id == s.zone_target.c.zone_id)
     )
+    return column_path, sql_path
+
+
+def fetch_term_zones_map(
+    zone_ids: list[str] | None = None,
+    term_ids: list[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """``{term_id: [zone, ...]}``, resolving many terms in one pass.
+
+    The union of the two paths :func:`get_full_term_by_id` describes, so the
+    Terms list and the Exploration graph render chips without a request per
+    node — and, more to the point, agree with the detail page.
+
+    *term_ids* narrows the scan; it never widens access, which *zone_ids* alone
+    decides. An empty list means no terms, not all of them.
+    """
+    if term_ids is not None and not term_ids:
+        return {}
+
+    column_path, sql_path = _zone_paths()
 
     term_filter: list[Any] = []
     if term_ids is not None:
