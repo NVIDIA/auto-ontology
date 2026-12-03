@@ -138,19 +138,19 @@ def submit_tool_enabled() -> bool:
 def fanout_check_enabled() -> bool:
     """Whether fanout profiling, refusals and advisory notes are enabled.
 
-    Off by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=true`` turns all three on
-    so deployments can opt in or measure an evaluation arm.
+    On by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=false`` turns all three off
+    so deployments can opt out or measure an evaluation arm.
     """
-    return _bool_env("TEXT_TO_SQL_REACT_FANOUT_CHECK", False)
+    return _bool_env("TEXT_TO_SQL_REACT_FANOUT_CHECK", True)
 
 
 def empty_result_check_enabled() -> bool:
     """Whether empty-result filter probes and their retry are enabled.
 
-    Off by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true`` turns on
-    probing and may consume another model turn.
+    On by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false`` turns off
+    probing, which may otherwise consume another model turn.
     """
-    return _bool_env("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", False)
+    return _bool_env("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", True)
 
 
 def answer_synthesis_enabled() -> bool:

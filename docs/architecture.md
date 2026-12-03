@@ -282,12 +282,12 @@ model: the reasoning model reads each tool result and decides what to do next,
 and the deterministic checks in `run_sql` and `submit` reject unknown names and
 failing queries.
 
-Two more `submit` checks are off by default.
-`TEXT_TO_SQL_REACT_FANOUT_CHECK=true` sends a query back once when a join
+Two more `submit` checks are on by default.
+`TEXT_TO_SQL_REACT_FANOUT_CHECK=false` disables sending a query back once when a join
 repeats the rows an aggregate adds up. It flags only what profiling proves: a
 single-column join on a column whose sampled values repeat.
-`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true` runs up to four filters of an empty
-result on their own and, once per query, sends back the stored values for
+`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
+of an empty result on their own and, once per query, sending back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the
 empty-result check doesn't probe where queries are charged.
 
