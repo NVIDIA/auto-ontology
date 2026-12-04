@@ -5,7 +5,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Spinner } from '@nvidia/foundations-react-core';
+import { ProductSpinner } from '@/common/Spinner';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useChat } from '@/lib/useChat';
 import type { Conversation } from '@/types/chat';
@@ -79,20 +79,40 @@ export const ChatView = () => {
 		}
 	}, []);
 
+	// First load. `sidebarLoading` already starts true, so nothing is set up front.
 	useEffect(() => {
-		setSidebarLoading(true);
-		refreshConversations().finally(() => setSidebarLoading(false));
+		let cancelled = false;
+		const loadSidebar = async () => {
+			await refreshConversations();
+			if (!cancelled) setSidebarLoading(false);
+		};
+		void loadSidebar();
 
 		semanticCompilationApi
 			.getStatus()
-			.then((res) => setSemanticReady(res.calculated))
-			.catch(() => setSemanticReady(false));
+			.then((res) => {
+				if (!cancelled) setSemanticReady(res.calculated);
+			})
+			.catch(() => {
+				if (!cancelled) setSemanticReady(false);
+			});
+		return () => {
+			cancelled = true;
+		};
 	}, [refreshConversations]);
+
+	// When the URL stops naming a conversation, nothing is left to load. That is
+	// state following a prop, so it is adjusted while rendering instead of by an
+	// effect that would clear it a commit late.
+	const [previousFocusId, setPreviousFocusId] = useState(focusId);
+	if (previousFocusId !== focusId) {
+		setPreviousFocusId(focusId);
+		if (focusId == null) setMessageListLoading(false);
+	}
 
 	useEffect(() => {
 		if (!focusId) {
 			loadedFocusRef.current = null;
-			setMessageListLoading(false);
 			return;
 		}
 		if (loadedFocusRef.current === focusId) return;
@@ -100,24 +120,24 @@ export const ChatView = () => {
 		clearConversation();
 
 		let active = true;
-		setMessageListLoading(true);
-		conversationsApi
-			.get(focusId)
-			.then((detail: ConversationDetail) => {
+		const loadFocused = async () => {
+			setMessageListLoading(true);
+			try {
+				const detail: ConversationDetail = await conversationsApi.get(focusId);
 				if (!active) return;
 				const conv = toConversation(detail);
 				setActiveConvId(detail.id);
 				setMessages(conv.messages);
 				resumeIfRunning(detail.id);
-			})
-			.catch(() => {
+			} catch {
 				if (!active) return;
 				loadedFocusRef.current = null;
 				updateFocusInUrl(null);
-			})
-			.finally(() => {
+			} finally {
 				if (active) setMessageListLoading(false);
-			});
+			}
+		};
+		void loadFocused();
 		return () => {
 			active = false;
 		};
@@ -212,7 +232,7 @@ export const ChatView = () => {
 	);
 
 	return (
-		<div className="flex h-full bg-white dark:bg-zinc-950">
+		<div className="flex h-full bg-surface-default dark:bg-[#0b0b0d]">
 			<ChatSidebar
 				conversations={conversations}
 				activeId={activeConvId}
@@ -228,7 +248,7 @@ export const ChatView = () => {
 			<main className="flex min-w-0 flex-1 flex-col">
 				{semanticReady == null ? (
 					<div className="flex flex-1 items-center justify-center">
-						<Spinner aria-label="Checking semantic layer" className="h-10 w-10" />
+						<ProductSpinner aria-label="Checking semantic layer" />
 					</div>
 				) : !semanticReady ? (
 					<SemanticNotReady />

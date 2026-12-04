@@ -69,7 +69,7 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
-    monkeypatch.setattr(mod, "is_pii_detection_enabled", lambda: True)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
     monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
@@ -199,7 +199,7 @@ def test_run_ingest_skips_pii_when_disabled(
     import auto_ontology.ingestion_service.ingest as mod
 
     pii_runs: list[str] = []
-    monkeypatch.setattr(mod, "is_pii_detection_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append("detect")
     )
@@ -283,9 +283,7 @@ def _patch_data_scheduler(
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
     monkeypatch.setattr(mod, "run_ingest", run)
-    monkeypatch.setattr(
-        mod, "is_semantic_compilation_enabled", lambda: semantic_enabled
-    )
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
 
 
@@ -406,7 +404,7 @@ def _patch_semantic_scheduler(
     """Neutralise the pass's dependencies, and report whether rules ran."""
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: True)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
     monkeypatch.setattr(mod, "resolve_database_names", lambda: databases)
     monkeypatch.setattr(mod, "run_semantic_compilation", run)
 
@@ -480,13 +478,50 @@ def test_semantic_scheduler_does_not_claim_success_when_one_fails(
     assert "1 of 2 database(s) succeeded, 1 failed" in text
 
 
+def test_failed_tables_record_the_pass_as_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Tables lost mid-pass (a network drop, say) make the recorded outcome failed.
+
+    The table loop used to swallow each table's exception and count it like a
+    skipped table, so the database "compiled", the scheduler logged success and
+    the history row read ``succeeded`` with tables missing.
+    """
+    import auto_ontology.ingestion_service.semantic_scheduler as mod
+    from auto_ontology.dal.schema import RUN_FAILED
+    from auto_ontology.semantic.pipeline import TableCompilationError
+
+    def _lost_tables(database_name: str) -> int:
+        raise TableCompilationError(["sales.orders"], compiled=50, total=51)
+
+    _patch_semantic_scheduler(monkeypatch, ["wideworldimporters"], _lost_tables)
+    finished: list[tuple[int | None, str | None]] = []
+    monkeypatch.setattr(mod, "record_run_start", lambda: 7)
+    monkeypatch.setattr(
+        mod,
+        "record_run_finish",
+        lambda run_id, outcome: finished.append((run_id, outcome)),
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(SemanticScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert finished == [(7, RUN_FAILED)]
+    assert "semantic: finished successfully" not in text
+    assert "1 failed" in text
+    assert "50 table(s) processed" in text
+    # The failed tables are named in the logged exception, not left to a count.
+    assert "1 of 51 table(s) failed to compile: sales.orders" in caplog.text
+
+
 def test_semantic_scheduler_disabled_run_claims_nothing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A disabled pass returns early and must not log a completion."""
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
 
     with caplog.at_level(logging.INFO):
         asyncio.run(SemanticScheduler()._run_once())
@@ -554,7 +589,7 @@ def test_a_disabled_pass_does_not_re_apply_the_rules(
     ran = _patch_semantic_scheduler(monkeypatch, ["pagila"], lambda db: 7)
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
-    monkeypatch.setattr(mod, "is_semantic_compilation_enabled", lambda: False)
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
 
     asyncio.run(SemanticScheduler()._run_once())
 

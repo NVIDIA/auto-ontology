@@ -3,14 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections.abc import Callable
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
+from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
-from auto_ontology.retrieval.text_to_sql.react import loop, prompts
+from auto_ontology.retrieval.text_to_sql.react import config, loop, prompts
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.conversation import TURNS
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     SHOP_CATALOG,
@@ -42,13 +45,25 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     monkeypatch.setattr(
         loop, "information", lambda _ctx, query, kinds=None: f"TERM {query}"
     )
-    return show_shop_tables(
-        ToolContext(retriever=None, connectors=[SQLiteConnector(SHOP_SCRIPT)])
-    )
+    return show_shop_tables(ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)]))
 
 
 def _reply(*calls: dict) -> AIMessage:
     return AIMessage(content="", tool_calls=list(calls))
+
+
+def test_result_checks_are_enabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", raising=False)
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", raising=False)
+
+    assert config.fanout_check_enabled()
+    assert config.empty_result_check_enabled()
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "false")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "false")
+
+    assert not config.fanout_check_enabled()
+    assert not config.empty_result_check_enabled()
 
 
 def test_search_check_and_submit(ctx: ToolContext) -> None:
@@ -78,6 +93,59 @@ def test_search_check_and_submit(ctx: ToolContext) -> None:
     tool_results = [m.content for m in model.seen[-1] if isinstance(m, ToolMessage)]
     assert tool_results[0] == "TABLE orders (for revenue per active customer)"
     assert "ACTIVE" in tool_results[1]
+
+
+def test_submitting_the_query_run_sql_just_ran_does_not_run_it_again(
+    ctx: ToolContext,
+) -> None:
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=FINAL_SQL)),
+            _reply(call("submit", "2", sql=FINAL_SQL + ";", response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert result.reason == "submitted"
+    assert ctx.connectors[0].executed == [FINAL_SQL]
+    assert json.loads(result.submission.db_response.result[0]) == [
+        {"SUM(o.amount - o.discount)": 160.0}
+    ]
+
+
+def test_a_query_run_after_the_final_one_makes_submit_run_it_again(
+    ctx: ToolContext,
+) -> None:
+    other = "SELECT DISTINCT status FROM customers"
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=FINAL_SQL)),
+            _reply(call("run_sql", "2", sql=other)),
+            _reply(call("submit", "3", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert result.reason == "submitted"
+    assert ctx.connectors[0].executed == [FINAL_SQL, other, FINAL_SQL]
+
+
+def test_a_reused_result_matches_running_the_query(ctx: ToolContext) -> None:
+    ctx.numeric_type_alignment = True
+    run_sql_module.run_sql(ctx, FINAL_SQL)
+
+    _, submission = loop.submit(ctx, FINAL_SQL, response="x")
+    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0], record_numeric_kinds=True)
+
+    assert ctx.connectors[0].executed == [FINAL_SQL, FINAL_SQL]
+    reused = submission.db_response
+    assert reused.result == fresh.result
+    assert reused.numeric_kinds == fresh.numeric_kinds
+    assert reused.values_digest == fresh.values_digest
+    assert reused.statement == fresh.statement
+    assert reused.sql_correction == fresh.sql_correction
 
 
 def test_cost_status_follows_the_question_and_each_tool_result(
@@ -290,7 +358,7 @@ def test_value_anchors_and_sql_examples_follow_the_evidence(
 ) -> None:
     model = ScriptedModel([_reply(call("submit", "1", sql=FINAL_SQL, response="x"))])
 
-    loop.run_episode(
+    result = loop.run_episode(
         model,
         ctx,
         "q",
@@ -299,6 +367,8 @@ def test_value_anchors_and_sql_examples_follow_the_evidence(
         sql_examples=_EXAMPLES,
     )
 
+    assert result.reason == "submitted"
+    assert ctx.value_anchors_shown
     user = model.seen[0][1].content
     evidence_at = user.index("EVIDENCE\nrevenue is amount - discount")
     anchors_at = user.index("VERIFIED DATABASE VALUES")
@@ -322,6 +392,7 @@ def test_without_anchors_or_examples_the_user_message_is_unchanged(
 
     assert model.seen[0][1].content == prompts.user_message("q", None)
     assert model.seen[0][1].content == "QUESTION\nq\n"
+    assert not ctx.value_anchors_shown
 
 
 def test_row_counts_are_dropped_between_columns_of_one_table() -> None:
@@ -385,6 +456,7 @@ def test_a_prediction_episode_ignores_sql_shaping_inputs(ctx: ToolContext) -> No
 
     assert "OUTPUT SHAPE" not in model.seen[0][0].content
     assert model.seen[0][1].content == "QUESTION\nq\n"
+    assert not ctx.value_anchors_shown
 
 
 @pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle"])
@@ -725,7 +797,7 @@ def test_retrieve_for_information_shows_the_information_view(
     assert "purpose=information" in model.seen[0][0].content
 
 
-def test_calculation_only_retrieve_has_no_purpose_and_ignores_one(
+def test_calculation_only_retrieve_has_no_purpose_and_refuses_one(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(loop, "information", lambda *_a, **_k: "never")
@@ -739,7 +811,9 @@ def test_calculation_only_retrieve_has_no_purpose_and_ignores_one(
     result = loop.run_episode(model, ctx, "q")
 
     observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
-    assert observations[0] == "TABLE orders (for orders)"
+    assert observations[0] == (
+        "Error: purpose 'information' is not available here. Use sql instead."
+    )
     retrieve = prompts.tools_for(EpisodeMode.SQL)[0]
     assert "purpose" not in retrieve["function"]["parameters"]["properties"]
 
@@ -825,6 +899,7 @@ def test_out_of_budget_offers_only_submit_and_accepts_without_running(
     assert result.reason == "submitted"
     assert result.submission.sql == FINAL_SQL
     assert result.submission.db_response.result == []
+    assert ctx.submitted_database == ctx.connectors[0].database_name
     assert model.bound_tool_names[1] == ["submit"]
     assert model.seen[1][-1].content == prompts.NO_QUERIES_LEFT
 
@@ -925,3 +1000,722 @@ def test_retries_end_and_the_episode_gives_up(
     assert result.reason == "model_error"
     assert len(model.seen) == 3
     assert len(sleeps) == 2
+
+
+def _searched(searched: ToolContext, query: str) -> str:
+    """Stands in for a conversation search that ran, flag included."""
+    searched.conversation_retrieved = True
+    return f"TURN 14 (for {query})"
+
+
+@pytest.fixture
+def conversation_ctx(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    monkeypatch.setattr(loop, "conversation", _searched)
+    ctx.conversation_answers = True
+    return ctx
+
+
+def test_the_conversation_purpose_appears_only_when_it_is_switched_on() -> None:
+    def purpose(**flags: bool) -> list[str] | None:
+        retrieve = prompts.tools_for(EpisodeMode.SQL, **flags)[0]
+        found = retrieve["function"]["parameters"]["properties"].get("purpose")
+        return found["enum"] if found else None
+
+    assert purpose() is None
+    assert purpose(information_answers=True) == ["sql", "information"]
+    assert purpose(conversation_answers=True) == ["sql", "conversation"]
+    assert purpose(information_answers=True, conversation_answers=True) == [
+        "sql",
+        "information",
+        "conversation",
+    ]
+
+
+def test_a_conversation_search_reaches_the_conversation_view(
+    conversation_ctx: ToolContext,
+) -> None:
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
+            _reply(call("submit", "2", response="The cap was raised to 4,800.")),
+        ]
+    )
+
+    result = loop.run_episode(model, conversation_ctx, "q")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0] == "TURN 14 (for rate limit)"
+    assert conversation_ctx.conversation_retrieved is True
+
+
+def test_the_purpose_is_refused_when_conversations_are_off(ctx: ToolContext) -> None:
+    # Tables in place of the conversations asked for would read as nothing
+    # having been said.
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
+            _reply(call("submit", "2", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0] == (
+        "Error: purpose 'conversation' is not available here. Use sql instead."
+    )
+    assert ctx.conversation_retrieved is False
+
+
+def test_a_conversation_answer_needs_a_conversation_search_first(
+    conversation_ctx: ToolContext,
+) -> None:
+    # Otherwise the model searches, finds the answer, and is refused permission
+    # to say it -- or worse, says it without having searched at all.
+    refused, submission = loop.submit(conversation_ctx, "", response="4,800.")
+    assert submission is None
+    assert "past conversations (purpose=conversation)" in refused
+
+    loop._retrieve(conversation_ctx, "rate limit", None, "conversation")
+    observation, submission = loop.submit(conversation_ctx, "", response="4,800.")
+
+    assert observation == "Accepted."
+    assert submission is not None and submission.sql == ""
+
+
+@pytest.mark.parametrize("query", ["", "   "])
+def test_a_refused_conversation_search_is_not_evidence(
+    ctx: ToolContext, query: str
+) -> None:
+    ctx.conversation_answers = True
+
+    observation = loop._retrieve(ctx, query, None, "conversation")
+    refused, submission = loop.submit(ctx, "", response="Nothing was recorded.")
+
+    assert observation.startswith("Error:")
+    assert ctx.conversation_retrieved is False
+    assert submission is None
+    assert "past conversations (purpose=conversation)" in refused
+
+
+def test_the_prompt_names_conversations_only_when_they_are_on() -> None:
+    off = prompts.system_prompt_for(EpisodeMode.SQL, "mysql", information_answers=True)
+    on = prompts.system_prompt_for(
+        EpisodeMode.SQL, "mysql", information_answers=True, conversation_answers=True
+    )
+
+    assert "purpose=conversation" not in off
+    assert "purpose=conversation" in on
+    # The catalog wording an existing deployment was measured on is unchanged.
+    assert on.startswith(off[: off.index("\n\nYou start with no schema.")])
+
+
+def test_conversations_alone_still_allow_an_answer_in_words() -> None:
+    prompt = prompts.system_prompt_for(
+        EpisodeMode.SQL, "mysql", conversation_answers=True
+    )
+
+    assert "sql empty" in prompt
+    # The catalog view is not described, because it is not offered.
+    assert 'kinds=["term"]' not in prompt
+
+
+def test_no_calculation_offers_no_way_to_run_a_query() -> None:
+    # A tool that can only fail is worse than an absent one: the model spends
+    # turns discovering that.
+    tools = prompts.tools_for(
+        EpisodeMode.SQL, calculation_answers=False, conversation_answers=True
+    )
+
+    assert [t["function"]["name"] for t in tools] == [
+        "retrieve",
+        "read_turn",
+        "submit",
+    ]
+    retrieve = tools[0]["function"]["parameters"]["properties"]
+    assert retrieve["purpose"]["enum"] == ["conversation"]
+    assert prompts.tools_for(
+        EpisodeMode.SQL,
+        last_turn=True,
+        calculation_answers=False,
+        conversation_answers=True,
+    ) == [tools[-1]]
+
+
+def test_a_turn_can_be_read_alongside_the_tables_as_well() -> None:
+    """A question can need both, and the transcript half is read the same way
+    whether or not there is a warehouse behind the other half."""
+    names = [
+        t["function"]["name"]
+        for t in prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)
+    ]
+
+    assert names == ["retrieve", "read_turn", "run_sql", "submit"]
+
+
+def test_nothing_to_read_means_no_tool_to_read_it_with() -> None:
+    """A database with no transcripts, and the last turn of any episode: in
+    both, a tool that cannot help is a turn spent finding that out."""
+    assert "read_turn" not in [
+        t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL)
+    ]
+    assert "read_turn" not in [
+        t["function"]["name"]
+        for t in prompts.tools_for(
+            EpisodeMode.SQL, last_turn=True, conversation_answers=True
+        )
+    ]
+
+
+def test_no_calculation_gets_a_prompt_that_is_not_about_queries() -> None:
+    prompt = prompts.system_prompt_for(
+        EpisodeMode.SQL, "mysql", calculation_answers=False, conversation_answers=True
+    )
+
+    assert "GROUP BY" not in prompt
+    assert "purpose=conversation" in prompt
+    # The catalog view is not described, because it is not offered.
+    assert "purpose=information" not in prompt
+    assert (
+        prompts.nudge_for(EpisodeMode.SQL, calculation_answers=False)
+        == prompts.NO_SQL_NUDGE
+    )
+
+
+def test_a_conversation_only_episode_answers_without_a_warehouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The state a database holding transcripts and no tables is in. Nothing
+    # here has a connector, and the episode still reaches an answer.
+    monkeypatch.setattr(loop, "conversation", _searched)
+    ctx = ToolContext(
+        connectors=[],
+        database_name="beam",
+        calculation_answers=False,
+        conversation_answers=True,
+    )
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
+            _reply(call("submit", "2", response="The cap was raised to 4,800.")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "what cap did we agree?")
+
+    assert result.reason == "submitted"
+    assert result.submission is not None
+    assert result.submission.sql == ""
+    assert result.submission.response == "The cap was raised to 4,800."
+
+
+@pytest.fixture
+def citations_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "true")
+
+
+def _cited(tool: dict) -> dict | None:
+    return tool["function"]["parameters"]["properties"].get("cited")
+
+
+def test_an_answer_is_asked_what_it_rests_on_only_where_the_record_is_kept(
+    citations_on: None,
+) -> None:
+    """And only where there are transcripts, since nothing else is citable."""
+    with_transcripts = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)
+
+    assert _cited(with_transcripts[-1]) is not None
+    assert _cited(prompts.tools_for(EpisodeMode.SQL)[-1]) is None
+
+
+def test_the_record_is_kept_unless_a_run_turns_it_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_CITATIONS", raising=False)
+    kept = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)[-1]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
+    dropped = prompts.tools_for(EpisodeMode.SQL, conversation_answers=True)[-1]
+
+    assert _cited(kept) is not None
+    assert _cited(dropped) is None
+
+
+@pytest.mark.usefixtures("citations_on")
+def test_naming_what_was_never_read_is_recorded_whether_or_not_it_is_refused(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record stands on its own: with the refusal off, an answer resting
+    on a turn it was never shown the words of is accepted and still counted."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "false")
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
+            _reply(
+                call(
+                    "submit",
+                    "2",
+                    response="The cap is 4,800.",
+                    cited=["c1#14", "note"],
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, conversation_ctx, "what cap did we agree?")
+
+    assert result.reason == "submitted"
+    assert conversation_ctx.citations is not None
+    assert conversation_ctx.citations.unseen == ("c1#14", "note")
+
+
+@pytest.mark.usefixtures("citations_on")
+def test_an_answer_that_cites_nothing_is_accepted_as_it_always_was(
+    conversation_ctx: ToolContext,
+) -> None:
+    """A day count or a summary is in no single turn. The gate is unchanged:
+    the rule is still that something was looked up."""
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="rate limit", purpose="conversation")),
+            _reply(call("submit", "2", response="Eleven days passed.")),
+        ]
+    )
+
+    result = loop.run_episode(model, conversation_ctx, "how long between them?")
+
+    assert result.reason == "submitted"
+    assert conversation_ctx.citations is None
+
+
+@pytest.fixture
+def read_first(citations_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "true")
+
+
+def _turn(number: int) -> Reference:
+    return Reference(TURNS, "c1", str(number))
+
+
+@pytest.fixture
+def previewed_ctx(conversation_ctx: ToolContext) -> ToolContext:
+    """Turn 14 printed in full, turn 15 by its question alone."""
+    conversation_ctx.conversation_retrieved = True
+    conversation_ctx.shown |= {_turn(14), _turn(15)}
+    conversation_ctx.received.add(_turn(14))
+    return conversation_ctx
+
+
+@pytest.mark.usefixtures("read_first")
+def test_an_answer_citing_a_turn_it_did_not_read_is_refused_once(
+    previewed_ctx: ToolContext,
+) -> None:
+    """The second submission stands whatever it cites, so the refusal can
+    send the model to read and never keep its answer from it."""
+    refused, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#14", "c1#15", "c1#99"]
+    )
+
+    assert submission is None
+    assert "You cite c1#15 without" in refused
+    assert "'c1#99' names no turn you were shown" in refused
+    assert "c1#14" not in refused
+    assert previewed_ctx.unread_refused == ("c1#15", "c1#99")
+
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#15"]
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations.unread == ("c1#15",)
+
+
+@pytest.mark.usefixtures("read_first")
+def test_an_answer_citing_what_it_read_and_the_note_is_accepted(
+    previewed_ctx: ToolContext,
+) -> None:
+    # Not shown this episode, so the note lands with the unseen -- and there
+    # is still nothing read_turn could open for it.
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#14", "note"]
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.unread_refused == ()
+
+
+@pytest.mark.usefixtures("read_first")
+def test_an_answer_citing_a_turn_a_note_line_came_from_is_accepted(
+    previewed_ctx: ToolContext,
+) -> None:
+    """What turn 15 said was in front of the model, in the note's words;
+    sending it to read the words themselves only confirms them."""
+    previewed_ctx.noted.add(_turn(15))
+
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["c1#14", "c1#15"]
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations is not None
+    assert previewed_ctx.citations.noted == ("c1#15",)
+
+
+@pytest.mark.usefixtures("read_first")
+def test_the_last_answer_attempt_is_not_refused_for_what_it_cites(
+    previewed_ctx: ToolContext,
+) -> None:
+    previewed_ctx.last_answer_attempt = True
+
+    observation, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert observation == "Accepted."
+
+
+@pytest.mark.usefixtures("read_first")
+def test_reading_the_turn_refused_is_what_lets_the_next_answer_through(
+    previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def opened(ctx: ToolContext, conversation: str, turn: int) -> str:
+        ctx.received.add(_turn(turn))
+        return f"TURN {turn} in full"
+
+    monkeypatch.setattr(loop, "read_turn", opened)
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", response="4,800.", cited=["c1#15"])),
+            _reply(call("read_turn", "2", conversation="c1", turn=15)),
+            _reply(call("submit", "3", response="4,800.", cited=["c1#15"])),
+        ]
+    )
+
+    result = loop.run_episode(model, previewed_ctx, "what cap did we agree?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0].startswith("Not accepted. You cite c1#15")
+    assert result.reason == "submitted"
+    assert previewed_ctx.citations.read == ("c1#15",)
+
+
+@pytest.mark.usefixtures("read_first")
+def test_a_turn_refusal_reads_as_it_was_measured(
+    previewed_ctx: ToolContext,
+) -> None:
+    refused, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert refused == (
+        "Not accepted. You cite c1#15 without having read the whole turn. "
+        "Read each with read_turn, or take it out of cited, then submit again."
+    )
+
+
+@pytest.mark.usefixtures("read_first")
+def test_a_citation_naming_no_turn_is_told_the_format_not_sent_to_read(
+    previewed_ctx: ToolContext,
+) -> None:
+    """read_turn cannot open "conversation#29"; the way out is the format."""
+    refused, _ = loop.submit(
+        previewed_ctx, "", response="4,800.", cited=["conversation#29", "c1#15"]
+    )
+
+    previewed, unshown = refused.split(". 'conversation#29'")
+
+    assert "You cite c1#15 without having read the whole turn" in previewed
+    assert unshown.startswith(" names no turn you were shown")
+    assert "as in 7#29" in unshown
+
+
+@pytest.mark.usefixtures("read_first")
+def test_a_citation_sent_as_one_string_is_one_citation(
+    previewed_ctx: ToolContext,
+) -> None:
+    observation, submission = loop.submit(
+        previewed_ctx, "", response="4,800.", cited="c1#14"
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations.cited == ("c1#14",)
+    assert previewed_ctx.citations.read == ("c1#14",)
+
+
+@pytest.mark.usefixtures("read_first")
+def test_an_answer_resubmitted_citing_nothing_keeps_no_record_of_the_refused_one(
+    previewed_ctx: ToolContext,
+) -> None:
+    """The record is the standing submission's; what was refused stays only
+    in the refusal history."""
+    loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    observation, submission = loop.submit(previewed_ctx, "", response="4,800.")
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert previewed_ctx.citations is None
+    assert previewed_ctx.unread_refused == ("c1#15",)
+
+
+def test_with_the_record_off_a_citation_sent_anyway_is_neither_kept_nor_refused(
+    previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
+
+    observation, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert observation == "Accepted."
+    assert previewed_ctx.citations is None
+    assert previewed_ctx.unread_refused == ()
+
+
+@pytest.mark.usefixtures("read_first")
+def test_a_sql_episode_ignores_a_citation_it_was_not_offered(
+    ctx: ToolContext,
+) -> None:
+    """The same submission without it is the comparison, whatever that does."""
+    plain, _ = loop.submit(ctx, "SELECT name FROM customers")
+
+    observation, _ = loop.submit(ctx, "SELECT name FROM customers", cited=["c1#15"])
+
+    assert observation == plain
+    assert ctx.citations is None
+    assert ctx.unread_refused == ()
+
+
+@pytest.mark.usefixtures("citations_on")
+def test_with_the_read_first_switch_off_nothing_cited_is_refused(
+    previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "false")
+
+    observation, _ = loop.submit(previewed_ctx, "", response="4,800.", cited=["c1#15"])
+
+    assert observation == "Accepted."
+    assert previewed_ctx.unread_refused == ()
+
+
+def test_the_read_first_switch_needs_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
+
+    assert config.citations_read_first() is False
+
+
+def test_the_read_first_switch_is_on_unless_a_run_turns_it_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_CITATIONS", raising=False)
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_CITATIONS_READ", raising=False)
+    assert config.citations_read_first() is True
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", "false")
+    assert config.citations_read_first() is False
+
+
+def _asker(answers: list[str], asked: list[str]) -> Callable[[str], str]:
+    def ask_user(question: str) -> str:
+        asked.append(question)
+        return answers.pop(0)
+
+    return ask_user
+
+
+@pytest.fixture
+def ask_user_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ASK_USER", "true")
+
+
+@pytest.mark.usefixtures("ask_user_on")
+def test_ask_user_is_offered_when_the_caller_can_ask_and_its_reply_reaches_the_model(
+    ctx: ToolContext,
+) -> None:
+    asked: list[str] = []
+    ctx.ask_user = _asker(["The active ones."], asked)
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Which customers count?")),
+            _reply(call("submit", "2", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert result.reason == "submitted"
+    assert result.tool_calls == 2
+    assert asked == ["Which customers count?"]
+    sql_tools = [t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL)]
+    assert model.bound_tool_names[0] == [*sql_tools, "ask_user"]
+    tool_results = [m.content for m in model.seen[1] if isinstance(m, ToolMessage)]
+    assert tool_results == ["The active ones."]
+
+
+def test_an_episode_with_no_one_to_ask_does_not_offer_ask_user(
+    ctx: ToolContext,
+) -> None:
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Which customers count?")),
+            _reply(call("submit", "2", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert "ask_user" not in model.bound_tool_names[0]
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0].startswith("Unknown tool 'ask_user'")
+    assert result.reason == "submitted"
+
+
+def test_ask_user_is_not_offered_when_the_flag_is_off(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_ASK_USER", raising=False)
+    asked: list[str] = []
+    ctx.ask_user = _asker(["The active ones."], asked)
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Which customers count?")),
+            _reply(call("submit", "2", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert "ask_user" not in model.bound_tool_names[0]
+    assert asked == []
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0].startswith("Unknown tool 'ask_user'")
+    assert result.reason == "submitted"
+
+
+@pytest.mark.usefixtures("ask_user_on")
+def test_the_last_turn_does_not_offer_ask_user(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_TOOL_CALLS", "1")
+    asked: list[str] = []
+    ctx.ask_user = _asker(["Active.", "All."], asked)
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Which customers?")),
+            _reply(call("ask_user", "2", question="And which orders?")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert model.bound_tool_names[-1] == ["submit"]
+    assert asked == ["Which customers?"]
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[1] == prompts.out_of_calls_for(EpisodeMode.SQL)
+    assert result.reason == "budget_exhausted"
+
+
+@pytest.mark.usefixtures("ask_user_on")
+def test_the_turns_after_the_queries_run_out_do_not_offer_ask_user(
+    ctx: ToolContext,
+) -> None:
+    _one_query_budget(ctx)
+    asked: list[str] = []
+    ctx.ask_user = _asker([], asked)
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql="SELECT DISTINCT status FROM customers")),
+            _reply(call("ask_user", "2", question="Which customers?")),
+            _reply(call("submit", "3", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert "ask_user" in model.bound_tool_names[0]
+    assert model.bound_tool_names[1] == ["submit"]
+    assert asked == []
+    assert result.reason == "submitted"
+
+
+@pytest.mark.usefixtures("ask_user_on")
+def test_a_failing_ask_user_and_wrong_arguments_are_observations(
+    ctx: ToolContext,
+) -> None:
+    def ask_user(question: str) -> str:
+        raise ConnectionError("the user is away")
+
+    ctx.ask_user = ask_user
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Which customers?")),
+            _reply(call("ask_user", "2", wrong="argument")),
+            _reply(call("submit", "3", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0] == "ask_user failed: the user is away"
+    assert observations[1].startswith("Wrong arguments for ask_user")
+    assert result.reason == "submitted"
+    assert result.tool_calls == 3
+
+
+@pytest.mark.parametrize("mode", [EpisodeMode.PREDICT, EpisodeMode.AUTO])
+def test_ask_user_is_offered_only_in_a_sql_episode(mode: EpisodeMode) -> None:
+    # predict builds its input from the question alone, so a reply would not
+    # reach the prediction.
+    sql_tools = prompts.tools_for(EpisodeMode.SQL, ask_user=True)
+    tools = prompts.tools_for(mode, ask_user=True)
+
+    assert sql_tools[-1]["function"]["name"] == "ask_user"
+    assert "ask_user" not in [t["function"]["name"] for t in tools]
+
+
+@pytest.mark.usefixtures("ask_user_on")
+def test_a_question_whose_call_failed_can_be_asked_again(ctx: ToolContext) -> None:
+    asked: list[str] = []
+
+    def ask_user(question: str) -> str:
+        asked.append(question)
+        if len(asked) == 1:
+            raise ConnectionError("the user is away")
+        return "The active ones."
+
+    ctx.ask_user = ask_user
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Which customers?")),
+            _reply(call("ask_user", "2", question="Which customers?")),
+            _reply(call("submit", "3", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[:2] == ["ask_user failed: the user is away", "The active ones."]
+    assert asked == ["Which customers?", "Which customers?"]
+    assert result.tool_calls == 3
+
+
+@pytest.mark.usefixtures("ask_user_on")
+def test_a_question_the_user_answered_is_not_asked_again(ctx: ToolContext) -> None:
+    asked: list[str] = []
+    ctx.ask_user = _asker(["The active ones.", "All of them."], asked)
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Which customers?")),
+            _reply(call("ask_user", "2", question="Which customers?")),
+            _reply(call("submit", "3", sql=FINAL_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[1].startswith("You already made this exact call")
+    assert asked == ["Which customers?"]
+    assert result.tool_calls == 3

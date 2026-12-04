@@ -30,8 +30,8 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
-from auto_ontology.dal.tests.fk_links import link_semantic_fk  # noqa: E402
 from auto_ontology.dal.sql_fragments import (  # noqa: E402
+    column_attribute_description_expr,
     column_description_expr,
     table_description_expr,
 )
@@ -84,26 +84,9 @@ def _attribute(prefix: str, description: str | None) -> str:
     )
 
 
-def _reference(fixture: dict, attribute: str) -> None:
-    """The fixture column holds a semantic FK to a column owning *attribute*."""
-    target = _insert(
-        s.catalog_column,
-        table_id=fixture["table"],
-        name=f"ref-{uuid.uuid4().hex[:6]}",
-    )
-    store().query_write(
-        s.column__has_attribute.insert().values(
-            column_id=target, attribute_id=attribute
-        )
-    )
-    link_semantic_fk(fixture["column"], attribute)
-
-
-def _describe_column(column_id: str) -> str | None:
+def _describe_column(column_id: str, expr=column_description_expr) -> str | None:
     rows = store().query_read(
-        select(column_description_expr().label("d")).where(
-            s.catalog_column.c.id == column_id
-        )
+        select(expr().label("d")).where(s.catalog_column.c.id == column_id)
     )
     return rows[0]["d"]
 
@@ -141,6 +124,37 @@ def test_the_columns_own_description_wins(fixture) -> None:
     assert _describe_column(fixture["column"]) == "from the column"
 
 
+def test_the_attribute_half_ignores_the_columns_own_description(fixture) -> None:
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == fixture["column"])
+        .values(description="from the column")
+    )
+    assert (
+        _describe_column(fixture["column"], column_attribute_description_expr) is None
+    )
+    referenced = _attribute(fixture["prefix"], "referenced")
+    store().query_write(
+        s.column__semantic_fk.insert().values(
+            column_id=fixture["column"], attribute_id=referenced
+        )
+    )
+    assert (
+        _describe_column(fixture["column"], column_attribute_description_expr)
+        == "referenced"
+    )
+    owned = _attribute(fixture["prefix"], "owned")
+    store().query_write(
+        s.column__has_attribute.insert().values(
+            column_id=fixture["column"], attribute_id=owned
+        )
+    )
+    assert (
+        _describe_column(fixture["column"], column_attribute_description_expr)
+        == "owned"
+    )
+
+
 def test_falls_back_to_has_attribute(fixture) -> None:
     attr = _attribute(fixture["prefix"], "from the attribute")
     store().query_write(
@@ -164,13 +178,21 @@ def test_has_attribute_beats_semantic_fk(fixture) -> None:
             column_id=fixture["column"], attribute_id=owned
         )
     )
-    _reference(fixture, referenced)
+    store().query_write(
+        s.column__semantic_fk.insert().values(
+            column_id=fixture["column"], attribute_id=referenced
+        )
+    )
     assert _describe_column(fixture["column"]) == "owned"
 
 
 def test_falls_back_to_semantic_fk_when_that_is_all_there_is(fixture) -> None:
     referenced = _attribute(fixture["prefix"], "referenced")
-    _reference(fixture, referenced)
+    store().query_write(
+        s.column__semantic_fk.insert().values(
+            column_id=fixture["column"], attribute_id=referenced
+        )
+    )
     assert _describe_column(fixture["column"]) == "referenced"
 
 

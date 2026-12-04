@@ -176,8 +176,8 @@ def test_kyuubi_timeouts_are_statement_timeouts() -> None:
 @pytest.mark.parametrize(
     ("elapsed_s", "points_at"),
     [
-        (None, "Agent Settings"),
-        (300.4, "Agent Settings"),
+        (None, "Settings > Management"),
+        (300.4, "Settings > Management"),
         # Cancelled at 10s under a 300s cap: the warehouse's own limit fired.
         (10.0, "database or warehouse"),
     ],
@@ -188,7 +188,7 @@ def test_timeout_message_names_the_limit_that_fired(
     message = str(StatementTimeout(300, elapsed_s=elapsed_s))
 
     assert points_at in message
-    if points_at != "Agent Settings":
+    if points_at != "Settings > Management":
         assert "will not help" in message
 
 
@@ -229,8 +229,8 @@ class _PgCursor:
     def execute(self, sql: str, params: Any = None) -> None:
         self._conn.log.append(("query", sql))
 
-    def fetchall(self) -> list[dict[str, int]]:
-        return [{"v": 1}]
+    def fetchall(self) -> list[tuple[int, ...]]:
+        return [(1,)]
 
 
 class _PgPool:
@@ -347,8 +347,8 @@ class _MySQLCursor:
                 )
         self.executed.append((sql, params))
 
-    def fetchall(self) -> list[dict[str, int]]:
-        return [{"v": 1}]
+    def fetchall(self) -> list[tuple[int, ...]]:
+        return [(1,)]
 
     def close(self) -> None:
         return None

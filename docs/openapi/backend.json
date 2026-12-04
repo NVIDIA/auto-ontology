@@ -896,33 +896,6 @@
         "title": "ColumnSummary",
         "type": "object"
       },
-      "ConceptRef": {
-        "additionalProperties": true,
-        "description": "The Concept a term belongs to, and every term that is a member of it.",
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "term_ids": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Term Ids",
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "name"
-        ],
-        "title": "ConceptRef",
-        "type": "object"
-      },
       "ConnectionBody": {
         "properties": {
           "connection": {
@@ -1603,6 +1576,18 @@
         "additionalProperties": true,
         "description": "One catalog database. ``schemas`` is always empty \u2014 the tree is lazy.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
           "description": {
             "anyOf": [
               {
@@ -1613,6 +1598,17 @@
               }
             ],
             "title": "Description"
+          },
+          "dialect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dialect"
           },
           "id": {
             "title": "Id",
@@ -1650,6 +1646,18 @@
               }
             ],
             "title": "Owner Id"
+          },
+          "pulled": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pulled"
           },
           "schemas": {
             "items": {
@@ -2362,7 +2370,7 @@
       },
       "GraphLink": {
         "additionalProperties": true,
-        "description": "An undirected term\u2194term link (two terms sharing at least one table).\n\n``relationship_types`` names the relationship kind(s)\n(``REPRESENTS``, ``HAS_ATTRIBUTE``, ``SEMANTIC_FK``) connecting either\nterm to a table they share, for labeling the connection in the graph.\n``SAME_CONCEPT`` links two terms that are members of one Concept, whether\nor not they share a table.",
+        "description": "An undirected term\u2194term link (two terms sharing at least one table).\n\n``relationship_types`` names the relationship kind(s)\n(``REPRESENTS``, ``HAS_ATTRIBUTE``, ``SEMANTIC_FK``) connecting either\nterm to a table they share, for labeling the connection in the graph.",
         "properties": {
           "relationship_types": {
             "items": {
@@ -2870,6 +2878,103 @@
         ],
         "title": "ModelFormat",
         "type": "string"
+      },
+      "ModelImportConflict": {
+        "properties": {
+          "entity_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Type"
+          },
+          "existing_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Existing Ids",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "duplicate_payload_id",
+              "duplicate_payload_path",
+              "ambiguous_id",
+              "identity_path_mismatch",
+              "natural_name_conflict",
+              "integrity_conflict"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "proposed_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Id"
+          }
+        },
+        "required": [
+          "kind",
+          "existing_ids"
+        ],
+        "title": "ModelImportConflict",
+        "type": "object"
+      },
+      "ModelImportConflictDetail": {
+        "properties": {
+          "code": {
+            "const": "model_import_conflict",
+            "default": "model_import_conflict",
+            "title": "Code",
+            "type": "string"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/ModelImportConflict"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "resolution": {
+            "title": "Resolution",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conflicts",
+          "resolution"
+        ],
+        "title": "ModelImportConflictDetail",
+        "type": "object"
+      },
+      "ModelImportConflictResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ModelImportConflictDetail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ModelImportConflictResponse",
+        "type": "object"
       },
       "ModelImportResponse": {
         "additionalProperties": true,
@@ -3537,6 +3642,18 @@
         "additionalProperties": true,
         "description": "One schema of a database, with how many tables it holds.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
           "description": {
             "anyOf": [
               {
@@ -3651,16 +3768,6 @@
               }
             ],
             "title": "Column Attributes Count"
-          },
-          "concept": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ConceptRef"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "description": {
             "anyOf": [
@@ -8052,6 +8159,16 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelImportConflictResponse"
+                }
+              }
+            },
+            "description": "Model identity or database integrity conflict; import rolled back"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -8061,6 +8178,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Another model import is still in progress"
           }
         },
         "summary": "Import Model",
@@ -8789,8 +8909,28 @@
     },
     "/api/semantic-compilation/reset": {
       "post": {
-        "description": "Ask the ingestion service to rebuild every database's semantic layer.\n\nThe service deletes the semantic nodes and embeddings and compiles them\nagain, so the layer is rebuilt without waiting for the next scheduled run.",
+        "description": "Ask the ingestion service to rebuild the semantic layer.\n\nThe service deletes the semantic nodes and embeddings and compiles them\nagain, so the layer is rebuilt without waiting for the next scheduled run.\nWith ``database_name`` only that database's layer is deleted; without it,\nevery database's.",
         "operationId": "reset_api_semantic_compilation_reset_post",
+        "parameters": [
+          {
+            "description": "Reset only this database's semantic layer. Omit to reset every database.",
+            "in": "query",
+            "name": "database_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Reset only this database's semantic layer. Omit to reset every database.",
+              "title": "Database Name"
+            }
+          }
+        ],
         "responses": {
           "202": {
             "content": {
@@ -8801,6 +8941,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Reset",
@@ -9697,7 +9847,7 @@
     },
     "/api/terms": {
       "get": {
-        "description": "Return Term nodes.\n\n*query*, when given, filters to terms whose name contains it\n(case-insensitive).\n\nTerms come back ordered by name, and *skip*/*limit* select one page of\nthat order; ``total`` reports how many match in full, so a caller knows\nwhen to stop asking. Omitting *limit* returns every matching term.\n\nEach returned term carries its resolved ``zones``, so the Terms list\nand the Exploration graph can render Zone chips from this single\nresponse without a separate per-page zones request.\n\n``column_attribute_counts``, ``sql_attribute_counts`` and\n``related_counts`` are per-term breakdowns (``[{term_id, count}, ...]``)\nthat let the Terms list render per-card badges without an N+1 fetch, and\ncover the terms on this page (see ``service.list_terms_page``). The\nunderlying ColumnAttribute/SqlAttribute nodes are fetched separately, only\nfor the focused Term, via ``/terms/{term_id}/column-attributes`` and\n``/terms/{term_id}/sql-attributes`` below \u2014 this endpoint stays\ncounts-only so the Terms list never pulls attribute nodes it won't show.",
+        "description": "Return Term nodes.\n\n*query*, when given, filters to terms whose name contains it\n(case-insensitive).\n\nTerms come back ordered by *sort_by* (name by default, reversed with\n*descending*; ties fall back to name), and *skip*/*limit* select one page\nof that order. The ``filter_*`` parameters narrow the list: a term must\nmatch one value of every group given. ``total`` reports how many match in full, so a caller knows\nwhen to stop asking. Omitting *limit* returns every matching term.\n\nEach returned term carries its resolved ``zones``, so the Terms list\nand the Exploration graph can render Zone chips from this single\nresponse without a separate per-page zones request.\n\n``column_attribute_counts``, ``sql_attribute_counts`` and\n``related_counts`` are per-term breakdowns (``[{term_id, count}, ...]``)\nthat let the Terms list render per-card badges without an N+1 fetch, and\ncover the terms on this page (see ``service.list_terms_page``). The\nunderlying ColumnAttribute/SqlAttribute nodes are fetched separately, only\nfor the focused Term, via ``/terms/{term_id}/column-attributes`` and\n``/terms/{term_id}/sql-attributes`` below \u2014 this endpoint stays\ncounts-only so the Terms list never pulls attribute nodes it won't show.",
         "operationId": "list_terms_api_terms_get",
         "parameters": [
           {
@@ -9716,6 +9866,110 @@
               ],
               "description": "Case-insensitive substring filter on the term name.",
               "title": "Query"
+            }
+          },
+          {
+            "description": "What to order the terms by.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order the terms by.",
+              "enum": [
+                "name",
+                "certification",
+                "attributes",
+                "column_attributes",
+                "sql_attributes",
+                "related_terms"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Comma-separated zone ids: only terms in any of them.",
+            "in": "query",
+            "name": "filter_zone_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated zone ids: only terms in any of them.",
+              "title": "Filter Zone Ids"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids: only terms owned by any of them.",
+            "in": "query",
+            "name": "filter_owner_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids: only terms owned by any of them.",
+              "title": "Filter Owner Ids"
+            }
+          },
+          {
+            "description": "Comma-separated statuses (pending, partial, certified): only terms with any of them.",
+            "in": "query",
+            "name": "filter_certifications",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated statuses (pending, partial, certified): only terms with any of them.",
+              "title": "Filter Certifications"
+            }
+          },
+          {
+            "description": "Comma-separated tag ids: only terms carrying any of them.",
+            "in": "query",
+            "name": "filter_tag_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated tag ids: only terms carrying any of them.",
+              "title": "Filter Tag Ids"
             }
           },
           {
