@@ -31,13 +31,13 @@
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
   "connections": {
-    "begin_file_ingest": "(database_name: 'str', revision: 'str', *, pending_only: 'bool' = False) -> 'bool'",
+    "begin_file_ingest": "(database_name: 'str', revision: 'str', *, shared_digest: 'str | None' = None) -> 'str | None'",
     "clear_connection": "(*, database_name: 'str') -> 'None'",
     "connection_for_removal": "(name: 'str') -> 'Iterator[dict[str, Any] | None]'",
     "current_file_revision": "(database_name: 'str') -> 'str | None'",
     "file_ingestion_revisions": "() -> 'dict[str, tuple[str, str | None]]'",
     "finish_file_ingest": "(database_name: 'str', revision: 'str') -> 'None'",
-    "insert_connection": "(*, connection: 'str', database_name: 'str', write_credentials: 'Callable[[], None] | None' = None) -> 'dict[str, Any]'",
+    "insert_connection": "(*, connection: 'str', database_name: 'str', write_credentials: 'Callable[[], None] | None' = None, create_only: 'bool' = False, expected_connection: 'dict[str, Any] | None' = None, file_digest: 'str | None' = None) -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_for_cleanup": "() -> 'list[dict[str, Any]]'",
     "pending_connection_resets": "() -> 'list[str]'",

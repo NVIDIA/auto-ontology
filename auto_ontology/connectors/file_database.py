@@ -4,7 +4,9 @@
 
 """Resolve UI-managed file databases within the deployment's shared source directory."""
 
+import hashlib
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -28,3 +30,36 @@ def managed_file_path(url: str) -> Path:
     if not path.is_file():
         raise ValueError("Database file not found in the shared database directory.")
     return path
+
+
+@dataclass(frozen=True)
+class SharedFile:
+    """An operator-managed source, which can be replaced at the same path."""
+
+    path: Path
+    opened: os.stat_result
+
+    @classmethod
+    def from_path(cls, path: Path) -> "SharedFile | None":
+        if path.is_relative_to(file_connections_dir() / ".uploads"):
+            return None  # Uploaded snapshots already have content-addressed paths.
+        return cls(path, path.stat())
+
+    def check_unchanged(self) -> None:
+        current = self.path.stat()
+        if (
+            not os.path.samestat(self.opened, current)
+            or self.opened.st_size != current.st_size
+            or self.opened.st_mtime_ns != current.st_mtime_ns
+            or self.opened.st_ctime_ns != current.st_ctime_ns
+        ):
+            raise ValueError(
+                "Shared database file changed during use. Retry with the current file."
+            )
+
+    def digest(self) -> str:
+        self.check_unchanged()
+        with self.path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        self.check_unchanged()
+        return digest

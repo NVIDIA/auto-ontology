@@ -72,7 +72,10 @@ table filters in the catalog, including on deployments that use Vault. A save
 and its ingestion revision commit together. The connections API reports
 `file_ingest_pending` until a worker finishes that revision. Re-saving a pending
 configuration requests ingestion again; the regular scheduler also retries.
-Repeated on-demand notifications leave an already indexed revision available.
+Repeated notifications, restarts and scheduled passes leave an already indexed
+file revision available. For operator-managed files in the shared directory,
+saving the connection or running the scheduled ingestion detects changed file
+contents at the same path and indexes a new revision.
 Only a fully indexed file revision is available to query connectors. A file
 revision stays pending if an embedding batch fails or writes fewer rows than
 expected. Saving while a worker is updating that database returns a retryable

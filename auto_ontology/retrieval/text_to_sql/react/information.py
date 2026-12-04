@@ -129,10 +129,7 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
     """One term with the tables that store it, its attributes and definitions."""
     term_id = str(term["id"])
     table_ids = [
-        str(pair["table_id"])
-        for pair in fetch_term_table_pairs(
-            database_name=ctx.database_name, term_ids=[term_id]
-        )
+        str(pair["table_id"]) for pair in fetch_term_table_pairs(term_ids=[term_id])
     ]
     tables = {
         str(t["id"]): f"{t['schema_name']}.{t['name']}"
@@ -140,12 +137,14 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
         if _in_database(ctx, t)
     }
     lines = [_term_line(term)]
+    if table_ids and not tables:
+        return lines[0]
     if tables:
         lines.append("  Stored in: " + ", ".join(sorted(tables.values())))
     attributes = [
         a
         for a in fetch_column_attributes_by_term_id(term_id)
-        if not tables or str(a.get("table_id")) in tables
+        if not table_ids or str(a.get("table_id")) in tables
     ]
     if attributes:
         lines.append("  Attributes:")

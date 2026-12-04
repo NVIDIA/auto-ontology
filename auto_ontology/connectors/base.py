@@ -43,6 +43,7 @@ from auto_ontology.utils.sql_identifiers import qualified_name
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from auto_ontology.catalog.table_filter import TableFilter
+    from auto_ontology.connectors.file_database import SharedFile
 
 
 # A cancellation this far short of the caller's cap was not the caller's cap:
@@ -135,6 +136,7 @@ class SQLDatabase(ABC):
     table_filter: "TableFilter | None" = None
     # Assigned by the registry for a saved file configuration.
     file_revision: str | None = None
+    shared_file: SharedFile | None = None
 
     @abstractmethod
     def __init__(self, connection_string: str) -> None: ...

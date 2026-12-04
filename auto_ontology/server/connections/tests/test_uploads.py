@@ -83,7 +83,7 @@ def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
     # catalog and ingestion services are substituted.
     catalog = {}
 
-    def store(connection: str, database_name: str) -> dict[str, Any]:
+    def store(connection: str, database_name: str, **kwargs: Any) -> dict[str, Any]:
         catalog[database_name] = json.loads(connection)
         return {"file_revision": "new", "ingested_file_revision": None}
 
@@ -183,7 +183,7 @@ def test_keep_reuse_delete_and_cleanup(
     monkeypatch.setattr(
         service,
         "insert_connection",
-        lambda *, database_name, connection: catalog.update(
+        lambda *, database_name, connection, **kwargs: catalog.update(
             {database_name: json.loads(connection)}
         ),
     )
@@ -371,7 +371,7 @@ def test_cleanup_waits_for_concurrent_file_save(
     catalog = []
     inserting, release, cleaning = Event(), Event(), Event()
 
-    def insert(*, database_name: str, connection: str) -> None:
+    def insert(*, database_name: str, connection: str, **kwargs: Any) -> None:
         inserting.set()
         assert release.wait(5)
         catalog.append(json.loads(connection))

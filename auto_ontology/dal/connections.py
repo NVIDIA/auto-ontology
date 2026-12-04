@@ -108,6 +108,9 @@ def insert_connection(
     connection: str,
     database_name: str,
     write_credentials: Callable[[], None] | None = None,
+    create_only: bool = False,
+    expected_connection: dict[str, Any] | None = None,
+    file_digest: str | None = None,
 ) -> dict[str, Any]:
     """Attach connection metadata to the catalog database, creating it if needed.
 
@@ -120,6 +123,8 @@ def insert_connection(
     revision = (
         uuid4().hex if payload and is_file_database(payload.get("type")) else None
     )
+    if revision and file_digest:
+        revision = f"{revision}:{file_digest}"
     statement = insert(s.catalog_database).values(
         name=database_name, connection=payload, file_revision=revision
     )
@@ -127,10 +132,14 @@ def insert_connection(
     # can acknowledge it only while it still identifies the saved source.
     saved_revision = statement.excluded.file_revision
     if revision:
+        same_source = s.catalog_database.c.connection == statement.excluded.connection
+        if file_digest:
+            same_source &= s.catalog_database.c.file_revision.endswith(
+                f":{file_digest}"
+            )
         saved_revision = case(
             (
-                (s.catalog_database.c.file_revision.is_not(None))
-                & (s.catalog_database.c.connection == statement.excluded.connection),
+                s.catalog_database.c.file_revision.is_not(None) & same_source,
                 s.catalog_database.c.file_revision,
             ),
             else_=statement.excluded.file_revision,
@@ -150,6 +159,27 @@ def insert_connection(
             raise ConnectionWorkBusy(
                 f"Connection {database_name!r} is being ingested or cleaned up. Please retry the save."
             )
+        if create_only or expected_connection is not None:
+            live = _resolved_connections(
+                partial(read_secret, strict=True), lock_name=database_name
+            )
+            if create_only and live:
+                raise ConnectionWorkBusy(
+                    f"A connection for database {database_name!r} already exists."
+                )
+            if expected_connection is not None:
+                # The acknowledgment can change while the form is being saved.
+                # All other settings, including a file's unique saved revision,
+                # must still match what the service authorized and validated.
+                current = live[0] if live else {}
+                if {k: v for k, v in current.items() if k != "file_ingest_pending"} != {
+                    k: v
+                    for k, v in expected_connection.items()
+                    if k != "file_ingest_pending"
+                }:
+                    raise ConnectionWorkBusy(
+                        "Connection settings changed. Reload the connection before saving."
+                    )
         # Complete any interrupted removal before reusing the name. The
         # previous connection's semantic and conversation data must not
         # become part of an unrelated replacement.
@@ -224,20 +254,28 @@ def file_ingestion_revisions() -> dict[str, tuple[str, str | None]]:
 
 
 def begin_file_ingest(
-    database_name: str, revision: str, *, pending_only: bool = False
-) -> bool:
-    """Claim the saved revision. Repeated notifications do not withdraw a published file."""
+    database_name: str, revision: str, *, shared_digest: str | None = None
+) -> str | None:
+    """Admit a pending revision or stage changed bytes at an operator-managed path."""
     table = s.catalog_database
-    claim = update(table).where(
-        table.c.name == database_name, table.c.file_revision == revision
-    )
-    if pending_only:
-        claim = claim.where(table.c.ingested_file_revision.is_distinct_from(revision))
-    return bool(
-        store().query_write(
-            claim.values(ingested_file_revision=None).returning(table.c.id)
+    matches = (table.c.name == database_name) & (table.c.file_revision == revision)
+    if shared_digest and not revision.endswith(f":{shared_digest}"):
+        # Only the worker that opened the currently saved source may advance it.
+        # The caller holds the same per-name lock as interactive saves.
+        next_revision = f"{uuid4().hex}:{shared_digest}"
+        rows = store().query_write(
+            update(table)
+            .where(matches)
+            .values(file_revision=next_revision)
+            .returning(table.c.id)
+        )
+        return next_revision if rows else None
+    rows = store().query_read(
+        select(table.c.id).where(
+            matches, table.c.ingested_file_revision.is_distinct_from(revision)
         )
     )
+    return revision if rows else None
 
 
 def current_file_revision(database_name: str) -> str | None:

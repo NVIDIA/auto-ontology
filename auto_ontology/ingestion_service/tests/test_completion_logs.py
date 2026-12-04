@@ -121,7 +121,9 @@ def test_file_revision_requires_every_embedding(
     source = _Connector("orders")
     source.file_revision = "snapshot"
     monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
-    monkeypatch.setattr(mod, "begin_file_ingest", lambda name, revision, **kwargs: True)
+    monkeypatch.setattr(
+        mod, "begin_file_ingest", lambda name, revision, **kwargs: revision
+    )
     acknowledge = Mock()
     monkeypatch.setattr(mod, "finish_file_ingest", acknowledge)
     monkeypatch.setattr(
@@ -148,6 +150,20 @@ def test_file_revision_requires_every_embedding(
     else:
         mod.run_ingest(source)
         acknowledge.assert_called_once_with("orders", "snapshot")
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_reset_requires_a_name_before_admission(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    import auto_ontology.ingestion_service.ingest as mod
+
+    slots = Mock()
+    monkeypatch.setattr(mod, "_reset_slots", slots)
+    with pytest.raises(ValueError, match="database name is required"):
+        mod.trigger_delete_ingest(name, only_if_detached=True)
+    slots.acquire.assert_not_called()
 
 
 def test_reset_resources_are_released_after_busy_lock_and_start_failure(

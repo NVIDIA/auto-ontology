@@ -34,7 +34,7 @@ import pandas as pd
 from typing import Optional
 
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
-from auto_ontology.connectors.file_database import managed_file_path
+from auto_ontology.connectors.file_database import SharedFile, managed_file_path
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,9 @@ class DuckDBDatabase(SQLDatabase):
         db_path = connection_string
         config = {}
         if db_path.startswith("duckdb+file:///"):
-            db_path = str(managed_file_path(connection_string))
+            path = managed_file_path(connection_string)
+            self.shared_file = SharedFile.from_path(path)
+            db_path = str(path)
             read_only = True
             config = {"enable_external_access": "false"}
         elif db_path.startswith("duckdb://"):

@@ -9,10 +9,14 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
-from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.connectors.file_database import (
+    SharedFile,
+    is_file_database,
+)
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     create_connector,
@@ -68,19 +72,32 @@ def _catalog_connection(connection: dict[str, Any], vault_configured: bool) -> s
     return json.dumps({key: connection[key] for key in fields if key in connection})
 
 
-def _save_settings(database_name: str, settings: dict[str, Any]) -> dict[str, Any]:
+def _save_settings(
+    database_name: str,
+    settings: dict[str, Any],
+    *,
+    previous: dict[str, Any] | None = None,
+    shared: SharedFile | None = None,
+) -> dict[str, Any]:
     vault = is_vault_configured()
-    payload = _catalog_connection(settings, vault)
-    if vault and not is_file_database(settings.get("type")):
-        return insert_connection(
-            connection=payload,
-            database_name=database_name,
-            write_credentials=lambda: write_secret(database_name, settings),
-        )
-    return insert_connection(connection=payload, database_name=database_name)
+    credentials = (
+        partial(write_secret, database_name, settings)
+        if vault and not is_file_database(settings.get("type"))
+        else None
+    )
+    return insert_connection(
+        connection=_catalog_connection(settings, vault),
+        database_name=database_name,
+        write_credentials=credentials,
+        create_only=previous is None,
+        expected_connection=previous,
+        file_digest=shared.digest() if shared else None,
+    )
 
 
-def validate_file_connection(connection: dict[str, Any]) -> dict[str, Any]:
+def _validated_file(
+    connection: dict[str, Any],
+) -> tuple[dict[str, Any], SharedFile | None]:
     """Read the catalog using the same driver and identity as ingestion."""
     with create_connector(build_connection_string(connection)) as connector:
         # SQLite can open a non-database file and even run SELECT 1 on it.
@@ -90,7 +107,12 @@ def validate_file_connection(connection: dict[str, Any]) -> dict[str, Any]:
         kind = connector.dialect
     if connection.get("database") and connection["database"] != name:
         raise ValueError(f"The database file belongs to {name!r}.")
-    return {**connection, "type": kind, "database": name}
+    return {**connection, "type": kind, "database": name}, connector.shared_file
+
+
+def validate_file_connection(connection: dict[str, Any]) -> dict[str, Any]:
+    settings, _ = _validated_file(connection)
+    return settings
 
 
 def _stored_connection(database_name: str) -> dict[str, Any] | None:
@@ -248,8 +270,9 @@ def create_connection(
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
     with file_save_lock(connection):
+        shared = None
         if is_file_database(connection.get("type")):
-            connection = validate_file_connection(connection)
+            connection, shared = _validated_file(connection)
         database_name = str(connection.get("database") or "")
         if not database_name:
             raise ValueError("Database name is required")
@@ -263,7 +286,7 @@ def create_connection(
                 f"A connection for database {database_name!r} already exists"
             )
 
-        _save_settings(database_name, connection)
+        _save_settings(database_name, connection, shared=shared)
 
     _refresh_connection_caches()
 
@@ -313,11 +336,12 @@ def update_connection(
         stored,
     )
     with file_save_lock(updated):
+        shared = None
         if is_file_database(updated["type"]):
-            updated = validate_file_connection(updated)
+            updated, shared = _validated_file(updated)
             from_connection(updated)
 
-        row = _save_settings(database_name, updated)
+        row = _save_settings(database_name, updated, previous=stored, shared=shared)
 
     _refresh_connection_caches()
 
@@ -346,13 +370,7 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
 
     updated = {**connection, "sso_federation": enabled}
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+    _save_settings(database_name, updated, previous=connection)
 
     # Connectors cache the credential, chat workers hold connectors, and the
     # chat endpoint caches this very flag, so all three have to be rebuilt for

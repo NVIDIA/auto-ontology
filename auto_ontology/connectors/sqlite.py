@@ -19,6 +19,7 @@ import pandas as pd
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 from auto_ontology.connectors.file_database import (
+    SharedFile,
     file_connections_dir,
     managed_file_path,
 )
@@ -85,6 +86,8 @@ class SQLiteDatabase(SQLDatabase):
             if self._managed_file
             else _sqlite_path_from_connection_string(connection_string)
         )
+        if self._managed_file:
+            self.shared_file = SharedFile.from_path(db_path)
         if not db_path.exists():
             raise FileNotFoundError(f"SQLite database not found: {db_path}")
         self._db_path = db_path

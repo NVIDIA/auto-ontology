@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.ingestion_service.history import (
@@ -85,7 +85,10 @@ async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str,
     response_model=StatusResponse,
     responses={409: {"description": "Cleanup is busy. Retry the request."}},
 )
-def ingest_delete(database_name: str, only_if_detached: bool = False) -> dict[str, str]:
+def ingest_delete(
+    database_name: str = Query(min_length=1, pattern=r"\S"),
+    only_if_detached: bool = False,
+) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
     Active managed file settings and their snapshots are preserved. Settings

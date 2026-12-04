@@ -38,7 +38,6 @@ from auto_ontology.infra.connection_work import (
     try_connection_work_lock,
 )
 from auto_ontology.dal.reset import (
-    delete_all_data,
     delete_semantic_layer,
     reset_connection_data,
 )
@@ -98,7 +97,7 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase, *, pending_only: bool = False) -> bool:
+def run_ingest(connector: SQLDatabase) -> bool:
     """Ingest the exact file revision the registry opened and acknowledge success."""
     revision = getattr(connector, "file_revision", None)
     if not isinstance(revision, str):
@@ -106,13 +105,19 @@ def run_ingest(connector: SQLDatabase, *, pending_only: bool = False) -> bool:
         return True
     name = connector.database_name
     with try_connection_work_lock(name) as acquired:
-        if not acquired or not begin_file_ingest(
-            name, revision, pending_only=pending_only
-        ):
-            logger.info("Skipping busy or superseded file ingestion for %s", name)
+        if not acquired:
+            return False
+        shared = getattr(connector, "shared_file", None)
+        pending = begin_file_ingest(
+            name, revision, shared_digest=shared.digest() if shared else None
+        )
+        if pending is None:
+            logger.info("Skipping published or superseded file ingestion for %s", name)
             return False
         _run_ingest(connector)
-        finish_file_ingest(name, revision)
+        if shared:
+            shared.check_unchanged()
+        finish_file_ingest(name, pending)
         return True
 
 
@@ -239,7 +244,7 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                     database_name,
                 )
                 return
-            if not run_ingest(connector, pending_only=True):
+            if not run_ingest(connector):
                 return
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
@@ -285,17 +290,17 @@ _reset_slots = threading.BoundedSemaphore(4)
 
 
 def trigger_delete_ingest(
-    database_name: str | None = None, *, only_if_detached: bool = False
+    database_name: str, *, only_if_detached: bool = False
 ) -> None:
     """Reserve reset capacity without waiting on an in-flight file operation."""
+    if not database_name or not database_name.strip():
+        raise ValueError("A database name is required for a connection reset.")
     if not _reset_slots.acquire(blocking=False):
         raise ConnectionWorkBusy("Connection cleanup is busy. Please retry.")
 
     with ExitStack() as admission:
         admission.callback(_reset_slots.release)
-        if database_name and not admission.enter_context(
-            try_connection_work_lock(database_name)
-        ):
+        if not admission.enter_context(try_connection_work_lock(database_name)):
             raise ConnectionWorkBusy(
                 f"Connection {database_name!r} is busy. Please retry cleanup."
             )
@@ -304,12 +309,7 @@ def trigger_delete_ingest(
     def _run() -> None:
         with reservation:
             try:
-                if database_name:
-                    reset_connection_data(
-                        database_name, only_if_detached=only_if_detached
-                    )
-                else:
-                    delete_all_data()
+                reset_connection_data(database_name, only_if_detached=only_if_detached)
             except Exception:
                 logger.exception(
                     "Background delete-ingest failed for database %s", database_name

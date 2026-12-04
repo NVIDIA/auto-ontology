@@ -157,6 +157,17 @@ def test_an_attribute_is_shown_with_its_column(
     )
 
 
+def test_rejected_term_tables_do_not_restore_attributes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [{"id": "t1", "label": "Term"}])
+    monkeypatch.setattr(info_module, "fetch_tables_by_ids", lambda ids: [])
+    result = information(ctx, "order")
+    assert "Order Amount" not in result
+    assert "shop.orders" not in result
+    assert "TERM Order" in result
+
+
 def test_an_attribute_of_another_database_is_not_shown(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:

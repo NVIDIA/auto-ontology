@@ -17,6 +17,7 @@ import json
 
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -634,7 +635,7 @@ def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
     assert world.schema not in ds.fetch_all_schema_ids()
     assert not ds.fetch_table_column_names(world.prefix)
     conn.finish_file_ingest(world.prefix, rev)
-    assert not conn.begin_file_ingest(world.prefix, rev, pending_only=True)
+    assert not conn.begin_file_ingest(world.prefix, rev)
     assert ds.fetch_tables_for_schema(world.schema)[0]["file_revision"] == rev
     assert ds.fetch_schemas_for_database(world.database)["schemas_count"] == 1
     assert ds.count_columns_for_table(tid) == 1
@@ -655,6 +656,111 @@ def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
     assert ds.count_columns_for_table(tid) == 0
     assert world.schema not in ds.fetch_all_schema_ids()
     assert not ds.fetch_table_column_names(world.prefix)
+
+
+def test_stale_network_update_cannot_overwrite_a_managed_replacement(
+    world: World,
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+
+    network = {"type": "postgresql", "database": world.prefix, "host": "local"}
+    conn.insert_connection(
+        connection=json.dumps(network), database_name=world.prefix, create_only=True
+    )
+    conn.clear_connection(database_name=world.prefix)
+    file_settings = {
+        "type": "sqlite",
+        "database": world.prefix,
+        "file_path": "orders.sqlite",
+    }
+    replacement = conn.insert_connection(
+        connection=json.dumps(file_settings),
+        database_name=world.prefix,
+        create_only=True,
+    )
+    publish = Mock()
+    with pytest.raises(ConnectionWorkBusy, match="changed"):
+        conn.insert_connection(
+            connection="",
+            database_name=world.prefix,
+            expected_connection=network,
+            write_credentials=publish,
+        )
+    with pytest.raises(ConnectionWorkBusy, match="already exists"):
+        conn.insert_connection(
+            connection="",
+            database_name=world.prefix,
+            create_only=True,
+            write_credentials=publish,
+        )
+    publish.assert_not_called()
+    assert conn.current_file_revision(world.prefix) == replacement["file_revision"]
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "duckdb"])
+def test_shared_file_refreshes_changed_bytes_at_the_same_path(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import Mock
+
+    import duckdb
+
+    from auto_ontology.connectors.registry import create_connector
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.server.connections import service
+
+    source = tmp_path / f"{world.prefix}.{kind}"
+    settings = {"type": kind, "file_path": source.name, "database": world.prefix}
+    url = build_connection_string(settings)
+    connect = sqlite3.connect if kind == "sqlite" else duckdb.connect
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    notify_worker = Mock()
+    monkeypatch.setattr(service, "trigger_ingest", notify_worker)
+    index = Mock()
+    monkeypatch.setattr(ingest, "_run_ingest", index)
+
+    def write(sql: str) -> None:
+        with closing(connect(str(source))) as db:
+            db.execute(sql)
+            db.commit()
+
+    def refresh() -> bool:
+        with create_connector(url) as connector:
+            connector.file_revision = conn.current_file_revision(world.prefix)
+            return ingest.run_ingest(connector)
+
+    write("CREATE TABLE orders (id INTEGER)")
+    service.create_connection(connection=settings)
+    first = conn.current_file_revision(world.prefix)
+    assert refresh()
+    assert not refresh()
+    notify_worker.reset_mock()
+    service.update_connection(database_name=world.prefix, connection=settings)
+    notify_worker.assert_not_called()
+    assert conn.file_ingestion_revisions()[world.prefix] == (first, first)
+
+    write("INSERT INTO orders VALUES (1)")
+    assert refresh()
+    second = conn.current_file_revision(world.prefix)
+    assert second != first
+    assert conn.file_ingestion_revisions()[world.prefix] == (second, second)
+    assert not refresh()
+
+    write("INSERT INTO orders VALUES (2)")
+    service.update_connection(database_name=world.prefix, connection=settings)
+    notify_worker.assert_called_once()
+    third = conn.current_file_revision(world.prefix)
+    assert third != second
+    assert conn.file_ingestion_revisions()[world.prefix] == (third, second)
+    assert refresh()
+    assert index.call_count == 3
 
 
 def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:
