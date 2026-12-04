@@ -44,6 +44,8 @@ MAY_19 = date(2025, 5, 19)
 UNDATED = "undated_copy_unverified"
 NOT_ESTABLISHED = "event_occurrence_not_established"
 
+SetCutoff = Callable[[date | None], None]
+
 DATA: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
 SOURCE = DATA["source_id"]
 COPY = DATA["undated_copies"][0]["copy_id"]
@@ -95,7 +97,7 @@ def document_reader(
 
 
 @pytest.fixture
-def cutoff(monkeypatch: pytest.MonkeyPatch) -> Callable[[date | None], None]:
+def cutoff(monkeypatch: pytest.MonkeyPatch) -> SetCutoff:
     """Register the document reader under a given cutoff for one test."""
 
     def use(available_through: date | None) -> None:
@@ -116,9 +118,11 @@ def _answer(available_through: date | None) -> tuple[str, list[str]]:
             continue
         starts = _day(record["effective_from"])
         ends = _day(record["effective_to"])
+        if starts is None:
+            continue
         if record["states"] == "cancelled" and starts <= MAY_19:
             status = "cancelled"
-        elif record["states"] == "confirmed" and starts <= MAY_19 <= ends:
+        elif record["states"] == "confirmed" and ends and starts <= MAY_19 <= ends:
             if status != "cancelled":
                 status = "active"
     limitations = []
@@ -129,7 +133,9 @@ def _answer(available_through: date | None) -> tuple[str, list[str]]:
 
 
 @pytest.mark.parametrize("qid", ["as_of_may_19", "all_updates_may_19"])
-def test_what_resolves_and_the_answer_match_the_fixture(cutoff, qid):
+def test_what_resolves_and_the_answer_match_the_fixture(
+    cutoff: SetCutoff, qid: str
+) -> None:
     question = next(q for q in DATA["questions"] if q["id"] == qid)
     available_through = _day(question["scope"]["available_through"])
     cutoff(available_through)
@@ -145,20 +151,20 @@ def test_what_resolves_and_the_answer_match_the_fixture(cutoff, qid):
     assert sorted(limitations) == sorted(question["expected_limitations"])
 
 
-def test_revision_b_under_the_may_19_cutoff_returns_no_text(cutoff):
+def test_revision_b_under_the_may_19_cutoff_returns_no_text(cutoff: SetCutoff) -> None:
     # B takes effect from May 18 but was first available on May 20.
     cutoff(MAY_19)
     assert resolve(_ref("B"), SCOPE) is None
 
 
-def test_revision_b_resolves_with_all_updates(cutoff):
+def test_revision_b_resolves_with_all_updates(cutoff: SetCutoff) -> None:
     cutoff(None)
     excerpt = resolve(_ref("B"), SCOPE)
     assert excerpt is not None
     assert "cancelled" in excerpt.text
 
 
-def test_the_cutoff_is_inclusive(cutoff):
+def test_the_cutoff_is_inclusive(cutoff: SetCutoff) -> None:
     cutoff(date(2025, 5, 20))
     assert resolve(_ref("B"), SCOPE) is not None
     cutoff(date(2025, 5, 12))
@@ -167,7 +173,7 @@ def test_the_cutoff_is_inclusive(cutoff):
     assert resolve(_ref("A"), SCOPE) is None
 
 
-def test_a_reference_returns_its_own_revision(cutoff):
+def test_a_reference_returns_its_own_revision(cutoff: SetCutoff) -> None:
     cutoff(None)
     a, b = resolve(_ref("A"), SCOPE), resolve(_ref("B"), SCOPE)
     assert a is not None and b is not None
@@ -175,17 +181,17 @@ def test_a_reference_returns_its_own_revision(cutoff):
     assert a.label == f"{SOURCE} revision A, section 2"
 
 
-def test_a_revision_that_is_not_retained_is_not_substituted(cutoff):
+def test_a_revision_that_is_not_retained_is_not_substituted(cutoff: SetCutoff) -> None:
     cutoff(None)
     assert resolve(_ref("C"), SCOPE) is None
 
 
-def test_a_reference_without_a_revision_returns_nothing(cutoff):
+def test_a_reference_without_a_revision_returns_nothing(cutoff: SetCutoff) -> None:
     cutoff(None)
     assert resolve(Reference(KIND, SOURCE, "2"), SCOPE) is None
 
 
-def test_the_undated_copy_is_left_out_under_a_strict_cutoff(cutoff):
+def test_the_undated_copy_is_left_out_under_a_strict_cutoff(cutoff: SetCutoff) -> None:
     cutoff(MAY_19)
     assert resolve(_ref("undated", source=COPY), SCOPE) is None
     assert UNDATED in _answer(MAY_19)[1]
@@ -195,6 +201,8 @@ def test_the_undated_copy_is_left_out_under_a_strict_cutoff(cutoff):
     assert UNDATED not in _answer(None)[1]
 
 
-def test_a_reference_outside_the_callers_scope_returns_nothing(cutoff):
+def test_a_reference_outside_the_callers_scope_returns_nothing(
+    cutoff: SetCutoff,
+) -> None:
     cutoff(None)
     assert resolve(_ref("A"), "another-database") is None
