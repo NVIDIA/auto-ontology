@@ -34,7 +34,7 @@ import pandas as pd
 from typing import Optional
 
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
-from auto_ontology.connectors.file_database import SharedFile, managed_file_path
+from auto_ontology.connectors.file_database import managed_file_source
 
 logger = logging.getLogger(__name__)
 
@@ -67,12 +67,19 @@ class DuckDBDatabase(SQLDatabase):
 
     supports_statement_timeout = True
 
-    def __init__(self, connection_string: str, *, read_only: bool = True) -> None:
+    def __init__(
+        self,
+        connection_string: str,
+        *,
+        read_only: bool = True,
+        staging_path: Path | None = None,
+    ) -> None:
         db_path = connection_string
         config = {}
         if db_path.startswith("duckdb+file:///"):
-            path = managed_file_path(connection_string)
-            self.shared_file = SharedFile.from_path(path)
+            path, self.shared_file = managed_file_source(
+                connection_string, staging_path=staging_path
+            )
             db_path = str(path)
             read_only = True
             config = {"enable_external_access": "false"}
@@ -128,6 +135,8 @@ class DuckDBDatabase(SQLDatabase):
             :class:`StatementTimeout`. DuckDB has no server-side cap, so a
             timer thread calls ``interrupt()``.
         """
+        if self.shared_file is not None:
+            self.shared_file.check_unchanged()
         logger.debug("DuckDB executing (→ DataFrame): %s", sql[:200])
         if timeout_s is None:
             return _execute(self.conn, sql, parameters)

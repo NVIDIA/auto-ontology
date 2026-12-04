@@ -32,6 +32,7 @@
   },
   "connections": {
     "begin_file_ingest": "(database_name: 'str', revision: 'str', *, shared_digest: 'str | None' = None) -> 'str | None'",
+    "can_ingest_unrevisioned": "(database_name: 'str', catalog_name: 'str | None') -> 'bool'",
     "clear_connection": "(*, database_name: 'str') -> 'None'",
     "connection_for_removal": "(name: 'str') -> 'Iterator[dict[str, Any] | None]'",
     "current_file_revision": "(database_name: 'str') -> 'str | None'",

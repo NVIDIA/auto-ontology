@@ -20,7 +20,9 @@ from starlette.concurrency import run_in_threadpool
 
 from auto_ontology.connectors.file_database import file_connections_dir
 from auto_ontology.server.connections import upload_files
-from auto_ontology.server.connections.service import validate_file_connection
+from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.sqlite import SQLiteDatabase
+from auto_ontology.connectors.duckdb import DuckDBDatabase
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 1024**3
@@ -58,9 +60,12 @@ def _publish(source: Path, root: Path, kind: str, digest: str) -> str:
     if upload_files.database_kind(source) != kind:
         raise HTTPException(422, "File format does not match the selected database.")
     try:
-        validate_file_connection(
+        url = build_connection_string(
             {"type": kind, "file_path": str(source.relative_to(root))}
         )
+        driver = SQLiteDatabase if kind == "sqlite" else DuckDBDatabase
+        with driver(url, staging_path=source) as connector:
+            connector.get_tables()
     except Exception as exc:
         raise HTTPException(
             422, "The uploaded database catalog could not be read."

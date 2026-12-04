@@ -166,6 +166,7 @@ def test_rejected_term_tables_do_not_restore_attributes(
     assert "Order Amount" not in result
     assert "shop.orders" not in result
     assert "TERM Order" in result
+    assert "SQL: SUM(amount)" in result
 
 
 def test_an_attribute_of_another_database_is_not_shown(

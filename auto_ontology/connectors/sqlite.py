@@ -18,11 +18,7 @@ import pandas as pd
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
-from auto_ontology.connectors.file_database import (
-    SharedFile,
-    file_connections_dir,
-    managed_file_path,
-)
+from auto_ontology.connectors.file_database import managed_file_source
 
 logger = logging.getLogger(__name__)
 
@@ -79,15 +75,16 @@ class SQLiteDatabase(SQLDatabase):
 
     supports_statement_timeout = True
 
-    def __init__(self, connection_string: str) -> None:
+    def __init__(
+        self, connection_string: str, *, staging_path: Path | None = None
+    ) -> None:
         self._managed_file = connection_string.startswith("sqlite+file:///")
-        db_path = (
-            managed_file_path(connection_string)
-            if self._managed_file
-            else _sqlite_path_from_connection_string(connection_string)
-        )
         if self._managed_file:
-            self.shared_file = SharedFile.from_path(db_path)
+            db_path, self.shared_file = managed_file_source(
+                connection_string, staging_path=staging_path
+            )
+        else:
+            db_path = _sqlite_path_from_connection_string(connection_string)
         if not db_path.exists():
             raise FileNotFoundError(f"SQLite database not found: {db_path}")
         self._db_path = db_path
@@ -109,20 +106,24 @@ class SQLiteDatabase(SQLDatabase):
     @property
     def _conn(self) -> sqlite3.Connection:
         """Return this thread's SQLite connection, creating it on first use."""
+        if self.shared_file is not None:
+            self.shared_file.check_unchanged()
         conn = getattr(self._local, "conn", None)
         if conn is None:
             if self._managed_file:
-                # Uploaded snapshots never change. SQLite can then open a
-                # checkpointed WAL database on the worker's read-only volume.
-                immutable = self._db_path.is_relative_to(
-                    file_connections_dir() / ".uploads"
-                )
+                # Settings sources are standalone, checkpointed snapshots. The
+                # opened bytes and their revision must agree on every thread.
                 conn = sqlite3.connect(
-                    self._db_path.as_uri()
-                    + ("?mode=ro&immutable=1" if immutable else "?mode=ro"),
+                    self._db_path.as_uri() + "?mode=ro&immutable=1",
                     uri=True,
                     check_same_thread=False,
                 )
+                if self.shared_file is not None:
+                    try:
+                        self.shared_file.check_unchanged()
+                    except (OSError, ValueError):
+                        conn.close()
+                        raise
                 conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
                 conn.execute("PRAGMA trusted_schema = OFF")
             else:
@@ -208,10 +209,12 @@ class SQLiteDatabase(SQLDatabase):
         tables = self.get_tables()
         rows: list[dict[str, object]] = []
         for table_name in tables["table_name"]:
-            info = self._conn.execute(f'PRAGMA table_xinfo("{table_name}")').fetchall()
+            info = self._conn.execute(
+                f"PRAGMA table_xinfo({_quote(table_name)})"
+            ).fetchall()
             if not info:
                 info = self._conn.execute(
-                    f'PRAGMA table_info("{table_name}")'
+                    f"PRAGMA table_info({_quote(table_name)})"
                 ).fetchall()
                 for cid, name, data_type, notnull, _default, _pk in info:
                     rows.append(
@@ -286,7 +289,9 @@ class SQLiteDatabase(SQLDatabase):
         tables = self.get_tables()
         rows: list[dict[str, object]] = []
         for table_name in tables["table_name"]:
-            info = self._conn.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+            info = self._conn.execute(
+                f"PRAGMA table_info({_quote(table_name)})"
+            ).fetchall()
             for cid, name, _type, _notnull, _default, pk in info:
                 if pk > 0:
                     rows.append(
@@ -316,11 +321,11 @@ class SQLiteDatabase(SQLDatabase):
         def columns_of(table_name: str) -> list:
             if table_name not in table_info:
                 info = self._conn.execute(
-                    f'PRAGMA table_xinfo("{table_name}")'
+                    f"PRAGMA table_xinfo({_quote(table_name)})"
                 ).fetchall()
                 if not info:
                     table_info[table_name] = self._conn.execute(
-                        f'PRAGMA table_info("{table_name}")'
+                        f"PRAGMA table_info({_quote(table_name)})"
                     ).fetchall()
                 else:
                     table_info[table_name] = [c for c in info if c[6] != 1]
@@ -335,7 +340,7 @@ class SQLiteDatabase(SQLDatabase):
         rows: list[dict[str, object]] = []
         for table_name in tables["table_name"]:
             fks = self._conn.execute(
-                f'PRAGMA foreign_key_list("{table_name}")'
+                f"PRAGMA foreign_key_list({_quote(table_name)})"
             ).fetchall()
             for _id, seq, ref_table, from_col, ref_col, *_rest in fks:
                 parent = declared.get(_fold_identifier(ref_table))

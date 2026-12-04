@@ -137,6 +137,7 @@ class SQLDatabase(ABC):
     # Assigned by the registry for a saved file configuration.
     file_revision: str | None = None
     shared_file: SharedFile | None = None
+    catalog_connection_name: str | None = None
 
     @abstractmethod
     def __init__(self, connection_string: str) -> None: ...

@@ -511,6 +511,68 @@ def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
     )
 
 
+def test_manual_network_reset_commits_catalog_deletion_before_vectors(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+
+    network = {"type": "postgresql", "host": "local", "database": world.prefix}
+    conn.insert_connection(connection=json.dumps(network), database_name=world.prefix)
+    monkeypatch.setattr(
+        reset, "_delete_data_vectors", Mock(side_effect=RuntimeError("unavailable"))
+    )
+    with pytest.raises(RuntimeError, match="unavailable"):
+        reset.reset_connection_data(world.prefix, only_if_detached=False)
+    assert not store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_network_ingestion_is_fenced_from_a_managed_successor(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+    from auto_ontology.ingestion_service import ingest
+
+    network = {"type": "postgresql", "host": "local", "database": world.prefix}
+    conn.insert_connection(connection=json.dumps(network), database_name=world.prefix)
+    source = SimpleNamespace(
+        database_name=world.prefix, catalog_connection_name=world.prefix
+    )
+    settings = {"type": "sqlite", "file_path": "orders.db", "database": world.prefix}
+    started, release = Event(), Event()
+
+    def index(_: object) -> None:
+        started.set()
+        assert release.wait(20)
+
+    monkeypatch.setattr(ingest, "_run_ingest", index)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(ingest.run_ingest, source)
+        try:
+            assert started.wait(20)
+            conn.clear_connection(database_name=world.prefix)
+            with pytest.raises(ConnectionWorkBusy):
+                conn.insert_connection(
+                    database_name=world.prefix, connection=json.dumps(settings)
+                )
+        finally:
+            release.set()
+        assert worker.result()
+    late = Mock()
+    monkeypatch.setattr(ingest, "_run_ingest", late)
+    assert not ingest.run_ingest(source)
+    conn.insert_connection(database_name=world.prefix, connection=json.dumps(settings))
+    assert not ingest.run_ingest(source)
+    assert not ingest.run_ingest(SimpleNamespace(database_name=world.prefix))
+    late.assert_not_called()
+
+
 def test_failed_vector_reset_is_retried_without_vault_or_a_live_connection(
     world, monkeypatch
 ) -> None:

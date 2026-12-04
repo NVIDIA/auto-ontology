@@ -302,6 +302,32 @@ def test_batch_cleanup_preserves_unselected_and_newly_referenced_files(
     ] == [unchecked]
 
 
+def test_settings_only_accepts_published_uploads(
+    tmp_path: Path, client: TestClient
+) -> None:
+    source = tmp_path / "inventory.sqlite"
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("CREATE TABLE inventory (id INTEGER)")
+        db.commit()
+    with upload_files.stage_upload(
+        tmp_path / ".uploads", source.stat().st_size
+    ) as stage:
+        temporary = stage / source.name
+        temporary.write_bytes(source.read_bytes())
+        with pytest.raises(ValueError, match="published database upload"):
+            service.validate_file_connection(
+                {"type": "sqlite", "file_path": str(temporary.relative_to(tmp_path))}
+            )
+    result = upload(client, "sqlite", source.name, source.read_bytes())
+    assert result.status_code == 201
+    assert (
+        service.validate_file_connection(
+            {"type": "sqlite", "file_path": result.json()["file_path"]}
+        )["database"]
+        == "inventory"
+    )
+
+
 def test_cleanup_constrained_to_published_files(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

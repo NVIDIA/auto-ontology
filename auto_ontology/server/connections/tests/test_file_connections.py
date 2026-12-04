@@ -189,22 +189,25 @@ def test_query_workers_admit_only_the_ready_file_revision(
 ) -> None:
     from auto_ontology.dal import connections
 
-    settings = {**file_source, "database": "orders", "_file_revision": "v1"}
-    revisions = {"orders": ("v1", None)}
+    with create_connector(build_connection_string(file_source)) as source:
+        digest = source.shared_file.digest()
+    v1, v2 = f"first:{digest}", f"next:{digest}"
+    settings = {**file_source, "database": "orders", "_file_revision": v1}
+    revisions = {"orders": (v1, None)}
     monkeypatch.setattr(connections, "list_connections", lambda: [settings])
     monkeypatch.setattr(connections, "file_ingestion_revisions", lambda: revisions)
     monkeypatch.setattr(registry, "_connectors", None)
     try:
         (first,) = registry.get_ingestion_connectors()
         assert registry.get_connectors() == []
-        revisions["orders"] = ("v1", "v1")
+        revisions["orders"] = (v1, v1)
         assert registry.get_connectors() == [first]
-        settings["_file_revision"] = "v2"
-        revisions["orders"] = ("v2", "v1")
+        settings["_file_revision"] = v2
+        revisions["orders"] = (v2, v1)
         assert registry.get_connectors() == []
         (second,) = registry.get_ingestion_connectors()
-        assert second.file_revision == "v2"
-        revisions["orders"] = ("v2", "v2")
+        assert second.file_revision == v2
+        revisions["orders"] = (v2, v2)
         assert registry.get_connectors() == [second]
     finally:
         registry.invalidate_connectors_cache()
@@ -215,6 +218,8 @@ def test_replaced_pending_file_recovers_on_another_replica(
 ) -> None:
     from auto_ontology.dal import connections
 
+    with create_connector(build_connection_string(file_source)) as source:
+        replacement = f"new:{source.shared_file.digest()}"
     missing = {
         **file_source,
         "file_path": "removed/" + Path(file_source["file_path"]).name,
@@ -229,10 +234,83 @@ def test_replaced_pending_file_recovers_on_another_replica(
     try:
         assert registry.get_connectors() == []
         settings[:] = [
-            {**file_source, "_file_revision": "replacement", "database": "orders"}
+            {**file_source, "_file_revision": replacement, "database": "orders"}
         ]
-        revisions["orders"] = ("replacement", "replacement")
+        revisions["orders"] = (replacement, replacement)
         (ready,) = registry.get_connectors()
-        assert ready.database_name == "orders" and ready.file_revision == "replacement"
+        assert ready.database_name == "orders" and ready.file_revision == replacement
     finally:
         registry.invalidate_connectors_cache()
+
+
+def test_shared_replacement_is_withheld_until_its_bytes_are_indexed(
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from auto_ontology.dal import connections
+
+    url = build_connection_string(file_source)
+    with create_connector(url) as original:
+        src = original.shared_file
+        old = "old:" + src.digest()
+        replacement = tmp_path / "replacement.db"
+        driver = sqlite3.connect if file_source["type"] == "sqlite" else duckdb.connect
+        with closing(driver(str(replacement))) as writer:
+            writer.execute("CREATE TABLE archive (name TEXT)")
+            writer.commit()
+        replacement.replace(src.path)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pytest.raises(ValueError, match="changed"):
+                pool.submit(original.get_tables).result()
+    settings = {**file_source, "database": "orders", "_file_revision": old}
+    revisions = {"orders": (old, old)}
+    monkeypatch.setattr(connections, "list_connections", lambda: [settings])
+    monkeypatch.setattr(connections, "file_ingestion_revisions", lambda: revisions)
+    monkeypatch.setattr(registry, "_connectors", None)
+    try:
+        assert registry.get_connectors() == []
+        with create_connector(url) as current:
+            new = "new:" + current.shared_file.digest()
+        settings["_file_revision"] = new
+        revisions["orders"] = (new, new)
+        (ready,) = registry.get_connectors()
+        assert "archive" in ready.get_tables()["table_name"].tolist()
+    finally:
+        registry.invalidate_connectors_cache()
+
+
+def test_shared_sqlite_requires_a_checkpointed_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    settings = {"type": "sqlite", "file_path": "ledger.sqlite"}
+    with closing(sqlite3.connect(tmp_path / "ledger.sqlite")) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE ledger (id INTEGER)")
+        writer.commit()
+        with pytest.raises(ValueError, match="standalone SQLite snapshot"):
+            service.validate_file_connection(settings)
+    assert service.validate_file_connection(settings)["database"] == "ledger"
+
+
+def test_operator_alias_tracks_the_bytes_of_a_published_upload(
+    file_source: dict[str, str], tmp_path: Path
+) -> None:
+    import hashlib
+
+    root = tmp_path / "sources"
+    target = root / file_source["file_path"]
+    data = target.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    published = root / ".uploads" / digest / target.name
+    published.parent.mkdir(parents=True)
+    target.rename(published)
+    target.symlink_to(published)
+    with create_connector(build_connection_string(file_source)) as alias:
+        assert alias.shared_file.digest() == digest
+    with create_connector(
+        build_connection_string(
+            {**file_source, "file_path": str(published.relative_to(root))}
+        )
+    ) as direct:
+        assert direct.shared_file is None

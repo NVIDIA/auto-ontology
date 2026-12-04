@@ -49,6 +49,16 @@ def _references(db: SQLiteDatabase) -> set[tuple[str, str, str, str]]:
     }
 
 
+def test_quoted_table_names_work_in_catalog_pragmas(connector_factory) -> None:
+    db = connector_factory(
+        'CREATE TABLE "Orders ""Archived""" (id INTEGER PRIMARY KEY); '
+        'CREATE TABLE "Order ""Items""" (order_id REFERENCES "Orders ""Archived""");'
+    )
+    assert 'Orders "Archived"' in db.get_columns()["table_name"].tolist()
+    assert 'Orders "Archived"' in db.get_pks()["table_name"].tolist()
+    assert ('Order "Items"', "order_id", 'Orders "Archived"', "id") in _references(db)
+
+
 def test_explicit_reference_is_reported_as_declared(connector_factory) -> None:
     db = connector_factory(
         """

@@ -6,7 +6,9 @@
 
 import hashlib
 import os
+import re
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -19,36 +21,70 @@ def file_connections_dir() -> Path:
     return Path(os.environ.get("FILE_CONNECTIONS_DIR") or "/data/connections").resolve()
 
 
-def managed_file_path(url: str) -> Path:
-    relative = Path(unquote(urlsplit(url).path.removeprefix("/")))
+def managed_file_source(
+    url: str, *, staging_path: Path | None = None
+) -> tuple[Path, "SharedFile | None"]:
+    parsed = urlsplit(url)
+    relative = Path(unquote(parsed.path.removeprefix("/")))
     root = file_connections_dir()
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("Use a relative path within the shared database directory.")
-    path = (root / relative).resolve()
+    requested = root / relative
+    path = requested.resolve()
     if not path.is_relative_to(root):
         raise ValueError("Use a relative path within the shared database directory.")
     if not path.is_file():
         raise ValueError("Database file not found in the shared database directory.")
-    return path
+    if staging_path is not None and path == staging_path:
+        return (
+            path,
+            None,
+        )  # Only the upload receiver supplies its leased temporary path.
+    uploads = root / ".uploads"
+    if path.is_relative_to(uploads) or requested.is_relative_to(uploads):
+        canonical = path.relative_to(root).parts
+        published = (
+            len(canonical) == 3
+            and canonical[0] == ".uploads"
+            and re.fullmatch(r"[a-f0-9]{64}", canonical[1])
+        )
+        if not published or (requested.is_relative_to(uploads) and requested != path):
+            raise ValueError(
+                "Select a published database upload in the connection wizard."
+            )
+        if requested == path:
+            return path, None
+    # An operator-controlled alias can change targets, even if its current
+    # target is an immutable upload. Keep verifying the alias on use.
+    shared = SharedFile(requested, path, path.stat(), parsed.scheme == "sqlite+file")
+    shared.check_unchanged()
+    return path, shared
 
 
 @dataclass(frozen=True)
 class SharedFile:
     """An operator-managed source, which can be replaced at the same path."""
 
+    requested: Path
     path: Path
     opened: os.stat_result
-
-    @classmethod
-    def from_path(cls, path: Path) -> "SharedFile | None":
-        if path.is_relative_to(file_connections_dir() / ".uploads"):
-            return None  # Uploaded snapshots already have content-addressed paths.
-        return cls(path, path.stat())
+    sqlite: bool
 
     def check_unchanged(self) -> None:
+        if self.sqlite:
+            for suffix in ("-wal", "-journal"):
+                sidecar = Path(str(self.path) + suffix)
+                try:
+                    if sidecar.stat().st_size:
+                        raise ValueError(
+                            "Use a standalone SQLite snapshot. Close the writer or export a backup first."
+                        )
+                except FileNotFoundError:
+                    pass
         current = self.path.stat()
         if (
-            not os.path.samestat(self.opened, current)
+            self.requested.resolve() != self.path
+            or not os.path.samestat(self.opened, current)
             or self.opened.st_size != current.st_size
             or self.opened.st_mtime_ns != current.st_mtime_ns
             or self.opened.st_ctime_ns != current.st_ctime_ns
@@ -57,9 +93,13 @@ class SharedFile:
                 "Shared database file changed during use. Retry with the current file."
             )
 
+    @cached_property
+    def _content_hash(self) -> str:
+        with self.path.open("rb") as source:
+            return hashlib.file_digest(source, "sha256").hexdigest()
+
     def digest(self) -> str:
         self.check_unchanged()
-        with self.path.open("rb") as source:
-            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        digest = self._content_hash
         self.check_unchanged()
         return digest

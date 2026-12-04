@@ -442,10 +442,15 @@ def reset_connection_data(database_name: str, *, only_if_detached: bool) -> Rese
             )
             return ResetResult(database_name, 0, 0)
 
-        # Hold the catalog row through vector cleanup. A vector failure rolls
-        # back the row deletion and leaves the durable marker for the next pass.
-        # Already deleted vectors can safely be deleted again.
-        return delete_all_data(database_name)
+        if row["connection_reset_pending"]:
+            # A failed vector operation rolls back the row deletion, keeping
+            # the Settings marker for the scheduler to retry.
+            return delete_all_data(database_name)
+        # A manual reset has no retry marker. Commit its relational deletions
+        # before the non-transactional vector operations, as for a direct reset.
+        _delete_semantic_rows(database_name)
+        _delete_data_rows(database_name)
+    return _delete_all_vectors(database_name)
 
 
 def delete_all_data(database_name: str | None = None) -> ResetResult:
@@ -465,6 +470,10 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
         _delete_semantic_rows(database_name)
         _delete_data_rows(database_name)
 
+    return _delete_all_vectors(database_name)
+
+
+def _delete_all_vectors(database_name: str | None) -> ResetResult:
     # pgvector uses separate connections. A direct reset commits its catalog
     # changes above. The Settings worker holds an outer transaction until the
     # vector calls return so a failed cleanup keeps its pending marker.

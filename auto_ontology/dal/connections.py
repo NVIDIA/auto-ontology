@@ -137,6 +137,8 @@ def insert_connection(
             same_source &= s.catalog_database.c.file_revision.endswith(
                 f":{file_digest}"
             )
+        else:
+            same_source &= ~s.catalog_database.c.file_revision.contains(":")
         saved_revision = case(
             (
                 s.catalog_database.c.file_revision.is_not(None) & same_source,
@@ -251,6 +253,20 @@ def file_ingestion_revisions() -> dict[str, tuple[str, str | None]]:
         row["name"]: (row["file_revision"], row["ingested_file_revision"])
         for row in rows
     }
+
+
+def can_ingest_unrevisioned(database_name: str, catalog_name: str | None) -> bool:
+    """Under the work lock, reject a removed connection or its managed successor."""
+    table = s.catalog_database
+    names = {database_name, catalog_name} if catalog_name else {database_name}
+    rows = store().query_read(
+        select(
+            table.c.name, table.c.file_revision, table.c.connection_reset_pending
+        ).where(table.c.name.in_(names))
+    )
+    if any(row["file_revision"] or row["connection_reset_pending"] for row in rows):
+        return False
+    return not catalog_name or any(row["name"] == catalog_name for row in rows)
 
 
 def begin_file_ingest(

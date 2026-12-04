@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
 
-from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.connectors.file_database import SharedFile, is_file_database
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
@@ -69,6 +69,7 @@ class _PendingFile:
     table_filter: TableFilter
     retry_at: float
     file_revision: str | None = None
+    catalog_connection_name: str | None = None
     delay: float = 1.0
 
 
@@ -282,6 +283,34 @@ def get_connectors_for_subject_token(
     return loaded
 
 
+def _shared_source_changed(connector: SQLDatabase) -> bool:
+    source = getattr(connector, "shared_file", None)
+    if not isinstance(source, SharedFile):
+        return False
+    try:
+        source.check_unchanged()
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def _published_source(
+    connector: SQLDatabase, revisions: dict[str, tuple[str, str | None]]
+) -> bool:
+    revision = getattr(connector, "file_revision", None)
+    if not isinstance(revision, str):
+        return True
+    if revisions.get(connector.database_name) != (revision, revision):
+        return False
+    source = connector.shared_file
+    if source is None:
+        return ":" not in revision
+    try:
+        return revision.endswith(f":{source.digest()}")
+    except (OSError, ValueError):
+        return False
+
+
 def get_connectors() -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
@@ -313,15 +342,12 @@ def get_connectors() -> list[SQLDatabase]:
                 for c in connectors
                 if not isinstance(getattr(c, "file_revision", None), str)
             ]
-        if cached != {saved for saved, _ in revisions.values()}:
+        if cached != {saved for saved, _ in revisions.values()} or any(
+            _shared_source_changed(c) for c in connectors
+        ):
             invalidate_connectors_cache()
             connectors = _load_connectors()
-        return [
-            c
-            for c in connectors
-            if not isinstance(getattr(c, "file_revision", None), str)
-            or revisions.get(c.database_name) == (c.file_revision, c.file_revision)
-        ]
+        return [c for c in connectors if _published_source(c, revisions)]
 
 
 def get_ingestion_connectors() -> list[SQLDatabase]:
@@ -341,7 +367,9 @@ def _load_connectors() -> list[SQLDatabase]:
         # which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
         try:
-            specs: list[tuple[str, list[str] | None, TableFilter, str | None]] = [
+            specs: list[
+                tuple[str, list[str] | None, TableFilter, str | None, str | None]
+            ] = [
                 (
                     build_connection_string(conn),
                     _schema_filter(conn),
@@ -349,6 +377,7 @@ def _load_connectors() -> list[SQLDatabase]:
                     conn.get("_file_revision")
                     if is_file_database(conn.get("type"))
                     else None,
+                    conn.get("database"),
                 )
                 for conn in list_connections()
             ]
@@ -360,7 +389,7 @@ def _load_connectors() -> list[SQLDatabase]:
             # connection cannot express a table filter.
             raw = os.environ.get("CONNECTION_STRINGS", "")
             specs = [
-                (connection_string, None, TableFilter(), None)
+                (connection_string, None, TableFilter(), None, None)
                 for connection_string in parse_connection_strings(raw)
             ]
         if not specs:
@@ -372,7 +401,7 @@ def _load_connectors() -> list[SQLDatabase]:
 
         loaded: list[SQLDatabase | _PendingFile] = []
         seen_database_names: set[str] = set()
-        for cs, schemas, table_filter, revision in specs:
+        for cs, schemas, table_filter, revision, catalog_name in specs:
             try:
                 connector = create_connector(
                     cs, schemas=schemas, table_filter=table_filter
@@ -383,11 +412,18 @@ def _load_connectors() -> list[SQLDatabase]:
                 if cs.startswith(("duckdb+file:///", "sqlite+file:///")):
                     loaded.append(
                         _PendingFile(
-                            cs, schemas, table_filter, monotonic() + 1, revision
+                            cs,
+                            schemas,
+                            table_filter,
+                            monotonic() + 1,
+                            revision,
+                            catalog_name,
                         )
                     )
                     continue
                 raise
+            if catalog_name:
+                connector.catalog_connection_name = catalog_name
             if revision:
                 connector.file_revision = revision
             database_name = connector.database_name
@@ -409,6 +445,7 @@ def _load_connectors() -> list[SQLDatabase]:
                 connector = create_connector(
                     entry.url, schemas=entry.schemas, table_filter=entry.table_filter
                 )
+                connector.catalog_connection_name = entry.catalog_connection_name
                 if entry.file_revision:
                     connector.file_revision = entry.file_revision
                 _connectors[index] = connector

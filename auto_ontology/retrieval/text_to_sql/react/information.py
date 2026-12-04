@@ -137,8 +137,6 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
         if _in_database(ctx, t)
     }
     lines = [_term_line(term)]
-    if table_ids and not tables:
-        return lines[0]
     if tables:
         lines.append("  Stored in: " + ", ".join(sorted(tables.values())))
     attributes = [

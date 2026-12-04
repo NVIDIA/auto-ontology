@@ -75,7 +75,10 @@ configuration requests ingestion again; the regular scheduler also retries.
 Repeated notifications, restarts and scheduled passes leave an already indexed
 file revision available. For operator-managed files in the shared directory,
 saving the connection or running the scheduled ingestion detects changed file
-contents at the same path and indexes a new revision.
+contents at the same path and indexes a new revision. Query workers check the
+opened source against that revision before serving it. Use a standalone SQLite
+file in the shared directory as well. Close the writer or export a backup while
+changes are still in its write-ahead log.
 Only a fully indexed file revision is available to query connectors. A file
 revision stays pending if an embedding batch fails or writes fewer rows than
 expected. Saving while a worker is updating that database returns a retryable

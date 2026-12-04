@@ -30,6 +30,7 @@ from auto_ontology.connectors.registry import (
 )
 from auto_ontology.dal.connections import (
     begin_file_ingest,
+    can_ingest_unrevisioned,
     finish_file_ingest,
     pending_connection_resets,
 )
@@ -100,13 +101,17 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
 def run_ingest(connector: SQLDatabase) -> bool:
     """Ingest the exact file revision the registry opened and acknowledge success."""
     revision = getattr(connector, "file_revision", None)
-    if not isinstance(revision, str):
-        _run_ingest(connector)
-        return True
     name = connector.database_name
     with try_connection_work_lock(name) as acquired:
         if not acquired:
             return False
+        if not isinstance(revision, str):
+            if not can_ingest_unrevisioned(
+                name, getattr(connector, "catalog_connection_name", None)
+            ):
+                return False
+            _run_ingest(connector)
+            return True
         shared = getattr(connector, "shared_file", None)
         pending = begin_file_ingest(
             name, revision, shared_digest=shared.digest() if shared else None
