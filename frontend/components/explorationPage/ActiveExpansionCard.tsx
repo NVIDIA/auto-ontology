@@ -122,7 +122,7 @@ const PathChain = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
 					<div className="flex items-center gap-2">
 						<Icon
 							name={PATH_NODE_ICON[node.type] ?? IconName.Connection}
-							className={`h-4 w-4 shrink-0 ${PATH_NODE_ICON_COLOR[node.type] ?? 'text-secondary'}`}
+							className={`h-6 w-6 shrink-0 ${PATH_NODE_ICON_COLOR[node.type] ?? 'text-secondary'}`}
 						/>
 						<Text as="p" text={node.name ?? node.id} variant={TextVariant.Label} />
 					</div>
@@ -212,14 +212,14 @@ export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCa
 				onClick={onClose}
 				aria-label={`Close ${TYPE_LABEL[node.kind].toLowerCase()} details`}
 			>
-				<Icon name={IconName.Close} className="h-4 w-4" />
+				<Icon name={IconName.Close} className="h-6 w-6" />
 			</Button>
 		</header>
 		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
 			<div className="flex items-start gap-2">
 				<Icon
 					name={TYPE_ICON[node.kind]}
-					className={`mt-0.5 h-5 w-5 shrink-0 ${TYPE_ICON_COLOR[node.kind]}`}
+					className={`mt-0.5 h-6 w-6 shrink-0 ${TYPE_ICON_COLOR[node.kind]}`}
 				/>
 				<div className="min-w-0 flex-1 space-y-1">
 					<Text as="h2" text={node.name} variant={TextVariant.Heading} />

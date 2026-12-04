@@ -101,14 +101,14 @@ export const ActiveDataCard = ({
 				onClick={onClose}
 				aria-label="Close data object details"
 			>
-				<Icon name={IconName.Close} className="h-4 w-4" />
+				<Icon name={IconName.Close} className="h-6 w-6" />
 			</Button>
 		</header>
 		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
 			<div className="flex items-start gap-2">
 				<Icon
 					name={catalogNodeInfo[node.nodeType].icon}
-					className="mt-0.5 h-5 w-5 shrink-0 text-obj-table"
+					className="mt-0.5 h-6 w-6 shrink-0 text-obj-table"
 				/>
 				<div className="min-w-0 flex-1 space-y-1">
 					<Text as="h2" text={node.name} variant={TextVariant.Heading} />

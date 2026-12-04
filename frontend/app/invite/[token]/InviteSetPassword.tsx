@@ -166,8 +166,8 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 							{submitting
 								? 'Saving…'
 								: kind === InvitationKind.Reset
-									? 'Save password'
-									: 'Create password'}
+									? 'Save Password'
+									: 'Create Password'}
 						</Button>
 					</form>
 				)}

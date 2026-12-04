@@ -12,6 +12,7 @@ import {
 	PaginationRoot,
 } from '@nvidia/foundations-react-core';
 
+import { TABLE_HEADER_CELL, TABLE_ROW } from '@/components/dataPage/CatalogListParts';
 import { EmptyState } from '@/common/EmptyState';
 import { Text } from '@/common/Text';
 import { EmptyStateVariant } from '@/enums/emptyState';
@@ -20,12 +21,17 @@ import type { TableColumn, TableProps } from '@/types/table';
 const DEFAULT_CONTAINER =
 	'overflow-hidden rounded-2xl border border-zinc-200 bg-surface-default shadow-sm dark:border-zinc-800 dark:bg-zinc-900';
 
+/** The settings pages' card: same corners and border as the Data page cards, no shadow. */
+export const TABLE_CARD_CONTAINER_CLASSNAME =
+	'overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]';
+
 export const TABLE_THEAD_CLASSNAME =
 	'border-b border-zinc-200 bg-zinc-50 text-left text-xs font-semibold text-body dark:border-zinc-800 dark:bg-zinc-800/60 dark:text-secondary';
 
-const DEFAULT_TBODY = 'divide-y divide-zinc-100 dark:divide-zinc-800';
+const DEFAULT_TBODY = '';
 
-const DEFAULT_ROW = 'transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-800/40';
+// The Data and Glossary tables' row and header, so every table in the app is the same one.
+const DEFAULT_ROW = TABLE_ROW;
 
 const cx = (...classes: (string | false | undefined)[]) => classes.filter(Boolean).join(' ');
 
@@ -72,7 +78,7 @@ export const Table = <T,>({
 	pagination,
 	layout = 'fixed',
 	textClassName = 'text-sm',
-	cellClassName = 'px-4 py-3',
+	cellClassName = 'px-5 py-1.5',
 	headerCellClassName,
 	minWidthClass,
 	containerClassName,
@@ -103,20 +109,24 @@ export const Table = <T,>({
 	const tableElement = (
 		<table
 			className={cx(
-				'w-full',
+				'w-full border-collapse',
 				layout === 'fixed' && 'table-fixed',
 				minWidthClass,
 				textClassName,
 			)}
 		>
 			<thead>
-				<tr className={theadClassName ?? TABLE_THEAD_CLASSNAME}>
+				<tr className={theadClassName}>
 					{columns.map((column) => (
 						<th
 							key={column.key}
 							className={cx(
-								withoutVertical(headerCellClassName ?? cellClassName),
-								'h-8 py-1 align-middle',
+								theadClassName == null
+									? TABLE_HEADER_CELL
+									: cx(
+											withoutVertical(headerCellClassName ?? cellClassName),
+											'h-8 py-1 align-middle',
+										),
 								column.width,
 								column.headerClassName,
 							)}

@@ -11,10 +11,10 @@ import { ButtonTheme, Size } from '@/enums/button';
 import { formatDate } from '@/common/date';
 import { parseSqlResponse, type ParsedTable } from '@/lib/parseSqlResponse';
 import { SqlBlock } from '@/common/SqlBlock';
-import { Download } from '@/adapters/ui/icons';
 import { downloadCsvText, tableToCsv } from '@/components/ResultChart';
 import { DynamicTable } from './DynamicTable';
 import { FormattedContent } from './FormattedContent';
+import { Icon, IconName } from '@/common/icons';
 
 type SingleCellResult = { column: string; value: string };
 
@@ -52,7 +52,7 @@ const QueryResultsSection = ({
 					title="Download the Query Results as CSV"
 					onClick={() => exportTable(parsedTable, timestamp)}
 				>
-					<Download className="h-3.5 w-3.5" />
+					<Icon name={IconName.Download} className="h-6 w-6" />
 					CSV
 				</Button>
 			)}

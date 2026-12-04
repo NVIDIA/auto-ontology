@@ -4,6 +4,8 @@
 
 'use client';
 
+import { Button } from '@/common/Button';
+import { ButtonTheme } from '@/enums/button';
 import { type ReactNode, useEffect, useState } from 'react';
 import { semanticCompilationApi } from '@/api/settings';
 import { formatDate } from '@/common/date';
@@ -14,7 +16,7 @@ import { Spinner } from '@/common/Spinner';
 /**
  * What goes with the `semantic_compilation_enabled` toggle: whether a run is
  * going, when the last one finished or failed, and the Reset action. The toggle
- * itself is an ordinary flag owned by the Management form, passed in as
+ * itself is an ordinary flag owned by the Configuration form, passed in as
  * `children` and rendered between the status and Reset.
  */
 export const SemanticCompilationPanel = ({
@@ -77,8 +79,8 @@ export const SemanticCompilationPanel = ({
 
 	if (!hasDatabases) {
 		return (
-			<div className="flex items-center rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
-				<span className="text-sm font-medium text-heading dark:text-zinc-100">
+			<div className="flex items-center rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+				<span className="text-sm font-semibold text-heading">
 					Please connect any data source
 				</span>
 			</div>
@@ -88,9 +90,9 @@ export const SemanticCompilationPanel = ({
 	return (
 		<div className="flex flex-col gap-3">
 			{enabled && hasHistory && (
-				<div className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
+				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
 					<div className="flex flex-col">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
+						<span className="text-sm font-semibold text-heading">
 							{running && 'Semantic compilation is running'}
 							{!running && failed && 'Semantic compilation failed'}
 							{!running && !failed && 'Semantic compilation is ready'}
@@ -107,21 +109,21 @@ export const SemanticCompilationPanel = ({
 					</div>
 					{running ? (
 						<span title="Semantic Compilation Is Running">
-							<Spinner className="h-4 w-4 shrink-0 text-[#76b900]" />
+							<Spinner className="h-4 w-4 shrink-0 text-action" />
 						</span>
 					) : failed ? (
 						<span
 							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-600 dark:text-red-400"
 							title="Semantic Compilation Failed"
 						>
-							<Icon name={IconName.Close} className="h-3 w-3" />
+							<Icon name={IconName.Close} className="h-6 w-6" />
 						</span>
 					) : (
 						<span
-							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#76b900]/15 text-[#76b900]"
+							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#76b900]/15 text-action"
 							title="Semantic Compilation Is Ready"
 						>
-							<Icon name={IconName.Check} className="h-3 w-3" />
+							<Icon name={IconName.Check} className="h-6 w-6" />
 						</span>
 					)}
 				</div>
@@ -130,9 +132,9 @@ export const SemanticCompilationPanel = ({
 			{children}
 
 			{enabled && (
-				<div className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
+				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
 					<div className="flex flex-col pr-4">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
+						<span className="text-sm font-semibold text-heading">
 							Reset Semantic Layer
 						</span>
 						<span className="text-xs text-secondary">
@@ -140,13 +142,12 @@ export const SemanticCompilationPanel = ({
 							scratch.
 						</span>
 					</div>
-					<button
-						type="button"
+					<Button
+						theme={ButtonTheme.DangerOutline}
 						onClick={() => setConfirmModalOpen(true)}
-						className="cursor-pointer rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 dark:border-red-900/60 dark:text-red-300 dark:hover:bg-red-950/40"
 					>
 						Reset
-					</button>
+					</Button>
 				</div>
 			)}
 

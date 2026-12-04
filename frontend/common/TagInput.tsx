@@ -226,20 +226,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 								aria-label={`Remove ${tag}`}
 								className="-mr-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-[#3f6b00] transition-colors hover:bg-[#76b900]/25 hover:text-[#2c4d00] dark:text-[#cdeb86] dark:hover:bg-[#76b900]/30"
 							>
-								<svg
-									width="10"
-									height="10"
-									viewBox="0 0 10 10"
-									fill="none"
-									aria-hidden
-								>
-									<path
-										d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5"
-										stroke="currentColor"
-										strokeWidth="1.5"
-										strokeLinecap="round"
-									/>
-								</svg>
+								<Icon name={IconName.CloseXSmall} className="h-6 w-6" aria-hidden />
 							</button>
 						)}
 					</span>

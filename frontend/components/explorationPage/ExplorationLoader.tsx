@@ -12,7 +12,7 @@ type ExplorationLoaderProps = {
 
 export const ExplorationLoader = ({ overlay = false }: ExplorationLoaderProps) => (
 	<div
-		className={`flex h-full w-full items-center justify-center bg-zinc-50 dark:bg-zinc-950${
+		className={`flex h-full w-full items-center justify-center bg-zinc-50 dark:bg-[#0b0b0d]${
 			overlay ? ' absolute inset-0 z-10' : ''
 		}`}
 		role="status"
@@ -25,7 +25,16 @@ export const ExplorationLoader = ({ overlay = false }: ExplorationLoaderProps) =
 			height={430}
 			unoptimized
 			loading="eager"
-			className="h-auto w-full max-w-[720px]"
+			className="h-auto w-full max-w-[720px] dark:hidden"
+		/>
+		<Image
+			src="/exploration-loader-dark.svg"
+			alt=""
+			width={720}
+			height={430}
+			unoptimized
+			loading="eager"
+			className="hidden h-auto w-full max-w-[720px] dark:block"
 		/>
 	</div>
 );
