@@ -25,6 +25,7 @@ from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
 )
+from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
 from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
@@ -82,6 +83,61 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
+def _effective_catalog_for_embedding(
+    tables_df: Any, columns_df: Any
+) -> tuple[Any, Any]:
+    """Return catalog frames carrying curated descriptions for embedding.
+
+    ``ingest_catalog`` returns frames built from the *source* extraction — the
+    raw column descriptions and sample values the connector reported. On a
+    re-ingest, curated descriptions (edited in the UI) and curated sample
+    values are preserved in the store but absent from those frames. Embedding
+    from the source frames would overwrite curated text in the VDB on every
+    refresh.
+
+    This re-fetches the table and column rows from the store by their node
+    ids, so the embedding text reflects what the user actually curated. If the
+    fetch returns nothing (e.g. an empty catalog or a first-time ingest whose
+    rows have not landed yet), the original extraction frames are used as a
+    fallback so ingest never blocks on the round trip.
+    """
+    if tables_df is None or columns_df is None:
+        return tables_df, columns_df
+
+    try:
+        table_ids = (
+            tables_df["id"].dropna().astype(str).tolist()
+            if not tables_df.empty and "id" in tables_df.columns
+            else []
+        )
+        column_ids = (
+            columns_df["id"].dropna().astype(str).tolist()
+            if not columns_df.empty and "id" in columns_df.columns
+            else []
+        )
+        node_ids = [*table_ids, *column_ids]
+        if not node_ids:
+            return tables_df, columns_df
+
+        fetched_tables, fetched_columns, _ = fetch_tables_and_columns_by_node_ids(
+            node_ids
+        )
+        if fetched_tables.empty and fetched_columns.empty:
+            logger.warning(
+                "fetch_tables_and_columns_by_node_ids returned no rows for "
+                "%d node id(s); falling back to extraction frames",
+                len(node_ids),
+            )
+            return tables_df, columns_df
+        return fetched_tables, fetched_columns
+    except Exception:
+        logger.exception(
+            "Failed to fetch curated catalog frames for embedding; "
+            "falling back to extraction frames"
+        )
+        return tables_df, columns_df
+
+
 def run_ingest(connector: SQLDatabase) -> None:
     """Extract, embed, and persist a connector's tabular catalog.
 
@@ -120,8 +176,19 @@ def run_ingest(connector: SQLDatabase) -> None:
             database_name,
         )
 
+    # The DataFrames returned by ingest_catalog carry the *source* descriptions
+    # and sample values, not the curated ones. On a re-ingest the store
+    # preserves curated descriptions (see auto_ontology/catalog/diff.py), but
+    # the returned frames do not reflect that — so embedding text would be
+    # rebuilt from source text and curation would be lost from search. Fetch
+    # the effective catalog data (curated description, stored sample values)
+    # from the store and embed from that instead.
+    embed_tables_df, embed_columns_df = _effective_catalog_for_embedding(
+        tables_df, columns_df
+    )
+
     embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(
-        (tables_df, columns_df)
+        (embed_tables_df, embed_columns_df)
     )
 
     data_vdb = None
@@ -160,8 +227,8 @@ def run_ingest(connector: SQLDatabase) -> None:
         "Data ingestion finished successfully for database %s — "
         "%d table(s), %d column(s), %d embedding row(s) in %.1fs",
         database_name,
-        _row_count(tables_df),
-        _row_count(columns_df),
+        _row_count(embed_tables_df),
+        _row_count(embed_columns_df),
         rows_written,
         time.monotonic() - started,
     )
