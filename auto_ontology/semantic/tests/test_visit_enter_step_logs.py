@@ -42,14 +42,18 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(
         visit_enter,
         "suggest_potential_foreign_keys",
-        lambda *_a, **_k: SimpleNamespace(suggestions=[], pk_column_names=[]),
+        lambda *_a, **_k: SimpleNamespace(
+            suggestions=[], pk_column_names=[], not_useful_column_names=None
+        ),
     )
     monkeypatch.setattr(
         visit_enter, "fill_missing_column_descriptions", lambda *_a, **_k: []
     )
     monkeypatch.setattr(visit_enter, "column_attribute_specs", lambda *_a, **_k: [spec])
     monkeypatch.setattr(
-        visit_enter, "extract_term", lambda *_a, **_k: SimpleNamespace(terms=[term])
+        visit_enter,
+        "extract_term",
+        lambda *_a, **_k: SimpleNamespace(terms=[term], fallback_reason=None),
     )
     monkeypatch.setattr(visit_enter, "apply_display_names_to_specs", lambda *_a: None)
     monkeypatch.setattr(
@@ -71,7 +75,18 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
 
 def _run(embedder: Any = None) -> None:
     visit_enter.process_table(
-        TABLE, CTX, domain_summary=None, embedder=embedder, database_name="mydb"
+        TABLE,
+        CTX,
+        domain_summary=None,
+        embedder=embedder,
+        database_name="mydb",
+        probe_distinct_values=True,
+        profile_uniqueness=True,
+        capture_sample_values=True,
+        detect_date_formats=True,
+        probe_key_values=True,
+        mark_junction_tables=True,
+        generate_descriptions=True,
     )
 
 

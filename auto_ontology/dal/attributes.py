@@ -17,24 +17,33 @@ import logging
 from typing import Any
 
 from sqlalchemy import (
+    ColumnElement,
+    FromClause,
     and_,
     any_,
     bindparam,
     case,
+    delete,
     func,
     literal,
     or_,
     select,
+    tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_col_table_contexts
-from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
+from auto_ontology.semantic.fk_values import is_padded
+from auto_ontology.utils.sample_values import (
+    parse_sample_values,
+    stringify_sample_values,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +79,10 @@ def merge_column_attribute(
     below refuse rather than create an attribute that dangles.
 
     ``description`` is coalesced, not assigned: a merge that has nothing to say
-    about the description must not erase a curated one. ``datatype`` *is*
-    assigned, as before — it describes the column, not the human's opinion of it.
+    about the description must not erase a curated one. A certified attribute
+    keeps its description outright, so recompiling its table cannot replace
+    meaning a person reviewed (#259). ``datatype`` *is* assigned, as before — it
+    describes the column, not the human's opinion of it.
     """
     column = store().query_read(
         select(s.catalog_column.c.id).where(
@@ -109,9 +120,15 @@ def merge_column_attribute(
                 constraint="uq_column_attribute_merge_key",
                 set_={
                     "datatype": statement.excluded.datatype,
-                    "description": func.coalesce(
-                        statement.excluded.description,
-                        s.column_attribute.c.description,
+                    "description": case(
+                        (
+                            s.column_attribute.c.certified,
+                            s.column_attribute.c.description,
+                        ),
+                        else_=func.coalesce(
+                            statement.excluded.description,
+                            s.column_attribute.c.description,
+                        ),
                     ),
                 },
             ).returning(s.column_attribute.c.id)
@@ -280,6 +297,65 @@ def find_column_attribute_by_column_id(column_id: str) -> str | None:
     return rows[0]["id"] if rows else None
 
 
+def _is_pii_tagged_column() -> Any:
+    """A correlated predicate for statements selecting catalog columns."""
+    return (
+        select(literal(1))
+        .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
+        .where(
+            s.tag_target.c.column_id == s.catalog_column.c.id,
+            func.lower(func.trim(s.tag.c.name)) == PII_TAG_NAME.lower(),
+        )
+        .exists()
+    )
+
+
+def fetch_attr_sample_values(attr_ids: list[str]) -> dict[str, list[str]]:
+    """Profiled sample values of each attribute's owning column, keyed by attribute id.
+
+    The owning column is the one linked by ``HAS_ATTRIBUTE``. Values are the
+    column's persisted ``sample_values``: the full distinct set for a
+    low-cardinality text column, the most common few otherwise, so a value that
+    is absent here may still exist in the warehouse. PII-tagged columns and
+    empty profiles are left out, including samples stored before a column was
+    tagged.
+
+    Returns ``{}`` on failure rather than raising, like its neighbours: this
+    only widens what counts as covered.
+    """
+    if not attr_ids:
+        return {}
+    statement = (
+        select(
+            s.column__has_attribute.c.attribute_id,
+            s.catalog_column.c.sample_values,
+        )
+        .select_from(
+            s.column__has_attribute.join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+        )
+        .where(s.column__has_attribute.c.attribute_id.in_(list(attr_ids)))
+        .where(
+            s.catalog_column.c.sample_values.is_not(None),
+            ~_is_pii_tagged_column(),
+        )
+    )
+    try:
+        rows = store().query_read(statement)
+    except Exception:
+        logger.warning("fetch_attr_sample_values: query failed", exc_info=True)
+        return {}
+
+    result: dict[str, list[str]] = {}
+    for row in rows:
+        values = stringify_sample_values(row["sample_values"])
+        if values:
+            result.setdefault(row["attribute_id"], []).extend(values)
+    return result
+
+
 def fetch_attr_column_contexts(
     attr_ids: list[str],
     *,
@@ -344,6 +420,7 @@ def fetch_attr_column_contexts(
             s.catalog_column.c.name.label("col_name"),
             s.catalog_table.c.id.label("table_id"),
             s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.description.label("table_description"),
             s.catalog_schema.c.name.label("schema_name"),
             s.catalog_database.c.name.label("database_name"),
             s.term.c.name.label("term_name"),
@@ -391,6 +468,7 @@ def fetch_attr_column_contexts(
                 "col_name": row["col_name"] or "",
                 "table_id": row["table_id"],
                 "table_name": row["table_name"] or "",
+                "table_description": row["table_description"] or "",
                 "schema_name": row["schema_name"] or "",
                 "database_name": row["database_name"] or "",
                 "term_name": row["term_name"] or "",
@@ -446,6 +524,9 @@ def find_unlinked_fk_columns(
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
+    A column flagged ``is_not_useful`` never has an attribute by design, so it
+    is left out rather than offered as an FK source or attached later.
+
     The work list for FK resolution. Scoped to one database when asked, for the
     same reason as ``fetch_all_tables_without_term``: several databases share a
     store, and a compile pass tags its output with one database's name.
@@ -487,6 +568,7 @@ def find_unlinked_fk_columns(
             )
         )
         .where(
+            ~s.catalog_column.c.is_not_useful,
             ~select(s.column__semantic_fk.c.attribute_id)
             .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
             .exists(),
@@ -507,6 +589,21 @@ def find_unlinked_fk_columns(
     return [dict(r) for r in store().query_read(statement)]
 
 
+def not_useful_column_ids(column_ids: list[str]) -> set[str]:
+    """The subset of *column_ids* flagged ``is_not_useful``."""
+    ids = sorted({column_id for column_id in column_ids if column_id})
+    flagged: set[str] = set()
+    for offset in range(0, len(ids), IN_QUERY_BATCH):
+        rows = store().query_read(
+            select(s.catalog_column.c.id).where(
+                s.catalog_column.c.id.in_(ids[offset : offset + IN_QUERY_BATCH]),
+                s.catalog_column.c.is_not_useful,
+            )
+        )
+        flagged.update(row["id"] for row in rows)
+    return flagged
+
+
 def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     """Every column of *database_name* a semantic FK may point at.
 
@@ -521,15 +618,6 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     Rows carry ``attribute_id``, ``column_id``, ``column_name``, ``data_type``,
     ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
     """
-    pii_tagged = (
-        select(literal(1))
-        .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
-        .where(
-            s.tag_target.c.column_id == s.catalog_column.c.id,
-            func.lower(func.trim(s.tag.c.name)) == PII_TAG_NAME.lower(),
-        )
-        .exists()
-    )
     statement = (
         select(
             func.min(s.column__has_attribute.c.attribute_id).label("attribute_id"),
@@ -558,7 +646,8 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
         .where(
             s.catalog_database.c.name == database_name,
             s.catalog_column.c.is_unique.is_(True),
-            ~pii_tagged,
+            ~s.catalog_column.c.is_not_useful,
+            ~_is_pii_tagged_column(),
         )
         .group_by(
             s.catalog_column.c.id,
@@ -568,6 +657,163 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
         .order_by(s.catalog_table.c.name, s.catalog_column.c.name)
     )
     return [dict(row) for row in store().query_read(statement)]
+
+
+def _compile_may_delete(attribute: Any) -> Any:
+    """A semantic attribute nobody certified or edited."""
+    return and_(
+        attribute.c.source == SEMANTIC_SOURCE,
+        attribute.c.certified.is_(False),
+        attribute.c.modified.is_(None),
+    )
+
+
+def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
+    """Every Term-bearing table of *database_name* keyed by one attributed column.
+
+    One row per table whose ``pk`` names exactly one column, when that column
+    owns a ColumnAttribute and is not the source of a declared foreign key — a
+    key that is already a declared FK is resolved as one without help. These
+    are the tables extension-table detection compares with one another: any of
+    them may be a parent, and one with ``protected`` false may be demoted.
+
+    ``attribute_ids`` lists the column's semantic attributes nobody certified
+    or edited. ``protected`` is true when the column owns any other attribute,
+    which a compile must not delete. ``key_attribute_id`` is the lowest id of
+    all the column's attributes, the one a table extending this one references.
+    Rows also carry ``table_id``, ``table_name``, ``schema_id``,
+    ``schema_name``, ``description``, ``pk_column_id``, ``pk_column``,
+    ``data_type`` and ``distinct_values``.
+    """
+    attribute = s.column_attribute
+    deletable = _compile_may_delete(attribute)
+    declared_fk = (
+        select(literal(1))
+        .where(s.column__foreign_key.c.source_column_id == s.catalog_column.c.id)
+        .exists()
+    )
+    has_term = (
+        select(literal(1))
+        .where(s.table__term.c.table_id == s.catalog_table.c.id)
+        .exists()
+    )
+    statement = (
+        select(
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.schema_id,
+            s.catalog_schema.c.name.label("schema_name"),
+            s.catalog_table.c.description,
+            s.catalog_column.c.id.label("pk_column_id"),
+            s.catalog_column.c.name.label("pk_column"),
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.distinct_values,
+            func.coalesce(
+                func.array_agg(
+                    aggregate_order_by(attribute.c.id, attribute.c.id)
+                ).filter(deletable),
+                literal([]),
+            ).label("attribute_ids"),
+            func.bool_or(~deletable).label("protected"),
+            func.min(attribute.c.id).label("key_attribute_id"),
+        )
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+            .join(
+                s.catalog_column,
+                and_(
+                    s.catalog_column.c.table_id == s.catalog_table.c.id,
+                    s.catalog_column.c.name == s.catalog_table.c.pk[1],
+                ),
+            )
+            .join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.column_id == s.catalog_column.c.id,
+            )
+            .join(attribute, attribute.c.id == s.column__has_attribute.c.attribute_id)
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            func.cardinality(s.catalog_table.c.pk) == 1,
+            has_term,
+            ~declared_fk,
+        )
+        .group_by(
+            s.catalog_table.c.id,
+            s.catalog_schema.c.name,
+            s.catalog_column.c.id,
+        )
+        .order_by(s.catalog_table.c.name)
+    )
+    return [dict(row) for row in store().query_read(statement)]
+
+
+def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[str]:
+    """Delete *column_id*'s given ColumnAttributes; return the ids actually deleted.
+
+    The ids are a compile's earlier read, and a person may have certified or
+    edited one since. The statement itself checks again: it deletes nothing
+    while the column owns any attribute a compile must not delete, so a key
+    is never left half-demoted, and otherwise only the ids still deletable.
+
+    The delete cascades to the attribute's ``HAS_ATTRIBUTE`` and Term links and
+    to every ``SEMANTIC_FK`` that referenced it, so the columns on either side
+    become unlinked and FK resolution picks them up again.
+    """
+    if not attribute_ids:
+        return []
+    attribute = s.column_attribute
+    owned = s.column_attribute.alias("owned")
+    protected = (
+        select(literal(1))
+        .select_from(
+            s.column__has_attribute.join(
+                owned, owned.c.id == s.column__has_attribute.c.attribute_id
+            )
+        )
+        .where(
+            s.column__has_attribute.c.column_id == column_id,
+            ~_compile_may_delete(owned),
+        )
+        .exists()
+    )
+    rows = store().query_write(
+        delete(attribute)
+        .where(
+            attribute.c.id.in_(list(attribute_ids)),
+            _compile_may_delete(attribute),
+            ~protected,
+        )
+        .returning(attribute.c.id)
+    )
+    return [row["id"] for row in rows]
+
+
+def demote_extension_key(
+    column_id: str, attribute_ids: list[str], parent_attribute_id: str
+) -> list[str]:
+    """Make the key *column_id* a foreign key to *parent_attribute_id*.
+
+    Deletes the key's *attribute_ids* as :func:`delete_column_attributes`
+    does, and in the same transaction points the column at the parent's key
+    attribute with a ``SEMANTIC_FK``. Returns the ids deleted; when none are,
+    no edge is written either. Raises ``ValueError``, deleting nothing, when
+    the edge is refused.
+    """
+    with write_transaction():
+        deleted = delete_column_attributes(column_id, attribute_ids)
+        if deleted and not merge_semantic_fk(column_id, parent_attribute_id):
+            raise ValueError(
+                f"{column_id} cannot reference {parent_attribute_id}: "
+                "different databases"
+            )
+    return deleted
 
 
 def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:
@@ -720,6 +966,26 @@ def _same_database(src_column_id: str, tgt_attr_id: str) -> bool:
     return bool(col_db) and col_db == attr_db
 
 
+def _involves_not_useful_column(src_column_id: str, tgt_attr_id: str) -> bool:
+    """Whether the source column or a column of the target attribute is not useful."""
+    target_columns = select(s.column__has_attribute.c.column_id).where(
+        s.column__has_attribute.c.attribute_id == tgt_attr_id
+    )
+    statement = (
+        select(literal(1))
+        .select_from(s.catalog_column)
+        .where(
+            s.catalog_column.c.is_not_useful,
+            or_(
+                s.catalog_column.c.id == src_column_id,
+                s.catalog_column.c.id.in_(target_columns),
+            ),
+        )
+        .limit(1)
+    )
+    return bool(store().query_read(statement))
+
+
 def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
@@ -731,10 +997,19 @@ def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
     it here, rather than in each caller, means every writer — compilation,
     test fixtures, dev tooling — gets the guarantee for free instead of having
     to remember to check first.
+
+    Refuses as well when either end is a column flagged ``is_not_useful``.
     """
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
             "merge_semantic_fk: refusing cross-database edge %s -> %s",
+            src_column_id,
+            tgt_attr_id,
+        )
+        return False
+    if _involves_not_useful_column(src_column_id, tgt_attr_id):
+        logger.info(
+            "merge_semantic_fk: refusing edge %s -> %s on a not-useful column",
             src_column_id,
             tgt_attr_id,
         )
@@ -777,6 +1052,13 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
             target_column.c.name.label("target_column_name"),
             target_column.c.description.label("target_column_description"),
             s.column__semantic_fk.c.use_in_join_paths,
+            select(literal(1))
+            .where(
+                s.column__foreign_key.c.source_column_id == source_column.c.id,
+                s.column__foreign_key.c.target_column_id == target_column.c.id,
+            )
+            .exists()
+            .label("is_declared_fk"),
         )
         .select_from(
             s.column__semantic_fk.join(
@@ -816,38 +1098,29 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in store().query_read(statement)]
 
 
-def set_semantic_fk_join_default(
-    source_table_id: str,
-    target_attribute_id: str,
-    selected_column_id: str,
+def set_semantic_fk_join_defaults(
+    edges: list[tuple[str, str]],
+    enabled: set[tuple[str, str]],
 ) -> None:
-    """Atomically enable one semantic FK in a source-table/target group."""
-    source_column_ids = select(s.catalog_column.c.id).where(
-        s.catalog_column.c.table_id == source_table_id
+    """Atomically enable exactly *enabled* among the ``(column_id, attribute_id)`` *edges*."""
+    if not enabled <= set(edges):
+        raise ValueError("Enabled semantic FKs must be among the edges being set")
+    if not edges:
+        return
+    edge_key = tuple_(
+        s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
     )
     statement = (
         update(s.column__semantic_fk)
-        .where(
-            s.column__semantic_fk.c.attribute_id == target_attribute_id,
-            s.column__semantic_fk.c.column_id.in_(source_column_ids),
-        )
+        .where(edge_key.in_(sorted(set(edges))))
         .values(
-            use_in_join_paths=case(
-                (
-                    s.column__semantic_fk.c.column_id == selected_column_id,
-                    True,
-                ),
-                else_=False,
+            use_in_join_paths=(
+                edge_key.in_(sorted(enabled)) if enabled else literal(False)
             )
         )
-        .returning(s.column__semantic_fk.c.column_id)
     )
     with write_transaction():
-        updated = store().query_write(statement)
-        if selected_column_id not in {row["column_id"] for row in updated}:
-            raise ValueError(
-                "Selected semantic FK column does not belong to the requested group"
-            )
+        store().query_write(statement)
 
 
 def _column_path_select(link_table):
@@ -937,13 +1210,28 @@ _owner_column = s.catalog_column.alias("join_owner_column")
 _owner_table = s.catalog_table.alias("join_owner_table")
 _owner_schema = s.catalog_schema.alias("join_owner_schema")
 
+
+def _identifies_rows(column: FromClause, table: FromClause) -> ColumnElement[bool]:
+    """Whether *column*'s value names one row of *table*.
+
+    True for a column of the table's declared primary key, and for a column
+    profiled unique whose sample repeated no value (``distinct_ratio`` of 1).
+    ``is_unique`` alone is not enough: profiling can set it on a column whose
+    sample later showed a repeat, and the ratio is the measured fact.
+    """
+    return or_(
+        column.c.name == any_(table.c.pk),
+        and_(column.c.is_unique.is_(True), column.c.distinct_ratio >= 1.0),
+    )
+
+
 _SEMANTIC_TABLE_EDGES = (
     select(
         _fk_table.c.id.label("fk_table_id"),
         _fk_column.c.id.label("fk_column_id"),
         _owner_table.c.id.label("owner_table_id"),
         _owner_column.c.id.label("owner_column_id"),
-        (_owner_column.c.name == any_(_owner_table.c.pk)).label("owner_is_pk"),
+        _identifies_rows(_owner_column, _owner_table).label("owner_is_key"),
     )
     .select_from(
         s.column__semantic_fk.join(
@@ -984,16 +1272,19 @@ def _find_table_join_hops(
     actual FK/owner column pair, letting input column choice be irrelevant.
     The FK -> owner direction is always a real join (that is what a foreign
     key means) and is added both ways. The reverse, owner -> FK, is only
-    added when the owner column is the owner table's own declared primary
-    key — i.e. a genuine identity, not just any attribute two unrelated FK
-    columns happen to share. Without that check, two FK columns referencing
-    the same non-identity attribute (e.g. two different tables' FKs into a
-    shared, non-PK status-code column) would read as joinable to each other
-    through it, which is a fabricated join: the columns merely reference the
-    same thing, not each other. See :func:`find_shared_hub_bridge`, which
-    applies the identical PK-only discipline for the one case this still
-    can't reach (both endpoints are FK columns *into* the same identity hub,
-    so there's no forward edge on either side to start from).
+    added when the owner column identifies the owner table's rows: its
+    declared primary key, or a column profiled unique with no repeated value
+    (:func:`_identifies_rows`), such as a ``uuid`` or natural ``code`` beside
+    a surrogate ``id`` key — i.e. a genuine identity, not just any attribute
+    two unrelated FK columns happen to share. Without that check, two FK
+    columns referencing the same non-identity attribute (e.g. two different
+    tables' FKs into a shared status-code column) would read as joinable to
+    each other through it, which is a fabricated join: the columns merely
+    reference the same thing, not each other. See
+    :func:`find_shared_hub_bridge`, which applies the identical discipline
+    for the one case this still can't reach (both endpoints are FK columns
+    *into* the same identity hub, so there's no forward edge on either side
+    to start from).
     """
     rows = store().query_read(
         _SEMANTIC_TABLE_EDGES,
@@ -1008,7 +1299,7 @@ def _find_table_join_hops(
         adjacency[fk_table_id].append(
             (owner_table_id, row["fk_column_id"], row["owner_column_id"])
         )
-        if row["owner_is_pk"]:
+        if row["owner_is_key"]:
             adjacency[owner_table_id].append(
                 (fk_table_id, row["owner_column_id"], row["fk_column_id"])
             )
@@ -1064,6 +1355,37 @@ def _name_columns(node_ids: list[str]) -> dict[str, str]:
             )
         )
     }
+
+
+def _join_columns(
+    node_ids: list[str],
+) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """The join columns' names and data types, and those whose values are padded.
+
+    A join on a column whose stored values carry surrounding spaces matches
+    only when both sides are trimmed, as ``resolve_semantic_fks`` compared
+    them when it confirmed the edge.
+    """
+    if not node_ids:
+        return {}, {}, set()
+    rows = store().query_read(
+        select(
+            s.catalog_column.c.id,
+            s.catalog_column.c.name,
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.distinct_values,
+            s.catalog_column.c.sample_values,
+        ).where(s.catalog_column.c.id.in_(node_ids))
+    )
+    names = {r["id"]: r["name"] for r in rows}
+    types = {r["id"]: r["data_type"] or "" for r in rows}
+    padded = {
+        r["id"]
+        for r in rows
+        if is_padded(parse_sample_values(r["distinct_values"]))
+        or is_padded(parse_sample_values(r["sample_values"]))
+    }
+    return names, types, padded
 
 
 def _name_tables(node_ids: list[str]) -> dict[str, str]:
@@ -1265,7 +1587,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
         return []
 
     col_ids = list(dict.fromkeys(col_id for pair in hop_pairs for col_id in pair))
-    names = _name_columns(col_ids)
+    names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
     hops: list[dict] = []
@@ -1278,10 +1600,13 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
                 "source_schema": source_context.get("schema_name", ""),
                 "source_table": source_context.get("table_name", ""),
                 "source_column": names.get(source_id, ""),
+                "source_type": types.get(source_id, ""),
                 "target_database": target_context.get("database_name", ""),
                 "target_schema": target_context.get("schema_name", ""),
                 "target_table": target_context.get("table_name", ""),
                 "target_column": names.get(target_id, ""),
+                "target_type": types.get(target_id, ""),
+                "trim": source_id in padded or target_id in padded,
             }
         )
     return hops
@@ -1304,9 +1629,10 @@ def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
     This is intentionally much narrower than lifting the forward-only guard
     in general: it only reports a bridge when BOTH columns independently
     hold a *forward* ``SEMANTIC_FK`` edge to the exact same
-    ``ColumnAttribute``, AND that attribute's defining column is the real,
-    declared primary key of its own table (``hubCol.name IN hubTable.pk``)
-    — the same discipline :func:`find_anchor_hub_siblings` already applies.
+    ``ColumnAttribute``, AND that attribute's defining column identifies the
+    rows of its own table: its declared primary key, or a column profiled
+    unique with no repeated value (:func:`_identifies_rows`), the same rule
+    :func:`_find_table_join_hops` uses to step from a hub back to its spokes.
     Requiring the shared target to be a genuine identity column (not just
     any attribute two FK columns happen to share) is what keeps this from
     reopening the "two unrelated FK columns, coincidentally shared target"
@@ -1344,10 +1670,10 @@ def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
             fk_b.c.column_id == col_b_id,
             fk_a.c.use_in_join_paths.is_(True),
             fk_b.c.use_in_join_paths.is_(True),
-            # The shared target must be the hub table's own declared PK, not
+            # The shared target must identify the hub table's rows, not be
             # just any attribute the two columns happen to share -- see the
             # docstring above.
-            s.catalog_column.c.name == any_(s.catalog_table.c.pk),
+            _identifies_rows(s.catalog_column, s.catalog_table),
         )
         .limit(1)
     )
@@ -1583,7 +1909,7 @@ def find_table_bridge(
             continue
 
         col_ids = list(dict.fromkeys(cid for pair in hop_pairs for cid in pair))
-        names = _name_columns(col_ids)
+        names, types, padded = _join_columns(col_ids)
         col_ctx = fetch_col_table_contexts(col_ids)
 
         # Every hop's target table is the next table on the path; the last
@@ -1617,9 +1943,12 @@ def find_table_bridge(
                     "source_schema": source_context.get("schema_name", ""),
                     "source_table": source_context.get("table_name", ""),
                     "source_column": names.get(source_id, ""),
+                    "source_type": types.get(source_id, ""),
                     "target_schema": target_context.get("schema_name", ""),
                     "target_table": target_context.get("table_name", ""),
                     "target_column": names.get(target_id, ""),
+                    "target_type": types.get(target_id, ""),
+                    "trim": source_id in padded or target_id in padded,
                 }
             )
         table_names = _name_tables(bridge_ids)

@@ -26,6 +26,7 @@ from auto_ontology.dal.attributes import (
 )
 from auto_ontology.dal.datasources import fetch_table_by_id, fetch_table_context
 from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.deterministic import (
     column_attribute_specs,
@@ -69,6 +70,13 @@ def attach_unmatched_fk_columns(
         logger.info("attach_unmatched_fk_columns: no unmatched suspected FK columns")
         return 0
 
+    generate_descriptions = is_flag_enabled("description_generation_enabled")
+    if not generate_descriptions:
+        logger.info(
+            "attach_unmatched_fk_columns: description_generation_enabled is off — "
+            "undocumented columns stay without a description"
+        )
+
     written = 0
     for table_id, column_names in sorted(by_table.items()):
         if is_cancelled():
@@ -76,7 +84,11 @@ def attach_unmatched_fk_columns(
             break
         try:
             written += _attach_table(
-                table_id, column_names, embedder, domain_summary=domain_summary
+                table_id,
+                column_names,
+                embedder,
+                domain_summary=domain_summary,
+                generate_descriptions=generate_descriptions,
             )
         except Exception:
             logger.exception(
@@ -91,17 +103,21 @@ def _attach_table(
     embedder: SemanticEmbedder | None,
     *,
     domain_summary: DomainSummary | None,
+    generate_descriptions: bool,
 ) -> int:
     table = fetch_table_by_id(table_id)
     if table is None:
         return 0
     ctx = fetch_table_context(table_id)
     columns = [col for col in ctx["columns"] if col.get("name") in column_names]
-    profiling = {
-        col["name"]: {"sample_values": parse_sample_values(col.get("sample_values"))}
-        for col in columns
-    }
-    fill_missing_column_descriptions(table_id, columns, profiling)
+    if generate_descriptions:
+        profiling = {
+            col["name"]: {
+                "sample_values": parse_sample_values(col.get("sample_values"))
+            }
+            for col in columns
+        }
+        fill_missing_column_descriptions(table_id, columns, profiling)
     specs = column_attribute_specs(columns, [])
     if not specs:
         return 0
@@ -157,6 +173,7 @@ def _attach_to_new_term(
 ) -> int:
     term_result = extract_term(table, ctx, specs, domain_summary=domain_summary)
     apply_display_names_to_specs(term_result, specs)
+    fallback_reason = term_result.fallback_reason
     spec_by_column = {spec.source_column: spec for spec in specs}
     term_names: list[str] = []
     attr_names: list[str] = []
@@ -166,12 +183,14 @@ def _attach_to_new_term(
         table["id"],
         term_names,
         attr_names,
+        fallback_reason=fallback_reason,
     )
     logger.info(
-        "[%s] had no Term; unmatched FK column(s) %s → Terms %s",
+        "[%s] had no Term; unmatched FK column(s) %s → Terms %s%s",
         table["name"],
         sorted(spec_by_column),
         term_names,
+        (f" — placeholder: {fallback_reason}" if fallback_reason else ""),
     )
     return len(attr_names)
 
