@@ -310,6 +310,11 @@ catalog_column = Table(
     # deliberately independent: removing an automatically assigned PII tag is
     # a user override and must not make the next ingest add it back.
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
+    # Set by semantic compilation when the column's own description says it
+    # carries no useful information. Such a column keeps its description, but
+    # gets no ColumnAttribute, is never the source or target of a SEMANTIC_FK,
+    # and is left out of the tables text-to-SQL retrieve shows.
+    Column("is_not_useful", Boolean, nullable=False, server_default=text("false")),
     _imported_id(),
     UniqueConstraint("table_id", "name", name="uq_catalog_column_table_name"),
 )

@@ -16,11 +16,14 @@ through :class:`ProbeExecutor`. One that matches nothing gets its stored
 values: those equal to the literal as text ignoring case, or a sample, or the
 stored range. The findings go back to the model as a rejected submission.
 
-An aggregate over no rows is checked the same way. ``COUNT(*)`` returns one
+An aggregate over no rows is probed the same way. ``COUNT(*)`` returns one
 row holding 0 and ``SUM`` one holding NULL, so a query whose every output is
-an aggregate, with no GROUP BY, is held back when its one row holds only
-NULLs and zero counts. A zero from anything but ``COUNT`` can come from rows,
-so it does not count.
+an aggregate, with no GROUP BY, is probed when its one row holds only NULLs
+and zero counts. A zero from anything but ``COUNT`` can come from rows, so it
+does not count. Since a zero can be the right answer, the aggregate is held
+back only when a filter matches no row on its own, the shape of a wrong
+literal; when every filter matches rows alone, or the filters cannot be
+checked, it is accepted without costing a turn.
 
 A query that groups but returns only aggregates, as ``SELECT COUNT(*) ...
 GROUP BY g HAVING COUNT(o.id) = 0`` does, returns one row per group that
@@ -165,25 +168,49 @@ def empty_result_rejection(
     if statement is None:
         return None
     if is_empty_result(db_response) and any(statement.find_all(exp.Where, exp.Having)):
-        outcome = "The query returned 0 rows"
-        again = f"If 0 rows is the right answer, {resubmit} again."
+        aggregate = False
     elif any(statement.find_all(exp.Where)) and is_aggregate_over_nothing(
         statement, db_response
     ):
+        aggregate = True
+    else:
+        return None
+    query = statement.sql()
+    if query in ctx.empty_result_checked:
+        return None
+    rejection = _rejection(ctx, connector, statement, aggregate, resubmit)
+    if rejection is not None:
+        ctx.empty_result_checked[query] = (connector, db_response)
+    return rejection
+
+
+def _rejection(
+    ctx: ToolContext,
+    connector: SQLDatabase,
+    statement: exp.Expression,
+    aggregate: bool,
+    resubmit: str,
+) -> str | None:
+    """The rejection of an empty result, or ``None`` for an aggregate accepted.
+
+    A zero or NULL aggregate can be the answer ("how many orders were late?"),
+    so it is held back only when a filter matches no row on its own, and
+    accepted when the filters cannot be checked.
+    """
+    if aggregate:
         outcome = (
             "The query's aggregates returned only NULL or a zero count, as they "
             "do over 0 rows"
         )
         again = f"If that is the right answer, {resubmit} again."
     else:
-        return None
-    query = statement.sql()
-    if query in ctx.empty_result_checked:
-        return None
-    ctx.empty_result_checked[query] = (connector, db_response)
+        outcome = "The query returned 0 rows"
+        again = f"If 0 rows is the right answer, {resubmit} again."
     dialect = getattr(connector, "dialect", None) or None
     again = _grouped_scalar_note(statement, dialect) + again
     if ctx.cost_status is not None or ctx.can_run_queries is not None:
+        if aggregate:
+            return None
         return _unchecked(outcome, "queries here are charged, so none were run", again)
     filters = literal_filters(statement, catalog_for(ctx, connector))
     probed = [f for f in filters if f.table is not None][:_MAX_FILTERS]
@@ -193,6 +220,8 @@ def empty_result_rejection(
         if not any(f is p for p in probed)
     ]
     if not probed:
+        if aggregate:
+            return None
         reason = (
             "each filter reads a CTE, a subquery, an aggregate or more than one "
             f"table: {'; '.join(not_checked)}"
@@ -201,6 +230,8 @@ def empty_result_rejection(
         )
         return _unchecked(outcome, reason, again)
     if getattr(connector, "supports_statement_timeout", False) is not True:
+        if aggregate:
+            return None
         return _unchecked(
             outcome,
             "the connector cannot cap probe statements in time",
@@ -214,8 +245,17 @@ def empty_result_rejection(
     )
     lines = [_probe(executor, f, f.table, dialect) for f in probed if f.table]
     if not any(entry["ok"] for entry in executor.log):
+        if aggregate:
+            return None
         reason = next((e["error"] for e in executor.log if e["error"]), "no probe ran")
         return _unchecked(outcome, f"the probes failed: {reason}", again)
+    if aggregate and not any(
+        entry["purpose"] == "empty_result_filter_alone"
+        and entry["ok"]
+        and not entry["rows"]
+        for entry in executor.log
+    ):
+        return None
     if not_checked:
         lines.append(f"- Not checked: {'; '.join(not_checked)}")
     return (

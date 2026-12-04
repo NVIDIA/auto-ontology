@@ -22,8 +22,15 @@ from auto_ontology.semantic.models import SemanticFkJoinDefaultSelection
 
 @pytest.fixture(autouse=True)
 def _no_pii_tags() -> Iterator[None]:
-    with patch(
-        "auto_ontology.semantic.semantic_fk.pii_tagged_column_ids", return_value=set()
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.pii_tagged_column_ids",
+            return_value=set(),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.not_useful_column_ids",
+            return_value=set(),
+        ),
     ):
         yield
 
@@ -1261,7 +1268,7 @@ def test_single_semantic_fk_is_default_without_llm() -> None:
             return_value=group,
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
         patch("auto_ontology.semantic.semantic_fk.get_llm_client") as get_llm_client,
     ):
@@ -1269,9 +1276,8 @@ def test_single_semantic_fk_is_default_without_llm() -> None:
 
     get_llm_client.assert_not_called()
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "customer-id-column",
+        [("customer-id-column", "customer-attribute")],
+        {("customer-id-column", "customer-attribute")},
     )
 
 
@@ -1281,7 +1287,7 @@ def test_llm_selects_default_from_parallel_semantic_fks() -> None:
         _join_group_row("customer-column", "customer_id"),
     ]
     result = SemanticFkJoinDefaultSelection(
-        selected_column_id="customer-column",
+        selected_relationship_id="r2",
         rationale="The unqualified customer relationship.",
     )
     with (
@@ -1298,15 +1304,17 @@ def test_llm_selects_default_from_parallel_semantic_fks() -> None:
             return_value=result,
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
     ):
         semantic_fk.select_semantic_fk_join_defaults("database")
 
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "customer-column",
+        [
+            ("billing-column", "customer-attribute"),
+            ("customer-column", "customer-attribute"),
+        ],
+        {("customer-column", "customer-attribute")},
     )
 
 
@@ -1316,7 +1324,7 @@ def test_invalid_llm_selection_uses_deterministic_default() -> None:
         _join_group_row("a-column", "a_customer_id"),
     ]
     result = SemanticFkJoinDefaultSelection(
-        selected_column_id="invented-column",
+        selected_relationship_id="r9",
         rationale="Invalid.",
     )
     with (
@@ -1333,15 +1341,17 @@ def test_invalid_llm_selection_uses_deterministic_default() -> None:
             return_value=result,
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
     ):
         semantic_fk.select_semantic_fk_join_defaults("database")
 
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "a-column",
+        [
+            ("z-column", "customer-attribute"),
+            ("a-column", "customer-attribute"),
+        ],
+        {("a-column", "customer-attribute")},
     )
 
 
@@ -1360,16 +1370,133 @@ def test_missing_llm_uses_deterministic_default() -> None:
             side_effect=EnvironmentError("not configured"),
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
     ):
         semantic_fk.select_semantic_fk_join_defaults("database")
 
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "a-column",
+        [
+            ("z-column", "customer-attribute"),
+            ("a-column", "customer-attribute"),
+        ],
+        {("a-column", "customer-attribute")},
     )
+
+
+def _pair_row(
+    source: str, target: str, *, declared: bool = False, attribute: str | None = None
+) -> dict:
+    source_table, source_column = source.split(".")
+    target_table, target_column = target.split(".")
+    return {
+        "source_table_id": f"{source_table}-table",
+        "source_table_name": source_table,
+        "source_table_description": None,
+        "source_column_id": f"{source}-column",
+        "source_column_name": source_column,
+        "source_column_description": None,
+        "target_attribute_id": attribute or f"{target}-attribute",
+        "target_attribute_name": target,
+        "target_table_id": f"{target_table}-table",
+        "target_table_name": target_table,
+        "target_table_description": None,
+        "target_column_id": f"{target}-column",
+        "target_column_name": target_column,
+        "target_column_description": None,
+        "use_in_join_paths": True,
+        "is_declared_fk": declared,
+    }
+
+
+def test_declared_fk_wins_over_an_inferred_one_in_the_other_direction() -> None:
+    rows = [
+        _pair_row("cards.tcgplayerProductId", "foreign_data.id"),
+        _pair_row("foreign_data.uuid", "cards.uuid", declared=True),
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=rows,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
+        ) as set_defaults,
+        patch("auto_ontology.semantic.semantic_fk.get_llm_client") as get_llm_client,
+    ):
+        assert semantic_fk.select_semantic_fk_join_defaults("database") == 1
+
+    get_llm_client.assert_not_called()
+    set_defaults.assert_called_once_with(
+        [
+            ("cards.tcgplayerProductId-column", "foreign_data.id-attribute"),
+            ("foreign_data.uuid-column", "cards.uuid-attribute"),
+        ],
+        {("foreign_data.uuid-column", "cards.uuid-attribute")},
+    )
+
+
+def test_each_table_pair_gets_its_own_default() -> None:
+    rows = [
+        _pair_row("orders.customer_id", "customers.id"),
+        _pair_row("orders.customer_email", "customers.email"),
+        _pair_row("orders.product_id", "products.id"),
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=rows,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.get_llm_client",
+            side_effect=EnvironmentError("not configured"),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
+        ) as set_defaults,
+    ):
+        assert semantic_fk.select_semantic_fk_join_defaults("database") == 2
+
+    _edges, enabled = set_defaults.call_args.args
+    assert enabled == {
+        ("orders.customer_email-column", "customers.email-attribute"),
+        ("orders.product_id-column", "products.id-attribute"),
+    }
+
+
+def test_llm_chooses_only_among_declared_fks_when_several_are_declared() -> None:
+    rows = [
+        _pair_row("matches.home_team_id", "teams.id", declared=True, attribute="team"),
+        _pair_row("matches.away_team_id", "teams.id", declared=True, attribute="team"),
+        _pair_row("matches.winner_ref", "teams.id", attribute="team"),
+    ]
+    result = SemanticFkJoinDefaultSelection(
+        selected_relationship_id="r1", rationale="Home team."
+    )
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=rows,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.get_llm_client",
+            return_value=object(),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.invoke_with_structured_output",
+            return_value=result,
+        ) as invoke,
+        patch(
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
+        ) as set_defaults,
+    ):
+        semantic_fk.select_semantic_fk_join_defaults("database")
+
+    prompt = invoke.call_args.args[1][1].content
+    assert "home_team_id" in prompt and "away_team_id" in prompt
+    assert "winner_ref" not in prompt
+    _edges, enabled = set_defaults.call_args.args
+    assert enabled == {("matches.home_team_id-column", "team")}
 
 
 def test_resolution_always_normalizes_join_defaults() -> None:
@@ -1538,4 +1665,40 @@ def test_declared_fk_onto_the_column_itself_is_rejected() -> None:
     ):
         assert semantic_fk.resolve_semantic_fks("database") == 0
 
+    merge.assert_not_called()
+
+
+def test_declared_fk_into_a_not_useful_column_is_not_inferred_elsewhere() -> None:
+    candidates = [
+        {
+            "id": "orders-customer-id",
+            "name": "customer_id",
+            "table_name": "orders",
+            "table_id": "orders-table",
+            "fk_target_col_id": "customers-id",
+        }
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=candidates,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.not_useful_column_ids",
+            return_value={"customers-id"},
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_column_attribute_by_column_id"
+        ) as find_attr,
+        patch("auto_ontology.semantic.semantic_fk._build_retriever") as retriever,
+        patch("auto_ontology.semantic.semantic_fk.merge_semantic_fk") as merge,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=[],
+        ),
+    ):
+        assert semantic_fk.resolve_semantic_fks("database") == 0
+
+    find_attr.assert_not_called()
+    retriever.assert_not_called()
     merge.assert_not_called()
