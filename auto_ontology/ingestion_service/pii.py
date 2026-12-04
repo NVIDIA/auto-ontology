@@ -39,7 +39,7 @@ def run_pii_propagation(label: str, *, required_database: str | None = None) -> 
     """
     tagged = True
     try:
-        propagate_pii_to_attributes()
+        propagate_pii_to_attributes(database_name=required_database)
     except Exception:
         logger.exception("%s: could not propagate PII tags to attributes", label)
         tagged = False
@@ -58,7 +58,7 @@ def run_pii_withholding(
     See :func:`auto_ontology.semantic.pii_values.withhold_pii_column_values`.
     """
     try:
-        result = withhold_pii_column_values(column_ids)
+        result = withhold_pii_column_values(column_ids, database_name=required_database)
     except Exception:
         logger.exception("%s: could not withhold the values of PII columns", label)
         return False

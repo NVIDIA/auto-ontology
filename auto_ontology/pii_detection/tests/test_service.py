@@ -211,7 +211,7 @@ def test_propagation_labels_attributes_of_the_existing_pii_tag(
     monkeypatch.setattr(
         service,
         "tag_attributes_of_tagged_columns",
-        lambda tag_id: seen.append(tag_id) or (2, 3),
+        lambda tag_id, *, database_name: seen.append(tag_id) or (2, 3),
     )
 
     result = service.propagate_pii_to_attributes()

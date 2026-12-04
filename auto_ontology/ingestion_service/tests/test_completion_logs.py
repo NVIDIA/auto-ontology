@@ -280,7 +280,7 @@ def test_propagation_failure_is_contained(
 ) -> None:
     import auto_ontology.ingestion_service.pii as pii_mod
 
-    def boom() -> None:
+    def boom(*, database_name: str | None = None) -> None:
         raise RuntimeError("db down")
 
     monkeypatch.setattr(pii_mod, "propagate_pii_to_attributes", boom)

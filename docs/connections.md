@@ -8,12 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 
 Auto-Ontology reads source databases from two places: connections added in the
 UI, and the `CONNECTION_STRINGS` environment variable. Use one per deployment,
-because the two code paths order them differently:
-
-- **Answering questions** uses UI-managed connections when any exist, and falls
-  back to `CONNECTION_STRINGS`.
-- **Ingestion** uses `CONNECTION_STRINGS` whenever it's set, and reads
-  UI-managed connections only when it's empty.
+because the query registry and tabular ingestion load saved Settings connections
+first, while the semantic scheduler discovers database names from
+`CONNECTION_STRINGS` first.
 
 ## Connections added in the UI
 
@@ -80,13 +77,13 @@ contents at the same path and indexes a new revision. Query workers check the
 opened source against that revision before serving it. Use a standalone SQLite
 file in the shared directory as well. Close the writer or export a backup while
 changes are still in its write-ahead log.
-Only a fully indexed file revision is available to query connectors. A file
+A file saved in Settings becomes queryable once its revision is fully indexed. A file
 revision stays pending if an embedding batch fails or writes fewer rows than
 expected. Before publication, standing PII rules apply to the new catalog and
 tagged samples are withheld, including from tabular embeddings. The worker applies
 column rules for this database and their tag prerequisites until no new labels
-are added. Enabling
-automatic PII detection also requires classification to finish. Scheduled passes revisit unprocessed
+are added. Attribute tagging, value-profile clearing and vector cleanup for
+publication are scoped to columns of this database. Enabling automatic PII detection also requires classification to finish. Scheduled passes revisit unprocessed
 column metadata on published files without rebuilding their index. Saving while a worker is updating that database returns a retryable
 conflict and preserves the current settings.
 A Vault-backed removal first records the pending credential deletion in the
@@ -167,6 +164,12 @@ inside it as the mount point for the separate upload volume.
 The API accepts `type` and `file_path` in the connection object. A managed
 DuckDB connection reads native database contents with external access disabled.
 Deployments using `CONNECTION_STRINGS` can continue using their existing URLs.
+A `duckdb+file:///` or `sqlite+file:///` URL configured directly in the
+environment opens a read-only file under the shared directory. As with other
+environment-provisioned sources, retrieval can open that file as soon as it is
+configured, including before its first ingest and PII processing complete.
+To require completed indexing and PII processing before first query access,
+save the file in Settings using **Shared directory path** or **Upload database file**.
 
 #### Before downgrading a deployment with managed file connections
 

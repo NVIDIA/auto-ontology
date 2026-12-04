@@ -61,17 +61,21 @@ class PiiWithholdingResult:
 
 def withhold_pii_column_values(
     column_ids: list[str] | None = None,
+    *,
+    database_name: str | None = None,
 ) -> PiiWithholdingResult:
     """Clear the values of PII-tagged columns from the catalog and the semantic VDB.
 
-    Every tagged column, or only those among *column_ids*. The catalog is
-    cleared first, so a re-embed reads no values back from it.
+    The optional IDs and source database narrow both catalog and vector work.
+    Clear the catalog first so a re-embed reads no values back from it.
     """
-    columns_cleared = clear_values_of_pii_columns(column_ids)
+    columns_cleared = clear_values_of_pii_columns(
+        column_ids, database_name=database_name
+    )
 
     stale_by_table: dict[tuple[str, str], set[str]] = defaultdict(set)
     attributes_by_database: dict[str, list[dict]] = defaultdict(list)
-    for row in fetch_attributes_of_pii_columns(column_ids):
+    for row in fetch_attributes_of_pii_columns(column_ids, database_name=database_name):
         attributes_by_database[row["database_name"]].append(row)
 
     vectors_deleted = 0
