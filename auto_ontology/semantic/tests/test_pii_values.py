@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 from auto_ontology.semantic.embed import SAMPLE_VALUES_MARKER
@@ -44,6 +45,7 @@ def _withhold(
     attributes: list[dict] = _PII_ATTRIBUTES,
     vdbs: dict[str, MagicMock],
     embedder: MagicMock | None,
+    build: Callable[..., MagicMock | None] | None = None,
 ) -> PiiWithholdingResult:
     with (
         patch(f"{_MODULE}.clear_values_of_pii_columns", return_value=cleared),
@@ -56,7 +58,11 @@ def _withhold(
             f"{_MODULE}.fetch_terms_and_attributes_for_table",
             return_value=(_TERMS, _ATTRS),
         ),
-        patch(f"{_MODULE}.build_semantic_embedder", return_value=embedder),
+        patch(
+            f"{_MODULE}.build_semantic_embedder",
+            return_value=embedder,
+            side_effect=build,
+        ),
     ):
         return withhold_pii_column_values()
 
@@ -150,3 +156,34 @@ def test_withholding_reports_a_failed_deletion_to_the_file_publisher() -> None:
         assert not job.run_pii_withholding("db", required_database="db")
         assert job.run_pii_withholding("other", required_database="other")
         assert not job.run_pii_withholding("all")
+
+
+def test_embedder_startup_failure_preserves_completed_withholding_for_each_database() -> (
+    None
+):
+    healthy = MagicMock()
+    healthy.embed_term.return_value = 1
+    started = []
+
+    def build(database_name: str, *, reset: bool) -> MagicMock:
+        started.append(database_name)
+        if database_name == "other":
+            raise RuntimeError("model unavailable")
+        return healthy
+
+    attributes = [
+        {"attribute_id": "a-phone", "table_id": "t2", "database_name": "other"},
+        {"attribute_id": "a-status", "table_id": "t3", "database_name": "other"},
+        {"attribute_id": "a-email", "table_id": "t1", "database_name": "db"},
+    ]
+    result = _withhold(
+        attributes=attributes,
+        vdbs={
+            "other": _vdb(stale=["a-phone", "a-status"]),
+            "db": _vdb(stale=["a-email"]),
+        },
+        embedder=None,
+        build=build,
+    )
+    assert started == ["other", "db"]
+    assert result == PiiWithholdingResult(vectors_deleted=3, vectors_reembedded=1)

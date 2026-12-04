@@ -121,9 +121,19 @@ def _reembed(stale_by_table: dict[tuple[str, str], set[str]]) -> int:
     written = 0
     for (database_name, table_id), attribute_ids in stale_by_table.items():
         if database_name not in embedders:
-            embedders[database_name] = build_semantic_embedder(
-                database_name, reset=False
-            )
+            try:
+                embedders[database_name] = build_semantic_embedder(
+                    database_name, reset=False
+                )
+            except Exception:
+                # The stale vectors were already deleted. An optional search
+                # rebuild must not discard that result or prevent other rebuilds.
+                logger.warning(
+                    "Could not initialize the semantic embedder for %s",
+                    database_name,
+                    exc_info=True,
+                )
+                embedders[database_name] = None
         embedder = embedders[database_name]
         if embedder is None:
             logger.warning(
