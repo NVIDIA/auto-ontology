@@ -412,7 +412,7 @@ in the [OpenAPI spec](./docs/openapi/auto-ontology-api.json).
 
 ### Sources
 
-Auto Ontology connects to 11 engines:
+Auto Ontology connects to 12 engines:
 
 - PostgreSQL
 - MySQL
@@ -425,6 +425,7 @@ Auto Ontology connects to 11 engines:
 - HeavyDB
 - DuckDB
 - SQLite
+- MongoDB and Amazon DocumentDB
 
 Add connections under **Settings → Connections**, or list them in
 `CONNECTION_STRINGS`. See [docs/connections.md](./docs/connections.md) for
