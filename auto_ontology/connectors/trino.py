@@ -442,10 +442,24 @@ class TrinoDatabase(SQLDatabase):
         The allowlist is pushed to the server: ``information_schema`` on a
         federated catalog is a live scan of the underlying system's metadata, so
         filtering after the fact would still pay for every schema.
+
+        Trino compares varchar case-sensitively and stores schema names in lower
+        case, so each entry is sent as typed *and* lower-cased: sending only
+        "Public" would drop the schema ``public`` on the server, before
+        ``_filter_by_schema`` could match it. The casefolded form is sent too,
+        so "Straße" also reaches ``strasse``. Plain literals, rather than
+        ``lower(column)``, keep the predicate pushed down.
         """
         if not self._schema_names:
             return f"{column} <> {_quoted_literal(_SYSTEM_SCHEMA)}"
-        names = ", ".join(_quoted_literal(name) for name in self._schema_names)
+        candidates = sorted(
+            {
+                *self._schema_names,
+                *(n.lower() for n in self._schema_names),
+                *(n.casefold() for n in self._schema_names),
+            }
+        )
+        names = ", ".join(_quoted_literal(name) for name in candidates)
         return f"{column} IN ({names})"
 
     def _filter_by_schema(self, frame: pd.DataFrame) -> pd.DataFrame:
