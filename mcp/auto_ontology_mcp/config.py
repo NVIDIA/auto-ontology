@@ -67,6 +67,11 @@ class Settings:
     # the server names for itself is the one they dialled — so a bind address
     # that is not how anyone addresses it needs this set explicitly.
     public_url: str = ""
+    # The identifier in Auto Ontology's OAuth discovery document. Better Auth publishes
+    # `{origin}/api/auth` and, for a non-loopback host, upgrades that issuer to
+    # https. Current MCP clients require the protected-resource metadata to name
+    # that exact issuer. The API base stays `api_url`.
+    authorization_server: str = ""
 
 
 def _positive_float(name: str, default: float) -> float:
@@ -127,12 +132,16 @@ def load_settings() -> Settings:
         )
 
     api_url = (os.environ.get("AUTO_ONTOLOGY_API_URL") or DEFAULT_API_URL).strip()
+    authorization_server = (
+        os.environ.get("AUTO_ONTOLOGY_AUTHORIZATION_SERVER") or api_url
+    ).strip()
     host = (os.environ.get("AUTO_ONTOLOGY_MCP_HOST") or DEFAULT_HOST).strip()
     port = _port("AUTO_ONTOLOGY_MCP_PORT", DEFAULT_PORT)
 
     return Settings(
         # Trailing slashes make httpx base_url joins produce doubled separators.
         api_url=api_url.rstrip("/"),
+        authorization_server=authorization_server.rstrip("/"),
         spec_path=spec_path,
         host=host,
         port=port,
