@@ -274,6 +274,20 @@ def test_a_search_matches_the_name_of_a_tag_the_rule_applies(prefix) -> None:
     assert [rule["name"] for rule in found] == [f"{prefix}-one"]
 
 
+def test_a_search_matches_wildcards_literally(prefix) -> None:
+    """``_`` and ``%`` are what the user typed, on the rule and on its tags."""
+    tag = create_tag(name=f"{prefix}-pii")
+    other = create_tag(name=f"{prefix}-tagXv1")
+    _saved(prefix, name=f"{prefix}-rule_v1", tags=[tag["id"]])
+    _saved(prefix, name=f"{prefix}-ruleXv1", tags=[other["id"]])
+
+    found = list_rules(search=f"{prefix}-rule_v1")
+
+    assert [rule["name"] for rule in found] == [f"{prefix}-rule_v1"]
+    assert count_rules(search=f"{prefix}-tag_v1") == 0
+    assert count_rules(search=f"{prefix}-%") == 0
+
+
 def test_a_rule_matching_on_several_tags_is_one_row(prefix) -> None:
     """The tag half is an ``EXISTS``; a join would return the rule per tag."""
     first = create_tag(name=f"{prefix}-pii-a")
