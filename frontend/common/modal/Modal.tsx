@@ -128,7 +128,7 @@ export const Modal = ({
 				aria-hidden
 			/>
 			<div
-				className={`relative rounded-xl border border-zinc-200 bg-white shadow-xl dark:border-zinc-700 dark:bg-zinc-800 ${className}`}
+				className={`relative rounded-xl border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-800 ${className}`}
 				ref={dialogRef}
 				tabIndex={-1}
 				role="dialog"

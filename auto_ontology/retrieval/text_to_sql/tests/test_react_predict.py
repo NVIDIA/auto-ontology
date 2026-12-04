@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from langchain_core.messages import AIMessage
 
+from auto_ontology.infra import feature_flags
 from auto_ontology.retrieval import kumo
 from auto_ontology.retrieval.kumo import rag
 from auto_ontology.retrieval.text_to_sql import main, pipeline
@@ -68,32 +69,81 @@ def _ctx(**kwargs: Any) -> ToolContext:
     )
 
 
+def _set_flag(monkeypatch: pytest.MonkeyPatch, *, flag: bool) -> list[str]:
+    """Pin ``kumo_prediction_enabled``; return the flag keys that were read."""
+    read: list[str] = []
+
+    def is_flag_enabled(key: str) -> bool:
+        read.append(key)
+        return flag
+
+    monkeypatch.setattr(feature_flags, "is_flag_enabled", is_flag_enabled)
+    return read
+
+
 @pytest.mark.parametrize(
-    ("override", "kumo_url", "mode"),
+    ("override", "flag", "mode"),
     [
-        (True, "http://nim", EpisodeMode.PREDICT),
-        (False, "http://nim", EpisodeMode.SQL),
-        (None, "http://nim", EpisodeMode.AUTO),
-        (None, "", EpisodeMode.SQL),
+        (True, True, EpisodeMode.PREDICT),
+        (True, False, EpisodeMode.PREDICT),
+        (False, True, EpisodeMode.SQL),
+        (False, False, EpisodeMode.SQL),
+        (None, True, EpisodeMode.AUTO),
+        (None, False, EpisodeMode.SQL),
     ],
 )
 def test_the_request_picks_the_mode(
     monkeypatch: pytest.MonkeyPatch,
     override: bool | None,
-    kumo_url: str,
+    flag: bool,
     mode: EpisodeMode,
 ) -> None:
-    monkeypatch.setenv("KUMO_RFM_API_URL", kumo_url)
+    _set_flag(monkeypatch, flag=flag)
 
     assert episode_mode(override) is mode
 
 
-def test_forcing_a_prediction_without_kumo_is_refused(
+@pytest.mark.parametrize("url", ["", "http://nim"])
+def test_the_flag_alone_decides_whatever_the_url_is(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """``KUMO_RFM_API_URL`` is not consulted: set or unset, the flag decides."""
+    monkeypatch.setenv("KUMO_RFM_API_URL", url)
+    _set_flag(monkeypatch, flag=True)
+    assert episode_mode(None) is EpisodeMode.AUTO
+    _set_flag(monkeypatch, flag=False)
+    assert episode_mode(None) is EpisodeMode.SQL
+
+
+def test_prediction_is_off_until_the_flag_is_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("KUMO_RFM_API_URL", raising=False)
+    monkeypatch.setenv("KUMO_RFM_API_URL", "http://nim")
+    monkeypatch.delenv("KUMO_PREDICTION_ENABLED", raising=False)
+    monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: None)
 
-    with pytest.raises(ValueError, match="KUMO_RFM_API_URL"):
+    assert feature_flags.get_flag("kumo_prediction_enabled").default is False
+    assert episode_mode(None) is EpisodeMode.SQL
+
+
+@pytest.mark.parametrize("source", ["postgres", "env"])
+def test_a_set_flag_turns_prediction_on(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    stored = True if source == "postgres" else None
+    monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: stored)
+    if source == "env":
+        monkeypatch.setenv("KUMO_PREDICTION_ENABLED", "true")
+
+    assert episode_mode(None) is EpisodeMode.AUTO
+
+
+def test_forcing_a_prediction_with_the_flag_off_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_flag(monkeypatch, flag=False)
+
+    with pytest.raises(ValueError, match="not enabled on this deployment"):
         main._build_state(
             {
                 "question": "q",

@@ -61,7 +61,7 @@ export const ConnectionInfoCard = ({
 	const ssoFederationOn = databricks?.sso_federation === true;
 
 	return (
-		<article className="flex h-fit flex-col rounded-lg border border-zinc-200/90 bg-white shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950">
+		<article className="flex h-fit flex-col rounded-lg border border-zinc-200/90 bg-surface-default shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950">
 			<header className="flex w-full items-center justify-between gap-2 px-4 py-5">
 				<div className="flex min-w-0 items-center gap-1">
 					<ConnectorLogo
@@ -77,10 +77,7 @@ export const ConnectionInfoCard = ({
 				</div>
 				<div className="relative shrink-0">
 					{menuDisabled ? (
-						<Icon
-							name={IconName.DotsVertical}
-							className="h-4 w-4 text-disabled dark:text-zinc-600"
-						/>
+						<Icon name={IconName.DotsVertical} className="h-4 w-4 text-disabled" />
 					) : (
 						<PopoverMenu
 							className="relative"
@@ -112,13 +109,13 @@ export const ConnectionInfoCard = ({
 								onSsoFederationChange(connection.database_name, target.checked)
 							}
 							data-testid={`sso-federation-${connection.database_name}`}
-							className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-zinc-300 accent-[#76b900] disabled:cursor-default dark:border-zinc-600"
+							className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-zinc-200 accent-action disabled:cursor-default dark:border-zinc-700"
 						/>
 						<span className="min-w-0">
-							<span className="block text-xs font-medium text-heading dark:text-zinc-200">
+							<span className="block text-xs font-semibold text-heading">
 								Authenticate as Signed-In User
 							</span>
-							<span className="block text-xs text-secondary dark:text-zinc-400">
+							<span className="block text-xs text-secondary">
 								{ssoFederationOn
 									? 'Chat runs SQL with each user’s own Databricks privileges.'
 									: 'Chat runs SQL with this connection’s stored access token.'}

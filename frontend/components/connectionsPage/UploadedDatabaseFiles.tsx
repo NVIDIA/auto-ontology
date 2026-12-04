@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/common/Button';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import { ButtonTheme, Size } from '@/enums/button';
 import type { RetainedUpload } from '@/types/connection';
 import { ConnectionType, connectionDisplayName } from '@/enums/connection';
@@ -192,7 +192,7 @@ export const RetainedFiles = ({
 				</div>
 			</div>
 			<div className="mt-2 flex flex-wrap items-center gap-2">
-				<SearchInput
+				<InputsSearch
 					value={filters.name}
 					onChange={(name) => changeFilters({ ...filters, name })}
 					placeholder="Search by filename"

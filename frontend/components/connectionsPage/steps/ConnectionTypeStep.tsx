@@ -22,7 +22,7 @@ export const ConnectionTypeStep = ({ onSelect }: ConnectionTypeStepProps) => (
 			{CONNECTOR_TYPES.map((type) => (
 				<OptionCard key={type} onClick={() => onSelect(type)}>
 					<ConnectorLogo type={type} size={44} />
-					<span className="text-sm font-medium text-heading dark:text-zinc-100">
+					<span className="text-sm font-semibold text-heading">
 						{connectionDisplayName[type]}
 					</span>
 				</OptionCard>
