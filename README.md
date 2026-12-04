@@ -260,7 +260,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 11 connectors")]
+  src[("Source databases: 12 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -412,7 +412,7 @@ in the [OpenAPI spec](./docs/openapi/auto-ontology-api.json).
 
 ### Sources
 
-Auto Ontology connects to 11 engines:
+Auto Ontology connects to 12 engines:
 
 - PostgreSQL
 - MySQL
@@ -422,6 +422,7 @@ Auto Ontology connects to 11 engines:
 - Trino
 - Google BigQuery
 - Apache Kyuubi
+- Apache Pinot
 - HeavyDB
 - DuckDB
 - SQLite
