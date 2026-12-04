@@ -58,6 +58,7 @@ import re
 import threading
 from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from decimal import Decimal
 from typing import Any, NamedTuple
 
@@ -207,12 +208,15 @@ def resolve_semantic_fks(database_name: str) -> int:
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
     Returns the total number of SEMANTIC_FK edges created.
     """
-    created = _resolve_semantic_fks(database_name)
+    # The retriever's store is closed when the resolve is done, so a
+    # multi-database build doesn't keep every database's pool open (#553).
+    with ExitStack() as cleanup:
+        created = _resolve_semantic_fks(database_name, cleanup)
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
-def _resolve_semantic_fks(database_name: str) -> int:
+def _resolve_semantic_fks(database_name: str, cleanup: ExitStack) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(database_name)
     if not candidates:
@@ -319,6 +323,7 @@ def _resolve_semantic_fks(database_name: str) -> int:
             len(llm_queue),
         )
         return declared_written
+    cleanup.callback(retriever.vdb_kwargs["vdb"].close)
     keys: _KeyIndex | None = None
     if not is_flag_enabled("semantic_fk_validation_enabled"):
         logger.info(
