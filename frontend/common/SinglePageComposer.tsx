@@ -662,7 +662,7 @@ const ReadOnlyTagList = ({
 		>
 			<h2 className="text-sm font-semibold text-heading">{title}</h2>
 			{nonEmptyValues.length === 0 ? (
-				<p className="mt-3 text-sm italic text-disabled">None</p>
+				<p className="mt-3 flex h-6 items-center text-sm italic text-disabled">None</p>
 			) : (
 				<ul className="mt-3 flex flex-wrap gap-1.5">
 					{nonEmptyValues.map((v, i) => (
