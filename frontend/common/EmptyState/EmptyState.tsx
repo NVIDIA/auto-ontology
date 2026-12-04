@@ -77,7 +77,7 @@ export const EmptyState = ({
 	const iconPosition = action?.icon ? 'left' : undefined;
 	const actionContent = action && (
 		<>
-			{action.icon && <Icon name={action.icon} className="h-4 w-4" />}
+			{action.icon && <Icon name={action.icon} className="h-6 w-6" />}
 			{action.label}
 		</>
 	);

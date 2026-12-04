@@ -172,7 +172,7 @@ const ZoneCard = ({
 	onToggleEnabled: (zone: Zone) => void;
 }) => (
 	<div
-		className={`rounded-lg border border-zinc-200/90 bg-surface-default/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] transition-opacity dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06] ${zone.enabled ? '' : 'opacity-60'}`}
+		className={`rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] p-4 transition-opacity ${zone.enabled ? '' : 'opacity-60'}`}
 		style={{ borderTop: `4px solid ${zone.color ?? DEFAULT_ZONE_COLOR}` }}
 	>
 		<div className="flex items-start justify-between gap-4">
@@ -201,12 +201,12 @@ const ZoneCard = ({
 						items={[
 							{
 								label: 'Edit',
-								icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+								icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 								onClick: () => onEdit(zone),
 							},
 							{
 								label: 'Delete',
-								icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+								icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 								onClick: () => onDelete(zone),
 								danger: true,
 							},
@@ -220,7 +220,7 @@ const ZoneCard = ({
 								onClick={toggle}
 								aria-label="Zone actions"
 							>
-								<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+								<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 							</Button>
 						)}
 					/>
@@ -627,10 +627,13 @@ export default function ZonesSettingsPage() {
 	};
 
 	return (
-		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
-			<div className="w-full space-y-5">
+		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface-system px-7 pt-[100px] pb-6 sm:px-10 sm:pb-7">
+			<div className="mx-auto w-full max-w-[900px] space-y-5">
 				<div className="flex items-center gap-3">
-					<h1 className="text-base font-semibold text-heading">Zones</h1>
+					<div className="flex items-center gap-3">
+						<Icon name={IconName.Zone} className="h-6 w-6 shrink-0 text-body" />
+						<h1 className="text-xl font-semibold text-heading">Zones</h1>
+					</div>
 					<div className="ml-auto">
 						<Button
 							theme={ButtonTheme.Primary}
@@ -640,7 +643,7 @@ export default function ZonesSettingsPage() {
 							iconPosition="left"
 							shadow
 						>
-							<Icon name={IconName.Plus} className="h-4 w-4" />
+							<Icon name={IconName.Zone} className="h-6 w-6" />
 							Create New Zone
 						</Button>
 					</div>

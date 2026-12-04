@@ -187,7 +187,7 @@ const TreeIcon = ({ icon, title }: { icon: IconName; title?: string }) => {
 			title={title}
 			aria-hidden
 		>
-			<Icon name={icon} className="size-4" />
+			<Icon name={icon} className="size-6" />
 		</span>
 	);
 };

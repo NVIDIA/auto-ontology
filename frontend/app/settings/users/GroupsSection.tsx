@@ -12,7 +12,7 @@ import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { SkeletonTable } from '@/common/Skeleton';
-import { Table } from '@/common/Table';
+import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { ColorPicker } from '@/components/settings/ColorPicker';
 import type { ColorOption } from '@/components/settings/ColorPicker';
 import { Size, ButtonTheme } from '@/enums/button';
@@ -261,12 +261,12 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 						items={[
 							{
 								label: 'Edit',
-								icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+								icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 								onClick: () => openEdit(group),
 							},
 							{
 								label: 'Delete',
-								icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+								icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 								onClick: () => {
 									setDeleteError(null);
 									setPendingDelete(group);
@@ -283,7 +283,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 								onClick={toggle}
 								aria-label={`Actions for ${group.name}`}
 							>
-								<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+								<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 							</Button>
 						)}
 					/>
@@ -325,6 +325,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 				</div>
 			) : (
 				<Table
+					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 					columns={columns}
 					rows={groups}
 					rowKey={(group) => group.id}

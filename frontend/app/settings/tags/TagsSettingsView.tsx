@@ -9,7 +9,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
-import { tagsApi } from '@/api/tags';
+import { tagsApi, type TagSortField } from '@/api/tags';
 import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { EmptyState } from '@/common/EmptyState';
@@ -18,8 +18,9 @@ import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { InputsSearch } from '@/common/InputsSearch';
+import { SortMenu } from '@/common/SortMenu';
 import { SkeletonRows } from '@/common/Skeleton';
-import { Table } from '@/common/Table';
+import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { AUTO_GENERATED_LABEL, MAX_TAG_NAME_LENGTH } from '@/constants/tags';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -29,13 +30,21 @@ import { useInfiniteList } from '@/hooks/useInfiniteList';
 import { invalidateTagVocabulary } from '@/lib/queries/tags';
 import { isProtectedTag } from '@/lib/tags';
 import type { TableColumn } from '@/types/table';
+import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import type { Tag, TagAuthor } from '@/types/tags';
 
 import { TagDetailView } from './TagDetailView';
+import { TagsFilter, type TagsFilterValue } from './TagsFilter';
 import { FOCUS_PARAM, TAGS_PANEL_CLASSNAME, TAGS_PANEL_PADDING, tagPath } from './tags-path';
 
 /** As long as the Rules list waits: long enough to type a word into the box. */
 const SEARCH_DEBOUNCE_MS = 1000;
+
+const SORT_OPTIONS: SortMenuOption<TagSortField>[] = [
+	{ key: 'name', label: 'Name' },
+	{ key: 'created', label: 'Created Date' },
+	{ key: 'modified', label: 'Modified Date' },
+];
 
 /**
  * The open name dialog, and which tag it renames.
@@ -59,7 +68,11 @@ const modifiedLabel = (tag: Tag): string =>
  * — because the table aligns cells to their top edge. Without it the dates
  * would sit a few pixels above the avatar beside them.
  */
-const CELL_LINE = 'text-xs text-secondary';
+const CELL_LINE = 'text-body';
+
+/** The tag drawn as the chip it is everywhere else in the app, as in the legacy list. */
+const TAG_PILL =
+	'inline-flex h-6 min-w-0 max-w-full items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[#76b900] dark:text-[#8ad21a]';
 
 /**
  * Who an author column names, with the initial the rest of the app draws a
@@ -83,7 +96,7 @@ const TagAuthorCell = ({ author }: { author: TagAuthor | null | undefined }) => 
 			>
 				{label.charAt(0).toUpperCase()}
 			</span>
-			<span className={`min-w-0 truncate ${CELL_LINE}`}>{label}</span>
+			<span className="min-w-0 truncate text-body">{label}</span>
 		</span>
 	);
 };
@@ -109,6 +122,9 @@ const TagsList = () => {
 	// Whether a first page has ever landed, so the box is not drawn over a list
 	// that has not arrived and then withdrawn when it turns out to be empty.
 	const [hasLoaded, setHasLoaded] = useState(false);
+	const [sortBy, setSortBy] = useState<TagSortField>('name');
+	const [direction, setDirection] = useState<SortDirection>('asc');
+	const [filter, setFilter] = useState<TagsFilterValue>({ createdBy: null, modifiedBy: null });
 
 	const fetchTagsPage = useCallback(
 		async (skip: number, limit: number) => {
@@ -117,6 +133,10 @@ const TagsList = () => {
 			const response = await tagsApi.getAll({
 				...(debouncedQuery ? { query: debouncedQuery } : {}),
 				authors: true,
+				sortBy,
+				direction,
+				...(filter.createdBy ? { createdBy: filter.createdBy } : {}),
+				...(filter.modifiedBy ? { modifiedBy: filter.modifiedBy } : {}),
 				skip,
 				limit,
 			});
@@ -124,7 +144,7 @@ const TagsList = () => {
 			if (response.error) return { error: response.message ?? 'Failed to load tags.' };
 			return { items: response.data ?? [], total: response.total ?? 0 };
 		},
-		[debouncedQuery],
+		[debouncedQuery, sortBy, direction, filter],
 	);
 
 	const {
@@ -233,7 +253,8 @@ const TagsList = () => {
 	// The list is narrowed by a query rather than by the rows on screen: with a
 	// page at a time loaded, filtering what has arrived would answer from a
 	// fraction of the vocabulary. Same arrangement as the Rules list.
-	const searching = debouncedQuery !== '';
+	const filtered = filter.createdBy != null || filter.modifiedBy != null;
+	const searching = debouncedQuery !== '' || filtered;
 
 	const columns: TableColumn<Tag>[] = [
 		{
@@ -247,10 +268,11 @@ const TagsList = () => {
 					href={tagPath(tag.id)}
 					prefetch={false}
 					onClick={(e) => e.stopPropagation()}
-					className="flex min-w-0 items-center gap-3"
+					className="flex min-w-0 items-center"
 				>
-					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-secondary" />
-					<Text text={tag.name} />
+					<span className={TAG_PILL}>
+						<Text text={tag.name} />
+					</span>
 				</Link>
 			),
 			className: 'text-heading',
@@ -266,8 +288,7 @@ const TagsList = () => {
 			header: 'Created Date',
 			width: 'w-32',
 			nowrap: true,
-			headerClassName: 'text-right',
-			className: `text-right ${CELL_LINE}`,
+			className: CELL_LINE,
 			cell: (tag) => formatDate(tag.created),
 		},
 		{
@@ -286,13 +307,12 @@ const TagsList = () => {
 			header: 'Modified Date',
 			width: 'w-32',
 			nowrap: true,
-			headerClassName: 'text-right',
-			className: `text-right ${CELL_LINE}`,
+			className: CELL_LINE,
 			cell: (tag) => modifiedLabel(tag),
 		},
 		{
 			key: 'actions',
-			header: 'Actions',
+			header: <span className="sr-only">Actions</span>,
 			width: 'w-20',
 			nowrap: true,
 			headerClassName: 'text-right',
@@ -308,12 +328,12 @@ const TagsList = () => {
 							items={[
 								{
 									label: 'Rename Tag',
-									icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+									icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 									onClick: () => openRenameModal(tag),
 								},
 								{
 									label: 'Delete Tag',
-									icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+									icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 									onClick: () => handleRequestDelete(tag),
 									danger: true,
 								},
@@ -327,7 +347,7 @@ const TagsList = () => {
 									onClick={toggle}
 									aria-label={`Actions for ${tag.name}`}
 								>
-									<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+									<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 								</Button>
 							)}
 						/>
@@ -349,22 +369,8 @@ const TagsList = () => {
 			>
 				<div className="w-full space-y-5">
 					<div className="flex items-center gap-3">
+						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
 						<h1 className="text-base font-semibold text-heading">Tags</h1>
-						{tags.length > 0 || searching ? (
-							<div className="ml-auto">
-								<Button
-									theme={ButtonTheme.Primary}
-									size={Size.REGULAR}
-									type="button"
-									onClick={openCreateModal}
-									iconPosition="left"
-									shadow
-								>
-									<Icon name={IconName.Plus} className="h-4 w-4" />
-									Create New Tag
-								</Button>
-							</div>
-						) : null}
 					</div>
 
 					{/* A box for narrowing a list, so there is none until there is a
@@ -372,15 +378,46 @@ const TagsList = () => {
 					    and a search over nothing is one more control to read past.
 					    It survives a query that matches nothing, though — that list
 					    is empty *because* of the box, and taking it away would leave
-					    no way to clear the query and get the tags back. */}
-					{hasLoaded && (tags.length > 0 || searching) ? (
-						<InputsSearch
-							value={query}
-							onChange={setQuery}
-							placeholder="Search Tags…"
-							aria-label="Search tags"
-							className="w-full"
-						/>
+					    no way to clear the query and get the tags back. It also stays
+					    through a reload, which empties the rows for a moment: unmounting
+					    the sort menu then would close it mid-choice. */}
+					{hasLoaded && (tags.length > 0 || searching || loading) ? (
+						<div className="flex items-center gap-3">
+							<InputsSearch
+								value={query}
+								onChange={setQuery}
+								placeholder="Search Tags…"
+								aria-label="Search tags"
+								className="min-w-0 flex-1"
+							/>
+							<TagsFilter
+								value={filter}
+								onChange={(change) =>
+									setFilter((current) => ({ ...current, ...change }))
+								}
+							/>
+							<SortMenu
+								bordered
+								options={SORT_OPTIONS}
+								sortBy={sortBy}
+								direction={direction}
+								onChange={(nextSortBy, nextDirection) => {
+									setSortBy(nextSortBy);
+									setDirection(nextDirection);
+								}}
+							/>
+							<Button
+								theme={ButtonTheme.Primary}
+								size={Size.REGULAR}
+								type="button"
+								onClick={openCreateModal}
+								iconPosition="left"
+								shadow
+							>
+								<Icon name={IconName.Tag} className="h-6 w-6" />
+								Create New Tag
+							</Button>
+						</div>
 					) : null}
 
 					{!loading && error != null && tags.length === 0 ? (
@@ -400,8 +437,7 @@ const TagsList = () => {
 							rowKey={(tag) => tag.id}
 							onRowClick={(tag) => router.push(tagPath(tag.id))}
 							rowClickIsPointerShortcut
-							containerClassName="overflow-hidden rounded-lg border border-zinc-200/90 bg-surface-default/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]"
-							bodyClassName="divide-y divide-zinc-200/90 dark:divide-zinc-700/90"
+							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 						/>
 					) : null}
 
@@ -412,7 +448,9 @@ const TagsList = () => {
 						<EmptyState
 							variant={EmptyStateVariant.Inline}
 							icon={IconName.Tag}
-							title={searching ? 'No Tags Match Your Search' : 'No Tags Yet'}
+							title={
+								searching ? 'No Tags Match Your Search or Filter' : 'No Tags Yet'
+							}
 							description={
 								searching
 									? undefined
@@ -423,11 +461,11 @@ const TagsList = () => {
 									? undefined
 									: {
 											label: 'Create New Tag',
-											icon: IconName.Plus,
+											icon: IconName.Tag,
 											onClick: openCreateModal,
 										}
 							}
-							className="rounded-lg border border-dashed border-zinc-200 bg-surface-default/70 dark:border-zinc-700 dark:bg-zinc-900/30"
+							className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
 						/>
 					) : null}
 				</div>

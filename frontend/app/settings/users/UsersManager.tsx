@@ -16,7 +16,7 @@ import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { InvitationKind, InvitationStatus } from '@/enums/invitation';
 import { ToastVariant } from '@/enums/toast';
-import { Table } from '@/common/Table';
+import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { SkeletonTable } from '@/common/Skeleton';
 import { Toast } from '@/common/Toast';
 import { PopoverMenu } from '@/common/PopoverMenu';
@@ -224,7 +224,7 @@ export const UsersManager = () => {
 							items={[
 								{
 									label: 'Edit',
-									icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+									icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 									onClick: () => {
 										setEditError(null);
 										setEditingUser(user);
@@ -232,13 +232,13 @@ export const UsersManager = () => {
 								},
 								{
 									label: 'Reset Password',
-									icon: <Icon name={IconName.Key} className="h-3.5 w-3.5" />,
+									icon: <Icon name={IconName.Key} className="h-6 w-6" />,
 									onClick: () => resetPassword(user),
 									disabled: isSelf,
 								},
 								{
 									label: 'Delete',
-									icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+									icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 									onClick: () => void deleteUser(user),
 									disabled: isLastAdmin,
 									danger: true,
@@ -254,7 +254,7 @@ export const UsersManager = () => {
 									onClick={toggle}
 									aria-label={`Actions for ${user.name || user.email}`}
 								>
-									<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+									<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 								</Button>
 							)}
 						/>
@@ -342,10 +342,16 @@ export const UsersManager = () => {
 	];
 
 	return (
-		<div className="h-full overflow-auto p-6">
-			<div className="mx-auto max-w-6xl">
+		<div className="h-full overflow-auto p-6 pt-[100px]">
+			<div className="mx-auto max-w-[900px]">
 				<div className="mb-4">
-					<h1 className="mb-1 text-xl font-semibold text-heading">Users</h1>
+					<div className="mb-1 flex items-center gap-2">
+						<Icon
+							name={IconName.UserManagement}
+							className="h-6 w-6 shrink-0 text-body"
+						/>
+						<h1 className="text-xl font-semibold text-heading">Users</h1>
+					</div>
 					<p className="text-xs text-secondary">
 						Admins manage users; viewers can read the other pages and use chat.
 					</p>
@@ -357,6 +363,7 @@ export const UsersManager = () => {
 					</div>
 				) : (
 					<Table
+						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 						columns={columns}
 						rows={users}
 						rowKey={(user) => user.id}
@@ -386,7 +393,7 @@ export const UsersManager = () => {
 								setInviteOpen(true);
 							}}
 						>
-							<Icon name={IconName.Plus} className="mr-1.5 h-4 w-4" />
+							<Icon name={IconName.Plus} className="mr-1.5 h-6 w-6" />
 							Invite
 						</Button>
 					</div>
@@ -396,6 +403,7 @@ export const UsersManager = () => {
 						</div>
 					) : (
 						<Table
+							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 							columns={invitationColumns}
 							rows={invitations}
 							rowKey={(invitation) => invitation.id}

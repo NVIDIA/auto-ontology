@@ -180,7 +180,7 @@ export const ConnectionsView = () => {
 							iconPosition="left"
 							shadow
 						>
-							<Icon name={IconName.Database} className="h-4 w-4" />
+							<Icon name={IconName.Database} className="h-6 w-6" />
 							Create New Connection
 						</Button>
 					</div>

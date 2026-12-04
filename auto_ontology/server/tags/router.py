@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
@@ -57,10 +59,22 @@ def list_tags(
         default=None,
         description="Case-insensitive substring filter on the tag name.",
     ),
+    created_by: str | None = Query(
+        default=None, description="Keep the tags this account created."
+    ),
+    modified_by: str | None = Query(
+        default=None, description="Keep the tags this account last renamed."
+    ),
+    sort_by: Literal["name", "created", "modified"] = Query(
+        default="name", description="What to order by."
+    ),
+    direction: Literal["asc", "desc"] = Query(
+        default="asc", description="Ascending or descending."
+    ),
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
 ) -> dict:
-    """Return tags, ordered by name.
+    """Return tags, ordered by *sort_by* (name by default).
 
     *query*, when given, keeps the tags whose name contains it -- a name is the
     whole of what the settings list shows, so there is nothing else to search
@@ -71,11 +85,23 @@ def list_tags(
     matching tag, which is what the tag picker asks for: it offers the whole
     vocabulary on every detail page and narrows it in the browser.
     """
-    rows = dal.list_tags(search=query, skip=skip, limit=limit)
+    rows = dal.list_tags(
+        search=query,
+        created_by=created_by,
+        modified_by=modified_by,
+        sort_by=sort_by,
+        descending=direction == "desc",
+        skip=skip,
+        limit=limit,
+    )
     # The count is a second read, so it is worth skipping for the request that
     # asked for everything: a whole unpaged list already is its own total. Same
     # bargain the rule list and the targets list below make.
-    total = dal.count_tags(search=query) if skip or limit is not None else len(rows)
+    total = (
+        dal.count_tags(search=query, created_by=created_by, modified_by=modified_by)
+        if skip or limit is not None
+        else len(rows)
+    )
     return {"data": rows, "count": len(rows), "total": total}
 
 

@@ -115,7 +115,7 @@ export const ManagementForm = ({
 		return (
 			<div
 				key={key}
-				className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700"
+				className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3"
 			>
 				<div className="flex flex-col pr-4">
 					<span className="text-sm font-medium text-heading dark:text-zinc-100">
@@ -143,11 +143,12 @@ export const ManagementForm = ({
 	);
 
 	return (
-		<div className="h-full overflow-auto p-6 pt-10">
-			<div className="mx-auto max-w-4xl">
+		<div className="h-full overflow-auto p-6 pt-[100px]">
+			<div className="mx-auto max-w-[900px]">
 				<div className="mb-12 flex items-center gap-2">
+					<Icon name={IconName.Settings} className="h-6 w-6 shrink-0 text-body" />
 					<h1 className="text-xl font-semibold text-heading dark:text-zinc-100">
-						Management
+						Configuration
 					</h1>
 					<Tooltip
 						slotContent={PAGE_HINT}
@@ -160,7 +161,7 @@ export const ManagementForm = ({
 							aria-label={PAGE_HINT}
 							className="flex cursor-pointer items-center text-secondary transition-colors hover:text-heading dark:hover:text-zinc-100"
 						>
-							<Icon name={IconName.Info} className="h-4 w-4" />
+							<Icon name={IconName.Info} className="h-6 w-6" />
 						</button>
 					</Tooltip>
 				</div>
@@ -184,7 +185,7 @@ export const ManagementForm = ({
 							onMessage={showMessage}
 							onError={showError}
 						>
-							<div className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
+							<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
 								<div className="flex flex-col pr-4">
 									<span className="text-sm font-medium text-heading dark:text-zinc-100">
 										Enable Semantic Compilation

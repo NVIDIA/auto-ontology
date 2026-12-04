@@ -25,7 +25,16 @@ export const ExplorationLoader = ({ overlay = false }: ExplorationLoaderProps) =
 			height={430}
 			unoptimized
 			loading="eager"
-			className="h-auto w-full max-w-[720px]"
+			className="h-auto w-full max-w-[720px] dark:hidden"
+		/>
+		<Image
+			src="/exploration-loader-dark.svg"
+			alt=""
+			width={720}
+			height={430}
+			unoptimized
+			loading="eager"
+			className="hidden h-auto w-full max-w-[720px] dark:block"
 		/>
 	</div>
 );

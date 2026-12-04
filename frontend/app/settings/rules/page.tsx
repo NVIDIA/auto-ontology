@@ -200,9 +200,9 @@ export default function RulesSettingsPage() {
 	};
 
 	return (
-		<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
+		<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-system ">
 			<InfiniteScroll
-				className="flex-1 px-7 py-6 sm:px-10 sm:py-7"
+				className="flex-1 px-7 pt-[100px] pb-6 sm:px-10 sm:pb-7"
 				onLoadMore={loadMore}
 				isLoading={isLoadingMore}
 				hasMore={hasMore}
@@ -210,8 +210,11 @@ export default function RulesSettingsPage() {
 				// keeps the cards already loaded and gets its own retry control.
 				error={rules.length > 0 ? error : null}
 			>
-				<div className="w-full space-y-5">
-					<h1 className="text-base font-semibold text-heading">Rules</h1>
+				<div className="mx-auto w-full max-w-[900px] space-y-5">
+					<div className="flex items-center gap-3">
+						<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0 text-body" />
+						<h1 className="text-xl font-semibold text-heading">Rules</h1>
+					</div>
 
 					{/* A box for narrowing a list, so there is none until there is a
 					    list: the empty state is a page about making the first rule,
@@ -271,12 +274,12 @@ export default function RulesSettingsPage() {
 							{rules.map((rule) => (
 								<li
 									key={rule.id}
-									className="rounded-lg border border-zinc-200/90 bg-surface-default/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]"
+									className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
 								>
 									<div className="flex items-center gap-2 px-4 py-3">
 										<Icon
 											name={IconName.Lightning}
-											className="h-4 w-4 shrink-0 text-body"
+											className="h-6 w-6 shrink-0 text-body"
 										/>
 										<span className="min-w-0 flex-1 truncate text-sm font-semibold text-heading">
 											{rule.name}
@@ -289,7 +292,7 @@ export default function RulesSettingsPage() {
 														icon: (
 															<Icon
 																name={IconName.Exploration}
-																className="h-3.5 w-3.5"
+																className="h-6 w-6"
 															/>
 														),
 														onClick: () => setInformation(rule),
@@ -299,7 +302,7 @@ export default function RulesSettingsPage() {
 														icon: (
 															<Icon
 																name={IconName.Pencil}
-																className="h-3.5 w-3.5"
+																className="h-6 w-6"
 															/>
 														),
 														onClick: () => openRename(rule),
@@ -309,7 +312,7 @@ export default function RulesSettingsPage() {
 														icon: (
 															<Icon
 																name={IconName.Trash}
-																className="h-3.5 w-3.5"
+																className="h-6 w-6"
 															/>
 														),
 														onClick: () => {
@@ -334,7 +337,7 @@ export default function RulesSettingsPage() {
 													>
 														<Icon
 															name={IconName.DotsVertical}
-															className="h-4 w-4"
+															className="h-6 w-6"
 														/>
 													</Button>
 												)}
@@ -342,10 +345,7 @@ export default function RulesSettingsPage() {
 										</div>
 									</div>
 									<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-200/90 px-4 py-2.5 text-xs text-secondary dark:border-zinc-700/90">
-										<Icon
-											name={IconName.Users}
-											className="h-3.5 w-3.5 shrink-0"
-										/>
+										<Icon name={IconName.Users} className="h-6 w-6 shrink-0" />
 										<span>Created By</span>
 										<RuleAuthor author={rule.created_by_user} />
 										<span className="ml-auto flex items-center gap-3">
@@ -381,7 +381,7 @@ export default function RulesSettingsPage() {
 						htmlFor="rule-name"
 						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading"
 					>
-						<Icon name={IconName.Lightning} className="h-4 w-4 text-secondary" />
+						<Icon name={IconName.Lightning} className="h-6 w-6 text-secondary" />
 						Rule Name
 					</label>
 					<input

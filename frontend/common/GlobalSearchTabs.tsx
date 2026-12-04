@@ -62,7 +62,7 @@ export const GlobalSearchTabs = ({ counts, selected, onSelect }: GlobalSearchTab
 				onClick={() => onSelect(GLOBAL_SEARCH_ALL_TAB)}
 				className={tabClass(selected === GLOBAL_SEARCH_ALL_TAB)}
 			>
-				<Icon name={IconName.Exploration} className="h-3.5 w-3.5 shrink-0" />
+				<Icon name={IconName.Exploration} className="h-6 w-6 shrink-0" />
 				<span className="text-sm font-semibold">All</span>
 				<span className="text-sm font-normal">{allCount.toLocaleString()}</span>
 			</button>
@@ -77,7 +77,7 @@ export const GlobalSearchTabs = ({ counts, selected, onSelect }: GlobalSearchTab
 						onClick={() => onSelect(type)}
 						className={tabClass(isSelected)}
 					>
-						<Icon name={SEARCH_TYPE_ICON[type]} className="h-3.5 w-3.5 shrink-0" />
+						<Icon name={SEARCH_TYPE_ICON[type]} className="h-6 w-6 shrink-0" />
 						<span className="text-sm font-semibold">{SEARCH_TYPE_TAB_LABEL[type]}</span>
 						<span className="text-sm font-normal">
 							{(counts[type] ?? 0).toLocaleString()}
