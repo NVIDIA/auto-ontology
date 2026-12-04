@@ -245,10 +245,16 @@ def test_a_multiline_description_keeps_every_column() -> None:
     ]
 
 
-def test_columns_in_the_description_are_not_read_as_the_table_columns() -> None:
-    description = (
-        "Historical columns:\n{name: legacy_id, data_type: int}\nNo longer present."
-    )
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Historical columns:\n{name: legacy_id, data_type: int}\nNo longer present.",
+        "Historical, columns:\n{name: legacy_id, data_type: int}\nNo longer present.",
+    ],
+)
+def test_columns_in_the_description_are_not_read_as_the_table_columns(
+    description: str,
+) -> None:
     text = build_table_text(
         table_name="orders",
         table_description=description,
