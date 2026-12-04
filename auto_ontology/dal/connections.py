@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -57,17 +58,19 @@ def _resolved_connections(
     secret_reader: Callable[[str], dict[str, str] | str],
     *,
     include_fallback: bool = False,
+    lock_name: str | None = None,
 ) -> list[dict[str, Any]]:
     connections: list[dict[str, Any]] = []
-    for row in store().query_read(
-        select(
-            s.catalog_database.c.name,
-            s.catalog_database.c.connection,
-            s.catalog_database.c.file_revision,
-            s.catalog_database.c.ingested_file_revision,
-            s.catalog_database.c.connection_reset_pending,
-        ).order_by(s.catalog_database.c.name)
-    ):
+    query = select(
+        s.catalog_database.c.name,
+        s.catalog_database.c.connection,
+        s.catalog_database.c.file_revision,
+        s.catalog_database.c.ingested_file_revision,
+        s.catalog_database.c.connection_reset_pending,
+    ).order_by(s.catalog_database.c.name)
+    if lock_name is not None:
+        query = query.where(s.catalog_database.c.name == lock_name).with_for_update()
+    for row in store().query_read(query):
         if row["connection_reset_pending"] and not include_fallback:
             continue
         stored = row["connection"]
@@ -90,6 +93,14 @@ def _resolved_connections(
                 }
             connections.append(settings)
     return connections
+
+
+@contextmanager
+def connection_for_removal(name: str) -> Iterator[dict[str, Any] | None]:
+    """Authorize and detach the same row even when its name is reused concurrently."""
+    with write_transaction():
+        rows = _resolved_connections(read_secret, lock_name=name)
+        yield rows[0] if rows else None
 
 
 def insert_connection(
@@ -212,17 +223,19 @@ def file_ingestion_revisions() -> dict[str, tuple[str, str | None]]:
     }
 
 
-def begin_file_ingest(database_name: str, revision: str) -> bool:
-    """Keep this source out of new queries until every catalog write finishes."""
+def begin_file_ingest(
+    database_name: str, revision: str, *, pending_only: bool = False
+) -> bool:
+    """Claim the saved revision. Repeated notifications do not withdraw a published file."""
+    table = s.catalog_database
+    claim = update(table).where(
+        table.c.name == database_name, table.c.file_revision == revision
+    )
+    if pending_only:
+        claim = claim.where(table.c.ingested_file_revision.is_distinct_from(revision))
     return bool(
         store().query_write(
-            update(s.catalog_database)
-            .where(
-                s.catalog_database.c.name == database_name,
-                s.catalog_database.c.file_revision == revision,
-            )
-            .values(ingested_file_revision=None)
-            .returning(s.catalog_database.c.id)
+            claim.values(ingested_file_revision=None).returning(table.c.id)
         )
     )
 

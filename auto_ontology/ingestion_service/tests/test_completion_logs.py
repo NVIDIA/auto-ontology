@@ -121,7 +121,7 @@ def test_file_revision_requires_every_embedding(
     source = _Connector("orders")
     source.file_revision = "snapshot"
     monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
-    monkeypatch.setattr(mod, "begin_file_ingest", lambda name, revision: True)
+    monkeypatch.setattr(mod, "begin_file_ingest", lambda name, revision, **kwargs: True)
     acknowledge = Mock()
     monkeypatch.setattr(mod, "finish_file_ingest", acknowledge)
     monkeypatch.setattr(
@@ -151,7 +151,7 @@ def test_file_revision_requires_every_embedding(
 
 
 def test_reset_resources_are_released_after_busy_lock_and_start_failure(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from contextlib import nullcontext
     from threading import BoundedSemaphore
@@ -360,7 +360,7 @@ def _patch_data_scheduler(
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: connectors)
 
-    def run_successfully(connector):
+    def run_successfully(connector: _Connector) -> bool:
         run(connector)
         return True
 
@@ -369,7 +369,9 @@ def _patch_data_scheduler(
     return _stub_rules(monkeypatch)
 
 
-def test_scheduler_retries_removals_with_no_configured_connections(monkeypatch) -> None:
+def test_scheduler_retries_removals_with_no_configured_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from unittest.mock import Mock
     import auto_ontology.ingestion_service.data_scheduler as mod
 

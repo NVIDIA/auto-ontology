@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
@@ -28,6 +29,7 @@ from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
 from auto_ontology.dal.connections import (
     clear_connection,
+    connection_for_removal,
     insert_connection,
     list_connections,
 )
@@ -360,7 +362,9 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     return {"database_name": database_name, "sso_federation": enabled}
 
 
-def delete_connection(database_name: str) -> dict[str, str] | None:
+def delete_connection(
+    database_name: str, *, authorize_file: Callable[[], None] | None = None
+) -> dict[str, str] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
     ``None`` when no connection carries that name, which the route turns into a
@@ -376,20 +380,17 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    stored = _stored_connection(database_name)
-    if stored is None:
-        return None
-
-    # Vault first: `list_connections` prefers a secret over the row, so failing
-    # after the row is cleared would resurrect the connection, while failing
-    # after the secret is gone cannot.
-    if is_vault_configured() and (
-        not is_file_database(stored.get("type"))
-        or read_secret(database_name, strict=True)
-    ):
-        delete_secrets(database_name)
-
-    clear_connection(database_name=database_name)
+    with connection_for_removal(database_name) as stored:
+        if stored is None:
+            return None
+        managed = is_file_database(stored.get("type"))
+        if managed and authorize_file is not None:
+            authorize_file()
+        if is_vault_configured() and (
+            not managed or read_secret(database_name, strict=True)
+        ):
+            delete_secrets(database_name)
+        clear_connection(database_name=database_name)
 
     _refresh_connection_caches()
 

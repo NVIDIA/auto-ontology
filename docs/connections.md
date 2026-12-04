@@ -72,6 +72,7 @@ table filters in the catalog, including on deployments that use Vault. A save
 and its ingestion revision commit together. The connections API reports
 `file_ingest_pending` until a worker finishes that revision. Re-saving a pending
 configuration requests ingestion again; the regular scheduler also retries.
+Repeated on-demand notifications leave an already indexed revision available.
 Only a fully indexed file revision is available to query connectors. A file
 revision stays pending if an embedding batch fails or writes fewer rows than
 expected. Saving while a worker is updating that database returns a retryable
@@ -86,7 +87,7 @@ managed file connections. A busy cleanup request returns HTTP 409 and
 releases its worker slot.
 
 The frontend and API must share a randomly generated `AUTH_SECRET` of at least
-32 bytes to manage snapshots and to test, create or update file connections. Helm supplies one by default. For Compose or
+32 bytes to manage snapshots and to test, create, update or remove file connections. Helm supplies one by default. For Compose or
 standalone deployments, set it in the shared environment before starting both
 services (for example, generate it with `openssl rand -hex 32`). Rotating an
 existing secret invalidates existing login sessions.

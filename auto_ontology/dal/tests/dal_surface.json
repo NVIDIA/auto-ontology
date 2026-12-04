@@ -31,8 +31,9 @@
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
   "connections": {
-    "begin_file_ingest": "(database_name: 'str', revision: 'str') -> 'bool'",
+    "begin_file_ingest": "(database_name: 'str', revision: 'str', *, pending_only: 'bool' = False) -> 'bool'",
     "clear_connection": "(*, database_name: 'str') -> 'None'",
+    "connection_for_removal": "(name: 'str') -> 'Iterator[dict[str, Any] | None]'",
     "current_file_revision": "(database_name: 'str') -> 'str | None'",
     "file_ingestion_revisions": "() -> 'dict[str, tuple[str, str | None]]'",
     "finish_file_ingest": "(database_name: 'str', revision: 'str') -> 'None'",

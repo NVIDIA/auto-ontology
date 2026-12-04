@@ -230,6 +230,7 @@ def set_sso_federation(
 
 @router.delete("/connections/{database_name}", response_model=ConnectionResponse)
 def delete_connection(
+    request: Request,
     database_name: str = Path(
         description=(
             "Catalog database name, which doubles as the connection's identity."
@@ -244,7 +245,11 @@ def delete_connection(
     the connection is gone, not that its graph is.
     """
     try:
-        row = service.delete_connection(database_name)
+        row = service.delete_connection(
+            database_name, authorize_file=lambda: require_upload_manager(request)
+        )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:

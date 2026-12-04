@@ -98,7 +98,7 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase) -> bool:
+def run_ingest(connector: SQLDatabase, *, pending_only: bool = False) -> bool:
     """Ingest the exact file revision the registry opened and acknowledge success."""
     revision = getattr(connector, "file_revision", None)
     if not isinstance(revision, str):
@@ -106,7 +106,9 @@ def run_ingest(connector: SQLDatabase) -> bool:
         return True
     name = connector.database_name
     with try_connection_work_lock(name) as acquired:
-        if not acquired or not begin_file_ingest(name, revision):
+        if not acquired or not begin_file_ingest(
+            name, revision, pending_only=pending_only
+        ):
             logger.info("Skipping busy or superseded file ingestion for %s", name)
             return False
         _run_ingest(connector)
@@ -237,7 +239,7 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                     database_name,
                 )
                 return
-            if not run_ingest(connector):
+            if not run_ingest(connector, pending_only=True):
                 return
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a

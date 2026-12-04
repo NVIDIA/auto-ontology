@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from contextlib import nullcontext
 from unittest.mock import patch
 
 from auto_ontology.server.connections import service
@@ -315,7 +316,9 @@ def test_delete_connection_clears_the_stored_record() -> None:
     and the connection came back on the next page load."""
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "connection_for_removal",
+            return_value=nullcontext(_snowflake_connection()),
         ),
         patch.object(service, "is_vault_configured", return_value=False),
         patch.object(service, "clear_connection") as clear_connection,
@@ -336,7 +339,9 @@ def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
 
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "connection_for_removal",
+            return_value=nullcontext(_snowflake_connection()),
         ),
         patch.object(service, "is_vault_configured", return_value=True),
         patch.object(
@@ -355,7 +360,7 @@ def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
     with (
-        patch.object(service, "_stored_connection", return_value=None),
+        patch.object(service, "connection_for_removal", return_value=nullcontext(None)),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "trigger_reset") as trigger_reset,
     ):

@@ -617,6 +617,7 @@ def test_failed_reuse_cannot_publish_vault_credentials(world, monkeypatch) -> No
 
 def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
     from types import SimpleNamespace
+    from auto_ontology.dal import datasources as ds
     from auto_ontology.dal.datasources import fetch_tables_by_ids
     from auto_ontology.retrieval.text_to_sql.react.catalog import _in_database
 
@@ -626,7 +627,17 @@ def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
         connection=json.dumps(settings), database_name=world.prefix
     )["file_revision"]
     assert fetch_tables_by_ids([tid]) == []
+    assert not ds.fetch_tables_for_schema(world.schema)
+    assert not ds.fetch_schemas_for_database(world.database)
+    assert not ds.fetch_columns_for_table(tid)
+    assert ds.count_columns_for_table(tid) == 0
+    assert world.schema not in ds.fetch_all_schema_ids()
+    assert not ds.fetch_table_column_names(world.prefix)
     conn.finish_file_ingest(world.prefix, rev)
+    assert not conn.begin_file_ingest(world.prefix, rev, pending_only=True)
+    assert ds.fetch_tables_for_schema(world.schema)[0]["file_revision"] == rev
+    assert ds.fetch_schemas_for_database(world.database)["schemas_count"] == 1
+    assert ds.count_columns_for_table(tid) == 1
     (table,) = fetch_tables_by_ids([tid])
     for target in (None, world.prefix):
         ctx = SimpleNamespace(database_name=target, connectors=[])
@@ -638,6 +649,12 @@ def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
         assert _in_database(ctx, table)
     conn.clear_connection(database_name=world.prefix)
     assert fetch_tables_by_ids([tid]) == []
+    assert not ds.fetch_tables_for_schema(world.schema)
+    assert not ds.fetch_schemas_for_database(world.database)
+    assert not ds.fetch_columns_for_table(tid)
+    assert ds.count_columns_for_table(tid) == 0
+    assert world.schema not in ds.fetch_all_schema_ids()
+    assert not ds.fetch_table_column_names(world.prefix)
 
 
 def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:

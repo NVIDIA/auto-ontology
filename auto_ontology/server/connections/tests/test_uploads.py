@@ -14,7 +14,7 @@ import httpx
 import jwt
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from unittest.mock import Mock
 
 import duckdb
@@ -189,6 +189,9 @@ def test_keep_reuse_delete_and_cleanup(
     )
     monkeypatch.setattr(
         service, "clear_connection", lambda *, database_name: catalog.pop(database_name)
+    )
+    monkeypatch.setattr(
+        service, "connection_for_removal", lambda name: nullcontext(catalog.get(name))
     )
     monkeypatch.setattr(service, "is_vault_configured", lambda: False)
     monkeypatch.setattr(service, "trigger_ingest", Mock())
@@ -492,3 +495,25 @@ def test_busy_file_save_reports_a_retryable_conflict(
     )
     assert response.status_code == 409
     assert "retry" in response.json()["detail"]
+
+
+def test_managed_removal_checks_permission_before_detaching(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import HTTPException
+    import importlib
+
+    handlers = importlib.import_module("auto_ontology.server.connections.router")
+    row = {"type": "sqlite", "database": "orders", "file_path": "orders.sqlite"}
+    monkeypatch.setattr(
+        service, "connection_for_removal", lambda name: nullcontext(row)
+    )
+    clear, reset = Mock(), Mock()
+    monkeypatch.setattr(service, "clear_connection", clear)
+    monkeypatch.setattr(service, "trigger_reset", reset)
+    grant = Mock(side_effect=HTTPException(403, "Management grant required"))
+    monkeypatch.setattr(handlers, "require_upload_manager", grant)
+    assert client.delete("/connections/orders").status_code == 403
+    grant.assert_called_once()
+    clear.assert_not_called()
+    reset.assert_not_called()

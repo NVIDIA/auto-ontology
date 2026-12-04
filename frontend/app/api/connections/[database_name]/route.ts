@@ -11,4 +11,6 @@ export const PUT = withPermission({ connection: ['manage'] })((req, { user }) =>
 );
 
 // connectionsApi.delete — remove a connection (admin only).
-export const DELETE = withPermission({ connection: ['manage'] })((req) => proxyToBackend(req));
+export const DELETE = withPermission({ connection: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { uploadManager: user.id }),
+);
