@@ -133,6 +133,8 @@ class SQLDatabase(ABC):
     #: :func:`auto_ontology.catalog.extract.create_dataframe`, so every
     #: connector honours it without implementing anything.
     table_filter: "TableFilter | None" = None
+    # Assigned by the registry for a saved file configuration.
+    file_revision: str | None = None
 
     @abstractmethod
     def __init__(self, connection_string: str) -> None: ...

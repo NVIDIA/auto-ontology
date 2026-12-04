@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import delete, select, union
 
+from auto_ontology.connectors.vault import read_secret
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.vdb import (
@@ -396,7 +397,9 @@ def _delete_data_vectors(database_name: str | None) -> int:
     return data_deleted
 
 
-def delete_all_data(database_name: str | None = None) -> ResetResult:
+def delete_all_data(
+    database_name: str | None = None, *, only_if_detached: bool = False
+) -> ResetResult:
     """Delete every trace of a database, both layers included.
 
     **Order matters**: the semantic rows are identified *through* the catalog — a Term by the tables that
@@ -409,7 +412,23 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     # intact -- and the semantic layer is user-authored, so nothing recompiles
     # it. That is exactly the half-state this function's ordering rule exists
     # to avoid, and the ordering alone could not prevent it.
+    if only_if_detached and not database_name:
+        raise ValueError("A database name is required for a detached-connection reset.")
     with write_transaction():
+        if only_if_detached:
+            # A concurrent upsert waits for this row lock. If it committed first,
+            # the old deletion request must leave its replacement and vectors intact.
+            rows = store().query_read(
+                select(s.catalog_database.c.connection)
+                .where(s.catalog_database.c.name == database_name)
+                .with_for_update()
+            )
+            if (
+                not rows
+                or rows[0]["connection"]
+                or read_secret(database_name, strict=True)
+            ):
+                return ResetResult(database_name, data_rows=0, semantic_rows=0)
         _delete_semantic_rows(database_name)
         _delete_data_rows(database_name)
 

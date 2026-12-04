@@ -20,6 +20,7 @@ from auto_ontology.connectors.registry import (
 from auto_ontology.connectors.vault import (
     delete_secrets,
     is_vault_configured,
+    read_secret,
     write_secret,
 )
 from auto_ontology.server.connections.upload_files import file_save_lock
@@ -57,12 +58,10 @@ def _database_already_connected(database_name: str) -> bool:
 
 
 def _catalog_connection(connection: dict[str, Any], vault_configured: bool) -> str:
-    if not vault_configured:
-        return json.dumps(connection)
     if not is_file_database(connection.get("type")):
-        return ""
-    # Keep the reference and its ingestion scope available even if a Vault key is
-    # subsequently absent. Only persist known, non-credential file settings.
+        return "" if vault_configured else json.dumps(connection)
+    # Managed files have no credentials. Their reference and ingestion scope
+    # are committed together in the catalog, including on Vault deployments.
     fields = ("type", "database", "file_path", *FILTER_KEYS)
     return json.dumps({key: connection[key] for key in fields if key in connection})
 
@@ -253,7 +252,7 @@ def create_connection(
         # With Vault configured, store credentials in Vault and keep them off the
         # catalog row; otherwise fall back to persisting the JSON on the row.
         vault_configured = is_vault_configured()
-        if vault_configured:
+        if vault_configured and not is_file_database(connection.get("type")):
             write_secret(database_name, connection)
         insert_connection(
             connection=_catalog_connection(connection, vault_configured),
@@ -279,9 +278,8 @@ def update_connection(
     pointing the record at a different database or driver is a new connection,
     not an edit. Everything else, credentials included, can change.
 
-    Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
-    hostname leaves the ingested graph correct, and re-ingesting it would be a
-    long, surprising side effect of saving a form.
+    Re-ingest when the source or its scope changes, or when an earlier
+    attempt to ingest this file revision has not finished.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
@@ -313,23 +311,20 @@ def update_connection(
             updated = validate_file_connection(updated)
             from_connection(updated)
 
-        if is_vault_configured():
+        vault_configured = is_vault_configured()
+        if vault_configured and not is_file_database(updated["type"]):
             write_secret(database_name, updated)
-            # Blank out any credentials the row still carries from before Vault was
-            # configured, so there is only ever one copy of them.
-            insert_connection(
-                connection=_catalog_connection(updated, True),
-                database_name=database_name,
-            )
-        else:
-            insert_connection(
-                connection=json.dumps(updated),
-                database_name=database_name,
-            )
+        row = insert_connection(
+            connection=_catalog_connection(updated, vault_configured),
+            database_name=database_name,
+        )
 
     _refresh_connection_caches()
 
-    if _ingest_scope(updated) != _ingest_scope(stored):
+    if _ingest_scope(updated) != _ingest_scope(stored) or (
+        is_file_database(updated["type"])
+        and row["file_revision"] != row["ingested_file_revision"]
+    ):
         trigger_ingest(updated)
 
     return updated
@@ -383,13 +378,17 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    if _stored_connection(database_name) is None:
+    stored = _stored_connection(database_name)
+    if stored is None:
         return None
 
     # Vault first: `list_connections` prefers a secret over the row, so failing
     # after the row is cleared would resurrect the connection, while failing
     # after the secret is gone cannot.
-    if is_vault_configured():
+    if is_vault_configured() and (
+        not is_file_database(stored.get("type"))
+        or read_secret(database_name, strict=True)
+    ):
         delete_secrets(database_name)
 
     clear_connection(database_name=database_name)

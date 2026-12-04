@@ -32,6 +32,8 @@
   },
   "connections": {
     "clear_connection": "(*, database_name: 'str') -> 'None'",
+    "current_file_revision": "(database_name: 'str') -> 'str | None'",
+    "finish_file_ingest": "(database_name: 'str', revision: 'str') -> 'None'",
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_for_cleanup": "() -> 'list[dict[str, Any]]'",
@@ -163,7 +165,7 @@
   },
   "reset": {
     "ResetResult": "class(object)",
-    "delete_all_data": "(database_name: 'str | None' = None) -> 'ResetResult'",
+    "delete_all_data": "(database_name: 'str | None' = None, *, only_if_detached: 'bool' = False) -> 'ResetResult'",
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
     "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'"
   },

@@ -7,7 +7,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/common/Button';
 import { InputsSearch } from '@/common/InputsSearch';
 import { ButtonTheme, Size } from '@/enums/button';
-import type { RetainedUpload } from '@/types/connection';
+import type {
+	RetainedUpload,
+	RetainedFileDetailsProps,
+	RetainedFilesProps,
+	UploadCleanupChoiceProps,
+} from '@/types/connection';
 import { ConnectionType, connectionDisplayName } from '@/enums/connection';
 import { uploadName, uploadVersion } from '@/lib/database-uploads';
 import {
@@ -39,13 +44,7 @@ export const formatUploadSize = (bytes: number) => {
 export const formatTotalUploadSize = (files: readonly RetainedUpload[]) =>
 	formatUploadSize(files.reduce((total, file) => total + file.size, 0));
 
-export const RetainedFileDetails = ({
-	file,
-	showVersion,
-}: {
-	file: RetainedUpload;
-	showVersion: boolean;
-}) => {
+export const RetainedFileDetails = ({ file, showVersion }: RetainedFileDetailsProps) => {
 	return (
 		<>
 			<span className="break-all font-medium">{uploadName(file.file_path)}</span>
@@ -66,15 +65,7 @@ export const RetainedFiles = ({
 	onCheckedChange,
 	onCleanup,
 	onSelect,
-}: {
-	files: RetainedUpload[];
-	userId: string | undefined;
-	showTypeFilter: boolean;
-	checked: ReadonlySet<string>;
-	onCheckedChange: (paths: Set<string>) => void;
-	onCleanup: (files: RetainedUpload[]) => void;
-	onSelect: (file: RetainedUpload) => void;
-}) => {
+}: RetainedFilesProps) => {
 	const [preferences, setPreferences] = useState(() => readRetainedFilePreferences(userId));
 	const [noticePhase, setNoticePhase] = useState<'hidden' | 'visible' | 'fading'>('hidden');
 	useEffect(() => {
@@ -331,12 +322,7 @@ export const UploadCleanupChoice = ({
 	remove,
 	onChange,
 	disabled,
-}: {
-	paths: string[];
-	remove: boolean;
-	onChange: (remove: boolean) => void;
-	disabled: boolean;
-}) => {
+}: UploadCleanupChoiceProps) => {
 	return (
 		<div className="mt-3 space-y-2">
 			<ul className="max-h-32 list-disc overflow-y-auto pl-5">

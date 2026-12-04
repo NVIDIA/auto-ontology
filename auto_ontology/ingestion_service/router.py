@@ -79,12 +79,14 @@ async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str,
 
 
 @router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
-async def ingest_delete(database_name: str) -> dict[str, str]:
+async def ingest_delete(
+    database_name: str, only_if_detached: bool = False
+) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
     ``database_name`` is required: this endpoint always targets one database.
     """
-    trigger_delete_ingest(database_name)
+    trigger_delete_ingest(database_name, only_if_detached=only_if_detached)
     return {"status": "accepted"}
 
 

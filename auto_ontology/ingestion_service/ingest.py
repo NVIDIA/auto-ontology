@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+import psycopg
+
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import batch_embed_chunks
 from auto_ontology.utils.embedding_rows import (
@@ -25,6 +27,8 @@ from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
 )
+from auto_ontology.dal.connections import current_file_revision, finish_file_ingest
+from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
@@ -82,7 +86,34 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
+@contextmanager
+def _database_work_lock(database_name: str) -> Iterator[None]:
+    # A dedicated session spans both catalog and vector writes. Ordinary DAL
+    # operations keep using their normal transactions while a worker waits.
+    with psycopg.connect(
+        get_postgres_connection_string(), autocommit=True, connect_timeout=3
+    ) as connection:
+        connection.execute(
+            "SELECT pg_advisory_lock(hashtext('auto-ontology:file-ingestion'), hashtext(%s))",
+            (database_name,),
+        )
+        yield
+
+
 def run_ingest(connector: SQLDatabase) -> None:
+    """Ingest the exact file revision the registry opened and acknowledge success."""
+    revision = getattr(connector, "file_revision", None)
+    if not isinstance(revision, str):
+        _run_ingest(connector)
+        return
+    name = connector.database_name
+    with _database_work_lock(name):
+        if current_file_revision(name) == revision:
+            _run_ingest(connector)
+            finish_file_ingest(name, revision)
+
+
+def _run_ingest(connector: SQLDatabase) -> None:
     """Extract, embed, and persist a connector's tabular catalog.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
@@ -215,12 +246,18 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
-def trigger_delete_ingest(database_name: str | None = None) -> None:
+def trigger_delete_ingest(
+    database_name: str | None = None, *, only_if_detached: bool = False
+) -> None:
     """Delete a database's ingested graph and embeddings without blocking."""
 
     def _run() -> None:
         try:
-            delete_all_data(database_name)
+            if only_if_detached and database_name:
+                with _database_work_lock(database_name):
+                    delete_all_data(database_name, only_if_detached=True)
+            else:
+                delete_all_data(database_name)
         except Exception:
             logger.exception(
                 "Background delete-ingest failed for database %s",

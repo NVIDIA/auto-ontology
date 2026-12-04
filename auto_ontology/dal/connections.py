@@ -17,10 +17,12 @@ import logging
 from collections.abc import Callable
 from functools import partial
 from typing import Any
+from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.connectors.vault import read_secret
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
@@ -31,8 +33,8 @@ logger = logging.getLogger(__name__)
 def list_connections() -> list[dict[str, Any]]:
     """Every catalog database's resolved connection.
 
-    Vault wins when it holds a secret for the database name; otherwise the
-    stored value is used. Databases with neither are skipped, which is what
+    Managed file revisions resolve to their saved catalog settings. Other
+    connections prefer Vault, followed by the catalog. Empty rows are skipped, which is what
     makes this "connections" rather than "databases" — an ingested catalog with
     no UI connection has nothing to return.
     """
@@ -53,23 +55,32 @@ def _resolved_connections(
 ) -> list[dict[str, Any]]:
     connections: list[dict[str, Any]] = []
     for row in store().query_read(
-        select(s.catalog_database.c.name, s.catalog_database.c.connection).order_by(
-            s.catalog_database.c.name
-        )
+        select(
+            s.catalog_database.c.name,
+            s.catalog_database.c.connection,
+            s.catalog_database.c.file_revision,
+            s.catalog_database.c.ingested_file_revision,
+        ).order_by(s.catalog_database.c.name)
     ):
-        secret = secret_reader(str(row["name"]))
-        if secret:
-            connections.append(secret)
-            if not include_fallback:
-                continue
         stored = row["connection"]
+        revision = row["file_revision"]
+        if not revision or include_fallback:
+            # Protect legacy Vault references during cleanup even after a managed
+            # file has been updated to catalog-only storage.
+            secret = secret_reader(str(row["name"]))
+            if secret:
+                connections.append(secret)
+                if not include_fallback:
+                    continue
         if stored:
-            # jsonb here, a JSON *string* on the graph node. Callers get the
-            # object either way, so decoding a string keeps a database written
-            # before this column existed readable.
-            connections.append(
-                json.loads(stored) if isinstance(stored, str) else stored
-            )
+            settings = json.loads(stored) if isinstance(stored, str) else stored
+            if revision:
+                settings = {
+                    **settings,
+                    "_file_revision": revision,
+                    "file_ingest_pending": revision != row["ingested_file_revision"],
+                }
+            connections.append(settings)
     return connections
 
 
@@ -90,13 +101,34 @@ def insert_connection(
     # catalog_database row, so the connection is invisible to list_connections
     # and cannot be ingested.
     payload = json.loads(connection) if connection and connection.strip() else None
-    statement = insert(s.catalog_database).values(
-        name=database_name, connection=payload
+    revision = (
+        uuid4().hex if payload and is_file_database(payload.get("type")) else None
     )
+    statement = insert(s.catalog_database).values(
+        name=database_name, connection=payload, file_revision=revision
+    )
+    # Re-saving pending settings retries the same revision. Concurrent workers
+    # can acknowledge it only while it still identifies the saved source.
+    saved_revision = statement.excluded.file_revision
+    if revision:
+        saved_revision = case(
+            (
+                (s.catalog_database.c.file_revision.is_not(None))
+                & (s.catalog_database.c.connection == statement.excluded.connection),
+                s.catalog_database.c.file_revision,
+            ),
+            else_=statement.excluded.file_revision,
+        )
     rows = store().query_write(
         statement.on_conflict_do_update(
             index_elements=[s.catalog_database.c.name],
-            set_={"connection": statement.excluded.connection},
+            set_={
+                "connection": statement.excluded.connection,
+                "file_revision": saved_revision,
+                "ingested_file_revision": s.catalog_database.c.ingested_file_revision
+                if revision
+                else None,
+            },
         ).returning(s.catalog_database)
     )
     return dict(rows[0])
@@ -118,7 +150,28 @@ def clear_connection(*, database_name: str) -> None:
     store().query_write(
         update(s.catalog_database)
         .where(s.catalog_database.c.name == database_name)
-        .values(connection=None)
+        .values(connection=None, file_revision=None, ingested_file_revision=None)
+    )
+
+
+def current_file_revision(database_name: str) -> str | None:
+    rows = store().query_read(
+        select(s.catalog_database.c.file_revision).where(
+            s.catalog_database.c.name == database_name
+        )
+    )
+    return rows[0]["file_revision"] if rows else None
+
+
+def finish_file_ingest(database_name: str, revision: str) -> None:
+    """A late completion cannot acknowledge a newer save or a removed connection."""
+    store().query_write(
+        update(s.catalog_database)
+        .where(
+            s.catalog_database.c.name == database_name,
+            s.catalog_database.c.file_revision == revision,
+        )
+        .values(ingested_file_revision=revision)
     )
 
 

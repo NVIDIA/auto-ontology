@@ -60,7 +60,7 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
     public_connection = {
         key: value
         for key, value in connection.items()
-        if key not in service.SECRET_FIELDS
+        if key not in service.SECRET_FIELDS and key != "_file_revision"
     }
     return {
         "database_name": str(connection.get("database") or ""),

@@ -451,7 +451,12 @@ def test_cleanup_protects_both_versions_after_an_incomplete_vault_update(
 ) -> None:
     stored = {"type": "sqlite", "file_path": "previous.db"}
     newer = {"type": "sqlite", "file_path": "current.db"}
-    conn.insert_connection(connection=json.dumps(stored), database_name=world.prefix)
+    # A record written by the pre-revision implementation, which wrote to Vault first.
+    store().query_write(
+        s.catalog_database.update()
+        .where(s.catalog_database.c.name == world.prefix)
+        .values(connection=stored, file_revision=None)
+    )
 
     def read(name: str, *, strict: bool = False) -> dict | None:
         return newer if name == world.prefix else None
@@ -464,3 +469,71 @@ def test_cleanup_protects_both_versions_after_an_incomplete_vault_update(
 
 def test_verify_connectivity_succeeds_against_a_live_store() -> None:
     conn.verify_connectivity()
+
+
+def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
+    from auto_ontology.dal.reset import delete_all_data
+
+    settings = {"type": "sqlite", "file_path": "orders.db", "database": world.prefix}
+    first = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )
+    conn.clear_connection(database_name=world.prefix)
+    second = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )
+    assert second["file_revision"] != first["file_revision"]
+    result = delete_all_data(world.prefix, only_if_detached=True)
+    assert result.data_rows == result.semantic_rows == 0
+    assert conn.current_file_revision(world.prefix) == second["file_revision"]
+    assert any(
+        row.get("file_path") == "orders.db"
+        for row in conn.list_connections_for_cleanup()
+    )
+
+    conn.clear_connection(database_name=world.prefix)
+    delete_all_data(world.prefix, only_if_detached=True)
+    assert not store().query_read(
+        s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_only_successful_ingestion_of_the_saved_revision_clears_pending(
+    world, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from auto_ontology.ingestion_service import ingest
+
+    def save(path: str) -> str:
+        settings = {"type": "duckdb", "database": world.prefix, "file_path": path}
+        return conn.insert_connection(
+            connection=json.dumps(settings), database_name=world.prefix
+        )["file_revision"]
+
+    def pending() -> bool:
+        return next(
+            row["file_ingest_pending"]
+            for row in conn.list_connections()
+            if row.get("database") == world.prefix
+        )
+
+    first = save("one.db")
+    second = save("two.db")
+    worker = Mock(side_effect=RuntimeError("worker unavailable"))
+    monkeypatch.setattr(ingest, "_run_ingest", worker)
+    source = SimpleNamespace(database_name=world.prefix, file_revision=second)
+    ingest.run_ingest(SimpleNamespace(database_name=world.prefix, file_revision=first))
+    worker.assert_not_called()
+    with pytest.raises(RuntimeError, match="worker unavailable"):
+        ingest.run_ingest(source)
+    assert pending()
+    assert save("two.db") == second
+    worker.side_effect = None
+    ingest.run_ingest(source)
+    assert not pending()
+    assert save("two.db") == second and not pending()
+    third = save("three.db")
+    conn.finish_file_ingest(world.prefix, second)
+    assert third != second and pending()

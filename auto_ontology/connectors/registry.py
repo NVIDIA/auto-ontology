@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
 
+from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
@@ -67,6 +68,7 @@ class _PendingFile:
     schemas: list[str] | None
     table_filter: TableFilter
     retry_at: float
+    revision: str | None = None
     delay: float = 1.0
 
 
@@ -299,17 +301,20 @@ def _load_connectors() -> list[SQLDatabase]:
     if _connectors is None:
         from auto_ontology.dal.connections import list_connections
 
-        # Each spec is (connection_string, schema_allowlist, table_filter). The
+        # Specs carry the connection URL, schema/table filters and optional file revision. The
         # schema filter is honoured only during ingestion introspection
         # (Databricks, Snowflake, Kyuubi, Trino, and BigQuery); it is inert for retrieval,
         # which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
         try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
+            specs: list[tuple[str, list[str] | None, TableFilter, str | None]] = [
                 (
                     build_connection_string(conn),
                     _schema_filter(conn),
                     _table_filter(conn),
+                    conn.get("_file_revision")
+                    if is_file_database(conn.get("type"))
+                    else None,
                 )
                 for conn in list_connections()
             ]
@@ -321,7 +326,7 @@ def _load_connectors() -> list[SQLDatabase]:
             # connection cannot express a table filter.
             raw = os.environ.get("CONNECTION_STRINGS", "")
             specs = [
-                (connection_string, None, TableFilter())
+                (connection_string, None, TableFilter(), None)
                 for connection_string in parse_connection_strings(raw)
             ]
         if not specs:
@@ -333,7 +338,7 @@ def _load_connectors() -> list[SQLDatabase]:
 
         loaded: list[SQLDatabase | _PendingFile] = []
         seen_database_names: set[str] = set()
-        for cs, schemas, table_filter in specs:
+        for cs, schemas, table_filter, revision in specs:
             try:
                 connector = create_connector(
                     cs, schemas=schemas, table_filter=table_filter
@@ -343,10 +348,14 @@ def _load_connectors() -> list[SQLDatabase]:
                 # databases offline. create_connector already logs the failure.
                 if cs.startswith(("duckdb+file:///", "sqlite+file:///")):
                     loaded.append(
-                        _PendingFile(cs, schemas, table_filter, monotonic() + 1)
+                        _PendingFile(
+                            cs, schemas, table_filter, monotonic() + 1, revision
+                        )
                     )
                     continue
                 raise
+            if revision:
+                connector.file_revision = revision
             database_name = connector.database_name
             if database_name in seen_database_names:
                 logger.warning(
@@ -363,9 +372,12 @@ def _load_connectors() -> list[SQLDatabase]:
             if not isinstance(entry, _PendingFile) or monotonic() < entry.retry_at:
                 continue
             try:
-                _connectors[index] = create_connector(
+                connector = create_connector(
                     entry.url, schemas=entry.schemas, table_filter=entry.table_filter
                 )
+                if entry.revision:
+                    connector.file_revision = entry.revision
+                _connectors[index] = connector
             except Exception:
                 entry.delay = min(60.0, 2 * entry.delay)
                 entry.retry_at = monotonic() + entry.delay

@@ -170,6 +170,16 @@
               "title": "Database Name",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "only_if_detached",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Only If Detached",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

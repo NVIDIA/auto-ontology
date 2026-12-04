@@ -7,6 +7,8 @@ import { ConnectionType } from '@/enums/connection';
 type DatabaseFileInput = {
 	type: ConnectionType.DUCKDB | ConnectionType.SQLITE;
 	file_path: string;
+	/** Read-only status returned by the catalog for a saved revision. */
+	file_ingest_pending?: boolean;
 };
 
 export type DatabricksConnectionParams = {
@@ -141,4 +143,26 @@ export type UploadCleanupResult = {
 	already_missing: string[];
 	in_use: string[];
 	failed: string[];
+};
+
+export type RetainedFileDetailsProps = {
+	file: RetainedUpload;
+	showVersion: boolean;
+};
+
+export type RetainedFilesProps = {
+	files: RetainedUpload[];
+	userId: string | undefined;
+	showTypeFilter: boolean;
+	checked: ReadonlySet<string>;
+	onCheckedChange: (paths: Set<string>) => void;
+	onCleanup: (files: RetainedUpload[]) => void;
+	onSelect: (file: RetainedUpload) => void;
+};
+
+export type UploadCleanupChoiceProps = {
+	paths: string[];
+	remove: boolean;
+	onChange: (remove: boolean) => void;
+	disabled: boolean;
 };

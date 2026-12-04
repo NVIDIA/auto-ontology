@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-import hvac
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
 
 import duckdb
+import hvac
 import pytest
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
@@ -145,3 +145,40 @@ def test_vault_catalog_retains_only_file_settings() -> None:
     assert json.loads(service._catalog_connection(settings, True)) == {
         key: value for key, value in settings.items() if key != "password"
     }
+
+
+def test_failed_catalog_save_does_not_orphan_a_file_reference_in_vault(
+    file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "list_connections", lambda: [])
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    write = Mock()
+    monkeypatch.setattr(service, "write_secret", write)
+    monkeypatch.setattr(
+        service,
+        "insert_connection",
+        Mock(side_effect=RuntimeError("catalog unavailable")),
+    )
+    with pytest.raises(RuntimeError, match="catalog unavailable"):
+        service.create_connection(connection=file_source)
+    write.assert_not_called()
+
+
+def test_resaving_file_retries_only_unfinished_ingest(
+    file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = {**file_source, "database": "orders"}
+    monkeypatch.setattr(service, "list_connections", lambda: [settings])
+    monkeypatch.setattr(service, "is_vault_configured", lambda: False)
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    row = {"file_revision": "current", "ingested_file_revision": "previous"}
+    monkeypatch.setattr(service, "insert_connection", Mock(return_value=row))
+    ingest = Mock()
+    monkeypatch.setattr(service, "trigger_ingest", ingest)
+
+    service.update_connection(database_name="orders", connection=settings)
+    ingest.assert_called_once_with(settings)
+    row["ingested_file_revision"] = "current"
+    ingest.reset_mock()
+    service.update_connection(database_name="orders", connection=settings)
+    ingest.assert_not_called()

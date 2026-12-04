@@ -83,8 +83,9 @@ def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
     # catalog and ingestion services are substituted.
     catalog = {}
 
-    def store(connection: str, database_name: str) -> None:
+    def store(connection: str, database_name: str) -> dict[str, Any]:
         catalog[database_name] = json.loads(connection)
+        return {"file_revision": "new", "ingested_file_revision": None}
 
     monkeypatch.setattr(service, "insert_connection", store)
     monkeypatch.setattr(service, "is_vault_configured", lambda: False)
