@@ -16,9 +16,7 @@ from auto_ontology.dal.datasources import (
     fetch_table_context,
 )
 from auto_ontology.infra.feature_flags import (
-    is_distinct_value_probing_enabled,
-    is_semantic_fk_db_query_prevented,
-    is_table_sql_attribute_extraction_enabled,
+    is_flag_enabled,
 )
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
@@ -29,6 +27,47 @@ from auto_ontology.semantic.visit_enter import process_table, reset_sampling_bre
 logger = logging.getLogger(__name__)
 
 _WORKERS = 3
+_FAILED_TABLE_LOG_LIMIT = 20
+
+# Returned by a table worker whose processing raised, so the run can tell a
+# failed table from one it skipped on purpose (no columns, or cancelled).
+_FAILED = object()
+
+
+def _summarize_table_names(table_names: list[str]) -> str:
+    """Keep failure logs bounded while the exception retains every table name."""
+    names = sorted(table_names)
+    shown = ", ".join(names[:_FAILED_TABLE_LOG_LIMIT])
+    omitted = len(names) - _FAILED_TABLE_LOG_LIMIT
+    return f"{shown}, and {omitted} more" if omitted > 0 else shown
+
+
+class TableCompilationError(RuntimeError):
+    """One or more tables raised during :func:`compile_semantic_layer`.
+
+    Raised only after every table has had its turn, so one bad table still
+    does not stop the others. It carries the count of tables that did compile,
+    so a caller can finish the stages that build on them before re-raising.
+
+    A later pass retries only tables with no Term. A table that raised after
+    its Term was written (``commit_terms`` writes the Term and its column links
+    separately) keeps a partial Term and is not retried; this error is what
+    reports it, but nothing here repairs it.
+    """
+
+    def __init__(self, failed_tables: list[str], compiled: int, total: int) -> None:
+        self.failed_tables = failed_tables
+        self.compiled = compiled
+        self.total = total
+        super().__init__(
+            f"{len(failed_tables)} of {total} table(s) failed to compile: "
+            f"{_summarize_table_names(failed_tables)}"
+        )
+
+
+def _qualified_name(table: dict) -> str:
+    schema = table.get("schema_name")
+    return f"{schema}.{table['name']}" if schema else table["name"]
 
 
 class _OrderedCommitQueue:
@@ -139,6 +178,10 @@ def compile_semantic_layer(
     extraction run concurrently). Term commits run in canonical table order,
     making ownership of an unqualified colliding name deterministic while
     leaving the expensive LLM work parallel.
+
+    Returns the number of tables compiled. A table that raises does not stop
+    the others; once every table has run, :class:`TableCompilationError` is
+    raised naming the failed ones, so the pass is not reported as a success.
     """
     # A warehouse that was unreachable during an earlier run in this worker
     # must not stay un-sampled for this one.
@@ -152,23 +195,40 @@ def compile_semantic_layer(
     # Read once per run, not once per table: the flag lives in Postgres and
     # tables are processed in parallel, so a per-table read would be hundreds
     # of connections and could also change mid-run.
-    is_probe_distinct_values = is_distinct_value_probing_enabled()
+    is_probe_distinct_values = is_flag_enabled("distinct_value_probing_enabled")
     if not is_probe_distinct_values:
         logger.info(
             "Distinct value probing is disabled in settings — sampling rows as "
             "usual, but skipping the per-column DISTINCT probes"
         )
-    is_probe_key_values = not is_semantic_fk_db_query_prevented()
+    is_probe_key_values = is_flag_enabled("semantic_fk_validation_enabled")
     if not is_probe_key_values:
         logger.info(
-            "PREVENT_SEMANTIC_FK_DB_QUERIES is set — skipping the key-value "
-            "probes semantic FK resolution would compare"
+            "semantic_fk_validation is off — skipping the key-value probes "
+            "semantic FK resolution would compare"
         )
-    is_extract_table_sql_attributes = is_table_sql_attribute_extraction_enabled()
+    is_extract_table_sql_attributes = is_flag_enabled("table_sql_attributes_enabled")
     if is_extract_table_sql_attributes:
         logger.info(
-            "ENABLE_TABLE_SQL_ATTRIBUTES is set — proposing SQL attributes from "
-            "each term's columns"
+            "table_sql_attributes is on — proposing SQL attributes from each "
+            "term's columns"
+        )
+
+    # Read once per run for the same reason as the flags above.
+    is_mark_junction_tables = is_flag_enabled("junction_tables_enabled")
+    if is_mark_junction_tables:
+        logger.info(
+            "junction_tables is on — marking tables the FK-detection call "
+            "classifies as junctions"
+        )
+    is_generate_descriptions = is_flag_enabled("description_generation_enabled")
+    is_profile_uniqueness = is_flag_enabled("data_profiling_enabled")
+    is_capture_sample_values = is_flag_enabled("columns_sample_values_enabled")
+    is_detect_date_formats = is_flag_enabled("date_time_format_detection_enabled")
+    if is_generate_descriptions:
+        logger.info(
+            "description_generation is on — writing LLM descriptions for "
+            "undocumented columns"
         )
 
     # Set the first time a table is dropped, so the "we are cancelling" line is
@@ -177,7 +237,7 @@ def compile_semantic_layer(
 
     def _process(
         table: dict, position: int, display_index: int
-    ) -> ProcessTableResult | None:
+    ) -> ProcessTableResult | object | None:
         commit_slot = _OrderedCommitSlot(commit_queue, position)
         table_name = table["name"]
         # Checked here rather than before submitting: every table is queued up
@@ -218,15 +278,21 @@ def compile_semantic_layer(
                 probe_distinct_values=is_probe_distinct_values,
                 probe_key_values=is_probe_key_values,
                 extract_table_sql_attributes=is_extract_table_sql_attributes,
+                mark_junction_tables=is_mark_junction_tables,
+                generate_descriptions=is_generate_descriptions,
+                profile_uniqueness=is_profile_uniqueness,
+                capture_sample_values=is_capture_sample_values,
+                detect_date_formats=is_detect_date_formats,
                 commit_slot=commit_slot,
             )
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)
-            return None
+            return _FAILED
         finally:
             commit_slot.skip_if_unused()
 
     count = 0
+    failed_tables: list[str] = []
     sql_attr_failures: dict[str, list[str]] = {}
 
     if embedder is not None:
@@ -239,7 +305,9 @@ def compile_semantic_layer(
         }
         for future in as_completed(futures):
             result = future.result()
-            if result is not None:
+            if result is _FAILED:
+                failed_tables.append(_qualified_name(futures[future]))
+            elif result is not None:
                 count += 1
                 logger.debug(
                     "  terms=%s attrs=%s sql_attrs=%s",
@@ -248,9 +316,7 @@ def compile_semantic_layer(
                     result.sql_attr_names,
                 )
                 if result.sql_attr_failed_terms:
-                    table = futures[future]
-                    schema = table.get("schema_name")
-                    qualified = f"{schema}.{table['name']}" if schema else table["name"]
+                    qualified = _qualified_name(futures[future])
                     sql_attr_failures[qualified] = result.sql_attr_failed_terms
 
     if sql_attr_failures:
@@ -264,12 +330,26 @@ def compile_semantic_layer(
             ),
         )
 
-    if is_cancelled():
+    cancelled = is_cancelled()
+    if failed_tables:
+        logger.error(
+            "Compilation %s with failures — %d table(s) processed, %d failed: %s",
+            "cancelled" if cancelled else "complete",
+            count,
+            len(failed_tables),
+            _summarize_table_names(failed_tables),
+        )
+
+    if cancelled:
         logger.info(
             "Compilation cancelled — %d of %d table(s) compiled before stopping",
             count,
             len(tables),
         )
-    else:
+    elif not failed_tables:
         logger.info("Compilation complete — %d table(s) processed", count)
+
+    if failed_tables:
+        # This pass must not be recorded as a success with tables missing.
+        raise TableCompilationError(sorted(failed_tables), count, len(tables))
     return count

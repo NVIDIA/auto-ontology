@@ -11,12 +11,17 @@ the run itself with a KumoRFM prediction's response, or hands off to
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any, Dict
 
 from langchain_core.messages import AIMessage
 
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
 from auto_ontology.retrieval.text_to_sql.models import SQLGenerationModel
+from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
+    synthesize_answer,
+)
+from auto_ontology.retrieval.text_to_sql.react.config import answer_synthesis_enabled
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.loop import run_episode
 from auto_ontology.retrieval.text_to_sql.react.mode import ToolName, episode_mode
@@ -48,6 +53,8 @@ def _tool_thought(call: dict[str, Any]) -> str:
         return f"Looking through past conversations: {args.get('query', '')}"
     if name == ToolName.RETRIEVE:
         return f"Searching for: {args.get('query', '')}"
+    if name == ToolName.READ_TURN:
+        return f"Reading turn {args.get('turn', '')} of {args.get('conversation', '')}."
     if name == ToolName.RUN_SQL and str(args.get("final")).lower() != "true":
         return "Running a query to check the data."
     if name == ToolName.PREDICT:
@@ -97,6 +104,7 @@ class ReactSQLAgent(BaseAgent):
             information_answers=sources["information"],
             conversation_answers=sources["conversation"],
             question=get_standalone_question(state),
+            evidence=state.get("evidence") or "",
             prediction_llm=state.get("llm"),
             custom_prompts=state.get("custom_prompts") or "",
         )
@@ -127,6 +135,16 @@ class ReactSQLAgent(BaseAgent):
                 record_thought(path_state, STEP_NAME, _tool_thought(call))
         path_state["react_trajectory"] = result.trajectory
         path_state["react_end_reason"] = result.reason
+        # What the answer said it rests on, sorted against what was shown.
+        # Beside the trajectory rather than in it: the trajectory is what the
+        # model saw, and this is what was made of it afterwards. Cleared first:
+        # path_state arrives from the turn before, and its record is not this one's.
+        path_state.pop("react_citations", None)
+        path_state.pop("react_unread_refused", None)
+        if ctx.citations is not None:
+            path_state["react_citations"] = asdict(ctx.citations)
+        if ctx.unread_refused:
+            path_state["react_unread_refused"] = list(ctx.unread_refused)
         path_state["relevant_tables"] = list(ctx.seen_tables.values())
 
         if result.prediction is not None:
@@ -178,15 +196,37 @@ class ReactSQLAgent(BaseAgent):
                 path_state["relevant_tables"], ctx.submitted_database
             )
         path_state["sql_code"] = submission.sql
+        analyses_used = custom_analyses_used(ctx, submission.sql, dialect)
+        if answer_synthesis_enabled():
+            # ``state["llm"]`` is the non-reasoning client (``text_to_sql.main``
+            # builds it with ``get_non_reasoning_llm_client``); the reasoning model
+            # is ``state["reasoning_llm"]`` and stays on the loop. If the
+            # non-reasoning call fails, ``invoke_with_structured_output`` retries
+            # once on the reasoning model before synthesis gives up to the
+            # rows-only answer.
+            answer = synthesize_answer(
+                state["llm"],
+                question=get_standalone_question(state),
+                sql=submission.sql,
+                draft=submission.response,
+                assumptions=submission.assumptions,
+                result=submission.db_response.result,
+                sliced=bool(getattr(submission.db_response, "sliced", False)),
+                semantic_metadata={
+                    "relevant_tables": path_state["relevant_tables"],
+                    "custom_analyses_used": analyses_used,
+                },
+            )
+        else:
+            # Off by default: the answer is what the model wrote at ``submit``.
+            answer = submission.response or "Here is the result of the query."
         path_state["sql_generation_result"] = SQLGenerationModel(
             thought=submission.assumptions or _NO_ASSUMPTIONS,
             sql_code=submission.sql,
-            response=submission.response or "Here is the result of the query.",
+            response=answer,
         )
         path_state["sql_response_from_db"] = submission.db_response.result
-        path_state["custom_analyses_used"] = custom_analyses_used(
-            ctx, submission.sql, dialect
-        )
+        path_state["custom_analyses_used"] = analyses_used
         path_state.setdefault("candidates", [])
         if ctx.numeric_type_alignment:
             path_state["result_numeric_kinds"] = submission.db_response.numeric_kinds

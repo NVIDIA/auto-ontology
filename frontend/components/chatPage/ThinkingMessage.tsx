@@ -21,7 +21,7 @@ type ThinkingMessageProps = {
 
 const Dot = ({ delay }: { delay: string }) => (
 	<span
-		className="inline-block h-1.5 w-1.5 rounded-full bg-brand"
+		className="inline-block h-1.5 w-1.5 rounded-full bg-action"
 		style={{
 			animation: 'thinking-bounce 1.2s linear infinite',
 			animationDelay: delay,
@@ -44,10 +44,10 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 
 			<div className="w-full max-w-[80%] rounded-2xl bg-zinc-100 px-4 py-3 dark:bg-zinc-800">
 				<div className="mb-2 flex items-center gap-2">
-					<div className="flex h-6 w-6 items-center justify-center rounded-md bg-brand/15">
-						<BrandLogo className="h-4 w-4 text-brand" />
+					<div className="flex h-6 w-6 items-center justify-center rounded-md bg-action-light-hover">
+						<BrandLogo className="h-4 w-4" />
 					</div>
-					<span className="text-xs font-semibold text-body dark:text-zinc-200">
+					<span className="text-xs font-semibold text-body">
 						<BrandName /> Agent
 					</span>
 				</div>
@@ -57,18 +57,16 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 						{completedSteps.map((step, i) => (
 							<li
 								key={`${step.node}-${i}`}
-								className="flex items-start gap-2 text-xs text-secondary dark:text-zinc-400"
+								className="flex items-start gap-2 text-xs text-secondary"
 							>
 								<Icon
 									name={IconName.Check}
-									className="mt-0.5 h-3 w-3 shrink-0 text-brand"
+									className="mt-0.5 h-3 w-3 shrink-0 text-action"
 								/>
 								<span>
 									<span>{step.label}</span>
 									{step.thought && (
-										<span className="block text-secondary dark:text-zinc-500">
-											{step.thought}
-										</span>
+										<span className="block text-secondary">{step.thought}</span>
 									)}
 								</span>
 							</li>
@@ -78,10 +76,10 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 
 				<div className="flex w-full flex-col items-start gap-2">
 					{activeStep && (
-						<span className="text-sm text-heading dark:text-zinc-100">
+						<span className="text-sm text-heading">
 							<span>{activeStep.label}</span>
 							{activeStep.thought && (
-								<span className="block text-xs font-normal text-secondary dark:text-zinc-400">
+								<span className="block text-xs font-normal text-secondary">
 									{activeStep.thought}
 								</span>
 							)}

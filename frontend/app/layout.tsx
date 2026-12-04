@@ -4,7 +4,7 @@
 
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { Geist_Mono } from 'next/font/google';
 import { TooltipProvider } from '@nvidia/foundations-react-core';
 import {
 	HydrationBoundary,
@@ -15,16 +15,19 @@ import {
 } from '@tanstack/react-query';
 import { BrandingProvider } from '@/common/Branding';
 import { automaticForeground } from '@/lib/branding-colors';
-import { getBranding } from '@/lib/branding';
+import { DEFAULT_BRAND_NAME, getBranding } from '@/lib/branding';
 import { NavRail } from '@/common/NavRail';
 import { AppTopBar } from '@/common/AppTopBar';
 import { BreadcrumbProvider } from '@/contexts/BreadcrumbContext';
 import { QueryProvider } from '@/contexts/QueryProvider';
 import { getCurrentSession } from '@/auth/auth-guards';
 import { Role } from '@/enums/auth';
+import { getAnalysisFlags } from '@/lib/server/analysisFlags';
 import { connectionQueries } from '@/lib/queries/connections';
 import { tagQueries } from '@/lib/queries/tags';
 import { zoneQueries } from '@/lib/queries/zones';
+import packageJson from '../package.json';
+import { THEME_INIT_SCRIPT } from '@/lib/theme';
 import './globals.css';
 
 const isLoginOrOauthPath = (pathname: string): boolean =>
@@ -35,11 +38,6 @@ const isLoginOrOauthPath = (pathname: string): boolean =>
 	pathname === '/oauth' ||
 	pathname.startsWith('/oauth/');
 
-const geistSans = Geist({
-	variable: '--font-geist-sans',
-	subsets: ['latin'],
-});
-
 const geistMono = Geist_Mono({
 	variable: '--font-geist-mono',
 	subsets: ['latin'],
@@ -47,9 +45,13 @@ const geistMono = Geist_Mono({
 
 export const generateMetadata = async (): Promise<Metadata> => {
 	const brand = await getBranding();
+	const isDefaultName = brand.name === DEFAULT_BRAND_NAME;
 	return {
-		title: { default: brand.name, template: `%s · ${brand.name}` },
-		description: brand.name,
+		title: {
+			default: brand.name,
+			template: isDefaultName ? 'Auto Ontology - %s' : `%s · ${brand.name}`,
+		},
+		description: isDefaultName ? 'NVIDIA Auto Ontology' : brand.name,
 		icons: { icon: brand.favicon },
 	};
 };
@@ -93,24 +95,41 @@ export default async function RootLayout({
 	children: React.ReactNode;
 }>) {
 	const [session, brand] = await Promise.all([getCurrentSession(), getBranding()]);
-	const { primary, secondary } = brand;
-	const foreground = brand.primaryForeground ?? automaticForeground(primary);
-	const secondaryForeground = brand.secondaryForeground ?? automaticForeground(secondary);
+	const brandStyles = [
+		brand.customPrimary &&
+			`--branding-primary:${brand.primary};--branding-foreground:${brand.primaryForeground ?? automaticForeground(brand.primary)}`,
+		brand.customSecondary &&
+			`--branding-secondary:${brand.secondary};--branding-secondary-foreground:${brand.secondaryForeground ?? automaticForeground(brand.secondary)}`,
+	]
+		.filter(Boolean)
+		.join(';');
 	const isAdmin = session?.user.role === Role.Admin;
 	// Injected at runtime by the Helm chart from the chart version (.Chart.Version).
-	const appVersion = process.env.APP_VERSION;
+	// Falls back to the package version where the chart does not set it (local dev).
+	const appVersion = process.env.APP_VERSION || packageJson.version;
 	const pathname = (await headers()).get('x-auto-ontology-pathname') ?? '';
 	const showAppChrome = Boolean(session) && !isLoginOrOauthPath(pathname);
 	// Only read where `showAppChrome` holds, which is where there is a session.
 	const userId = session?.user.id ?? '';
+	// The Analysis page has nothing to show when neither kind of analysis is on.
+	const analysisFlags = showAppChrome ? await getAnalysisFlags() : null;
+	const showAnalysis = analysisFlags
+		? analysisFlags.customAnalysisEnabled || analysisFlags.pqlAnalysisEnabled
+		: true;
 
 	return (
 		<html
 			lang="en"
-			className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+			data-brand-primary={brand.customPrimary ? '' : undefined}
+			data-brand-secondary={brand.customSecondary ? '' : undefined}
+			className={`${geistMono.variable} h-full font-sans antialiased`}
+			suppressHydrationWarning
 		>
-			<body className="flex h-full flex-col bg-white text-heading dark:bg-zinc-950 dark:text-zinc-100">
-				<style>{`:root{--branding-primary:${primary};--branding-secondary:${secondary};--branding-foreground:${foreground};--branding-secondary-foreground:${secondaryForeground}}`}</style>
+			<head>
+				<script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+				{brandStyles && <style>{`:root{${brandStyles}}`}</style>}
+			</head>
+			<body className="flex h-full flex-col bg-surface-default text-heading dark:bg-zinc-950">
 				<BrandingProvider brand={{ name: brand.name, logo: brand.logo }}>
 					<QueryProvider>
 						<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
@@ -122,7 +141,10 @@ export default async function RootLayout({
 									<BreadcrumbProvider>
 										<AppTopBar version={appVersion} />
 										<div className="flex min-h-0 flex-1">
-											<NavRail isAdmin={isAdmin} />
+											<NavRail
+												isAdmin={isAdmin}
+												showAnalysis={showAnalysis}
+											/>
 											<div className="min-w-0 flex-1">{children}</div>
 										</div>
 									</BreadcrumbProvider>

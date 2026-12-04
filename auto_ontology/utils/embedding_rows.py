@@ -24,6 +24,7 @@ from typing import Any, Iterable
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.utils.sample_values import parse_sample_values
 
 logger = logging.getLogger(__name__)
 
@@ -82,11 +83,23 @@ class CatalogEmbeddingRowsOp:
         # their columns merged into one bucket — which would both bloat each
         # table's text and double-emit every column row per duplicate.
         columns_by_table: dict[tuple[str, str], list[Any]] = {}
+        declared = {
+            (str(t.get("table_schema", "")), str(t.get("table_name", "")))
+            for _, t in tables_df.iterrows()
+        }
+        folded: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for schema, name in declared:
+            folded.setdefault((schema.lower(), name.lower()), []).append((schema, name))
         for _, col in columns_df.iterrows():
             key = (
-                str(col.get("table_schema", "")).lower(),
-                str(col.get("table_name", "")).lower(),
+                str(col.get("table_schema", "")),
+                str(col.get("table_name", "")),
             )
+            if key not in declared:
+                owners = folded.get((key[0].lower(), key[1].lower()), [])
+                if len(owners) != 1:
+                    continue
+                key = owners[0]
             columns_by_table.setdefault(key, []).append(col)
 
         rows: list[dict[str, Any]] = []
@@ -97,9 +110,7 @@ class CatalogEmbeddingRowsOp:
                 "" if pd.isna(v := table.get("description")) else str(v).strip()
             )
             schema_name = str(table.get("table_schema", ""))
-            columns = columns_by_table.get(
-                (schema_name.lower(), table_name.lower()), []
-            )
+            columns = columns_by_table.get((schema_name, table_name), [])
 
             table_text = build_table_text(
                 table_name=table_name,
@@ -128,7 +139,9 @@ class CatalogEmbeddingRowsOp:
                 column_description = (
                     "" if pd.isna(v := column.get("description")) else str(v).strip()
                 )
-                sample_values = (column.get("sample_values") or [])[:5]
+                sample_values = (
+                    parse_sample_values(column.get("sample_values")) or []
+                )[:5]
                 column_text = build_column_text(
                     column_name=column_name,
                     column_description=column_description,

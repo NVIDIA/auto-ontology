@@ -6,10 +6,13 @@ import { getPrisma } from '@/lib/prisma';
 
 import { hexColor } from '@/lib/branding-colors';
 
+export const DEFAULT_BRAND_NAME = 'Auto Ontology — NVIDIA';
+
+const NVIDIA_GREEN = '#76b900';
 const defaults = {
-	name: process.env.BRANDING_DEFAULT_NAME || 'Auto Ontology — NVIDIA',
-	primary: hexColor(process.env.BRANDING_DEFAULT_PRIMARY) ?? '#76b900',
-	secondary: hexColor(process.env.BRANDING_DEFAULT_SECONDARY) ?? '#76b900',
+	name: process.env.BRANDING_DEFAULT_NAME || DEFAULT_BRAND_NAME,
+	primary: hexColor(process.env.BRANDING_DEFAULT_PRIMARY) ?? NVIDIA_GREEN,
+	secondary: hexColor(process.env.BRANDING_DEFAULT_SECONDARY) ?? NVIDIA_GREEN,
 	logo: process.env.BRANDING_DEFAULT_LOGO || '/favicon.svg',
 	favicon: process.env.BRANDING_DEFAULT_FAVICON || '/favicon.svg',
 };
@@ -32,12 +35,18 @@ export const getBranding = cache(async () => {
 		},
 	});
 	const version = saved?.updatedAt.getTime();
+	const primary = hexColor(saved?.primary) ?? defaults.primary;
+	const secondary = hexColor(saved?.secondary) ?? defaults.secondary;
+	const primaryForeground = hexColor(saved?.primaryForeground);
+	const secondaryForeground = hexColor(saved?.secondaryForeground);
 	return {
 		name: saved?.name ?? defaults.name,
-		primary: hexColor(saved?.primary) ?? defaults.primary,
-		secondary: hexColor(saved?.secondary) ?? defaults.secondary,
-		primaryForeground: hexColor(saved?.primaryForeground),
-		secondaryForeground: hexColor(saved?.secondaryForeground),
+		primary,
+		secondary,
+		primaryForeground,
+		secondaryForeground,
+		customPrimary: primary.toLowerCase() !== NVIDIA_GREEN || primaryForeground !== null,
+		customSecondary: secondary.toLowerCase() !== NVIDIA_GREEN || secondaryForeground !== null,
 		logo: saved?.logoMime
 			? `/api/branding/logo?v=${version}`
 			: (saved?.logoUrl ?? defaults.logo),

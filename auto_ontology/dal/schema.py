@@ -215,6 +215,8 @@ catalog_schema = Table(
     _certified("description_certified"),
     _imported_id(),
     _owner_id(),
+    # When the schema entered the catalog: the database page's "Added".
+    Column("created", DateTime(timezone=True), server_default=func.now()),
     UniqueConstraint("database_id", "name", name="uq_catalog_schema_database_name"),
 )
 
@@ -308,6 +310,11 @@ catalog_column = Table(
     # deliberately independent: removing an automatically assigned PII tag is
     # a user override and must not make the next ingest add it back.
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
+    # Set by semantic compilation when the column's own description says it
+    # carries no useful information. Such a column keeps its description, but
+    # gets no ColumnAttribute, is never the source or target of a SEMANTIC_FK,
+    # and is left out of the tables text-to-SQL retrieve shows.
+    Column("is_not_useful", Boolean, nullable=False, server_default=text("false")),
     _imported_id(),
     UniqueConstraint("table_id", "name", name="uq_catalog_column_table_name"),
 )
@@ -801,10 +808,25 @@ term = Table(
     Column("synonyms", ARRAY(Text), nullable=True),
     _certified("name_certified"),
     _certified("description_certified"),
+    # Whether compilation's model produced this Term, or a deterministic
+    # placeholder stood in when the model step failed (#533). A placeholder is
+    # the table's name and a template description, not meaning, so it must not
+    # pass for one. ``generation_note`` says why the placeholder was used.
+    Column(
+        "generation_status",
+        Text,
+        nullable=False,
+        server_default=text("'generated'"),
+    ),
+    Column("generation_note", Text, nullable=True),
     _owner_id(),
     *_edited(),
     _imported_id(),
     UniqueConstraint("name", "source", name="uq_term_name_source"),
+    CheckConstraint(
+        "generation_status IN ('generated', 'fallback')",
+        name="generation_status_value",
+    ),
 )
 
 # REPRESENTS: Table -> Term.

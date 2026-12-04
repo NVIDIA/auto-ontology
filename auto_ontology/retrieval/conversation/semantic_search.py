@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from typing import Any
 
 from auto_ontology.conversations.semantic import store as semantic_store
@@ -91,6 +92,15 @@ class SemanticHits:
     edges: list[dict[str, Any]] = field(default_factory=list)
     #: Ids of nodes that arrived only because a path they sit on matched.
     via_paths: list[str] = field(default_factory=list)
+    #: ``(conversation_id, turn_index)`` of the turns in *turns* that something
+    #: matched, best first.
+    #:
+    #: *turns* is ordered for reading and says nothing about how well any of it
+    #: answers the question. A caller that can only afford to show some of the
+    #: turns in full needs both orders: this one to choose which, the other to
+    #: print them. Widened neighbours are absent -- a neighbour is context for
+    #: a match, not a match.
+    by_relevance: list[tuple[str, int]] = field(default_factory=list)
 
     @property
     def node_turns(self) -> int:
@@ -311,7 +321,11 @@ def search_semantic(
     # that matched.
     half_edges = semantic_store.fetch_half_edges([str(row["id"]) for row in nodes])
 
-    spans = _node_spans(nodes, widen=widen, limit=node_turns)
+    picked = _node_turns(nodes, limit=node_turns)
+    spans = [
+        (conversation_id, max(0, index - widen), index + widen)
+        for conversation_id, index in picked
+    ]
     rows = fetch_turns(database_name, spans=spans) if spans else []
 
     turns: dict[tuple[str, int], TurnHit] = {
@@ -348,6 +362,7 @@ def search_semantic(
     ordered = sorted(turns.values(), key=lambda t: (t.conversation_id, t.turn_index))
     return SemanticHits(
         turns=ordered,
+        by_relevance=_by_relevance(picked, turns),
         note=note_text(
             nodes,
             edges,
@@ -359,6 +374,35 @@ def search_semantic(
         edges=edges,
         via_paths=via_paths,
     )
+
+
+def _by_relevance(
+    picked: list[tuple[str, int]], turns: dict[tuple[str, int], TurnHit]
+) -> list[tuple[str, int]]:
+    """The two routes' rankings merged into one, best first.
+
+    Each route ranks its own: the node route by how near the attribute that
+    cited the turn was, the vector route by the turn's own distance. There is
+    no number that compares the two -- a cosine distance and a position in a
+    breadth-first walk are not the same quantity -- so they are taken in turn
+    rather than scored against each other, the node route first for the same
+    reason its nodes are listed first.
+
+    Turns the search widened into are left out. They were never matched by
+    anything; they are here because a turn beside them was.
+    """
+    by_distance = sorted(
+        (key for key, hit in turns.items() if hit.distance is not None),
+        key=lambda key: turns[key].distance,  # type: ignore[arg-type,return-value]
+    )
+    order: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for pair in zip_longest(picked, by_distance):
+        for key in pair:
+            if key is not None and key in turns and key not in seen:
+                seen.add(key)
+                order.append(key)
+    return order
 
 
 def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
@@ -380,14 +424,15 @@ def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
         return None
 
 
-def _node_spans(
-    attributes: list[dict[str, Any]], *, widen: int, limit: int
-) -> list[tuple[str, int, int]]:
-    """Inclusive turn windows covering the attributes' cited turns, capped.
+def _node_turns(
+    attributes: list[dict[str, Any]], *, limit: int
+) -> list[tuple[str, int]]:
+    """The attributes' cited turns, capped, nearest attribute's first.
 
-    One window per cited turn rather than one spanning an attribute's first to
-    last. An attribute about a quota can cite turns 12 and 48 -- that is the
-    point of it -- and a single span would read all 37 turns in between.
+    Each cited turn on its own, rather than everything from an attribute's
+    first to its last. An attribute about a quota can cite turns 12 and 48 --
+    that is the point of it -- and one span across the pair would read all 37
+    turns in between.
 
     *attributes* arrive ranked by question similarity, and the cap is applied
     across that order, so the turns kept are the nearest attributes' rather
@@ -396,6 +441,10 @@ def _node_spans(
     the whole budget inside the first attribute, and the case this route exists
     for -- an interval between two events -- needs one turn from each of two
     attributes, not six from one.
+
+    The order is kept rather than consumed: it is this route's ranking, and
+    the only one it has. Nothing downstream can recover it, because a turn
+    reached through a node carries no distance to be sorted by.
     """
     queues = [
         [
@@ -418,7 +467,4 @@ def _node_spans(
         if len(picked) >= limit:
             break
 
-    return [
-        (conversation_id, max(0, index - widen), index + widen)
-        for conversation_id, index in picked
-    ]
+    return picked

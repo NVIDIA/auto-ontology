@@ -73,6 +73,22 @@ export type HeavyDBConnectionParams = {
 	protocol: string;
 };
 
+export type BigQueryConnectionParams = {
+	type: ConnectionType.BIGQUERY;
+	/** Unique connection identity, represented by the BigQuery URL path. */
+	database: string;
+	/** Google Cloud project billed for queries. */
+	project: string;
+	/** Defaults to service_account for backward compatibility. */
+	auth_mode: 'service_account' | 'adc';
+	/** Required for service_account; omitted when the backend uses ADC. */
+	credentials_json?: string;
+	/** Fully qualified project.dataset values available through this connection. */
+	datasets: string[];
+	/** Optional BigQuery processing location, such as US or EU. */
+	location?: string;
+};
+
 /**
  * Ingestion filters offered on every connector, regardless of type.
  *
@@ -94,6 +110,7 @@ export type ConnectionParams = (
 	| MySqlConnectionParams
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams
+	| BigQueryConnectionParams
 ) &
 	TableFilterParams;
 

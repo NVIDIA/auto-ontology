@@ -26,6 +26,20 @@ from auto_ontology.server.search.service import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _analysis_flags_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Search every kind unless a test says otherwise, without reading Postgres."""
+    monkeypatch.setattr(
+        "auto_ontology.server.search.service.is_flag_enabled", lambda _k: True
+    )
+
+
+def _flags(monkeypatch: pytest.MonkeyPatch, on: set[str]) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.server.search.service.is_flag_enabled", lambda key: key in on
+    )
+
+
 def test_resolve_object_types_defaults_to_all() -> None:
     types = resolve_object_types(None)
     assert "Term" in types
@@ -40,6 +54,52 @@ def test_resolve_object_types_empty_list_is_all() -> None:
 def test_resolve_object_types_rejects_unknown() -> None:
     with pytest.raises(SearchValidationError, match="metric"):
         resolve_object_types(["Term", "metric"])
+
+
+def test_analysis_kinds_are_searched_when_their_flags_are_on() -> None:
+    types = resolve_object_types(None)
+
+    assert "CustomAnalysis" in types
+    assert "PqlAnalysis" in types
+
+
+def test_custom_analyses_are_not_searched_when_their_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _flags(monkeypatch, {"kumo_prediction_enabled"})
+
+    types = resolve_object_types(None)
+
+    assert "CustomAnalysis" not in types
+    assert "PqlAnalysis" in types
+    assert "Term" in types
+
+
+def test_pql_analyses_follow_the_kumo_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    _flags(monkeypatch, {"custom_analysis_enabled"})
+
+    types = resolve_object_types(None)
+
+    assert "PqlAnalysis" not in types
+    assert "CustomAnalysis" in types
+
+
+def test_asking_for_a_disabled_kind_by_name_searches_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _flags(monkeypatch, set())
+
+    assert resolve_object_types(["CustomAnalysis", "PqlAnalysis"]) == set()
+    assert resolve_object_types(["Term", "CustomAnalysis"]) == {"Term"}
+
+
+def test_an_unknown_kind_is_still_rejected_when_a_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _flags(monkeypatch, set())
+
+    with pytest.raises(SearchValidationError, match="metric"):
+        resolve_object_types(["metric"])
 
 
 def test_resolve_tag_filter_is_empty_for_no_tags() -> None:

@@ -20,11 +20,17 @@ export const BrandingProvider = ({
 export const useBranding = () => useContext(BrandingContext);
 export const BrandName = () => useBranding().name;
 
-export const BrandLogo = ({ className }: { className?: string }) => {
+export const BrandLogo = ({
+	className,
+	bundledSrc,
+}: {
+	className?: string;
+	bundledSrc?: string;
+}) => {
 	const { name, logo } = useBranding();
 	return (
 		<Image
-			src={logo}
+			src={logo === '/favicon.svg' && bundledSrc ? bundledSrc : logo}
 			alt={name}
 			width={32}
 			height={32}

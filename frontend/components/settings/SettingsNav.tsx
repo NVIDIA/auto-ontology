@@ -14,34 +14,23 @@ const BRANDING_NAV_ITEM: NavItem = { label: 'Branding', href: '/settings/brandin
 const ZONES_NAV_ITEM: NavItem = { label: 'Zones', href: '/settings/zones' };
 const TAGS_NAV_ITEM: NavItem = { label: 'Tags', href: '/settings/tags' };
 const RULES_NAV_ITEM: NavItem = { label: 'Rules', href: '/settings/rules' };
-const PII_SETTINGS_NAV_ITEM: NavItem = {
-	label: 'PII Settings',
-	href: '/settings/pii',
-};
 const SEMANTIC_INPUT_NAV_ITEM: NavItem = {
 	label: 'Semantic Input',
 	href: '/settings/semantic-input',
 };
 const USERS_NAV_ITEM: NavItem = { label: 'Users', href: '/settings/users' };
 const SSO_NAV_ITEM: NavItem = { label: 'Single Sign-On', href: '/settings/sso' };
-const SEMANTIC_COMPILATION_NAV_ITEM: NavItem = {
-	label: 'Semantic Compilation',
-	href: '/settings/semantic-compilation',
-};
-const AGENT_SETTINGS_NAV_ITEM: NavItem = {
-	label: 'Agent Settings',
-	href: '/settings/agent-settings',
-};
 const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 	label: 'Import / Export',
 	href: '/settings/import-export',
 };
+const MANAGEMENT_NAV_ITEM: NavItem = { label: 'Management', href: '/settings/management' };
 
 function rowClassName(selected: boolean) {
 	return `flex min-h-9 items-center rounded-lg px-3 text-sm no-underline transition-colors ${
 		selected
-			? 'bg-brand-secondary/15 font-medium text-heading shadow-sm ring-1 ring-brand-secondary/30 dark:text-zinc-100'
-			: 'text-heading hover:bg-zinc-100/90 dark:text-zinc-200 dark:hover:bg-zinc-800/70'
+			? 'bg-action-light-hover font-semibold text-heading shadow-sm ring-1 ring-action/30 branded-secondary:bg-brand-secondary/15 branded-secondary:ring-brand-secondary/30'
+			: 'text-heading hover:bg-zinc-100/90 dark:hover:bg-zinc-800/70'
 	}`;
 }
 
@@ -67,13 +56,11 @@ export const SettingsNav = ({ connectionsEnvManaged }: SettingsNavProps) => {
 		ZONES_NAV_ITEM,
 		TAGS_NAV_ITEM,
 		RULES_NAV_ITEM,
-		PII_SETTINGS_NAV_ITEM,
 		SEMANTIC_INPUT_NAV_ITEM,
 		USERS_NAV_ITEM,
 		SSO_NAV_ITEM,
-		SEMANTIC_COMPILATION_NAV_ITEM,
-		AGENT_SETTINGS_NAV_ITEM,
 		IMPORT_EXPORT_NAV_ITEM,
+		MANAGEMENT_NAV_ITEM,
 	);
 
 	return (

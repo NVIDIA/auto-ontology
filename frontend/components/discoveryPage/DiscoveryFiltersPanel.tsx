@@ -15,7 +15,7 @@ import {
 } from '@/common/globalSearchMeta';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import { Toggle } from '@/common/Toggle';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import { UNTAGGED_TAG_FILTER } from '@/constants/search';
@@ -31,6 +31,7 @@ export type DiscoveryFiltersPanelProps = {
 	filters: DiscoveryFilters;
 	onChange: (filters: DiscoveryFilters) => void;
 	onReset: () => void;
+	hiddenTypes?: readonly SearchObjectType[];
 };
 
 /**
@@ -103,11 +104,11 @@ type FilterRowProps = {
 const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
 	<div className="flex items-center justify-between gap-2 px-4 py-1">
 		<span className="flex min-w-0 items-center gap-1.5">
-			<Icon name={icon} className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-400" />
-			<span className="truncate text-sm text-body dark:text-zinc-300">{title}</span>
+			<Icon name={icon} className="h-4 w-4 shrink-0 text-secondary" />
+			<span className="truncate text-sm text-body">{title}</span>
 			{changed && (
 				<span
-					className="h-1.5 w-1.5 shrink-0 self-start rounded-full bg-red-500"
+					className="h-1.5 w-1.5 shrink-0 self-start rounded-full bg-error"
 					aria-hidden
 				/>
 			)}
@@ -131,11 +132,13 @@ const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
 const ObjectsFilter = ({
 	selected,
 	onChange,
+	types,
 }: {
 	selected: SearchObjectType[] | null;
 	onChange: (selected: SearchObjectType[] | null) => void;
+	types: readonly SearchObjectType[];
 }) => {
-	const effective = selected ?? SEARCH_TYPE_TAB_ORDER;
+	const effective = selected ?? types;
 	const allSelected = selected === null;
 
 	const toggleType = (type: SearchObjectType) => {
@@ -143,7 +146,7 @@ const ObjectsFilter = ({
 			? effective.filter((item) => item !== type)
 			: [...effective, type];
 
-		onChange(SEARCH_TYPE_TAB_ORDER.every((item) => next.includes(item)) ? null : next);
+		onChange(types.every((item) => next.includes(item)) ? null : next);
 	};
 
 	return (
@@ -164,7 +167,7 @@ const ObjectsFilter = ({
 					<span className="truncate">{selectionSummary(selected)}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-4 w-4 shrink-0 rotate-90 text-secondary dark:text-zinc-400"
+						className="h-4 w-4 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}
@@ -172,9 +175,7 @@ const ObjectsFilter = ({
 			{() => (
 				<div className="flex flex-col">
 					<div className="flex items-center justify-between gap-2 px-2 py-1">
-						<span className="text-xs font-medium text-secondary dark:text-zinc-400">
-							Filter By
-						</span>
+						<span className="text-xs font-semibold text-secondary">Filter By</span>
 						<Button
 							theme={ButtonTheme.Minimal}
 							size={Size.SMALL}
@@ -184,22 +185,22 @@ const ObjectsFilter = ({
 							{bulkActionLabel(allSelected)}
 						</Button>
 					</div>
-					{SEARCH_TYPE_TAB_ORDER.map((type) => {
+					{types.map((type) => {
 						const checked = effective.includes(type);
 						return (
 							<label
 								key={type}
-								className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+								className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-zinc-100 dark:hover:bg-zinc-800"
 							>
 								<input
 									type="checkbox"
 									checked={checked}
 									onChange={() => toggleType(type)}
-									className="h-4 w-4 shrink-0 accent-brand"
+									className="h-4 w-4 shrink-0 accent-action"
 								/>
 								<Icon
 									name={SEARCH_TYPE_ICON[type]}
-									className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-400"
+									className="h-4 w-4 shrink-0 text-secondary"
 								/>
 								<span className="truncate">{SEARCH_TYPE_TAB_LABEL[type]}</span>
 							</label>
@@ -218,12 +219,12 @@ type TagOptionProps = {
 };
 
 const TagOption = ({ label, checked, onToggle }: TagOptionProps) => (
-	<label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
+	<label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-zinc-100 dark:hover:bg-zinc-800">
 		<input
 			type="checkbox"
 			checked={checked}
 			onChange={onToggle}
-			className="h-4 w-4 shrink-0 accent-brand"
+			className="h-4 w-4 shrink-0 accent-action"
 		/>
 		<span className="truncate">{label}</span>
 	</label>
@@ -317,7 +318,7 @@ const TagsFilter = ({
 					<span className="truncate">{summary}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-4 w-4 shrink-0 rotate-90 text-secondary dark:text-zinc-400"
+						className="h-4 w-4 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}
@@ -325,9 +326,7 @@ const TagsFilter = ({
 			{() => (
 				<div className="flex flex-col">
 					<div className="flex items-center justify-between gap-2 px-2 py-1">
-						<span className="text-xs font-medium text-secondary dark:text-zinc-400">
-							Filter By
-						</span>
+						<span className="text-xs font-semibold text-secondary">Filter By</span>
 						<Button
 							theme={ButtonTheme.Minimal}
 							size={Size.SMALL}
@@ -339,12 +338,12 @@ const TagsFilter = ({
 						</Button>
 					</div>
 					<div className="px-1 pb-1">
-						<SearchInput
+						<InputsSearch
 							value={search}
 							onChange={setSearch}
 							placeholder="Search tags…"
 							aria-label="Search tags"
-							className="h-8 w-full"
+							className="w-full"
 						/>
 					</div>
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">
@@ -365,9 +364,7 @@ const TagsFilter = ({
 								/>
 							))}
 						{emptyMessage !== null && (
-							<p className="px-2 py-1.5 text-xs text-secondary dark:text-zinc-400">
-								{emptyMessage}
-							</p>
+							<p className="px-2 py-1.5 text-xs text-secondary">{emptyMessage}</p>
 						)}
 					</div>
 				</div>
@@ -391,17 +388,17 @@ export const DiscoveryFiltersPanel = ({
 	filters,
 	onChange,
 	onReset,
+	hiddenTypes = [],
 }: DiscoveryFiltersPanelProps) => {
 	const changedCount = changedDiscoveryFilterCount(filters);
+	const types = SEARCH_TYPE_TAB_ORDER.filter((type) => !hiddenTypes.includes(type));
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
 				<span className="flex items-center gap-1.5">
-					<span className="text-base font-semibold text-heading dark:text-zinc-100">
-						Filters
-					</span>
-					<Icon name={IconName.Filter} className="h-4 w-4 text-body dark:text-zinc-300" />
+					<span className="text-base font-semibold text-heading">Filters</span>
+					<Icon name={IconName.Filter} className="h-4 w-4 text-body" />
 				</span>
 				{changedCount > 0 && (
 					<Button
@@ -423,6 +420,7 @@ export const DiscoveryFiltersPanel = ({
 					<ObjectsFilter
 						selected={filters.objects}
 						onChange={(objects) => onChange({ ...filters, objects })}
+						types={types}
 					/>
 				</FilterRow>
 				<FilterRow icon={IconName.Tag} title="Tags" changed={filters.tags !== null}>

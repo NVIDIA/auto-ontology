@@ -31,6 +31,7 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_fragments import column_description_expr
+from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_TERM
 from auto_ontology.utils.sample_values import stringify_sample_values
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,10 @@ _NODE_TABLES = {
     Labels.SQL: s.sql_query,
     Labels.CUSTOM_ANALYSIS: s.custom_analysis,
 }
+
+#: Labels a vector search returns that have nothing to add here: callers find
+#: their tables through the attribute's column and the term's mappings.
+_NOT_EXPANDED = {LABEL_TERM, LABEL_COLUMN_ATTRIBUTE}
 
 
 def _table_payloads(table_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -290,7 +295,8 @@ def expand_info(ids_and_labels: list | None) -> dict:
 
     Malformed entries are dropped rather than raising — these arrive from
     vector-store metadata, where one bad row should not cost the whole
-    retrieval. An unknown label is logged and skipped for the same reason.
+    retrieval. An unknown label is logged and skipped for the same reason; a
+    Term or ColumnAttribute is skipped quietly, as there is nothing to expand.
     """
     by_label: dict[str, list[str]] = {}
     for item in ids_and_labels or []:
@@ -304,6 +310,8 @@ def expand_info(ids_and_labels: list | None) -> dict:
     results: dict[str, Any] = {}
     allowed = set(Labels.LIST_OF_ALL) | set(_EXPANDERS)
     for label, ids in by_label.items():
+        if label in _NOT_EXPANDED:
+            continue
         if label not in allowed:
             logger.warning("Skipping unknown label %r in expand_info", label)
             continue

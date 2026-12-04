@@ -445,6 +445,30 @@ def test_upsert_table_term_is_idempotent_for_one_table(world) -> None:
     assert row["description"] == "rebuilt"
 
 
+def test_a_recompile_keeps_a_certified_term_description(world) -> None:
+    """#259: recompiling a table must not replace a description a person
+    certified. Synonyms carry no certification flag, so they still update."""
+    world.table("orders")
+    term_id, _ = t.upsert_table_term(
+        f"{world.prefix}-Order", "reviewed", world.tables["orders"], synonyms=["po"]
+    )
+    t.update_term(term_id, description_certified=True)
+
+    again = t.upsert_table_term(
+        f"{world.prefix}-Order",
+        "compiled again",
+        world.tables["orders"],
+        synonyms=["purchase order"],
+    )
+
+    assert again[0] == term_id
+    row = store().query_read(
+        select(s.term.c.description, s.term.c.synonyms).where(s.term.c.id == term_id)
+    )[0]
+    assert row["description"] == "reviewed"
+    assert row["synonyms"] == ["purchase order"]
+
+
 def test_upsert_table_term_never_stores_an_empty_name(world: World) -> None:
     """An empty proposal falls back to the physical table name instead of
     being stored as "" (never embedded) or the next as " (db.schema.table)".
@@ -493,6 +517,152 @@ def test_upsert_table_term_qualifies_only_a_cross_table_name_collision(world) ->
 
 def test_upsert_table_term_writes_nothing_when_the_table_is_missing() -> None:
     assert t.upsert_table_term("Ghost", "x", "no-such-table") is None
+
+
+def _generation(term_id: str) -> tuple[str, str | None]:
+    row = store().query_read(
+        select(s.term.c.generation_status, s.term.c.generation_note).where(
+            s.term.c.id == term_id
+        )
+    )[0]
+    return row["generation_status"], row["generation_note"]
+
+
+def test_a_placeholder_term_is_stored_as_a_fallback_with_its_reason(
+    world: World,
+) -> None:
+    """#533: a placeholder reads like any Term, so the row must say what it is."""
+    world.table("orders")
+
+    term_id, _ = t.upsert_table_term(
+        f"{world.prefix}-Orders",
+        "Business entity represented by table orders",
+        world.tables["orders"],
+        fallback_reason="the model returned no structured result",
+    )
+
+    assert _generation(term_id) == (
+        "fallback",
+        "the model returned no structured result",
+    )
+
+
+def test_a_later_real_proposal_clears_the_placeholder(world: World) -> None:
+    world.table("orders")
+    name = f"{world.prefix}-Orders"
+    term_id, _ = t.upsert_table_term(
+        name, "placeholder", world.tables["orders"], fallback_reason="model failed"
+    )
+
+    again = t.upsert_table_term(
+        name, "An order placed by a customer", world.tables["orders"]
+    )
+
+    assert again[0] == term_id
+    assert _generation(term_id) == ("generated", None)
+
+
+def test_a_person_writing_the_description_clears_the_placeholder(world: World) -> None:
+    world.table("orders")
+    term_id, _ = t.upsert_table_term(
+        f"{world.prefix}-Orders",
+        "placeholder",
+        world.tables["orders"],
+        fallback_reason="x",
+    )
+
+    t.update_term(term_id, description="An order placed by a customer", touch=True)
+
+    assert _generation(term_id) == ("generated", None)
+
+
+def test_a_person_certifying_the_description_clears_the_placeholder(
+    world: World,
+) -> None:
+    world.table("orders")
+    term_id, _ = t.upsert_table_term(
+        f"{world.prefix}-Orders",
+        "placeholder",
+        world.tables["orders"],
+        fallback_reason="x",
+    )
+
+    t.update_term(term_id, description_certified=True, touch=True)
+
+    assert _generation(term_id) == ("generated", None)
+
+
+def test_not_certifying_the_description_keeps_the_placeholder(world: World) -> None:
+    world.table("orders")
+    term_id, _ = t.upsert_table_term(
+        f"{world.prefix}-Orders",
+        "placeholder",
+        world.tables["orders"],
+        fallback_reason="x",
+    )
+
+    t.update_term(term_id, description_certified=False, touch=True)
+
+    assert _generation(term_id) == ("fallback", "x")
+
+
+def test_compilation_updates_and_name_edits_keep_the_placeholder(world: World) -> None:
+    """Only a person replacing the description replaces the placeholder: an
+    update from compilation (no ``touch``) or a name-only edit leaves it."""
+    world.table("orders")
+    term_id, _ = t.upsert_table_term(
+        f"{world.prefix}-Orders",
+        "placeholder",
+        world.tables["orders"],
+        fallback_reason="x",
+    )
+
+    t.update_term(term_id, description="still a template")
+    t.update_term(term_id, name_certified=True, touch=True)
+
+    assert _generation(term_id) == ("fallback", "x")
+
+
+def test_placeholder_names_are_read_from_the_stored_status(world: World) -> None:
+    world.table("orders")
+    world.table("customers")
+    t.upsert_table_term(
+        f"{world.prefix}-Orders", "x", world.tables["orders"], fallback_reason="y"
+    )
+    t.upsert_table_term(f"{world.prefix}-Customer", "real", world.tables["customers"])
+
+    assert t.fetch_fallback_term_names(
+        [world.tables["orders"], world.tables["customers"]]
+    ) == [f"{world.prefix}-Orders"]
+    assert t.fetch_fallback_term_names([]) == []
+
+
+def test_placeholder_names_are_read_for_the_whole_database(world: World) -> None:
+    world.table("orders")
+    world.table("customers")
+    t.upsert_table_term(
+        f"{world.prefix}-Orders", "x", world.tables["orders"], fallback_reason="y"
+    )
+    t.upsert_table_term(f"{world.prefix}-Customer", "real", world.tables["customers"])
+
+    assert t.fetch_fallback_term_names_for_database(world.prefix) == [
+        f"{world.prefix}-Orders"
+    ]
+    assert t.fetch_fallback_term_names_for_database("no-such-database") == []
+
+
+def test_generation_status_accepts_only_known_values(world: World) -> None:
+    world.table("orders")
+    term_id, _ = t.upsert_table_term(
+        f"{world.prefix}-Orders", "d", world.tables["orders"]
+    )
+
+    with pytest.raises(Exception, match="generation_status_value"):
+        store().query_write(
+            s.term.update()
+            .where(s.term.c.id == term_id)
+            .values(generation_status="maybe")
+        )
 
 
 # --------------------------------------------------------------------------
@@ -886,3 +1056,111 @@ def test_synonyms_are_keyed_by_name_and_skip_empty_ones(world) -> None:
 
 def test_synonyms_are_empty_for_an_empty_list() -> None:
     assert t.fetch_term_synonyms([]) == {}
+
+
+def _listed(world, **kwargs) -> list[dict]:
+    return t.fetch_all_terms(search=world.prefix, **kwargs)
+
+
+def _names(rows: list[dict], world) -> list[str]:
+    """The terms' names as the test wrote them, without the per-test prefix."""
+    return [row["name"].removeprefix(f"{world.prefix}-") for row in rows]
+
+
+def test_sorting_by_certification_and_attributes_orders_the_whole_list(world) -> None:
+    """The order is the database's, so a later page cannot out-rank an earlier one."""
+    world.table("orders")
+    world.term("A", represents=("orders",))
+    world.term("B", represents=("orders",))
+    world.term("C", represents=("orders",))
+    world.column_attribute("b1", "B", table="orders", certified=True)
+    world.column_attribute("b2", "B", table="orders", certified=True)
+    world.column_attribute("c1", "C", table="orders")
+    # A is pending (nothing certified), C partial (own flags unset, one of three
+    # certified is false), B has the most attributes.
+    store().query_write(
+        s.term.update()
+        .where(s.term.c.id == world.terms["B"])
+        .values(name_certified=True, description_certified=True)
+    )
+
+    assert _names(_listed(world, sort_by="attributes", descending=True), world) == [
+        "B",
+        "C",
+        "A",
+    ]
+    assert _names(_listed(world, sort_by="attributes"), world) == ["A", "C", "B"]
+    assert (
+        _names(_listed(world, sort_by="certification", descending=True), world)[0]
+        == "B"
+    )
+    assert _names(_listed(world, sort_by="name", descending=True), world) == [
+        "C",
+        "B",
+        "A",
+    ]
+
+
+def test_sorting_by_each_attribute_kind_and_by_related_terms(world) -> None:
+    world.table("orders")
+    world.table("people")
+    world.term("A", represents=("orders",))
+    world.term("B", represents=("orders", "people"))
+    world.term("C", represents=("people",))
+    world.column_attribute("b1", "B", table="orders")
+    world.column_attribute("b2", "B", table="orders")
+    world.column_attribute("c1", "C", table="people")
+
+    # B shares a table with both others, A and C with only B.
+    assert _names(_listed(world, sort_by="related_terms", descending=True), world) == [
+        "B",
+        "C",
+        "A",
+    ]
+    assert _names(_listed(world, sort_by="related_terms"), world) == ["A", "C", "B"]
+    # A page cut from that order is the same page of the whole list.
+    page = t.fetch_all_terms(
+        search=world.prefix, sort_by="related_terms", descending=True, skip=1, limit=1
+    )
+    assert [row["id"] for row in page] == [world.terms["C"]]
+    assert _names(
+        _listed(world, sort_by="column_attributes", descending=True), world
+    ) == ["B", "C", "A"]
+    assert _names(_listed(world, sort_by="sql_attributes"), world) == ["A", "B", "C"]
+
+
+def test_an_unknown_sort_is_refused(world) -> None:
+    with pytest.raises(ValueError):
+        t.fetch_all_terms(sort_by="usage")
+
+
+def test_filters_narrow_the_list_and_the_total_agrees(world) -> None:
+    world.table("orders")
+    world.table("people")
+    world.term("Order", represents=("orders",))
+    world.term("Person", represents=("people",))
+    world.zone("Sales", table="orders")
+    zone_id = world.zones["Sales"]
+    store().query_write(
+        s.term.update()
+        .where(s.term.c.id == world.terms["Person"])
+        .values(owner_id="owner-1")
+    )
+    world.column_attribute("o1", "Order", table="orders", column="id")
+
+    by_zone = {"zone_ids": [zone_id]}
+    assert _names(_listed(world, filters=by_zone), world) == ["Order"]
+    assert t.count_terms(search=world.prefix, filters=by_zone) == 1
+
+    by_owner = {"owner_ids": ["owner-1"]}
+    assert _names(_listed(world, filters=by_owner), world) == ["Person"]
+    assert t.count_terms(search=world.prefix, filters=by_owner) == 1
+
+    by_status = {"certifications": ["pending"]}
+    assert set(_names(_listed(world, filters=by_status), world)) == {"Order", "Person"}
+
+    both = {"zone_ids": [zone_id], "owner_ids": ["owner-1"]}
+    assert _listed(world, filters=both) == []
+    assert t.count_terms(search=world.prefix, filters=both) == 0
+
+    assert len(_listed(world, filters={})) == 2

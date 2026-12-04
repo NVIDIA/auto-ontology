@@ -58,11 +58,11 @@ model Prompt {
 // Python ingestion service via psycopg to gate background jobs.
 //
 // Known keys:
-//   semantic_compilation_enabled — "true"/"false", Settings > Semantic Compilation
-//   visualization_enabled        — "true"/"false", Settings > Agent Settings
+//   semantic_compilation_enabled — "true"/"false", Settings > Management
+//   visualization_enabled        — "true"/"false", Settings > Management
 //                                  (auto-generate visualizations for SQL results;
 //                                   a missing row means enabled)
-//   pii_detection_enabled        — "true"/"false", Settings > PII Settings
+//   pii_detection_enabled        — "true"/"false", Settings > Management
 //                                  (classify catalog columns as PII during ingest;
 //                                   a missing row means disabled)
 model Configuration {

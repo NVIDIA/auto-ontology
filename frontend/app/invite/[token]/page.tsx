@@ -7,17 +7,15 @@ import { getOpenInvitation } from '@/lib/invitations';
 import { InviteSetPassword } from './InviteSetPassword';
 
 const InviteInvalid = () => (
-	<div className="flex h-full w-full items-center justify-center bg-white p-6 dark:bg-zinc-950">
+	<div className="flex h-full w-full items-center justify-center bg-surface-default p-6 dark:bg-zinc-950">
 		<div className="flex max-w-sm flex-col items-center gap-4 text-center">
 			<div className="flex items-center gap-2">
 				<BrandLogo className="h-6 w-6" />
-				<span className="text-lg font-semibold text-heading dark:text-zinc-100">
+				<span className="text-xl font-semibold text-heading">
 					<BrandName />
 				</span>
 			</div>
-			<p className="text-sm text-body dark:text-zinc-300">
-				This invitation is invalid or has expired.
-			</p>
+			<p className="text-sm text-body">This invitation is invalid or has expired.</p>
 		</div>
 	</div>
 );

@@ -127,30 +127,50 @@ def _run_sql(
         return QueryResponse(
             result=None, sliced=False, error="No connector available to execute SQL."
         )
+    dialect = getattr(connector, "dialect", "")
+    executed_sql = _sanitize_sql_for_dialect(sql, dialect)
     try:
-        original_sql = sql
-        dialect = getattr(connector, "dialect", "")
-        sql = _sanitize_sql_for_dialect(sql, dialect)
-        df = execute_chat_sql(connector, sql)
-        sql_correction = _sql_correction_for(
-            original_sql, sql, dialect, df, record_numeric_kinds
-        )
-        df = _deduplicate_result_columns(df)
-        numeric_kinds = numeric_column_kinds(df) if record_numeric_kinds else []
-        values_digest = result_values_digest(df) if record_numeric_kinds else None
-        payload = (
-            df.to_json(orient="records", date_format="iso", default_handler=str)
-            if len(df)
-            else "[]"
+        df = execute_chat_sql(connector, executed_sql)
+        return response_for_frame(
+            sql, connector, df, record_numeric_kinds=record_numeric_kinds
         )
     except Exception as e:
         logger.exception("SQL execution failed (injected connector)")
-        return QueryResponse(result=None, sliced=False, error=str(e), statement=sql)
+        return QueryResponse(
+            result=None, sliced=False, error=str(e), statement=executed_sql
+        )
+
+
+def response_for_frame(
+    sql: str,
+    connector: SQLDatabase,
+    df: Any,
+    *,
+    record_numeric_kinds: bool = False,
+) -> QueryResponse:
+    """The :class:`QueryResponse` for *sql*, given the frame running it on *connector* returned.
+
+    *df* is the frame as the connector returned it, before its columns are
+    deduplicated: the numeric-projection rewrite reads its original labels.
+    """
+    dialect = getattr(connector, "dialect", "")
+    executed_sql = _sanitize_sql_for_dialect(sql, dialect)
+    sql_correction = _sql_correction_for(
+        sql, executed_sql, dialect, df, record_numeric_kinds
+    )
+    df = _deduplicate_result_columns(df)
+    numeric_kinds = numeric_column_kinds(df) if record_numeric_kinds else []
+    values_digest = result_values_digest(df) if record_numeric_kinds else None
+    payload = (
+        df.to_json(orient="records", date_format="iso", default_handler=str)
+        if len(df)
+        else "[]"
+    )
     return QueryResponse(
         result=[payload],
         sliced=False,
         error=None,
-        statement=sql,
+        statement=executed_sql,
         numeric_kinds=numeric_kinds,
         values_digest=values_digest,
         sql_correction=sql_correction,

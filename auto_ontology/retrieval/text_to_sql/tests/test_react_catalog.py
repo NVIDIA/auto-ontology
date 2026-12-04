@@ -20,7 +20,7 @@ ORDERS = {
     "description": "One row per order",
     "pk": ["order_id"],
     "columns": [
-        {"name": "order_id", "data_type": "INT"},
+        {"id": "c-order-id", "name": "order_id", "data_type": "INT"},
         {
             "name": "cust_ref",
             "data_type": "INT",
@@ -37,7 +37,7 @@ CUSTOMERS = {
     "schema_name": "crm",
     "database_name": "shop",
     "columns": [
-        {"name": "customer_id", "data_type": "INT"},
+        {"id": "c-customer-id", "name": "customer_id", "data_type": "INT"},
         {
             "name": "status",
             "data_type": "TEXT",
@@ -81,6 +81,16 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(tool, "get_semantic_objects_retriever", lambda: SEMANTIC_STORE)
     monkeypatch.setattr(tool, "get_data_objects_retriever", lambda: DATA_STORE)
+
+
+@pytest.fixture(autouse=True)
+def attribute_descriptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Render the ``description`` the fake tables carry.
+
+    Which description a column shows is tested on its own, below; everywhere
+    else the fake tables set ``description`` only.
+    """
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "true")
 
 
 @pytest.fixture
@@ -164,11 +174,6 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(tool, "expand_info", expand)
     monkeypatch.setattr(
         tool, "fetch_tables_by_ids", lambda ids: [TABLES[i] for i in ids if i in TABLES]
-    )
-    monkeypatch.setattr(
-        tool,
-        "find_column_id_by_table_and_name",
-        lambda table, column, database: f"{table}.{column}",
     )
     monkeypatch.setattr(tool, "find_join_path", join_path)
     monkeypatch.setattr(
@@ -267,7 +272,163 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
         "JOIN crm.customers ↔ sales.orders: "
         "sales.orders.cust_ref = crm.customers.customer_id"
     ) in text
-    assert calls["join"] == [("customers.customer_id", "orders.order_id")]
+    assert calls["join"] == [("c-customer-id", "c-order-id")]
+
+
+def test_a_join_on_padded_values_is_shown_trimmed() -> None:
+    hop = {
+        "source_schema": "main",
+        "source_table": "M_Cast",
+        "source_column": "PID",
+        "target_schema": "main",
+        "target_table": "Person",
+        "target_column": "PID",
+    }
+
+    assert tool._hop_text(hop) == "main.M_Cast.PID = main.Person.PID"
+    assert (
+        tool._hop_text({**hop, "trim": True})
+        == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+    )
+    typed = {**hop, "source_type": "varchar(20)", "target_type": "text", "trim": True}
+    assert tool._hop_text(typed) == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+
+
+_TEXT_TO_INTEGER = {
+    "source_schema": "public",
+    "source_table": "orders",
+    "source_column": "customer_ref",
+    "source_type": "character varying",
+    "target_schema": "public",
+    "target_table": "customers",
+    "target_column": "id",
+    "target_type": "integer",
+}
+
+
+def test_a_padded_text_key_trims_only_the_text_side() -> None:
+    """``TRIM`` takes no integer: the integer side is cast to text instead."""
+    assert tool._hop_text({**_TEXT_TO_INTEGER, "trim": True}, "postgres") == (
+        "TRIM(public.orders.customer_ref) = CAST(public.customers.id AS TEXT)"
+    )
+
+
+def test_a_text_key_on_an_integer_column_is_compared_as_text() -> None:
+    """Postgres refuses ``text = integer`` whether or not the values are padded."""
+    assert tool._hop_text({**_TEXT_TO_INTEGER, "trim": False}, "postgres") == (
+        "public.orders.customer_ref = CAST(public.customers.id AS TEXT)"
+    )
+
+
+def test_the_cast_names_the_dialects_text_type() -> None:
+    assert tool._hop_text(_TEXT_TO_INTEGER, "mysql") == (
+        "public.orders.customer_ref = CAST(public.customers.id AS CHAR)"
+    )
+
+
+def test_columns_of_the_same_non_text_type_are_joined_as_they_are() -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "bigint", "trim": True}
+    assert tool._hop_text(hop, "postgres") == (
+        "public.orders.customer_ref = public.customers.id"
+    )
+
+
+def test_the_dialect_is_the_connector_of_the_tables_database() -> None:
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="a", dialect="mysql"),
+            SimpleNamespace(database_name="b", dialect="postgres"),
+        ]
+    )
+
+    assert tool._dialect(ctx, "b") == "postgres"
+    assert tool._dialect(ctx, "gone") == ""
+    assert tool._dialect(ToolContext(connectors=[]), "a") == ""
+
+
+def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
+    statuses = ["ACTIVE", "CHURNED", "PENDING", "PAUSED", "TRIAL", "BANNED", "CLOSED"]
+    table = {
+        **CUSTOMERS,
+        "columns": [{"name": "status", "data_type": "TEXT", "sample_values": statuses}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert "values: " + ", ".join(repr(s) for s in statuses[:5]) in text
+    assert "BANNED" not in text
+
+
+def test_stored_values_are_left_out_when_the_question_has_value_anchors(
+    calls: dict,
+) -> None:
+    ctx = _ctx()
+    ctx.value_anchors_shown = True
+
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "TABLE crm.customers" in text
+    assert "status TEXT" in text
+    assert "values:" not in text
+    assert "ACTIVE" not in text
+
+
+def test_a_long_description_is_clipped() -> None:
+    long = "word " * 60
+    table = {
+        **CUSTOMERS,
+        "description": long,
+        "columns": [{"name": "status", "data_type": "TEXT", "description": long}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    clipped = " ".join(long.split())[:159] + "…"
+    assert text.count(clipped) == 2
+
+
+def test_a_column_flagged_not_useful_is_left_out(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flagged = {"name": "rtype", "data_type": "TEXT", "is_not_useful": True}
+    customers = {**CUSTOMERS, "columns": [*CUSTOMERS["columns"], flagged]}
+    monkeypatch.setattr(
+        tool,
+        "fetch_tables_by_ids",
+        lambda ids: [customers for i in ids if i == customers["id"]],
+    )
+    ctx = _ctx()
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "status TEXT" in text
+    assert "rtype" not in text
+    assert [c["name"] for c in ctx.seen_tables["t-customers"]["columns"]] == [
+        "customer_id",
+        "status",
+    ]
+
+
+def test_the_primary_key_column_is_marked(calls: dict) -> None:
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert "  order_id INT PRIMARY KEY\n" in text
+    assert "amount REAL PRIMARY KEY" not in text
+
+
+def test_the_columns_of_a_composite_key_are_not_marked() -> None:
+    table = {**ORDERS, "pk": ["order_id", "cust_ref"]}
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert "PRIMARY KEY" not in text
+    assert "  order_id INT\n" in text
+    assert "cust_ref INT — Who placed" in text
+
+
+def test_a_shortened_table_still_marks_its_key() -> None:
+    text = tool._short_table_block(ORDERS, set())
+
+    assert "  order_id INT PRIMARY KEY" in text
 
 
 def test_a_table_already_shown_is_not_repeated_in_full(calls: dict) -> None:
@@ -294,6 +455,105 @@ def test_a_one_word_query_is_also_searched_by_physical_name(calls: dict) -> None
 
     by_name = [types for tokens, _, types in calls["names"] if tokens == ["custref"]]
     assert any({"Table", "Column"} <= types for types in by_name)
+
+
+def test_a_hyphenated_word_is_searched_whole_and_not_in_short_pieces(
+    calls: dict,
+) -> None:
+    tool.retrieve(_ctx(), "enrollment K-12 ages 5-17")
+
+    by_name = [tokens for tokens, include_description, _ in calls["names"]]
+    assert ["k-12"] in by_name and ["5-17"] in by_name
+    assert ["k", "12"] not in by_name and ["5", "17"] not in by_name
+
+
+def test_a_hyphenated_word_is_searched_in_pieces_when_whole_finds_nothing(
+    calls: dict,
+) -> None:
+    tool.retrieve(_ctx(), "orders by created-at")
+
+    by_name = [tokens for tokens, _, types in calls["names"] if "Column" in types]
+    assert by_name == [["created-at"], ["created", "at"]]
+
+
+def test_pieces_are_not_searched_when_the_whole_word_found_something(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = tool.fetch_global_search
+
+    def names(tokens: list[str], object_types: set[str], **kwargs: Any) -> list[dict]:
+        if tokens == ["cust-ref"] and "Column" in object_types:
+            original(tokens, object_types, **kwargs)
+            return [{"id": "c-cust-ref", "label": "Column", "name": "cust_ref"}]
+        return original(tokens, object_types, **kwargs)
+
+    monkeypatch.setattr(tool, "fetch_global_search", names)
+    tool.retrieve(_ctx(), "orders by cust-ref")
+
+    assert ["cust", "ref"] not in [tokens for tokens, _, _ in calls["names"]]
+
+
+def test_a_quoted_name_in_the_query_is_searched_whole(calls: dict) -> None:
+    tool.retrieve(_ctx(), "sum of `Enrollment (K-12)` per school")
+
+    by_name = [
+        types for tokens, _, types in calls["names"] if tokens == ["enrollment (k-12)"]
+    ]
+    assert by_name and {"Table", "Column"} <= by_name[0]
+    assert ["k-12"] not in [tokens for tokens, _, _ in calls["names"]]
+
+
+def test_names_the_evidence_quotes_are_searched_on_the_first_call_only(
+    calls: dict,
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        database_name="shop",
+        question="Which orders were placed by active customers?",
+        evidence='active refers to `status` = "ACTIVE"; the buyer is `cust_ref`',
+    )
+    tool.retrieve(ctx, "customer status")
+    tool.retrieve(ctx, "customer status")
+
+    quoted = [
+        (tokens, types)
+        for tokens, _, types in calls["names"]
+        if tokens in (["status"], ["active"], ["cust_ref"])
+    ]
+    assert [tokens for tokens, _ in quoted] == [["status"], ["active"], ["cust_ref"]]
+    assert all({"Column", "ColumnAttribute"} <= types for _, types in quoted)
+
+
+def test_a_word_inside_a_quoted_name_is_not_searched_alone_in_that_call(
+    calls: dict,
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        database_name="shop",
+        evidence="Total enrollment is `Enrollment (K-12)` + `Enrollment (Ages 5-17)`",
+    )
+    tool.retrieve(ctx, "school enrollment K-12 ages 5-17")
+    first = [tokens for tokens, _, _ in calls["names"]]
+    calls["names"].clear()
+    tool.retrieve(ctx, "free meals K-12")
+    second = [tokens for tokens, _, _ in calls["names"]]
+
+    assert ["enrollment (k-12)"] in first and ["enrollment (ages 5-17)"] in first
+    assert ["k-12"] not in first and ["5-17"] not in first
+    assert ["k-12"] in second
+
+
+def test_a_column_the_evidence_quotes_is_shown_though_the_query_never_names_it(
+    calls: dict,
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        database_name="shop",
+        evidence="the buyer is `cust_ref`",
+    )
+    text = tool.retrieve(ctx, "orders by buyer")
+
+    assert "TABLE sales.orders" in text
 
 
 def test_a_sentence_searches_only_the_semantic_layer_by_name(calls: dict) -> None:
@@ -401,6 +661,41 @@ def test_kinds_narrow_the_search(calls: dict) -> None:
 
 def test_unknown_kinds_search_everything() -> None:
     assert len(tool.resolve_kinds(["nonsense"])) == len(tool.resolve_kinds(None))
+
+
+def _custom_analysis_flag(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+    monkeypatch.setattr(
+        tool, "is_flag_enabled", lambda key: on and key == "custom_analysis_enabled"
+    )
+
+
+def test_saved_analyses_are_searched_when_the_flag_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _custom_analysis_flag(monkeypatch, True)
+
+    assert tool.Labels.CUSTOM_ANALYSIS in tool.resolve_kinds(None)
+    assert tool.resolve_kinds(["analysis"]) == [tool.Labels.CUSTOM_ANALYSIS]
+
+
+def test_saved_analyses_are_never_searched_when_the_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _custom_analysis_flag(monkeypatch, False)
+
+    assert tool.Labels.CUSTOM_ANALYSIS not in tool.resolve_kinds(None)
+    assert tool.Labels.CUSTOM_ANALYSIS not in tool.resolve_kinds(["analysis", "term"])
+
+
+def test_asking_only_for_analyses_with_the_flag_off_searches_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _custom_analysis_flag(monkeypatch, False)
+
+    labels = tool.resolve_kinds(["analysis"])
+
+    assert labels
+    assert tool.Labels.CUSTOM_ANALYSIS not in labels
 
 
 _OPAQUE_TABLE = {
@@ -667,7 +962,9 @@ def test_a_table_too_long_for_the_limit_is_shown_short(
     text = tool.retrieve(ctx, "order amount")
 
     assert "TABLE sales.orders — One row per order (shortened to fit)" in text
-    assert "  order_id INT\n  cust_ref INT — references crm.customers" in text
+    assert (
+        "  order_id INT PRIMARY KEY\n  cust_ref INT — references crm.customers" in text
+    )
     assert "  amount REAL" in text
     assert "note_0" not in text
     assert "… 11 more columns not shown; retrieve sales.orders" in text
@@ -824,6 +1121,25 @@ def test_a_near_copy_is_named_once_per_episode(
     assert len(with_siblings.sql) == 2
 
 
+def test_a_clipped_sibling_warning_can_be_retrieved_after_the_table_was_shown(
+    with_siblings: CountingConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = ToolContext(connectors=[with_siblings], database_name="shop")
+    monkeypatch.setattr(tool, "_resolve_tables", lambda *_: (["t-orders"], {}))
+    limit = len(tool._table_block(ORDERS, set(), False)) + 80
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: limit)
+
+    first = tool.retrieve(ctx, "orders")
+
+    assert "t-orders" in ctx.seen_tables
+    assert "SIMILAR" not in first
+    assert not ctx.sibling_pairs
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 4000)
+    assert "SIMILAR sales.orders" in tool.retrieve(ctx, "orders")
+    assert "SIMILAR" not in tool.retrieve(ctx, "orders")
+    assert len(with_siblings.sql) == 2
+
+
 def test_a_count_is_qualified_by_the_connector_and_capped_in_time(
     with_siblings: CountingConnector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -915,3 +1231,203 @@ def test_a_single_connection_does_not_offer_another_databases_tables() -> None:
     assert tool._in_database(connected, {"database_name": "a"})
     assert not tool._in_database(connected, {"database_name": "gone"})
     assert tool._in_database(connected, {"name": "no_database_recorded"})
+
+
+# --------------------------------------------------------------------------
+# Certified definitions at answer time (#268)
+# --------------------------------------------------------------------------
+
+
+def test_certified_descriptions_and_definitions_are_marked(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orders = {
+        **ORDERS,
+        "description_certified": True,
+        "columns": [
+            {**c, "description_certified": c["name"] == "cust_ref"}
+            for c in ORDERS["columns"]
+        ],
+    }
+    monkeypatch.setitem(TABLES, "t-orders", orders)
+    monkeypatch.setattr(
+        tool,
+        "_get_candidates_information",
+        lambda *a, **k: [{**REVENUE, "certified": True}],
+    )
+
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert "TABLE sales.orders — [certified] One row per order" in text
+    assert "cust_ref INT — [certified] Who placed the order" in text
+    assert (
+        "ATTRIBUTE Revenue (of Order) — [certified] Money kept from paid orders" in text
+    )
+
+
+def test_a_certified_definition_comes_before_the_tables(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a wide catalog the limit cuts what comes last, so a certified
+    definition placed after the tables was cut and never seen."""
+    monkeypatch.setattr(
+        tool,
+        "_get_candidates_information",
+        lambda *a, **k: [{**REVENUE, "certified": True}],
+    )
+
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert text.index("ATTRIBUTE Revenue") < text.index("TABLE sales.orders")
+
+
+def test_a_clipped_join_route_can_be_retrieved_after_both_tables_were_shown(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    certified = {
+        **REVENUE,
+        "certified": True,
+        "relevant_tables": [{"id": "t-orders"}, {"id": "t-customers"}],
+    }
+    monkeypatch.setattr(
+        tool,
+        "_get_candidates_information",
+        lambda r, q, *a, **k: (
+            [certified if q == "revenue and customers" else CUSTOMER_TERM]
+            if r is SEMANTIC_STORE
+            else []
+        ),
+    )
+    ctx = _ctx()
+    kept = [
+        tool._definition_block(certified),
+        tool._table_block(ORDERS, set(), False),
+        tool._table_block(CUSTOMERS, set(), False),
+    ]
+    limit = sum(len(block or "") + 2 for block in kept) + len(tool._missed_line([], 1))
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: limit)
+    first = tool.retrieve(ctx, "revenue and customers")
+
+    assert "[certified]" in first
+    assert set(ctx.seen_tables) == {"t-orders", "t-customers"}
+    assert not any(line.startswith("JOIN ") for line in first.splitlines())
+    assert not ctx.join_paths
+    assert len(calls["join"]) == 1
+
+    second = tool.retrieve(ctx, "customers")
+
+    assert any(line.startswith("JOIN ") for line in second.splitlines())
+    assert len(ctx.join_paths) == 1
+    assert not tool.retrieve(ctx, "customers").startswith("JOIN ")
+    assert len(calls["join"]) == 2
+
+
+@pytest.mark.parametrize("already_deferred", [False, True])
+def test_a_clipped_pair_does_not_starve_another_join_route(
+    calls: dict, monkeypatch: pytest.MonkeyPatch, already_deferred: bool
+) -> None:
+    branch = {
+        **ORDERS,
+        "id": "t-branch",
+        "name": "branch",
+        "columns": [{**ORDERS["columns"][0], "id": "c-branch-id"}],
+    }
+    ctx = _ctx()
+    ctx.seen_tables.update(
+        {"t-customers": CUSTOMERS, "t-orders": ORDERS, "t-branch": branch}
+    )
+    if already_deferred:
+        ctx.deferred_join_pairs = {
+            frozenset(("t-customers", "t-orders")): 1,
+            frozenset(("t-customers", "t-branch")): 1,
+        }
+    monkeypatch.setattr(tool, "_JOIN_PAIRS_PER_CALL", 1)
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 250)
+    monkeypatch.setattr(tool, "_resolve_tables", lambda *_: (["t-customers"], {}))
+    find_path = tool.find_join_path
+
+    def path_with_one_oversized_route(anchor: str, dest: str) -> list[dict]:
+        hops = find_path(anchor, dest)
+        if dest == "c-order-id":
+            return [{**hops[0], "source_column": "x" * 500}]
+        return hops
+
+    monkeypatch.setattr(tool, "find_join_path", path_with_one_oversized_route)
+
+    assert "not shown" in tool.retrieve(ctx, "customers")
+    assert len(calls["join"]) == 1
+    assert "JOIN crm.customers ↔ sales.branch" in tool.retrieve(ctx, "customers")
+    assert len(calls["join"]) == 2
+
+
+def test_an_uncertified_definition_still_follows_the_tables(calls: dict) -> None:
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert text.index("TABLE sales.orders") < text.index("ATTRIBUTE Revenue")
+
+
+def test_a_certified_definition_comes_before_an_uncertified_one(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Search ranked the uncertified definition first; the reviewed one leads."""
+    gross = {**REVENUE, "id": "a-gross", "name": "Gross Revenue"}
+    net = {**REVENUE, "id": "a-net", "name": "Net Revenue", "certified": True}
+    monkeypatch.setattr(
+        tool, "_get_candidates_information", lambda *a, **k: [gross, net]
+    )
+
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert text.index("ATTRIBUTE Net Revenue") < text.index("ATTRIBUTE Gross Revenue")
+
+
+def test_the_certified_mark_is_not_part_of_a_definitions_name() -> None:
+    """The text before the dash is read back as the name elsewhere."""
+    block = tool._definition_block({**REVENUE, "certified": True})
+    no_description = tool._definition_block(
+        {**REVENUE, "description": "", "certified": True}
+    )
+
+    assert block.split("\n")[0].split(" — ")[0] == "ATTRIBUTE Revenue (of Order)"
+    assert no_description.split("\n")[0] == "ATTRIBUTE Revenue (of Order) — [certified]"
+
+
+def _described_customers(monkeypatch: pytest.MonkeyPatch) -> None:
+    status = {
+        "name": "status",
+        "data_type": "TEXT",
+        "description": "[attribute] Lifecycle stage of the customer.",
+        "description_certified": True,
+        "own_description": "Account status code.",
+        "own_description_certified": False,
+    }
+    customers = {**CUSTOMERS, "columns": [CUSTOMERS["columns"][0], status]}
+    monkeypatch.setattr(
+        tool,
+        "fetch_tables_by_ids",
+        lambda ids: [customers for i in ids if i == customers["id"]],
+    )
+
+
+def test_a_column_shows_only_its_catalog_description_by_default(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS")
+    _described_customers(monkeypatch)
+
+    text = tool.retrieve(_ctx(), "customer status")
+
+    assert "— Account status code." in text
+    assert "Lifecycle stage" not in text
+    assert "[certified]" not in text
+
+
+def test_the_flag_lets_a_column_show_its_attribute_description(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _described_customers(monkeypatch)
+
+    text = tool.retrieve(_ctx(), "customer status")
+
+    assert "[certified] [attribute] Lifecycle stage of the customer." in text
+    assert "Account status code." not in text
