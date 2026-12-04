@@ -96,16 +96,20 @@ def _run_pii_detection(
         result = detect_and_tag_pii(columns_df)
     except Exception:
         if required:
-            run_pii_propagation(database_name)
             raise
         logger.exception(
             "PII detection failed for database %s; catalog ingestion will "
             "continue. Unprocessed columns will be retried on the next ingest",
             database_name,
         )
-        run_pii_propagation(database_name)
         return
-    propagated = run_pii_propagation(database_name)
+    finally:
+        if required:
+            propagated = run_pii_propagation(
+                database_name, required_database=database_name
+            )
+        else:
+            propagated = run_pii_propagation(database_name)
     if required and (result.processed != result.scanned or not propagated):
         raise RuntimeError(
             f"PII detection or propagation is incomplete for file {database_name!r}."

@@ -29,12 +29,13 @@ from auto_ontology.semantic.pii_values import withhold_pii_column_values
 logger = logging.getLogger(__name__)
 
 
-def run_pii_propagation(label: str) -> bool:
+def run_pii_propagation(label: str, *, required_database: str | None = None) -> bool:
     """Tag attributes of PII columns and withhold their values, swallowing a failure.
 
     *label* names the pass or database in the log line. The two steps fail
     independently: a column whose attributes could not be tagged must still
-    have its values withheld.
+    have its values withheld. A required database can be published only when
+    its own vector sweep completed.
     """
     tagged = True
     try:
@@ -42,21 +43,28 @@ def run_pii_propagation(label: str) -> bool:
     except Exception:
         logger.exception("%s: could not propagate PII tags to attributes", label)
         tagged = False
-    withheld = run_pii_withholding(label)
+    withheld = run_pii_withholding(label, required_database=required_database)
     return tagged and withheld
 
 
-def run_pii_withholding(label: str, column_ids: list[str] | None = None) -> bool:
+def run_pii_withholding(
+    label: str,
+    column_ids: list[str] | None = None,
+    *,
+    required_database: str | None = None,
+) -> bool:
     """Withhold the values of PII-tagged columns, swallowing a failure.
 
     See :func:`auto_ontology.semantic.pii_values.withhold_pii_column_values`.
     """
     try:
-        withhold_pii_column_values(column_ids)
+        result = withhold_pii_column_values(column_ids)
     except Exception:
         logger.exception("%s: could not withhold the values of PII columns", label)
         return False
-    return True
+    if required_database is not None:
+        return required_database not in result.incomplete_databases
+    return not result.incomplete_databases
 
 
 async def run_pii_propagation_in_thread(label: str) -> None:

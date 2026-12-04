@@ -611,6 +611,47 @@ def test_interrupted_vault_removal_is_completed_before_name_reuse(
     retry.assert_called_once_with(world.prefix)
 
 
+def test_aborted_vault_successor_is_cleaned_before_a_successful_retry(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal import reset
+
+    name = world.prefix
+    old = {"type": "postgresql", "database": name, "user": "original"}
+    new = {**old, "user": "replacement"}
+    secrets = {name: old}
+    conn.insert_connection(database_name=name, connection="")
+    monkeypatch.setattr(conn, "read_secret", lambda key, **kwargs: secrets.get(key, ""))
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(reset, "delete_secrets", lambda key: secrets.pop(key, None))
+    conn.clear_connection(database_name=name, delete_vault_secret=True)
+
+    def interrupted_write() -> None:
+        secrets[name] = new
+        raise ConnectionError("lost acknowledgment")
+
+    with pytest.raises(ConnectionError, match="lost acknowledgment"):
+        conn.insert_connection(
+            database_name=name,
+            connection="",
+            create_only=True,
+            write_credentials=interrupted_write,
+        )
+    assert new not in conn.list_connections()
+    assert name in conn.pending_connection_resets()
+    reset.reset_connection_data(name, only_if_detached=True)
+    assert name not in secrets
+    conn.insert_connection(
+        database_name=name,
+        connection="",
+        create_only=True,
+        write_credentials=lambda: secrets.update({name: new}),
+    )
+    reset.finish_pending_vault_delete(name)
+    reset.reset_connection_data(name, only_if_detached=True)
+    assert secrets[name] == new and new in conn.list_connections()
+
+
 def test_network_ingestion_is_fenced_from_a_managed_successor(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -951,7 +992,7 @@ def test_enabled_pii_pass_must_finish_before_a_file_is_published(
     monkeypatch.setattr(ingest, "run_pii_propagation", propagate)
     with pytest.raises(RuntimeError):
         ingest.run_ingest(source)
-    propagate.assert_called_once_with(world.prefix)
+    propagate.assert_called_once_with(world.prefix, required_database=world.prefix)
     assert conn.file_ingestion_revisions()[world.prefix] == (revision, None)
     detect.side_effect = None
     detect.return_value = PiiTaggingResult(scanned=1, processed=1)

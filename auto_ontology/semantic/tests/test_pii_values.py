@@ -95,6 +95,7 @@ def test_stale_vectors_are_deleted_without_an_embedder() -> None:
 
     assert result.vectors_deleted == 2
     assert result.vectors_reembedded == 0
+    assert not result.incomplete_databases
     assert vdb.delete_by_id.call_count == 2
 
 
@@ -123,6 +124,7 @@ def test_one_unreachable_vdb_does_not_stop_the_other_databases() -> None:
     )
 
     assert result.vectors_deleted == 1
+    assert result.incomplete_databases == ("db",)
     healthy.delete_by_id.assert_called_once_with("a-other")
 
 
@@ -135,3 +137,16 @@ def test_a_failed_re_embed_leaves_the_vector_deleted() -> None:
 
     assert result.vectors_deleted == 1
     assert result.vectors_reembedded == 0
+
+
+def test_withholding_reports_a_failed_deletion_to_the_file_publisher() -> None:
+    import auto_ontology.ingestion_service.pii as job
+
+    broken = _vdb(stale=["a-email"])
+    broken.delete_by_id.side_effect = RuntimeError("vector store offline")
+    result = _withhold(vdbs={"db": broken}, embedder=None)
+    assert result.incomplete_databases == ("db",)
+    with patch.object(job, "withhold_pii_column_values", return_value=result):
+        assert not job.run_pii_withholding("db", required_database="db")
+        assert job.run_pii_withholding("other", required_database="other")
+        assert not job.run_pii_withholding("all")

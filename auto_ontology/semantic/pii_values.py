@@ -56,6 +56,7 @@ class PiiWithholdingResult:
     columns_cleared: int = 0
     vectors_deleted: int = 0
     vectors_reembedded: int = 0
+    incomplete_databases: tuple[str, ...] = ()
 
 
 def withhold_pii_column_values(
@@ -74,6 +75,7 @@ def withhold_pii_column_values(
         attributes_by_database[row["database_name"]].append(row)
 
     vectors_deleted = 0
+    incomplete_databases = []
     for database_name, rows in attributes_by_database.items():
         try:
             vdb = get_semantic_vdb(database_name=database_name)
@@ -89,13 +91,19 @@ def withhold_pii_column_values(
                         row["attribute_id"]
                     )
         except Exception:
+            incomplete_databases.append(database_name)
             # Still found by the next pass: the vectors are what it checks.
             logger.warning(
                 "Could not clear PII vectors for %s", database_name, exc_info=True
             )
 
     vectors_reembedded = _reembed(stale_by_table)
-    result = PiiWithholdingResult(columns_cleared, vectors_deleted, vectors_reembedded)
+    result = PiiWithholdingResult(
+        columns_cleared,
+        vectors_deleted,
+        vectors_reembedded,
+        tuple(sorted(incomplete_databases)),
+    )
     if columns_cleared or vectors_deleted:
         logger.info(
             "Withheld PII values: %d column(s) cleared, %d vector(s) deleted, "

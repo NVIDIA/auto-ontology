@@ -78,7 +78,7 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
     from auto_ontology.pii_detection.service import PiiTaggingResult
 
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: PiiTaggingResult())
-    monkeypatch.setattr(mod, "run_pii_propagation", lambda label: True)
+    monkeypatch.setattr(mod, "run_pii_propagation", lambda label, **kwargs: True)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
     monkeypatch.setattr(
         mod, "batch_embed_chunks", lambda rows, params, label="": iter(())
