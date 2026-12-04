@@ -142,6 +142,10 @@ def _inflight_guard() -> "contextlib.AbstractContextManager[object]":
 _RETRYABLE_TOKENS = (
     "429",
     "Too Many Requests",
+    # A reverse proxy in front of a self-hosted model answers 502 while the
+    # model server restarts or reloads, e.g. llama.cpp swapping a preset.
+    "502",
+    "Bad Gateway",
     "503",
     "ResourceExhausted",
     "Service Unavailable",

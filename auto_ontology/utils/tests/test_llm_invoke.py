@@ -521,10 +521,14 @@ class _FakeResponse:
 
 def _hosted_chat_nvidia(
     monkeypatch: pytest.MonkeyPatch,
-    contents: list[str],
+    contents: list[str | Exception],
     base_url: str = "https://integrate.api.nvidia.com/v1",
 ) -> tuple[Any, list[dict]]:
-    """A real ``ChatNVIDIA`` whose HTTP call returns *contents* in turn."""
+    """A real ``ChatNVIDIA`` whose HTTP call returns *contents* in turn.
+
+    An ``Exception`` in *contents* is raised instead, as the SDK raises an
+    HTTP error status.
+    """
     from langchain_nvidia_ai_endpoints import ChatNVIDIA
     from langchain_nvidia_ai_endpoints._common import _NVIDIABaseClient
 
@@ -545,7 +549,10 @@ def _hosted_chat_nvidia(
         _self: object, payload: dict, extra_headers: dict | None = None
     ) -> _FakeResponse:
         payloads.append(payload)
-        return _FakeResponse(next(replies))
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return _FakeResponse(reply)
 
     monkeypatch.setattr(type(client._client), "get_req", get_req)
     monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
@@ -627,6 +634,32 @@ def test_chat_nvidia_empty_answer_is_retried(monkeypatch: pytest.MonkeyPatch) ->
 
     assert result == _GuidedAnswer(name="x")
     assert len(payloads) == 2
+
+
+def test_bad_gateway_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy answers 502 while a self-hosted model reloads; the call must retry."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, [Exception("[502] Bad Gateway"), '{"name": "x"}']
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 2
+
+
+def test_a_client_error_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, [Exception("[400] Bad Request"), '{"name": "x"}']
+    )
+
+    with pytest.raises(Exception, match="400"):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(payloads) == 1
 
 
 def test_other_clients_keep_with_structured_output() -> None:
