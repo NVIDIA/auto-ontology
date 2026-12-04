@@ -24,12 +24,13 @@ Two consequences worth knowing:
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 
 from sqlalchemy import delete, select, union
 
-from auto_ontology.connectors.vault import read_secret
+from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.vdb import (
@@ -397,9 +398,57 @@ def _delete_data_vectors(database_name: str | None) -> int:
     return data_deleted
 
 
-def delete_all_data(
-    database_name: str | None = None, *, only_if_detached: bool = False
-) -> ResetResult:
+def reset_connection_data(database_name: str, *, only_if_detached: bool) -> ResetResult:
+    """Complete a service reset while saves of the same catalog row wait.
+
+    Settings records a pending removal when it detaches the connection. Every
+    save clears that marker, including credential-only Vault connections.
+    """
+    if not database_name:
+        raise ValueError("A database name is required for a connection reset.")
+    with write_transaction():
+        rows = store().query_read(
+            select(
+                s.catalog_database.c.connection_reset_pending,
+                s.catalog_database.c.file_revision,
+                s.catalog_database.c.connection,
+            )
+            .where(s.catalog_database.c.name == database_name)
+            .with_for_update()
+        )
+        if not rows:
+            # A completed Settings reset has already cleared every vector. A manual
+            # reset can also sweep older orphaned vectors. The worker serializes
+            # that sweep with file ingestion, and never touches a newly inserted row.
+            if only_if_detached:
+                return ResetResult(database_name, 0, 0)
+            return ResetResult(
+                database_name,
+                _delete_data_vectors(database_name),
+                _delete_semantic_vectors(database_name),
+            )
+
+        row = rows[0]
+        if only_if_detached and not row["connection_reset_pending"]:
+            return ResetResult(database_name, 0, 0)
+        settings = row["connection"]
+        if isinstance(settings, str) and settings:
+            settings = json.loads(settings)
+        if row["file_revision"] or (
+            settings and is_file_database(settings.get("type"))
+        ):
+            logger.info(
+                "Skipping reset of active managed file connection %s", database_name
+            )
+            return ResetResult(database_name, 0, 0)
+
+        # Hold the catalog row through vector cleanup. A vector failure rolls
+        # back the row deletion and leaves the durable marker for the next pass.
+        # Already deleted vectors can safely be deleted again.
+        return delete_all_data(database_name)
+
+
+def delete_all_data(database_name: str | None = None) -> ResetResult:
     """Delete every trace of a database, both layers included.
 
     **Order matters**: the semantic rows are identified *through* the catalog — a Term by the tables that
@@ -412,30 +461,13 @@ def delete_all_data(
     # intact -- and the semantic layer is user-authored, so nothing recompiles
     # it. That is exactly the half-state this function's ordering rule exists
     # to avoid, and the ordering alone could not prevent it.
-    if only_if_detached and not database_name:
-        raise ValueError("A database name is required for a detached-connection reset.")
     with write_transaction():
-        if only_if_detached:
-            # A concurrent upsert waits for this row lock. If it committed first,
-            # the old deletion request must leave its replacement and vectors intact.
-            rows = store().query_read(
-                select(s.catalog_database.c.connection)
-                .where(s.catalog_database.c.name == database_name)
-                .with_for_update()
-            )
-            if (
-                not rows
-                or rows[0]["connection"]
-                or read_secret(database_name, strict=True)
-            ):
-                return ResetResult(database_name, data_rows=0, semantic_rows=0)
         _delete_semantic_rows(database_name)
         _delete_data_rows(database_name)
 
-    # Outside the transaction on purpose: pgvector is reached over its own
-    # connection and cannot be rolled back with the rows. Doing it after the
-    # commit means a crash here leaves orphaned vectors, which the next embed
-    # pass overwrites -- the tolerable direction of the two.
+    # pgvector uses separate connections. A direct reset commits its catalog
+    # changes above. The Settings worker holds an outer transaction until the
+    # vector calls return so a failed cleanup keeps its pending marker.
     semantic_rows = _delete_semantic_vectors(database_name)
     data_rows = _delete_data_vectors(database_name)
 

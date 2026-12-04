@@ -25,7 +25,7 @@ from auto_ontology.connectors.registry import (
     invalidate_connectors_cache,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
-from auto_ontology.ingestion_service.ingest import run_ingest
+from auto_ontology.ingestion_service.ingest import retry_detached_resets, run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 
@@ -49,6 +49,7 @@ class DataScheduler(IntervalScheduler):
         # without a restart. get_connectors caches, so invalidate first; the
         # returned connectors carry each connection's schema allowlist and are
         # owned by the cache (run_ingest must not close them).
+        await asyncio.to_thread(retry_detached_resets)
         invalidate_connectors_cache()
         connectors = get_connectors()
         if not connectors:

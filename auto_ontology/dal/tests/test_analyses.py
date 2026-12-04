@@ -472,7 +472,7 @@ def test_verify_connectivity_succeeds_against_a_live_store() -> None:
 
 
 def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
-    from auto_ontology.dal.reset import delete_all_data
+    from auto_ontology.dal.reset import reset_connection_data
 
     settings = {"type": "sqlite", "file_path": "orders.db", "database": world.prefix}
     first = conn.insert_connection(
@@ -483,7 +483,7 @@ def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
         connection=json.dumps(settings), database_name=world.prefix
     )
     assert second["file_revision"] != first["file_revision"]
-    result = delete_all_data(world.prefix, only_if_detached=True)
+    result = reset_connection_data(world.prefix, only_if_detached=True)
     assert result.data_rows == result.semantic_rows == 0
     assert conn.current_file_revision(world.prefix) == second["file_revision"]
     assert any(
@@ -491,10 +491,86 @@ def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
         for row in conn.list_connections_for_cleanup()
     )
 
+    # The direct ingestion reset cannot remove the settings that protect the file.
+    reset_connection_data(world.prefix, only_if_detached=False)
+    assert conn.current_file_revision(world.prefix) == second["file_revision"]
+
     conn.clear_connection(database_name=world.prefix)
-    delete_all_data(world.prefix, only_if_detached=True)
+    reset_connection_data(world.prefix, only_if_detached=True)
     assert not store().query_read(
         s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_failed_vector_reset_is_retried_without_vault_or_a_live_connection(
+    world, monkeypatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+    from auto_ontology.ingestion_service.ingest import retry_detached_resets
+
+    conn.clear_connection(database_name=world.prefix)
+    vectors = Mock(side_effect=RuntimeError("pgvector unavailable"))
+    monkeypatch.setattr(reset, "_delete_data_vectors", vectors)
+    with pytest.raises(RuntimeError, match="pgvector unavailable"):
+        reset.reset_connection_data(world.prefix, only_if_detached=True)
+    assert world.prefix in conn.pending_connection_resets()
+    vectors.side_effect = None
+    vectors.return_value = 0
+    retry_detached_resets()
+    assert world.prefix not in conn.pending_connection_resets()
+    assert not store().query_read(
+        s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_pending_reset_leaves_a_recreated_vault_only_connection_alone(
+    world, monkeypatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+
+    conn.clear_connection(database_name=world.prefix)
+    assert world.prefix in conn.pending_connection_resets()
+    conn.insert_connection(connection="", database_name=world.prefix)
+    assert world.prefix not in conn.pending_connection_resets()
+    delete_vectors = Mock()
+    monkeypatch.setattr(reset, "_delete_data_vectors", delete_vectors)
+    reset.reset_connection_data(world.prefix, only_if_detached=True)
+    delete_vectors.assert_not_called()
+    assert store().query_read(
+        s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import pandas as pd
+    from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
+    from auto_ontology.ingestion_service import ingest
+
+    settings = {"type": "sqlite", "database": world.prefix, "file_path": "empty.sqlite"}
+    revision = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )["file_revision"]
+    assert get_schemas_ids_and_names(database_name=world.prefix)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: None)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: False)
+    monkeypatch.setattr(
+        ingest, "ingest_catalog", lambda source: (pd.DataFrame(), pd.DataFrame())
+    )
+    vectors = Mock()
+    monkeypatch.setattr(ingest, "get_data_vdb", lambda: vectors)
+    ingest.run_ingest(
+        SimpleNamespace(database_name=world.prefix, file_revision=revision)
+    )
+    vectors.delete_by_database.assert_called_once_with(world.prefix)
+    assert not get_schemas_ids_and_names(database_name=world.prefix)
+    assert conn.current_file_revision(world.prefix) == revision
+    assert any(
+        row.get("database") == world.prefix and row["file_ingest_pending"] is False
+        for row in conn.list_connections()
     )
 
 

@@ -105,6 +105,51 @@ def test_run_ingest_logs_the_empty_embed_case(
     assert "nothing written to pgvector" in _messages(caplog)
 
 
+@pytest.mark.parametrize(("expected", "written"), [(2, 0), (2, 1), (2, 2), (0, 0)])
+def test_file_revision_requires_every_embedding(
+    expected: int, written: int, _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    import auto_ontology.ingestion_service.ingest as mod
+
+    import pandas as pd
+
+    monkeypatch.setattr(
+        mod, "ingest_catalog", lambda c: (pd.DataFrame({"id": [1]}), pd.DataFrame())
+    )
+    source = _Connector("orders")
+    source.file_revision = "snapshot"
+    monkeypatch.setattr(mod, "_database_work_lock", lambda name: nullcontext())
+    monkeypatch.setattr(mod, "current_file_revision", lambda name: "snapshot")
+    acknowledge = Mock()
+    monkeypatch.setattr(mod, "finish_file_ingest", acknowledge)
+    monkeypatch.setattr(
+        mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: range(expected)
+    )
+    embedded = [
+        {"metadata": {"embedding": [0.3]}, "text": str(i)} for i in range(written)
+    ]
+    monkeypatch.setattr(
+        mod,
+        "batch_embed_chunks",
+        lambda *args, **kw: iter([embedded]) if embedded else iter(()),
+    )
+    monkeypatch.setattr(
+        mod, "get_data_vdb", lambda **kw: Mock(run=lambda records: len(records[0]))
+    )
+
+    if written < expected:
+        with pytest.raises(
+            RuntimeError, match=f"{written}/{expected} expected embedding"
+        ):
+            mod.run_ingest(source)
+        acknowledge.assert_not_called()
+    else:
+        mod.run_ingest(source)
+        acknowledge.assert_called_once_with("orders", "snapshot")
+
+
 def test_run_ingest_logs_no_success_when_extraction_raises(
     _stub_ingest: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -280,11 +325,23 @@ def _patch_data_scheduler(
 ) -> list[bool]:
     import auto_ontology.ingestion_service.data_scheduler as mod
 
+    monkeypatch.setattr(mod, "retry_detached_resets", lambda: None)
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
     monkeypatch.setattr(mod, "run_ingest", run)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
+
+
+def test_scheduler_retries_removals_with_no_configured_connections(monkeypatch) -> None:
+    from unittest.mock import Mock
+    import auto_ontology.ingestion_service.data_scheduler as mod
+
+    _patch_data_scheduler(monkeypatch, [], lambda c: None)
+    retry = Mock()
+    monkeypatch.setattr(mod, "retry_detached_resets", retry)
+    asyncio.run(DataScheduler()._run_once())
+    retry.assert_called_once_with()
 
 
 def test_data_scheduler_reports_success_tally(

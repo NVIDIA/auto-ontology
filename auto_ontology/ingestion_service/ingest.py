@@ -21,15 +21,26 @@ from auto_ontology.utils.embedding_rows import (
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
+from auto_ontology.catalog.store.db import delete_schema
+from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.vdb import get_data_vdb
 from auto_ontology.vdb.records import to_vdb_records
 from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
 )
-from auto_ontology.dal.connections import current_file_revision, finish_file_ingest
+from auto_ontology.dal.connections import (
+    current_file_revision,
+    finish_file_ingest,
+    pending_connection_resets,
+)
 from auto_ontology.infra.postgres import get_postgres_connection_string
-from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
+from auto_ontology.dal.reset import (
+    delete_all_data,
+    delete_semantic_layer,
+    reset_connection_data,
+)
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
     is_flag_enabled,
@@ -172,6 +183,21 @@ def _run_ingest(connector: SQLDatabase) -> None:
             data_vdb = get_data_vdb(database_name=database_name, reset=True)
         rows_written += data_vdb.run(records)
 
+    # Managed file settings are acknowledged by the caller. The embedder may
+    # skip a failed chunk or the VDB may drop an unusable record, so a normal
+    # return from either stage alone cannot establish that the index is complete.
+    if isinstance(getattr(connector, "file_revision", None), str):
+        if rows_written != len(embed_rows):
+            raise RuntimeError(
+                f"File ingestion for {database_name} wrote {rows_written}/{len(embed_rows)} expected embedding rows"
+            )
+        if tables_df.empty and columns_df.empty:
+            # A successfully read empty file (or empty filter result) replaces the
+            # previous catalog, too. Preserve the connection row and its revision.
+            with write_transaction():
+                for schema in get_schemas_ids_and_names(database_name=database_name):
+                    delete_schema(schema["schema_id"])
+            get_data_vdb().delete_by_database(database_name)
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:
@@ -184,9 +210,7 @@ def _run_ingest(connector: SQLDatabase) -> None:
             database_name,
         )
 
-    # Only reached when every step above succeeded: each one raises rather than
-    # returning a failure, and nothing here catches. So this line means the run
-    # is genuinely complete, not merely over.
+    # Managed file runs also require all expected embeddings to have been written.
     logger.info(
         "Data ingestion finished successfully for database %s — "
         "%d table(s), %d column(s), %d embedding row(s) in %.1fs",
@@ -246,6 +270,21 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
+def retry_detached_resets() -> None:
+    """Retry interrupted Settings removals, even if no source connections remain."""
+    try:
+        pending = pending_connection_resets()
+    except Exception:
+        logger.exception("Could not list pending connection resets")
+        return
+    for name in pending:
+        try:
+            with _database_work_lock(name):
+                reset_connection_data(name, only_if_detached=True)
+        except Exception:
+            logger.exception("Could not finish pending connection reset for %s", name)
+
+
 def trigger_delete_ingest(
     database_name: str | None = None, *, only_if_detached: bool = False
 ) -> None:
@@ -253,9 +292,11 @@ def trigger_delete_ingest(
 
     def _run() -> None:
         try:
-            if only_if_detached and database_name:
+            if database_name:
                 with _database_work_lock(database_name):
-                    delete_all_data(database_name, only_if_detached=True)
+                    reset_connection_data(
+                        database_name, only_if_detached=only_if_detached
+                    )
             else:
                 delete_all_data(database_name)
         except Exception:

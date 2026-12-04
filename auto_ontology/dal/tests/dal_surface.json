@@ -37,6 +37,7 @@
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_for_cleanup": "() -> 'list[dict[str, Any]]'",
+    "pending_connection_resets": "() -> 'list[str]'",
     "verify_connectivity": "() -> 'None'"
   },
   "custom_analyses": {
@@ -165,9 +166,10 @@
   },
   "reset": {
     "ResetResult": "class(object)",
-    "delete_all_data": "(database_name: 'str | None' = None, *, only_if_detached: 'bool' = False) -> 'ResetResult'",
+    "delete_all_data": "(database_name: 'str | None' = None) -> 'ResetResult'",
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
-    "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'"
+    "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'",
+    "reset_connection_data": "(database_name: 'str', *, only_if_detached: 'bool') -> 'ResetResult'"
   },
   "rules": {
     "count_rules": "(*, search: 'str | None' = None) -> 'int'",

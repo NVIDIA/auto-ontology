@@ -84,7 +84,8 @@ async def ingest_delete(
 ) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
-    ``database_name`` is required: this endpoint always targets one database.
+    Active managed file settings and their snapshots are preserved. Settings
+    requests a detached-only reset after recording the removal in the catalog.
     """
     trigger_delete_ingest(database_name, only_if_detached=only_if_detached)
     return {"status": "accepted"}

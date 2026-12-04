@@ -159,7 +159,7 @@
     },
     "/ingest/delete": {
       "post": {
-        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.",
+        "description": "Trigger a non-blocking reset of a database's ingested data.\n\nActive managed file settings and their snapshots are preserved. Settings\nrequests a detached-only reset after recording the removal in the catalog.",
         "operationId": "ingest_delete_ingest_delete_post",
         "parameters": [
           {

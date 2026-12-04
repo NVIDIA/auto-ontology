@@ -125,6 +125,7 @@ def insert_connection(
             set_={
                 "connection": statement.excluded.connection,
                 "file_revision": saved_revision,
+                "connection_reset_pending": False,
                 "ingested_file_revision": s.catalog_database.c.ingested_file_revision
                 if revision
                 else None,
@@ -150,8 +151,22 @@ def clear_connection(*, database_name: str) -> None:
     store().query_write(
         update(s.catalog_database)
         .where(s.catalog_database.c.name == database_name)
-        .values(connection=None, file_revision=None, ingested_file_revision=None)
+        .values(
+            connection=None,
+            file_revision=None,
+            ingested_file_revision=None,
+            connection_reset_pending=True,
+        )
     )
+
+
+def pending_connection_resets() -> list[str]:
+    rows = store().query_read(
+        select(s.catalog_database.c.name).where(
+            s.catalog_database.c.connection_reset_pending
+        )
+    )
+    return [row["name"] for row in rows]
 
 
 def current_file_revision(database_name: str) -> str | None:
