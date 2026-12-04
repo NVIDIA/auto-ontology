@@ -16,7 +16,10 @@ from collections.abc import Callable
 
 import pytest
 
-from auto_ontology.connectors.sqlite import SQLiteDatabase
+from auto_ontology.connectors.sqlite import (
+    SQLiteDatabase,
+    _sqlite_path_from_connection_string,
+)
 
 
 def _connector(tmp_path, ddl: str):
@@ -313,3 +316,38 @@ def test_declared_types_are_kept_as_declared(
         "code": "TEXT",
         "amount": "NUMERIC",
     }
+
+
+# --------------------------------------------------------------------------
+# Path resolution (issue #695)
+# --------------------------------------------------------------------------
+
+
+def test_sqlite_relative_uri_resolves_relative() -> None:
+    path = _sqlite_path_from_connection_string("sqlite:///relative/foo.db")
+    assert not path.is_absolute()
+    assert str(path).replace(chr(92), "/") == "relative/foo.db"
+
+
+def test_sqlite_absolute_uri_resolves_absolute() -> None:
+    # On Unix, sqlite:////foo.db is absolute /foo.db.
+    # On Windows, an absolute path needs a drive letter, so we use that form.
+    import sys
+
+    if sys.platform == "win32":
+        path = _sqlite_path_from_connection_string("sqlite:///C:/data/foo.db")
+        assert path.is_absolute()
+        assert "foo.db" in path.name
+    else:
+        path = _sqlite_path_from_connection_string("sqlite:////absolute/foo.db")
+        assert path.is_absolute()
+
+
+def test_sqlite_bare_path_is_kept_as_is() -> None:
+    path = _sqlite_path_from_connection_string("relative/foo.db")
+    assert not path.is_absolute()
+
+
+def test_sqlite_encoded_path_is_decoded() -> None:
+    path = _sqlite_path_from_connection_string("sqlite:///dir%20with%20spaces/foo.db")
+    assert "dir with spaces" in str(path)
