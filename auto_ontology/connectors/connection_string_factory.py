@@ -257,4 +257,47 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             f"?protocol={_enc(protocol)}"
         )
 
+    if conn_type == "bigquery":
+        database = _require(connection, "database")
+        # Legacy UI payloads used `database` as both the billing project and
+        # connection identity. A separate project allows several named
+        # connections (URL paths) to share one billing project.
+        project = str(connection.get("project") or "").strip()
+        metadata_database = database if project else ""
+        project = project or database
+        params = []
+        auth_mode = (
+            str(connection.get("auth_mode") or "service_account").strip().lower()
+        )
+        if auth_mode == "service_account":
+            key = _require(connection, "credentials_json")
+            if not key.startswith("{"):
+                raise ValueError("BigQuery credentials_json must be a JSON key")
+            params.append(
+                f"credentials={_enc(base64.urlsafe_b64encode(key.encode()).decode())}"
+            )
+        elif auth_mode != "adc":
+            raise ValueError("Unsupported BigQuery auth mode")
+
+        datasets = connection.get("datasets") or []
+        if isinstance(datasets, str):
+            datasets = datasets.replace(",", "\n").splitlines()
+        for dataset in datasets:
+            value = str(dataset).strip()
+            if value:
+                params.append(f"dataset={_enc(value)}")
+
+        location = str(connection.get("location") or "").strip()
+        if location:
+            params.append(f"location={_enc(location)}")
+        schema = str(connection.get("schema") or "").strip()
+        if schema:
+            params.append(f"schema={_enc(schema)}")
+        url = f"bigquery://{_enc(project)}"
+        if metadata_database:
+            url += f"/{_enc(metadata_database)}"
+        if params:
+            url += f"?{'&'.join(params)}"
+        return url
+
     raise ValueError(f"Unsupported connection type: {conn_type!r}")

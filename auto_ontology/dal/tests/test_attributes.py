@@ -5,7 +5,7 @@
 """ColumnAttribute, SEMANTIC_FK, and the join-path traversal.
 
 The traversal gets most of the attention here, and one case in it gets more than
-the rest: **two columns that both point at the same key must not be joined
+the rest: **two columns that both point at the same attribute must not be joined
 to each other.** It is a wrong answer that looks completely reasonable — a join between two
 ``customer_id`` columns is exactly the sort of thing a reviewer nods at.
 """
@@ -13,25 +13,22 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 from __future__ import annotations
 
 import os
+from typing import Any
 import uuid
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 
 from auto_ontology.dal import attributes as a  # noqa: E402
+from auto_ontology.dal import datasources as d  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.concepts import (  # noqa: E402
-    ensure_column_key,
-    ensure_term_concept,
-    fetch_column_key_id,
-    fetch_table_concept_id,
-    merge_concepts,
-)
 from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.dal.tags import PII_TAG_NAME, get_or_create_tag  # noqa: E402
+from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog  # noqa: E402
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -63,8 +60,6 @@ class World:
         self.tables: dict[str, str] = {}
         self.columns: dict[str, str] = {}
         self.attributes: dict[str, str] = {}
-        self.owners: dict[str, str] = {}
-        self.table_terms: dict[str, str] = {}
         # Cleaned up by id, not by name pattern: `update_column_attribute`
         # renames rows, and a renamed row no longer matches the prefix -- which
         # leaks it into the next test and collides on the 5-part merge key.
@@ -85,12 +80,15 @@ class World:
         self.tables[name] = tid
         return tid
 
-    def column(self, table: str, name: str, position: int = 1) -> str:
+    def column(
+        self, table: str, name: str, position: int = 1, **properties: Any
+    ) -> str:
         cid = _add(
             s.catalog_column,
             table_id=self.tables[table],
             name=name,
             ordinal_position=position,
+            **properties,
         )
         self.columns[f"{table}.{name}"] = cid
         return cid
@@ -117,33 +115,10 @@ class World:
         self.attributes[key] = aid
         self.created.append((s.column_attribute, aid))
         if owner:
-            self.owners[key] = owner
             _link(
                 s.column__has_attribute, column_id=self.columns[owner], attribute_id=aid
             )
         return aid
-
-    def represent(self, table: str) -> str:
-        """The Term representing *table*, and so its one-member Concept."""
-        if table not in self.table_terms:
-            term_id = self.term(f"{table}-term")
-            _link(s.table__term, table_id=self.tables[table], term_id=term_id)
-            self.table_terms[table] = term_id
-            ensure_term_concept(term_id)
-        return self.table_terms[table]
-
-    def concept(self, table: str) -> str:
-        self.represent(table)
-        concept_id = fetch_table_concept_id(self.tables[table])
-        assert concept_id
-        return concept_id
-
-    def key(self, column: str) -> str:
-        """The Concept key *column* stands for, on its own table's Concept."""
-        self.represent(column.split(".")[0])
-        key_id = ensure_column_key(self.columns[column])
-        assert key_id
-        return key_id
 
     def references(
         self,
@@ -152,11 +127,10 @@ class World:
         *,
         use_in_join_paths: bool = True,
     ) -> None:
-        """*column* holds a semantic FK to the key of *attribute*'s owner column."""
         _link(
             s.column__semantic_fk,
             column_id=self.columns[column],
-            key_id=self.key(self.owners[attribute]),
+            attribute_id=self.attributes[attribute],
             use_in_join_paths=use_in_join_paths,
         )
 
@@ -184,6 +158,78 @@ def world():
 # --------------------------------------------------------------------------
 
 
+def test_finds_one_hop_junctions_over_declared_and_semantic_fks(world) -> None:
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.table("tags", pk=["id"])
+    world.column("tags", "id")
+
+    world.table("customer_tag")
+    world.column("customer_tag", "customer_id", 1)
+    world.column("customer_tag", "tag_id", 2)
+    store().query_write(
+        s.catalog_table.update()
+        .where(s.catalog_table.c.id == world.tables["customer_tag"])
+        .values(is_junction_table=True)
+    )
+    world.references("customer_tag.customer_id", "customer-id")
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["customer_tag.tag_id"],
+        target_column_id=world.columns["tags.id"],
+    )
+
+    # Connected through the same semantic FK shape, but not classified as a
+    # junction, so it must not be expanded.
+    world.table("customer_profile")
+    world.column("customer_profile", "customer_id")
+    world.references("customer_profile.customer_id", "customer-id")
+
+    junctions, paths = a.find_connected_junction_tables(
+        [world.tables["customers"], world.tables["tags"]]
+    )
+
+    assert junctions == [{"id": world.tables["customer_tag"], "name": "customer_tag"}]
+    joins = {
+        (
+            path[0]["source_table"],
+            path[0]["source_column"],
+            path[0]["target_table"],
+            path[0]["target_column"],
+        )
+        for path in paths
+    }
+    assert joins == {
+        ("customer_tag", "customer_id", "customers", "id"),
+        ("customer_tag", "tag_id", "tags", "id"),
+    }
+
+
+def test_connected_junctions_require_at_least_one_table() -> None:
+    assert a.find_connected_junction_tables([]) == ([], [])
+
+
+def test_connected_junctions_ignore_unselected_semantic_fks(world) -> None:
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.table("customer_tag")
+    world.column("customer_tag", "customer_id")
+    store().query_write(
+        s.catalog_table.update()
+        .where(s.catalog_table.c.id == world.tables["customer_tag"])
+        .values(is_junction_table=True)
+    )
+    world.references(
+        "customer_tag.customer_id",
+        "customer-id",
+        use_in_join_paths=False,
+    )
+
+    assert a.find_connected_junction_tables([world.tables["customers"]]) == ([], [])
+
+
 @pytest.fixture
 def joined(world):
     """`orders.customer_id` references the attribute `customers.id` owns."""
@@ -206,12 +252,46 @@ def test_a_two_column_join_is_one_hop(joined) -> None:
             "source_schema": "public",
             "source_table": "orders",
             "source_column": "customer_id",
+            "source_type": "",
             "target_database": f"{joined.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "customers",
             "target_column": "id",
-            "key": f"{joined.prefix}-customers-term.id",
+            "target_type": "",
+            "trim": False,
         }
+    ]
+
+
+def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
+    """`M_Cast.PID` stores `" nm0000288"` for `Person.PID`'s `"nm0000288"`."""
+    world.table("person", pk=["pid"])
+    world.column("person", "pid", distinct_values='["nm0000288", "nm0000289"]')
+    world.table("m_cast")
+    world.column("m_cast", "pid", distinct_values='[" nm0000288", " nm0000289"]')
+    world.attribute("person-id", owner="person.pid")
+    world.references("m_cast.pid", "person-id")
+
+    hops = a.find_join_path(world.columns["m_cast.pid"], world.columns["person.pid"])
+
+    assert [hop["trim"] for hop in hops] == [True]
+
+
+def test_a_hop_carries_each_sides_data_type(world) -> None:
+    """A text key on an integer column is joined as text, which needs both types."""
+    world.table("customers", pk=["id"])
+    world.column("customers", "id", data_type="integer")
+    world.table("orders")
+    world.column("orders", "customer_ref", data_type="character varying")
+    world.attribute("customer-id", owner="customers.id")
+    world.references("orders.customer_ref", "customer-id")
+
+    hops = a.find_join_path(
+        world.columns["orders.customer_ref"], world.columns["customers.id"]
+    )
+
+    assert [(hop["source_type"], hop["target_type"]) for hop in hops] == [
+        ("character varying", "integer")
     ]
 
 
@@ -239,85 +319,6 @@ def test_join_path_uses_only_the_selected_parallel_semantic_fk(world) -> None:
     assert hops[0]["target_column"] == "id"
 
 
-def test_adjacent_tables_get_every_parallel_fk_default_first(world) -> None:
-    world.table("customers", pk=["id"])
-    world.column("customers", "id")
-    world.attribute("customer-id", owner="customers.id")
-    world.table("orders")
-    world.column("orders", "billing_customer_id", 1)
-    world.column("orders", "customer_id", 2)
-    world.references(
-        "orders.billing_customer_id", "customer-id", use_in_join_paths=False
-    )
-    world.references("orders.customer_id", "customer-id")
-
-    routes = a.find_join_routes(
-        world.columns["orders.billing_customer_id"], world.columns["customers.id"]
-    )
-
-    assert [
-        (
-            route["default"],
-            [(h["source_column"], h["target_column"], h["key"]) for h in route["hops"]],
-        )
-        for route in routes
-    ] == [
-        (True, [("customer_id", "id", f"{world.prefix}-customers-term.id")]),
-        (False, [("billing_customer_id", "id", f"{world.prefix}-customers-term.id")]),
-    ]
-
-
-def test_a_failed_key_label_lookup_keeps_the_routes(world, monkeypatch) -> None:
-    world.table("customers", pk=["id"])
-    world.column("customers", "id")
-    world.attribute("customer-id", owner="customers.id")
-    world.table("orders")
-    world.column("orders", "customer_id")
-    world.references("orders.customer_id", "customer-id")
-
-    def fail(key_ids: set[str]) -> dict[str, str]:
-        raise RuntimeError("lookup failed")
-
-    monkeypatch.setattr(a, "_key_labels", fail)
-    routes = a.find_join_routes(
-        world.columns["orders.customer_id"], world.columns["customers.id"]
-    )
-
-    assert [
-        [(h["source_column"], h["target_column"], h["key"]) for h in route["hops"]]
-        for route in routes
-    ] == [[("customer_id", "id", "")]]
-
-
-def test_a_turned_off_fk_is_offered_directly_but_never_walked(world) -> None:
-    """A longer route only crosses default edges; one hop offers every edge."""
-    world.table("addresses", pk=["id"])
-    world.column("addresses", "id")
-    world.attribute("address-id", owner="addresses.id")
-    world.table("customers", pk=["id"])
-    world.column("customers", "id", 1)
-    world.column("customers", "address_id", 2)
-    world.attribute("customer-id", owner="customers.id")
-    world.references("customers.address_id", "address-id")
-    world.table("orders")
-    world.column("orders", "billing_customer_id", 1)
-    world.references(
-        "orders.billing_customer_id", "customer-id", use_in_join_paths=False
-    )
-
-    direct = a.find_join_routes(
-        world.columns["orders.billing_customer_id"], world.columns["customers.id"]
-    )
-    assert [route["default"] for route in direct] == [False]
-
-    assert (
-        a.find_join_routes(
-            world.columns["orders.billing_customer_id"], world.columns["addresses.id"]
-        )
-        == []
-    )
-
-
 def test_setting_join_default_disables_every_other_group_member(world) -> None:
     world.table("customers", pk=["id"])
     world.column("customers", "id")
@@ -336,24 +337,55 @@ def test_setting_join_default_disables_every_other_group_member(world) -> None:
         ("customer_id", "id"),
     }
 
-    assert {row["target_concept_id"] for row in group} == {world.concept("customers")}
-
-    a.set_semantic_fk_join_default(
-        world.tables["orders"],
-        world.concept("customers"),
-        world.columns["orders.customer_id"],
+    a.set_semantic_fk_join_defaults(
+        [(row["source_column_id"], row["target_attribute_id"]) for row in group],
+        {(world.columns["orders.customer_id"], world.attributes["customer-id"])},
     )
 
     rows = store().query_read(
         select(
             s.column__semantic_fk.c.column_id,
             s.column__semantic_fk.c.use_in_join_paths,
-        ).where(s.column__semantic_fk.c.key_id == world.key("customers.id"))
+        ).where(s.column__semantic_fk.c.attribute_id == world.attributes["customer-id"])
     )
     assert {row["column_id"]: row["use_in_join_paths"] for row in rows} == {
         world.columns["orders.billing_customer_id"]: False,
         world.columns["orders.customer_id"]: True,
     }
+
+
+def test_join_groups_mark_the_semantic_fks_the_database_declares(world) -> None:
+    world.table("cards", pk=["id"])
+    world.column("cards", "id", 1)
+    world.column("cards", "uuid", 2)
+    world.column("cards", "tcgplayerProductId", 3)
+    world.attribute("cards-uuid", owner="cards.uuid")
+    world.table("foreign_data", pk=["id"])
+    world.column("foreign_data", "id", 1)
+    world.column("foreign_data", "uuid", 2)
+    world.attribute("foreign-data-id", owner="foreign_data.id")
+    world.references("foreign_data.uuid", "cards-uuid")
+    world.references("cards.tcgplayerProductId", "foreign-data-id")
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["foreign_data.uuid"],
+        target_column_id=world.columns["cards.uuid"],
+    )
+
+    group = a.fetch_semantic_fk_join_groups(f"{world.prefix}-shopdb")
+
+    assert {
+        (row["source_table_name"], row["source_column_name"]): row["is_declared_fk"]
+        for row in group
+    } == {
+        ("foreign_data", "uuid"): True,
+        ("cards", "tcgplayerProductId"): False,
+    }
+
+
+def test_setting_join_defaults_rejects_an_edge_outside_the_set() -> None:
+    with pytest.raises(ValueError):
+        a.set_semantic_fk_join_defaults([("col-a", "attr")], {("col-b", "attr")})
 
 
 def test_two_referencing_tables_join_through_the_attribute_owner(joined) -> None:
@@ -376,34 +408,35 @@ def test_two_referencing_tables_join_through_the_attribute_owner(joined) -> None
     ]
 
 
-def test_an_fk_to_a_repeating_column_is_refused(world) -> None:
-    """A key is an identity, so a column profiled non-unique cannot be one.
+def test_sibling_fks_do_not_join_through_a_non_identity_shared_attribute(
+    world,
+) -> None:
+    """The fabrication risk routing-through-the-owner has to guard against.
 
-    `buyers.buyer_status_id` and `sellers.seller_status_id` both name values of
-    `lookup.status_code`, which repeats. Joining the two through `lookup` would
-    be fabricated: nothing says a buyer and a seller with the same status are
-    related. So no FK lands there, and no path routes through it.
+    `buyers.buyer_status_id` and `sellers.seller_status_id` both reference
+    `lookup.status_code` -- but `status_code` is *not* `lookup`'s own declared
+    PK, just an attribute they happen to share. Unlike the customers/orders/
+    invoices case above, joining these two columns through `lookup` would be
+    fabricated: nothing says a buyer and a seller with the same status code
+    are related. Entering a table from its owner side (as opposed to via a
+    real outgoing FK) is only ever legitimate when the shared attribute is
+    that table's own identity -- see `_find_table_join_hops`'s docstring, and
+    `find_shared_hub_bridge`, which applies the identical discipline for the
+    one shape this still can't reach.
     """
     world.table("lookup")
     world.column("lookup", "id", 1)
     world.column("lookup", "status_code", 2)
-    store().query_write(
-        s.catalog_column.update()
-        .where(s.catalog_column.c.id == world.columns["lookup.status_code"])
-        .values(is_unique=False)
-    )
     world.attribute("status-code", owner="lookup.status_code")
-    world.represent("lookup")
+
     world.table("buyers")
     world.column("buyers", "buyer_status_id")
+    world.references("buyers.buyer_status_id", "status-code")
+
     world.table("sellers")
     world.column("sellers", "seller_status_id")
+    world.references("sellers.seller_status_id", "status-code")
 
-    for column in ("buyers.buyer_status_id", "sellers.seller_status_id"):
-        assert (
-            a.merge_semantic_fk(world.columns[column], world.attributes["status-code"])
-            is False
-        )
     assert (
         a.find_join_path(
             world.columns["buyers.buyer_status_id"],
@@ -414,81 +447,69 @@ def test_an_fk_to_a_repeating_column_is_refused(world) -> None:
 
 
 @pytest.fixture
-def split(world):
-    """`customers` and `customer_ext` are one Concept; `orders` references it.
+def unique_natural_key(world):
+    """`cards.uuid` is unique but `cards` is keyed by a surrogate `id`.
 
-    `orders.customer_id` was resolved against `customers.id`; `customer_ext`
-    lives in another schema, and keys the same customers by `customer_id`.
+    `rulings` and `foreign_data` reference `uuid`, so the only way from
+    `cards` to either of them is to enter it from the `uuid` side.
     """
-    world.table("customers", pk=["id"])
-    world.column("customers", "id", 1)
-    world.column("customers", "name", 2)
-    world.schemas["crm"] = _add(
-        s.catalog_schema, database_id=world.databases["shopdb"], name="crm"
-    )
-    tid = _add(
-        s.catalog_table,
-        schema_id=world.schemas["crm"],
-        name="customer_ext",
-        pk=["customer_id"],
-    )
-    world.tables["customer_ext"] = tid
-    world.column("customer_ext", "customer_id", 1)
-    world.column("customer_ext", "segment", 2)
-    world.table("orders")
-    world.column("orders", "customer_id", 1)
-    world.column("orders", "total", 2)
-    world.attribute("customer-id", owner="customers.id")
-    world.references("orders.customer_id", "customer-id")
-    assert merge_concepts(
-        world.concept("customers"),
-        world.concept("customer_ext"),
-        key_pairs={
-            world.key("customer_ext.customer_id"): world.key("customers.id"),
-        },
-    )
+    world.table("cards", pk=["id"])
+    world.column("cards", "id", 1)
+    world.column("cards", "uuid", 2, is_unique=True, distinct_ratio=1.0)
+    world.attribute("card-uuid", owner="cards.uuid")
+    for spoke in ("rulings", "foreign_data"):
+        world.table(spoke)
+        world.column(spoke, "uuid")
+        world.references(f"{spoke}.uuid", "card-uuid")
     return world
 
 
-def test_a_path_enters_the_member_holding_the_field(split) -> None:
-    """The FK reaches `customer_ext` on its own key column, fully qualified."""
+def test_a_unique_column_beside_a_surrogate_key_is_joined_from_its_own_table(
+    unique_natural_key,
+) -> None:
     hops = a.find_join_path(
-        split.columns["orders.total"], split.columns["customer_ext.segment"]
-    )
-    assert hops == [
-        {
-            "source_database": f"{split.prefix}-shopdb",
-            "source_schema": "public",
-            "source_table": "orders",
-            "source_column": "customer_id",
-            "target_database": f"{split.prefix}-shopdb",
-            "target_schema": "crm",
-            "target_table": "customer_ext",
-            "target_column": "customer_id",
-            "key": f"{split.prefix}-customers-term.id",
-        }
-    ]
-
-
-def test_the_members_of_a_concept_join_on_their_key_columns(split) -> None:
-    hops = a.find_join_path(
-        split.columns["customers.name"], split.columns["customer_ext.segment"]
+        unique_natural_key.columns["cards.id"],
+        unique_natural_key.columns["rulings.uuid"],
     )
     assert [
-        (h["source_schema"], h["source_table"], h["source_column"]) for h in hops
-    ] == [("public", "customers", "id")]
-    assert [
-        (h["target_schema"], h["target_table"], h["target_column"]) for h in hops
-    ] == [("crm", "customer_ext", "customer_id")]
+        (h["source_table"], h["source_column"], h["target_table"], h["target_column"])
+        for h in hops
+    ] == [("cards", "uuid", "rulings", "uuid")]
 
 
-def test_the_fk_still_reaches_the_member_it_was_resolved_against(split) -> None:
+def test_two_tables_referencing_a_unique_column_join_through_its_table(
+    unique_natural_key,
+) -> None:
     hops = a.find_join_path(
-        split.columns["orders.total"], split.columns["customers.name"]
+        unique_natural_key.columns["rulings.uuid"],
+        unique_natural_key.columns["foreign_data.uuid"],
     )
-    assert [(h["target_table"], h["target_column"]) for h in hops] == [
-        ("customers", "id")
+    assert [(h["source_table"], h["target_table"]) for h in hops] == [
+        ("rulings", "cards"),
+        ("cards", "foreign_data"),
     ]
+    assert a.find_shared_hub_bridge(
+        unique_natural_key.columns["rulings.uuid"],
+        unique_natural_key.columns["foreign_data.uuid"],
+    ) == {"hub_table": "cards", "hub_column": "uuid"}
+
+
+def test_a_unique_flag_with_a_repeat_in_the_sample_is_not_an_identity(world) -> None:
+    """`is_unique` alone does not open the owner side; the measured ratio decides."""
+    world.table("team", pk=["id"])
+    world.column("team", "id", 1)
+    world.column("team", "fifa_id", 2, is_unique=True, distinct_ratio=0.99)
+    world.attribute("team-fifa-id", owner="team.fifa_id")
+    world.table("team_attributes")
+    world.column("team_attributes", "fifa_id")
+    world.references("team_attributes.fifa_id", "team-fifa-id")
+
+    assert (
+        a.find_join_path(
+            world.columns["team.id"], world.columns["team_attributes.fifa_id"]
+        )
+        == []
+    )
 
 
 def test_join_path_is_oriented_from_anchor_table_in_both_directions(joined) -> None:
@@ -553,11 +574,15 @@ def test_two_columns_in_the_same_table_need_no_join(world) -> None:
     """Two columns in one table resolve to the same table_id, so find_join_path
     returns early before any traversal -- no path to mistake for a join.
 
-    A traversal over `column <-> table` containment edges would find the
-    2-edge path `column -> table -> column` and mistake co-location for a real
-    crossing (confirmed live case: `therapy_details`/`medchg`, no FK between
-    them, reported as a false "1 hop" join). `_find_table_join_hops` walks
-    only semantic FK and Concept identity edges, so it cannot.
+    This used to be reachable via `join_path_edge`'s unconditional
+    `column <-> table` containment edges: naively pairing every column-kind
+    node on a BFS path by position would find the 2-edge path
+    `column -> table -> column` and mistake co-location for a real crossing
+    (confirmed live case: `therapy_details`/`medchg`, no FK between them,
+    reported as a false "1 hop" join). `find_join_path` and `find_table_bridge`
+    both now work at table granularity via `_find_table_join_hops`, which only
+    ever walks real semantic FK/owner edges and never the old containment
+    edges -- so the bug can no longer occur for either function.
     """
     world.table("customers")
     world.column("customers", "id", 1)
@@ -589,11 +614,13 @@ def test_endpoints_are_tables_to_connect_not_required_join_columns(world) -> Non
             "source_schema": "public",
             "source_table": "customers",
             "source_column": "address_id",
+            "source_type": "",
             "target_database": f"{world.prefix}-shopdb",
             "target_schema": "public",
             "target_table": "addresses",
             "target_column": "id",
-            "key": f"{world.prefix}-addresses-term.id",
+            "target_type": "",
+            "trim": False,
         }
     ]
 
@@ -626,6 +653,45 @@ def test_path_can_enter_and_leave_an_intermediate_fk_table(world) -> None:
         ("suppliers", "city_id"),
         ("categories", "id"),
     ]
+
+
+def test_react_join_uses_the_selected_schema_for_same_named_tables(
+    world: World,
+) -> None:
+    world.table("locations", pk=["id"])
+    world.column("locations", "id")
+    world.attribute("location-id", owner="locations.id")
+    world.table("devices", pk=["id"])
+    world.column("devices", "id")
+    world.column("devices", "location_id", 2)
+    world.references("devices.location_id", "location-id")
+
+    archive_schema = _add(
+        s.catalog_schema, database_id=world.databases["shopdb"], name="archive"
+    )
+    archived_devices = _add(s.catalog_table, schema_id=archive_schema, name="devices")
+    _add(s.catalog_column, table_id=archived_devices, name="id", ordinal_position=1)
+
+    tables = {
+        row["id"]: row
+        for row in d.fetch_tables_by_ids(
+            [archived_devices, world.tables["devices"], world.tables["locations"]]
+        )
+    }
+    for device_id in (archived_devices, world.tables["devices"]):
+        ctx = ToolContext(
+            connectors=[],
+            database_name=f"{world.prefix}-shopdb",
+            seen_tables={world.tables["locations"]: tables[world.tables["locations"]]},
+        )
+        routes = react_catalog._join_lines(ctx, [tables[device_id]], [device_id])
+        if device_id == archived_devices:
+            assert routes == []
+        else:
+            assert [route.line for route in routes] == [
+                "JOIN public.devices ↔ public.locations: "
+                "public.devices.location_id = public.locations.id"
+            ]
 
 
 def test_a_multi_hop_path_pairs_its_columns_correctly(world) -> None:
@@ -799,6 +865,55 @@ def test_merge_is_idempotent_and_preserves_a_curated_description(world) -> None:
     assert row["datatype"] == "bigint"
 
 
+def _merge_customer_id(world, **kwargs) -> str:
+    return a.merge_column_attribute(
+        term_name=f"{world.prefix}-Customer",
+        table_id=world.tables["customers"],
+        source_column="id",
+        attr_name="customer id",
+        **kwargs,
+    )
+
+
+def test_a_recompile_keeps_a_certified_attribute_description(world) -> None:
+    """#259: a person's certified description outlives the next compile."""
+    world.table("customers")
+    world.column("customers", "id")
+    world.term("Customer")
+    attr_id = _merge_customer_id(world, datatype="integer", description="reviewed")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == attr_id)
+        .values(certified=True)
+    )
+
+    _merge_customer_id(world, datatype="bigint", description="compiled again")
+
+    row = store().query_read(
+        select(s.column_attribute.c.description, s.column_attribute.c.datatype).where(
+            s.column_attribute.c.id == attr_id
+        )
+    )[0]
+    assert row["description"] == "reviewed"
+    assert row["datatype"] == "bigint"
+
+
+def test_an_uncertified_attribute_description_takes_the_compiled_one(world) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.term("Customer")
+    attr_id = _merge_customer_id(world, datatype="integer", description="first")
+
+    _merge_customer_id(world, datatype="integer", description="compiled again")
+
+    row = store().query_read(
+        select(s.column_attribute.c.description).where(
+            s.column_attribute.c.id == attr_id
+        )
+    )[0]
+    assert row["description"] == "compiled again"
+
+
 def test_merge_writes_nothing_when_the_column_is_missing(world) -> None:
     world.table("customers")
     world.term("Customer")
@@ -912,8 +1027,9 @@ def test_update_of_a_missing_attribute_is_none(attributed) -> None:
 def test_contexts_read_semantic_fk_backwards(joined) -> None:
     """Binds the attribute and finds the column pointing *at* it.
 
-    The referencing column reaches the attribute through the Concept key its
-    FK targets, whose member column owns the attribute.
+    This is the traversal `join_path_edge` deliberately omits, which is why this
+    function queries `column__semantic_fk` directly. If it ever starts reading
+    the view, this test is what fails.
     """
     contexts = a.fetch_attr_column_contexts(
         [joined.attributes["customer-id"]], database_name=None
@@ -922,6 +1038,7 @@ def test_contexts_read_semantic_fk_backwards(joined) -> None:
     assert context["table_name"] in {"customers", "orders"}
     assert context["schema_name"] == "public"
     assert context["database_name"] == f"{joined.prefix}-shopdb"
+    assert isinstance(context["table_description"], str)
 
 
 def test_contexts_are_empty_for_an_empty_list() -> None:
@@ -949,6 +1066,53 @@ def test_a_database_filter_does_not_drop_the_attribute(joined) -> None:
         [joined.attributes["customer-id"]], database_name="some-other-database"
     )
     assert joined.attributes["customer-id"] in contexts
+
+
+# --------------------------------------------------------------------------
+# fetch_attr_sample_values
+# --------------------------------------------------------------------------
+
+
+def test_sample_values_come_from_the_owning_column(world) -> None:
+    world.table("repos")
+    world.column("repos", "repo_name", 1, sample_values='["astrolabe", "chorecraft"]')
+    world.column("repos", "plain", 2)
+    named = world.attribute("repo-name", owner="repos.repo_name")
+    plain = world.attribute("plain", owner="repos.plain")
+
+    values = a.fetch_attr_sample_values([named, plain])
+
+    assert values == {named: ["astrolabe", "chorecraft"]}
+
+
+def test_sample_values_exclude_columns_tagged_pii_after_profiling(world) -> None:
+    world.table("accounts")
+    world.column("accounts", "login", 1, sample_values='["synthetic-name"]')
+    world.column("accounts", "status", 2, sample_values='["active"]')
+    login = world.attribute("login", owner="accounts.login")
+    status = world.attribute("status", owner="accounts.status")
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    _link(s.tag_target, tag_id=pii["id"], column_id=world.columns["accounts.login"])
+
+    assert a.fetch_attr_sample_values([login, status]) == {status: ["active"]}
+
+
+def test_sample_values_render_numbers_and_merge_two_column_profiles(world) -> None:
+    world.table("accounts")
+    world.column("accounts", "low", 1, sample_values="[10, null]")
+    world.column("accounts", "high", 2, sample_values="[10, 20]")
+    bound = world.attribute("bound", owner="accounts.low")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["accounts.high"],
+        attribute_id=bound,
+    )
+
+    assert sorted(a.fetch_attr_sample_values([bound])[bound]) == ["10", "10", "20"]
+
+
+def test_sample_values_are_empty_for_an_empty_list() -> None:
+    assert a.fetch_attr_sample_values([]) == {}
 
 
 # --------------------------------------------------------------------------
@@ -989,24 +1153,6 @@ def test_unlinked_reports_a_declared_fk_target_when_there_is_one(world) -> None:
     assert rows["id"]["fk_target_col_id"] is None
 
 
-def test_unlinked_keeps_a_key_column_only_with_a_declared_fk(world) -> None:
-    """A key that also references another entity's key is a declared FK."""
-    world.table("customers", pk=["id"])
-    world.column("customers", "id")
-    world.table("vips", pk=["customer_id"])
-    world.column("vips", "customer_id")
-    world.represent("customers")
-    world.represent("vips")
-    _link(
-        s.column__foreign_key,
-        source_column_id=world.columns["vips.customer_id"],
-        target_column_id=world.columns["customers.id"],
-    )
-
-    names = {r["name"] for r in a.find_unlinked_fk_columns(f"{world.prefix}-shopdb")}
-    assert names == {"customer_id"}
-
-
 def test_unlinked_scopes_to_one_database(world) -> None:
     world.database("otherdb")
     world.table("here")
@@ -1032,6 +1178,43 @@ def test_unlinked_carries_the_columns_stored_distinct_values(world) -> None:
     assert row["distinct_values"] == "[1001, 1002]"
     assert row["data_type"] == "integer"
     assert row["schema_name"] == "public"
+
+
+def _mark_not_useful(column: str, world: World) -> None:
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns[column])
+        .values(is_not_useful=True)
+    )
+
+
+def test_unlinked_excludes_not_useful_columns(world) -> None:
+    world.table("orders")
+    world.column("orders", "customer_id", 1)
+    world.column("orders", "legacy_code", 2)
+    _mark_not_useful("orders.legacy_code", world)
+
+    names = {r["name"] for r in a.find_unlinked_fk_columns(f"{world.prefix}-shopdb")}
+    assert names == {"customer_id"}
+
+
+def test_set_not_useful_columns_flags_exactly_the_given_names(world) -> None:
+    world.table("orders")
+    world.column("orders", "a", 1)
+    world.column("orders", "b", 2)
+    _mark_not_useful("orders.a", world)
+
+    d.set_not_useful_columns(world.tables["orders"], {"b"})
+
+    flags = {
+        r["name"]: r["is_not_useful"]
+        for r in store().query_read(
+            select(s.catalog_column.c.name, s.catalog_column.c.is_not_useful).where(
+                s.catalog_column.c.table_id == world.tables["orders"]
+            )
+        )
+    }
+    assert flags == {"a": False, "b": True}
 
 
 # --------------------------------------------------------------------------
@@ -1089,6 +1272,21 @@ def test_value_key_candidates_exclude_pii_tagged_columns(world) -> None:
     assert [row["column_name"] for row in rows] == ["id"]
 
 
+def test_value_key_candidates_exclude_not_useful_columns(world) -> None:
+    world.table("customers")
+    world.column("customers", "id", 1)
+    world.column("customers", "old_id", 2)
+    world.attribute("customer-id", owner="customers.id")
+    world.attribute("customer-old-id", owner="customers.old_id")
+    _mark_unique("customers.id", world, None)
+    _mark_unique("customers.old_id", world, None)
+    _mark_not_useful("customers.old_id", world)
+
+    rows = a.fetch_value_key_candidates(f"{world.prefix}-shopdb")
+
+    assert [row["column_name"] for row in rows] == ["id"]
+
+
 def test_value_key_candidates_scope_to_one_database(world) -> None:
     world.database("otherdb")
     world.table("there", database="otherdb")
@@ -1098,6 +1296,208 @@ def test_value_key_candidates_scope_to_one_database(world) -> None:
 
     assert a.fetch_value_key_candidates(f"{world.prefix}-shopdb") == []
     assert len(a.fetch_value_key_candidates(f"{world.prefix}-otherdb")) == 1
+
+
+# --------------------------------------------------------------------------
+# Extension-table candidates
+# --------------------------------------------------------------------------
+
+
+def _keyed_table(world, name: str, pk: list[str] | None = None) -> str:
+    """A table keyed by ``id``, with a Term and an attribute on its key."""
+    world.table(name, pk=pk or ["id"])
+    world.column(name, "id")
+    attribute_id = world.attribute(f"{name}-id", owner=f"{name}.id")
+    term_id = world.term(name)
+    _link(s.table__term, table_id=world.tables[name], term_id=term_id)
+    _link(s.column_attribute__term, attribute_id=attribute_id, term_id=term_id)
+    return world.tables[name]
+
+
+def test_extension_candidates_are_single_key_tables_with_a_term(world) -> None:
+    _keyed_table(world, "customers")
+    world.table("no_term", pk=["id"])
+    world.column("no_term", "id")
+    world.attribute("no_term-id", owner="no_term.id")
+    world.table("composite", pk=["a", "b"])
+    world.column("composite", "a", 1)
+    world.column("composite", "b", 2)
+    world.attribute("composite-a", owner="composite.a")
+    _link(s.table__term, table_id=world.tables["composite"], term_id=world.term("c"))
+
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert row["table_name"] == "customers"
+    assert row["pk_column"] == "id"
+    assert row["pk_column_id"] == world.columns["customers.id"]
+    assert row["attribute_ids"] == [world.attributes["customers-id"]]
+    assert row["protected"] is False
+    assert row["key_attribute_id"] == world.attributes["customers-id"]
+
+
+def test_extension_candidates_skip_a_key_that_is_a_declared_fk(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "customer_details")
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["customer_details.id"],
+        target_column_id=world.columns["customers.id"],
+    )
+
+    rows = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert [row["table_name"] for row in rows] == ["customers"]
+
+
+def test_extension_candidates_protect_certified_and_edited_attributes(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "orders")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attributes["customers-id"])
+        .values(certified=True)
+    )
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attributes["orders-id"])
+        .values(modified=func.now())
+    )
+
+    rows = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+
+    assert {
+        (r["table_name"], tuple(r["attribute_ids"]), r["protected"]) for r in rows
+    } == {
+        ("customers", (), True),
+        ("orders", (), True),
+    }
+    assert {r["key_attribute_id"] for r in rows} == {
+        world.attributes["customers-id"],
+        world.attributes["orders-id"],
+    }
+
+
+def test_deleting_attributes_unlinks_both_sides(world) -> None:
+    _keyed_table(world, "customers")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    world.references("orders.customer_id", "customers-id")
+    attribute_id = world.attributes["customers-id"]
+
+    assert a.delete_column_attributes(
+        world.columns["customers.id"], [attribute_id, "missing"]
+    ) == [attribute_id]
+
+    unlinked = {
+        row["id"] for row in a.find_unlinked_fk_columns(f"{world.prefix}-shopdb")
+    }
+    assert {
+        world.columns["customers.id"],
+        world.columns["orders.customer_id"],
+    } <= unlinked
+    assert not store().query_read(
+        select(s.column_attribute__term).where(
+            s.column_attribute__term.c.attribute_id == attribute_id
+        )
+    )
+    assert a.delete_column_attributes(world.columns["customers.id"], []) == []
+
+
+def _attribute_exists(attribute_id: str) -> bool:
+    return bool(
+        store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.id == attribute_id
+            )
+        )
+    )
+
+
+def test_an_attribute_certified_since_the_read_is_not_deleted(world) -> None:
+    _keyed_table(world, "customers")
+    attribute_id = world.attributes["customers-id"]
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+    assert row["attribute_ids"] == [attribute_id]
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == attribute_id)
+        .values(certified=True)
+    )
+
+    assert a.delete_column_attributes(row["pk_column_id"], row["attribute_ids"]) == []
+    assert _attribute_exists(attribute_id)
+
+
+def test_a_key_that_gained_a_protected_attribute_is_left_whole(world) -> None:
+    _keyed_table(world, "customers")
+    attribute_id = world.attributes["customers-id"]
+    (row,) = a.fetch_extension_candidates(f"{world.prefix}-shopdb")
+    edited = world.attribute("customers-id-edited", owner="customers.id")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == edited)
+        .values(modified=func.now())
+    )
+
+    assert a.delete_column_attributes(row["pk_column_id"], row["attribute_ids"]) == []
+    assert _attribute_exists(attribute_id)
+    assert _attribute_exists(edited)
+
+
+def _semantic_fk_targets(column_id: str) -> set[str]:
+    rows = store().query_read(
+        select(s.column__semantic_fk.c.attribute_id).where(
+            s.column__semantic_fk.c.column_id == column_id
+        )
+    )
+    return {row["attribute_id"] for row in rows}
+
+
+def test_demoting_an_extension_key_points_it_at_the_parent(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    parent = world.attributes["customers-id"]
+
+    assert a.demote_extension_key(
+        world.columns["dim_customer.id"], [child], parent
+    ) == [child]
+
+    assert not _attribute_exists(child)
+    assert _semantic_fk_targets(world.columns["dim_customer.id"]) == {parent}
+
+
+def test_demoting_writes_no_edge_when_nothing_is_deleted(world) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == child)
+        .values(certified=True)
+    )
+
+    assert (
+        a.demote_extension_key(
+            world.columns["dim_customer.id"], [child], world.attributes["customers-id"]
+        )
+        == []
+    )
+    assert _semantic_fk_targets(world.columns["dim_customer.id"]) == set()
+
+
+def test_a_refused_edge_rolls_the_demotion_back(world, monkeypatch) -> None:
+    _keyed_table(world, "customers")
+    _keyed_table(world, "dim_customer")
+    child = world.attributes["dim_customer-id"]
+    monkeypatch.setattr(a, "merge_semantic_fk", lambda column_id, attr_id: False)
+
+    with pytest.raises(ValueError):
+        a.demote_extension_key(
+            world.columns["dim_customer.id"], [child], world.attributes["customers-id"]
+        )
+
+    assert _attribute_exists(child)
 
 
 # --------------------------------------------------------------------------
@@ -1154,7 +1554,6 @@ def test_semantic_fk_ends_name_the_owning_column(describable) -> None:
         "source_column_id": describable.columns["orders.customer_id"],
         "source_table_name": "orders",
         "source_column_name": "customer_id",
-        "target_concept_id": describable.concept("customers"),
         "target_attribute_id": describable.attributes["customer-id"],
         "target_table_name": "customers",
         "target_column_name": "id",
@@ -1241,76 +1640,16 @@ def test_merge_semantic_fk_is_idempotent(world) -> None:
     world.table("orders")
     world.column("orders", "customer_id")
     attr = world.attribute("customer-id", owner="customers.id")
-    world.represent("customers")
 
     for _ in range(2):
-        assert a.merge_semantic_fk(world.columns["orders.customer_id"], attr)
+        a.merge_semantic_fk(world.columns["orders.customer_id"], attr)
 
     rows = store().query_read(
-        select(s.column__semantic_fk.c.key_id).where(
-            s.column__semantic_fk.c.column_id == world.columns["orders.customer_id"]
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.attribute_id == attr
         )
     )
-    assert rows == [{"key_id": world.key("customers.id")}]
-
-
-def test_merge_semantic_fk_refuses_a_key_column_as_its_source(world) -> None:
-    """A Concept key column is the entity's identity, not a reference."""
-    world.table("customers", pk=["id"])
-    world.column("customers", "id")
-    world.table("vips", pk=["customer_id"])
-    world.column("vips", "customer_id")
-    attr = world.attribute("customer-id", owner="customers.id")
-    world.represent("customers")
-    world.represent("vips")
-
-    assert a.merge_semantic_fk(world.columns["vips.customer_id"], attr) is False
-
-
-def test_merge_semantic_fk_takes_a_declared_fk_from_a_key_column(world) -> None:
-    world.table("customers", pk=["id"])
-    world.column("customers", "id")
-    world.table("vips", pk=["customer_id"])
-    world.column("vips", "customer_id")
-    world.represent("customers")
-    world.represent("vips")
-
-    assert a.merge_semantic_fk_to_column(
-        world.columns["vips.customer_id"], world.columns["customers.id"], declared=True
-    )
-    rows = store().query_read(
-        select(s.column__semantic_fk.c.key_id).where(
-            s.column__semantic_fk.c.column_id == world.columns["vips.customer_id"]
-        )
-    )
-    assert rows == [{"key_id": world.key("customers.id")}]
-
-
-def test_merge_semantic_fk_refuses_a_declared_fk_within_one_concept(world) -> None:
-    world.table("customers", pk=["id"])
-    world.column("customers", "id", 1)
-    world.column("customers", "code", 2)
-    world.represent("customers")
-
-    assert (
-        a.merge_semantic_fk_to_column(
-            world.columns["customers.id"],
-            world.columns["customers.code"],
-            declared=True,
-        )
-        is False
-    )
-    assert fetch_column_key_id(world.columns["customers.code"]) is None
-
-
-def test_merge_semantic_fk_needs_a_concept_on_the_target_table(world) -> None:
-    world.table("customers")
-    world.column("customers", "id")
-    world.table("orders")
-    world.column("orders", "customer_id")
-    attr = world.attribute("customer-id", owner="customers.id")
-
-    assert a.merge_semantic_fk(world.columns["orders.customer_id"], attr) is False
+    assert len(rows) == 1
 
 
 def test_merge_semantic_fk_refuses_a_cross_database_edge(world) -> None:
@@ -1327,15 +1666,373 @@ def test_merge_semantic_fk_refuses_a_cross_database_edge(world) -> None:
     world.column("remote_orders", "customer_id")
     attr = world.attribute("customer-id", owner="customers.id")
 
-    world.represent("customers")
-
     written = a.merge_semantic_fk(world.columns["remote_orders.customer_id"], attr)
     assert written is False
 
     rows = store().query_read(
         select(s.column__semantic_fk.c.column_id).where(
-            s.column__semantic_fk.c.column_id
-            == world.columns["remote_orders.customer_id"]
+            s.column__semantic_fk.c.attribute_id == attr
         )
     )
     assert rows == []
+
+
+@pytest.mark.parametrize("flagged", ["orders.customer_id", "customers.id"])
+def test_merge_semantic_fk_refuses_a_not_useful_column_on_either_end(
+    world, flagged: str
+) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    _mark_not_useful(flagged, world)
+
+    assert a.merge_semantic_fk(world.columns["orders.customer_id"], attr) is False
+    assert _semantic_fk_targets(world.columns["orders.customer_id"]) == set()
+
+
+# --------------------------------------------------------------------------
+# find_shared_hub_bridge
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def hub_and_spokes(world):
+    """A real identity hub with a declared PK, and two spokes FK-ing into it.
+
+    `robot_record` (docstring's own example) is the hub: its own declared PK
+    is `id`, and both `spoke_a.hub_id` and `spoke_b.hub_id` hold a *forward*
+    SEMANTIC_FK to the attribute that column owns -- the exact shape
+    find_join_path's forward-only guard cannot connect.
+    """
+    world.table("hub", pk=["id"])
+    world.column("hub", "id")
+    world.attribute("hub-id", owner="hub.id")
+
+    world.table("spoke_a")
+    world.column("spoke_a", "hub_id")
+    world.references("spoke_a.hub_id", "hub-id")
+
+    world.table("spoke_b")
+    world.column("spoke_b", "hub_id")
+    world.references("spoke_b.hub_id", "hub-id")
+    return world
+
+
+def test_finds_the_shared_pk_anchored_hub(hub_and_spokes) -> None:
+    result = a.find_shared_hub_bridge(
+        hub_and_spokes.columns["spoke_a.hub_id"],
+        hub_and_spokes.columns["spoke_b.hub_id"],
+    )
+    assert result == {"hub_table": "hub", "hub_column": "id"}
+
+
+def test_shared_hub_bridge_is_order_independent(hub_and_spokes) -> None:
+    assert a.find_shared_hub_bridge(
+        hub_and_spokes.columns["spoke_b.hub_id"],
+        hub_and_spokes.columns["spoke_a.hub_id"],
+    ) == {"hub_table": "hub", "hub_column": "id"}
+
+
+def test_hub_helpers_ignore_unselected_semantic_fks(hub_and_spokes) -> None:
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(
+            s.column__semantic_fk.c.column_id
+            == hub_and_spokes.columns["spoke_b.hub_id"]
+        )
+        .values(use_in_join_paths=False)
+    )
+
+    assert (
+        a.find_shared_hub_bridge(
+            hub_and_spokes.columns["spoke_a.hub_id"],
+            hub_and_spokes.columns["spoke_b.hub_id"],
+        )
+        == {}
+    )
+    assert a.find_anchor_hub_siblings(hub_and_spokes.tables["spoke_a"]) == ([], 0)
+
+
+def test_shared_hub_bridge_returns_empty_for_the_same_column_twice(
+    hub_and_spokes,
+) -> None:
+    col = hub_and_spokes.columns["spoke_a.hub_id"]
+    assert a.find_shared_hub_bridge(col, col) == {}
+
+
+def test_shared_hub_bridge_requires_the_targets_own_declared_pk(world) -> None:
+    """Two FKs sharing a target that is NOT that table's declared PK must not bridge.
+
+    Same shape as `hub_and_spokes`, but `hub.id` is never declared as the
+    table's PK -- this is what keeps the function from treating "any
+    attribute two FK columns happen to share" as a hub.
+    """
+    world.table("hub")  # no pk=...
+    world.column("hub", "id")
+    world.attribute("hub-id", owner="hub.id")
+    world.table("spoke_a")
+    world.column("spoke_a", "hub_id")
+    world.references("spoke_a.hub_id", "hub-id")
+    world.table("spoke_b")
+    world.column("spoke_b", "hub_id")
+    world.references("spoke_b.hub_id", "hub-id")
+
+    result = a.find_shared_hub_bridge(
+        world.columns["spoke_a.hub_id"], world.columns["spoke_b.hub_id"]
+    )
+    assert result == {}
+
+
+def test_shared_hub_bridge_returns_empty_when_fks_target_different_attributes(
+    world,
+) -> None:
+    world.table("hub_x", pk=["id"])
+    world.column("hub_x", "id")
+    world.attribute("hub-x-id", owner="hub_x.id")
+    world.table("hub_y", pk=["id"])
+    world.column("hub_y", "id")
+    world.attribute("hub-y-id", owner="hub_y.id")
+    world.table("spoke_a")
+    world.column("spoke_a", "x_id")
+    world.references("spoke_a.x_id", "hub-x-id")
+    world.table("spoke_b")
+    world.column("spoke_b", "y_id")
+    world.references("spoke_b.y_id", "hub-y-id")
+
+    result = a.find_shared_hub_bridge(
+        world.columns["spoke_a.x_id"], world.columns["spoke_b.y_id"]
+    )
+    assert result == {}
+
+
+# --------------------------------------------------------------------------
+# find_anchor_hub_siblings
+# --------------------------------------------------------------------------
+
+
+def test_finds_the_hub_and_its_sibling(hub_and_spokes) -> None:
+    results, truncated = a.find_anchor_hub_siblings(hub_and_spokes.tables["spoke_a"])
+    assert truncated == 0
+    by_target = {r["target_table"]: r for r in results}
+    assert by_target["hub"]["is_hub"] is True
+    assert by_target["hub"]["source_table"] == "spoke_a"
+    assert by_target["spoke_b"]["is_hub"] is False
+    assert by_target["spoke_b"]["hub_table"] == "hub"
+    # The anchor itself and any non-sibling table must not show up.
+    assert "spoke_a" not in by_target
+
+
+def test_hub_siblings_are_empty_for_a_table_with_no_outgoing_fk(world) -> None:
+    world.table("lonely")
+    world.column("lonely", "id")
+    results, truncated = a.find_anchor_hub_siblings(world.tables["lonely"])
+    assert results == []
+    assert truncated == 0
+
+
+def test_hub_siblings_caps_and_reports_the_truncated_count(world) -> None:
+    world.table("hub", pk=["id"])
+    world.column("hub", "id")
+    world.attribute("hub-id", owner="hub.id")
+    world.table("anchor")
+    world.column("anchor", "hub_id")
+    world.references("anchor.hub_id", "hub-id")
+    for i in range(3):
+        name = f"sib{i}"
+        world.table(name)
+        world.column(name, "hub_id")
+        world.references(f"{name}.hub_id", "hub-id")
+
+    results, truncated = a.find_anchor_hub_siblings(
+        world.tables["anchor"], max_siblings=2
+    )
+    siblings = [r for r in results if not r["is_hub"]]
+    assert len(siblings) == 2
+    assert truncated == 1
+
+
+def test_hub_siblings_uncapped_when_max_siblings_is_none(world) -> None:
+    world.table("hub", pk=["id"])
+    world.column("hub", "id")
+    world.attribute("hub-id", owner="hub.id")
+    world.table("anchor")
+    world.column("anchor", "hub_id")
+    world.references("anchor.hub_id", "hub-id")
+    for i in range(3):
+        name = f"sib{i}"
+        world.table(name)
+        world.column(name, "hub_id")
+        world.references(f"{name}.hub_id", "hub-id")
+
+    results, truncated = a.find_anchor_hub_siblings(
+        world.tables["anchor"], max_siblings=None
+    )
+    siblings = [r for r in results if not r["is_hub"]]
+    assert len(siblings) == 3
+    assert truncated == 0
+
+
+def test_table_bridge_reaches_across_a_pk_anchored_shared_hub(hub_and_spokes) -> None:
+    """A genuine identity hub is a real bridge, same as find_shared_hub_bridge finds.
+
+    Two spokes connected only through a shared hub (both FKs point *at* the
+    hub, neither points *out* of it) are reachable precisely because the hub
+    column is the hub table's own declared PK -- the same discipline
+    find_shared_hub_bridge applies. Without that PK check, this would be the
+    exact "two unrelated FK columns coincidentally sharing a target"
+    fabrication risk covered by
+    test_sibling_fks_do_not_join_through_a_non_identity_shared_attribute.
+    """
+    bridge_tables, hops = a.find_table_bridge(
+        hub_and_spokes.tables["spoke_a"], hub_and_spokes.tables["spoke_b"]
+    )
+    assert [t["name"] for t in bridge_tables] == ["hub"]
+    assert [(h["source_table"], h["source_column"]) for h in hops] == [
+        ("spoke_a", "hub_id"),
+        ("hub", "id"),
+    ]
+    assert [(h["target_table"], h["target_column"]) for h in hops] == [
+        ("hub", "id"),
+        ("spoke_b", "hub_id"),
+    ]
+
+
+# --------------------------------------------------------------------------
+# find_table_bridge
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def bridged(world):
+    """`orders -> customers -> addresses`, same shape as the join-path fixture.
+
+    `customers` is a genuine intermediate bridge table: reachable by the
+    ordinary forward-FK BFS, unlike the hub/spoke shape above.
+    """
+    world.table("orders")
+    world.column("orders", "customer_id")
+    world.table("customers")
+    world.column("customers", "id", 1)
+    world.column("customers", "address_id", 2)
+    world.table("addresses")
+    world.column("addresses", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.attribute("address-id", owner="addresses.id")
+    world.references("orders.customer_id", "customer-id")
+    world.references("customers.address_id", "address-id")
+    return world
+
+
+def test_finds_a_genuine_intermediate_bridge_table(bridged) -> None:
+    bridge_tables, hops = a.find_table_bridge(
+        bridged.tables["orders"], bridged.tables["addresses"]
+    )
+    assert [t["name"] for t in bridge_tables] == ["customers"]
+    assert [(h["source_table"], h["source_column"]) for h in hops] == [
+        ("orders", "customer_id"),
+        ("customers", "address_id"),
+    ]
+    assert [(h["target_table"], h["target_column"]) for h in hops] == [
+        ("customers", "id"),
+        ("addresses", "id"),
+    ]
+
+
+def test_table_bridge_tries_both_directions(bridged) -> None:
+    """SEMANTIC_FK is forward-only, so the reverse start must also be tried."""
+    bridge_tables, hops = a.find_table_bridge(
+        bridged.tables["addresses"], bridged.tables["orders"]
+    )
+    assert [t["name"] for t in bridge_tables] == ["customers"]
+    assert hops
+
+
+def test_table_bridge_restricts_to_allowed_table_ids(bridged) -> None:
+    """A real bridge that was never a pre-filter candidate must be discarded."""
+    bridge_tables, hops = a.find_table_bridge(
+        bridged.tables["orders"],
+        bridged.tables["addresses"],
+        allowed_table_ids={bridged.tables["orders"], bridged.tables["addresses"]},
+    )
+    assert (bridge_tables, hops) == ([], [])
+
+
+def test_table_bridge_allows_when_the_bridge_is_in_the_allowed_set(bridged) -> None:
+    bridge_tables, hops = a.find_table_bridge(
+        bridged.tables["orders"],
+        bridged.tables["addresses"],
+        allowed_table_ids={
+            bridged.tables["orders"],
+            bridged.tables["customers"],
+            bridged.tables["addresses"],
+        },
+    )
+    assert [t["name"] for t in bridge_tables] == ["customers"]
+
+
+def test_table_bridge_returns_empty_for_unconnected_tables(world) -> None:
+    world.table("alpha")
+    world.column("alpha", "x")
+    world.table("beta")
+    world.column("beta", "y")
+    assert a.find_table_bridge(world.tables["alpha"], world.tables["beta"]) == (
+        [],
+        [],
+    )
+
+
+# --------------------------------------------------------------------------
+# find_kept_table_bridges
+# --------------------------------------------------------------------------
+
+
+def test_kept_table_bridges_finds_a_bridge_between_a_pair(bridged) -> None:
+    bridge_tables, bridge_paths, skipped = a.find_kept_table_bridges(
+        [bridged.tables["orders"], bridged.tables["addresses"]]
+    )
+    assert [t["name"] for t in bridge_tables] == ["customers"]
+    assert len(bridge_paths) == 1
+    assert skipped == 0
+
+
+def test_kept_table_bridges_excludes_tables_already_kept(bridged) -> None:
+    """A bridge table already in the kept set must not be "rediscovered"."""
+    bridge_tables, bridge_paths, skipped = a.find_kept_table_bridges(
+        [
+            bridged.tables["orders"],
+            bridged.tables["customers"],
+            bridged.tables["addresses"],
+        ]
+    )
+    assert bridge_tables == []
+    # The join hops for both pairs touching customers are still surfaced.
+    assert len(bridge_paths) >= 1
+
+
+def test_kept_table_bridges_requires_at_least_two_tables(bridged) -> None:
+    assert a.find_kept_table_bridges([]) == ([], [], 0)
+    assert a.find_kept_table_bridges([bridged.tables["orders"]]) == ([], [], 0)
+
+
+def test_kept_table_bridges_respects_the_cap(bridged) -> None:
+    """max_bridge_tables=0 means no pair is ever checked."""
+    bridge_tables, bridge_paths, skipped = a.find_kept_table_bridges(
+        [bridged.tables["orders"], bridged.tables["addresses"]],
+        max_bridge_tables=0,
+    )
+    assert (bridge_tables, bridge_paths) == ([], [])
+    assert skipped == 1
+
+
+def test_not_useful_column_ids_returns_only_flagged_columns(world) -> None:
+    world.table("orders")
+    world.column("orders", "a", 1)
+    world.column("orders", "b", 2)
+    _mark_not_useful("orders.b", world)
+
+    ids = a.not_useful_column_ids(
+        [world.columns["orders.a"], world.columns["orders.b"], ""]
+    )
+    assert ids == {world.columns["orders.b"]}

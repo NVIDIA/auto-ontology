@@ -26,7 +26,10 @@ from auto_ontology.connectors.registry import (
     invalidate_connectors_cache,
 )
 from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
-from auto_ontology.infra.feature_flags import is_pii_detection_enabled
+from auto_ontology.infra.feature_flags import (
+    PII_DETECTION_ENABLED_KEY,
+    is_flag_enabled,
+)
 from auto_ontology.ingestion_service.rules import replay_rules
 from auto_ontology.ingestion_service.pii import run_pii_propagation
 from auto_ontology.pii_detection.service import detect_and_tag_pii
@@ -109,7 +112,7 @@ def run_ingest(connector: SQLDatabase) -> None:
     with _shared_connection(connector):
         tables_df, columns_df = ingest_catalog(connector)
 
-    if is_pii_detection_enabled():
+    if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
         _run_pii_detection(columns_df, database_name)
     else:
         logger.info(

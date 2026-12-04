@@ -12,7 +12,7 @@ from auto_ontology.semantic.fk_suggester import (
     _format_sample_values,
     suggest_potential_foreign_keys,
 )
-from auto_ontology.semantic.models import FkAndPkResult
+from auto_ontology.semantic.models import FkAndPkResult, PotentialFkSuggestion
 
 
 @patch(
@@ -305,3 +305,100 @@ def test_declared_fk_target_is_not_suggested(
     assert "playerID" in all_columns
     assert "playerID" not in candidates
     assert "team_id" in candidates
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name="legacy_ref"),
+            PotentialFkSuggestion(column_name="customer_id"),
+        ],
+        pk_column_names=["row_key"],
+        not_useful_column_names=[" legacy_ref ", "row_key", "no_such_column"],
+    ),
+)
+def test_not_useful_columns_are_kept_to_real_columns_and_never_keys(
+    mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "row_key", "data_type": "integer"},
+            {"name": "customer_id", "data_type": "integer"},
+            {
+                "name": "legacy_ref",
+                "data_type": "integer",
+                "description": "Not useful.",
+            },
+        ],
+        "fks": [],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert result.not_useful_column_names == ["legacy_ref", "row_key"]
+    assert [s.column_name for s in result.suggestions] == ["customer_id"]
+    assert result.pk_column_names == []
+    system_prompt = mock_invoke.call_args.args[1][0].content
+    assert "not_useful_column_names" in system_prompt
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=None,
+)
+def test_a_failed_call_leaves_not_useful_unknown(
+    _mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "a", "data_type": "integer"},
+            {"name": "b", "data_type": "integer"},
+            {"name": "c", "data_type": "integer"},
+        ],
+        "fks": [],
+    }
+
+    assert suggest_potential_foreign_keys(table, ctx).not_useful_column_names is None
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        not_useful_column_names=["id", "uuid", "set_code", "scryfall_id"],
+    ),
+)
+def test_declared_keys_are_never_flagged_not_useful(
+    _mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {"id": "t1", "name": "cards", "schema_name": "public", "pk": ["id"]}
+    ctx = {
+        "columns": [
+            {"name": "id", "data_type": "integer"},
+            {"name": "uuid", "data_type": "text", "is_foreign_key_target": True},
+            {"name": "set_code", "data_type": "text"},
+            {"name": "scryfall_id", "data_type": "text"},
+        ],
+        "fks": [{"source_column": "set_code", "target_table": "sets"}],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert result.not_useful_column_names == ["scryfall_id"]

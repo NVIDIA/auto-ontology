@@ -1,0 +1,140 @@
+{
+  "flags": [
+    {
+      "key": "data_profiling_enabled",
+      "name": "Data Profiling",
+      "group": "Catalog Ingest",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Records whether each column is unique, and its distinct ratio."
+    },
+    {
+      "key": "columns_sample_values_enabled",
+      "name": "Columns Sample Values",
+      "group": "Catalog Ingest",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Captures sample values per column for descriptions and enum-like fields."
+    },
+    {
+      "key": "distinct_value_probing_enabled",
+      "name": "Distinct Column Sample Values",
+      "group": "Catalog Ingest",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Captures the distinct value set per column to detect enum-like fields."
+    },
+    {
+      "key": "description_generation_enabled",
+      "name": "Description Generation",
+      "group": "Catalog Ingest",
+      "category": "Structured - population",
+      "default": true,
+      "description": "LLM writes descriptions for tables and columns."
+    },
+    {
+      "key": "date_time_format_detection_enabled",
+      "name": "Date Time Fields - Date Format",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Detects date/time columns and infers their stored format."
+    },
+    {
+      "key": "pii_detection_enabled",
+      "name": "PII Detection",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": false,
+      "description": "Rules-first classification of columns as PII, with an LLM fallback."
+    },
+    {
+      "key": "table_sql_attributes_enabled",
+      "name": "SQL Attribute - Table Aggregations",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": false,
+      "description": "Rolls table field formulas into common ontology-level aggregations."
+    },
+    {
+      "key": "sql_attributes_from_history_enabled",
+      "name": "SQL Attribute Based on SQL History",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Builds SQL attributes from users' SQL history."
+    },
+    {
+      "key": "junction_tables_enabled",
+      "name": "Junction Tables Identification",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Detects many-to-many junction tables."
+    },
+    {
+      "key": "bridge_tables_enabled",
+      "name": "Bridge Tables to SQL Attribute",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Builds sql attributes for tables with two fk columns."
+    },
+    {
+      "key": "term_families_enabled",
+      "name": "Terms Families",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Groups terms by common structure."
+    },
+    {
+      "key": "semantic_fk_validation_enabled",
+      "name": "Validate Semantic Foreign Keys Relations",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "Queries the warehouse to confirm inferred foreign keys: value probes on key columns and a join check before an inferred FK is stored."
+    },
+    {
+      "key": "custom_analysis_enabled",
+      "name": "Custom Analysis",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": true,
+      "description": "SQL snippets across tables."
+    },
+    {
+      "key": "semantic_compilation_enabled",
+      "name": "Semantic Compilation",
+      "group": "Semantic Layer",
+      "category": "Structured - population",
+      "default": false,
+      "description": "Master switch for running semantic compilation at all."
+    },
+    {
+      "key": "visualization_enabled",
+      "name": "Visualize Query Results",
+      "group": "Retrieval",
+      "category": "Structured - Retrieval",
+      "default": true,
+      "description": "Graph, indicator and table views of the sql result."
+    },
+    {
+      "key": "kumo_prediction_enabled",
+      "name": "Kumo Prediction",
+      "group": "Retrieval",
+      "category": "Structured - Retrieval",
+      "default": false,
+      "description": "Predictive questions via KumoRFM."
+    },
+    {
+      "key": "conversation_verify_enabled",
+      "name": "Verify Conversation Memory",
+      "group": "Retrieval",
+      "category": "Conversations - population",
+      "default": false,
+      "description": "Double-checks memory built from past conversations against the original turns. Slower builds."
+    }
+  ]
+}
