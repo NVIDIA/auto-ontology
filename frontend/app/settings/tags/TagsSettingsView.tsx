@@ -12,7 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { tagsApi, type TagSortField } from '@/api/tags';
 import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
-import { EmptyState } from '@/common/EmptyState';
+import { EmptyState, NoResults } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
@@ -359,7 +359,7 @@ const TagsList = () => {
 	return (
 		<>
 			<InfiniteScroll
-				className={`flex-1 ${TAGS_PANEL_PADDING}`}
+				className={`flex flex-1 flex-col ${TAGS_PANEL_PADDING}`}
 				onLoadMore={loadMore}
 				isLoading={isLoadingMore}
 				hasMore={hasMore}
@@ -367,7 +367,7 @@ const TagsList = () => {
 				// keeps the rows already loaded and gets its own retry control.
 				error={tags.length > 0 ? error : null}
 			>
-				<div className="w-full space-y-5">
+				<div className="flex w-full flex-1 flex-col gap-5">
 					<div className="flex items-center gap-3">
 						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
 						<h1 className="text-base font-semibold text-heading">Tags</h1>
@@ -445,28 +445,31 @@ const TagsList = () => {
 					    tags, so it says so and offers no first tag to make — the
 					    box above is what to change. */}
 					{!loading && error == null && tags.length === 0 ? (
-						<EmptyState
-							variant={EmptyStateVariant.Inline}
-							icon={IconName.Tag}
-							title={
-								searching ? 'No Tags Match Your Search or Filter' : 'No Tags Yet'
-							}
-							description={
-								searching
-									? undefined
-									: 'Tags label catalog items so they can be found and governed together.'
-							}
-							action={
-								searching
-									? undefined
-									: {
-											label: 'Create New Tag',
-											icon: IconName.Tag,
-											onClick: openCreateModal,
-										}
-							}
-							className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
-						/>
+						searching ? (
+							// The Glossary's own "not found" state, so a search that matches
+							// nothing reads the same on both pages.
+							<NoResults
+								className="flex-1"
+								message={
+									debouncedQuery
+										? `'${debouncedQuery}' Tag Not Found`
+										: 'No Tags Match The Filters'
+								}
+							/>
+						) : (
+							<EmptyState
+								variant={EmptyStateVariant.Inline}
+								icon={IconName.Tag}
+								title="No Tags Yet"
+								description="Tags label catalog items so they can be found and governed together."
+								action={{
+									label: 'Create New Tag',
+									icon: IconName.Tag,
+									onClick: openCreateModal,
+								}}
+								className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+							/>
+						)
 					) : null}
 				</div>
 			</InfiniteScroll>
