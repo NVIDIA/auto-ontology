@@ -378,9 +378,12 @@ def test_cleanup_keeps_file_when_references_unavailable(
     assert target.exists()
 
 
-@pytest.mark.parametrize("uploads_enabled", [True, False])
+@pytest.mark.parametrize(
+    ("uploads_enabled", "use_alias"), [(True, False), (False, False), (True, True)]
+)
 def test_cleanup_waits_for_concurrent_file_save(
     uploads_enabled: bool,
+    use_alias: bool,
     client: TestClient,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -396,6 +399,20 @@ def test_cleanup_waits_for_concurrent_file_save(
         "file_path"
     ]
     monkeypatch.setenv("DATABASE_UPLOADS_ENABLED", str(uploads_enabled))
+    reference = path
+    if use_alias:
+        alias = tmp_path / "operator.db"
+        alias.symlink_to(source)
+        reference = alias.name
+        validate = service._validated_file
+
+        def retarget_then_validate(settings: dict[str, Any]) -> tuple:
+            # Simulate an operator switching the alias after lock selection.
+            alias.unlink()
+            alias.symlink_to(tmp_path / path)
+            return validate(settings)
+
+        monkeypatch.setattr(service, "_validated_file", retarget_then_validate)
     catalog = []
     inserting, release, cleaning = Event(), Event(), Event()
 
@@ -424,7 +441,8 @@ def test_cleanup_waits_for_concurrent_file_save(
     monkeypatch.setattr(upload_files, "list_connections_for_cleanup", lambda: catalog)
     with ThreadPoolExecutor(max_workers=2) as pool:
         save = pool.submit(
-            service.create_connection, connection={"type": "sqlite", "file_path": path}
+            service.create_connection,
+            connection={"type": "sqlite", "file_path": reference},
         )
         assert inserting.wait(5)
         remove = pool.submit(upload_files.cleanup_uploads, [path])
@@ -540,8 +558,49 @@ def test_managed_removal_checks_permission_before_detaching(
     monkeypatch.setattr(service, "clear_connection", clear)
     monkeypatch.setattr(service, "trigger_reset", reset)
     grant = Mock(side_effect=HTTPException(403, "Management grant required"))
-    monkeypatch.setattr(handlers, "require_upload_manager", grant)
+    monkeypatch.setattr(handlers, "require_file_grant", grant)
     assert client.delete("/connections/orders").status_code == 403
     grant.assert_called_once()
     clear.assert_not_called()
     reset.assert_not_called()
+
+
+def test_file_listing_uses_the_frontend_read_grant(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import auto_ontology.server.connections.router as handlers
+
+    network = {"type": "postgresql", "database": "warehouse"}
+    file = {
+        "type": "sqlite",
+        "database": "orders",
+        "file_path": "orders.sqlite",
+        "file_ingest_pending": True,
+    }
+    monkeypatch.setattr(handlers, "_list_connections", lambda: [network, file])
+    authorized = client.get("/connections").json()
+    assert authorized["count"] == 2 and authorized["data"][1]["connection"] == file
+    client.event_hooks["request"].clear()
+    direct = client.get("/connections").json()
+    assert direct == {
+        "count": 1,
+        "data": [{"database_name": "warehouse", "connection": network}],
+    }
+
+
+def test_opening_a_published_snapshot_verifies_its_bytes(
+    client: TestClient, tmp_path: Path
+) -> None:
+    source = tmp_path / "ledger.sqlite"
+    with closing(sqlite3.connect(source)) as writer:
+        writer.execute("CREATE TABLE ledger (id INTEGER)")
+        writer.commit()
+    saved = upload(client, "sqlite", source.name, source.read_bytes()).json()
+    settings = {"type": "sqlite", "file_path": saved["file_path"]}
+    assert service.validate_file_connection(settings)["database"] == "ledger"
+    with closing(sqlite3.connect(source)) as writer:
+        writer.execute("INSERT INTO ledger VALUES (1)")
+        writer.commit()
+    (tmp_path / saved["file_path"]).write_bytes(source.read_bytes())
+    with pytest.raises(ValueError, match="published version"):
+        service.validate_file_connection(settings)

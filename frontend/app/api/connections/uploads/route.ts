@@ -6,11 +6,11 @@ import { withPermission } from '@/auth/with-auth';
 import { proxyToBackend } from '@/auth/proxy-backend';
 
 export const POST = withPermission({ connection: ['manage'] })((req, { user }) =>
-	proxyToBackend(req, { streamBody: true, uploadManager: user.id }),
+	proxyToBackend(req, { streamBody: true, fileGrantUserId: user.id }),
 );
 
 export const GET = withPermission({ connection: ['manage'] })((req, { user }) =>
-	proxyToBackend(req, { uploadManager: user.id }),
+	proxyToBackend(req, { fileGrantUserId: user.id }),
 );
 
 // A file such as uploads.sqlite has this literal route as its connection URL.

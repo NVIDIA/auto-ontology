@@ -75,10 +75,16 @@ const normalizeQueryParams = (params: QueryParams): QueryParams => {
 };
 
 export const requests = {
-	get: <OutputType>(url: string, params: QueryParams = {}, abortController?: AbortController) => {
+	get: <OutputType>(
+		url: string,
+		params: QueryParams = {},
+		abortController?: AbortController,
+		headers?: Record<string, string>,
+	) => {
 		return api
 			.get<OutputType>(url, {
 				params: normalizeQueryParams(params),
+				headers,
 				signal: abortController?.signal,
 			})
 			.then(responseBody)

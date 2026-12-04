@@ -16,6 +16,10 @@ from typing import Any
 
 import httpx
 
+from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.dal.connections import current_file_revision
+from auto_ontology.infra import file_ingest_grant
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_INGESTION_SERVICE_URL = "http://localhost:3002"
@@ -34,7 +38,25 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     """Ask the ingestion service to ingest a connection (best-effort)."""
     url = f"{_base_url()}/ingest"
     try:
-        httpx.post(url, json=connection, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        if is_file_database(connection.get("type")):
+            name = str(connection.get("database") or "")
+            revision = current_file_revision(name)
+            if not revision:
+                raise ValueError("No saved file revision for the ingestion request.")
+            httpx.post(
+                url,
+                json={"database": name, "type": connection["type"]},
+                headers={
+                    file_ingest_grant.HEADER: file_ingest_grant.issue_grant(
+                        name, revision
+                    )
+                },
+                timeout=_REQUEST_TIMEOUT,
+            ).raise_for_status()
+        else:
+            httpx.post(
+                url, json=connection, timeout=_REQUEST_TIMEOUT
+            ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger ingest via %s", url)
 

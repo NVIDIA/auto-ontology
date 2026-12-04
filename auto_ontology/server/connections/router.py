@@ -18,7 +18,7 @@ from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.uploads import (
-    require_upload_manager,
+    require_file_grant,
     router as uploads_router,
 )
 from auto_ontology.server.responses import (
@@ -49,7 +49,7 @@ class ConnectionBody(BaseModel):
             is_file_database(self.connection.get("type"))
             or "file_path" in self.connection
         ):
-            require_upload_manager(request)
+            require_file_grant(request)
 
 
 class ConnectionTestBody(ConnectionBody):
@@ -85,15 +85,27 @@ def is_env_source() -> bool:
 
 
 @router.get("/connections", response_model=ConnectionListResponse)
-def list_connections() -> dict:
+def list_connections(request: Request) -> dict:
     """List every configured database connection, credential-free.
+
+    The frontend includes its method-bound read grant to list managed files.
+    Unsigned direct backend reads include network connections only.
 
     Credentials — passwords, private keys and the Kyuubi truststore password —
     are stripped from each connection object, so the payload is safe to render
     in the UI. ``database_name`` doubles as the connection's identity in the
     other routes here.
     """
-    rows = [_serialize_connection(conn) for conn in _list_connections()]
+    # The public frontend applies connection:read and signs this list request.
+    # Direct legacy consumers keep their credential-free network connections.
+    granted = bool(request.headers.get("x-auto-ontology-upload-grant"))
+    if granted:
+        require_file_grant(request)
+    rows = [
+        _serialize_connection(conn)
+        for conn in _list_connections()
+        if granted or not is_file_database(conn.get("type"))
+    ]
     return {"data": rows, "count": len(rows)}
 
 
@@ -246,7 +258,7 @@ def delete_connection(
     """
     try:
         row = service.delete_connection(
-            database_name, authorize_file=lambda: require_upload_manager(request)
+            database_name, authorize_file=lambda: require_file_grant(request)
         )
     except HTTPException:
         raise

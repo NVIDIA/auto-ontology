@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 1024**3
 
 
-def require_upload_manager(request: Request) -> None:
-    """Accept a short-lived assertion from the connection-management route."""
+def require_file_grant(request: Request) -> None:
+    """Verify the frontend checked permission for this exact method and route."""
     secret = os.getenv("AUTH_SECRET", "").encode()
     if len(secret) < 32:
         raise HTTPException(
@@ -46,10 +46,12 @@ def require_upload_manager(request: Request) -> None:
             options={"require": ["exp", "iat", "sub", "aud", "iss"]},
         )
     except jwt.InvalidTokenError as exc:
-        raise HTTPException(403, "Connection management permission required.") from exc
+        raise HTTPException(
+            403, "Permission for this file connection operation is required."
+        ) from exc
 
 
-router = APIRouter(dependencies=[Depends(require_upload_manager)])
+router = APIRouter(dependencies=[Depends(require_file_grant)])
 
 
 class UploadedDatabase(BaseModel):

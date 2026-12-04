@@ -143,6 +143,9 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "description": "Managed file notification requires its saved revision grant."
+          },
           "422": {
             "content": {
               "application/json": {

@@ -114,7 +114,7 @@ def run_ingest(connector: SQLDatabase) -> bool:
             return True
         shared = getattr(connector, "shared_file", None)
         pending = begin_file_ingest(
-            name, revision, shared_digest=shared.digest() if shared else None
+            name, revision, shared_digest=shared.revision_digest() if shared else None
         )
         if pending is None:
             logger.info("Skipping published or superseded file ingestion for %s", name)
@@ -224,7 +224,9 @@ def _run_ingest(connector: SQLDatabase) -> None:
     )
 
 
-def trigger_ingest(connection: dict[str, Any]) -> None:
+def trigger_ingest(
+    connection: dict[str, Any], *, file_revision: str | None = None
+) -> None:
     """Run ingest for a newly created connection without blocking the caller."""
     database_name = str(connection.get("database") or "")
 
@@ -247,6 +249,15 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                 logger.error(
                     "Ingest skipped: no loaded connector for database %s",
                     database_name,
+                )
+                return
+            # The name may have been reused after the HTTP request was admitted.
+            current = getattr(connector, "file_revision", None)
+            if (
+                isinstance(current, str) or file_revision is not None
+            ) and current != file_revision:
+                logger.info(
+                    "Skipping a superseded file notification for %s", database_name
                 )
                 return
             if not run_ingest(connector):

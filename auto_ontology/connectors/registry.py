@@ -306,7 +306,8 @@ def _published_source(
     if source is None:
         return ":" not in revision
     try:
-        return revision.endswith(f":{source.digest()}")
+        digest = source.revision_digest()
+        return revision.endswith(f":{digest}") if digest else ":" not in revision
     except (OSError, ValueError):
         return False
 

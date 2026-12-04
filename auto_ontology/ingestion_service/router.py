@@ -10,6 +10,9 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.dal.connections import current_file_revision
+from auto_ontology.infra import file_ingest_grant
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
@@ -72,10 +75,32 @@ async def liveness() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.post("/ingest", status_code=202, response_model=StatusResponse)
-async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str, str]:
+@router.post(
+    "/ingest",
+    status_code=202,
+    response_model=StatusResponse,
+    responses={
+        403: {
+            "description": "Managed file notification requires its saved revision grant."
+        }
+    },
+)
+def ingest_connection(
+    request: Request, connection: dict[str, Any] = Body(...)
+) -> dict[str, str]:
     """Trigger a non-blocking ingest for a single connection."""
-    trigger_ingest(connection)
+    name = str(connection.get("database") or "").strip()
+    try:
+        authorized = file_ingest_grant.granted_revision(
+            name, request.headers.get(file_ingest_grant.HEADER)
+        )
+    except ValueError as exc:
+        raise HTTPException(403, "Invalid file ingestion grant.") from exc
+    saved = current_file_revision(name)
+    if saved or authorized or is_file_database(connection.get("type")):
+        if not authorized or authorized != saved:
+            raise HTTPException(403, "A grant for the saved file revision is required.")
+    trigger_ingest(connection, file_revision=authorized)
     return {"status": "accepted"}
 
 

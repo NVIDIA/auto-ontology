@@ -313,7 +313,7 @@ def test_operator_alias_tracks_the_bytes_of_a_published_upload(
             {**file_source, "file_path": str(published.relative_to(root))}
         )
     ) as direct:
-        assert direct.shared_file is None
+        assert direct.shared_file.revision_digest() is None
 
 
 def test_broken_shared_alias_does_not_hide_a_healthy_database(

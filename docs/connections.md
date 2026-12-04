@@ -64,7 +64,8 @@ In **Settings → Connections**, create a DuckDB or SQLite connection, select
 **Upload database file** and choose a local file (up to 1 GiB). Use a standalone
 snapshot. Close the writing application or export a backup first so that any
 changes in the write-ahead log are included. After the upload completes, click
-**Test Connection**, then **Create**. The database opens read-only. Each
+**Test Connection**, then **Create**. The database opens read-only. Each new connector verifies uploaded bytes
+against the SHA-256 recorded at publication. Each
 connection needs a unique database name, derived from the filename.
 
 File connections store only their relative source path, source type, database identity and
@@ -96,9 +97,11 @@ when there are no connections left. The ingestion reset endpoint preserves activ
 managed file connections. A busy cleanup request returns HTTP 409 and
 releases its worker slot.
 
-The frontend and API must share a randomly generated `AUTH_SECRET` of at least
-32 bytes to manage snapshots and to test, create, update or remove file connections. Helm supplies one by default. For Compose or
-standalone deployments, set it in the shared environment before starting both
+The frontend, API and ingestion service must share a randomly generated `AUTH_SECRET`
+of at least 32 bytes. Settings signs its authorized requests for managed files,
+including connection listing. The API signs each immediate ingestion notification
+for the saved file revision. Scheduled ingestion retries pending files directly. Helm supplies one by default. For Compose or
+standalone deployments, set it in the shared environment before starting the
 services (for example, generate it with `openssl rand -hex 32`). Rotating an
 existing secret invalidates existing login sessions.
 
@@ -159,6 +162,9 @@ Deployments using `CONNECTION_STRINGS` can continue using their existing URLs.
 #### Before downgrading a deployment with managed file connections
 
 Before switching to an older release, back up the catalog, saved settings (including Vault if configured), and the shared file volume. In Settings, remove each UI-managed DuckDB or SQLite connection while running the current version. Keep the uploaded files when prompted. Removal schedules cleanup of the ingested catalog for that connection, so wait for it to finish. Remove any managed `duckdb+file:///` or `sqlite+file:///` URLs from `CONNECTION_STRINGS`. Check that unrelated connections are still listed before deploying the older version. Run the Alembic downgrade with the newer release before starting older images.
+Keep Vault configured with permission to delete the connection credential until
+all pending removals finish. If a removal is waiting for Vault, restore access
+and retry cleanup before decommissioning Vault or downgrading.
 A downgrade stops with an error if connection cleanup is pending or active
 managed file settings would lose their revision tracking. The API and ingestion startup schema checks also require
 their application's revision. Retained files alone do not block a downgrade. After upgrading again, reuse the retained snapshots, restore their settings, and ingest them again.

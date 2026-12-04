@@ -334,6 +334,58 @@ def test_pii_failure_does_not_fail_catalog_ingestion(
     assert "Data ingestion finished successfully for database pagila" in text
 
 
+def test_settings_file_notification_is_bound_to_its_saved_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import secrets
+    from unittest.mock import Mock
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auto_ontology.infra import file_ingest_grant
+    from auto_ontology.ingestion_service import router as routes
+    from auto_ontology.server.ingestion import proxy
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    client = TestClient(app)
+    monkeypatch.setenv("AUTH_SECRET", secrets.token_hex(32))
+    revision = {"orders": "first", "archive": "other"}
+    monkeypatch.setattr(proxy, "current_file_revision", revision.get)
+    monkeypatch.setattr(routes, "current_file_revision", revision.get)
+    worker = Mock()
+    monkeypatch.setattr(routes, "trigger_ingest", worker)
+    forwarded: dict = {}
+
+    def post(url: str, *, json: dict, headers: dict, timeout: float):
+        forwarded.update(headers)
+        return client.post("/ingest", json=json, headers=headers)
+
+    monkeypatch.setattr(proxy.httpx, "post", post)
+    proxy.trigger_ingest({"database": "orders", "type": "sqlite"})
+    worker.assert_called_once_with(
+        {"database": "orders", "type": "sqlite"}, file_revision="first"
+    )
+    worker.reset_mock()
+    assert client.post("/ingest", json={"database": "orders"}).status_code == 403
+    assert (
+        client.post(
+            "/ingest", json={"database": "archive"}, headers=forwarded
+        ).status_code
+        == 403
+    )
+    revision["orders"] = "replacement"
+    assert (
+        client.post(
+            "/ingest", json={"database": "orders"}, headers=forwarded
+        ).status_code
+        == 403
+    )
+    assert file_ingest_grant.HEADER in forwarded
+    worker.assert_not_called()
+    assert client.post("/ingest", json={"database": "warehouse"}).status_code == 202
+    worker.assert_called_once_with({"database": "warehouse"}, file_revision=None)
+
+
 def test_trigger_ingest_re_applies_the_rules(
     _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

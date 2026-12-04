@@ -50,6 +50,7 @@ def managed_file_source(
             None,
         )  # Only the upload receiver supplies its leased temporary path.
     uploads = root / ".uploads"
+    expected_digest = None
     if path.is_relative_to(uploads) or requested.is_relative_to(uploads):
         canonical = path.relative_to(root).parts
         published = (
@@ -61,23 +62,28 @@ def managed_file_source(
             raise ValueError(
                 "Select a published database upload in the connection wizard."
             )
-        if requested == path:
-            return path, None
+        expected_digest = canonical[1]
     # An operator-controlled alias can change targets, even if its current
     # target is an immutable upload. Keep verifying the alias on use.
-    shared = SharedFile(requested, path, path.stat(), parsed.scheme == "sqlite+file")
-    shared.check_unchanged()
+    shared = SharedFile(
+        requested, path, path.stat(), parsed.scheme == "sqlite+file", expected_digest
+    )
+    if expected_digest:
+        shared.digest()  # Verify the published bytes before either driver opens them.
+    else:
+        shared.check_unchanged()
     return path, shared
 
 
 @dataclass(frozen=True)
 class SharedFile:
-    """An operator-managed source, which can be replaced at the same path."""
+    """A managed source identified by the opened file and its verified bytes."""
 
     requested: Path
     path: Path
     opened: os.stat_result
     sqlite: bool
+    expected_digest: str | None = None
 
     def check_unchanged(self) -> None:
         if self.sqlite:
@@ -111,4 +117,13 @@ class SharedFile:
         self.check_unchanged()
         digest = self._content_hash
         self.check_unchanged()
+        if self.expected_digest and digest != self.expected_digest:
+            raise ValueError(
+                "The uploaded snapshot no longer matches its published version."
+            )
         return digest
+
+    def revision_digest(self) -> str | None:
+        digest = self.digest()
+        # Canonical uploads already encode the digest in their saved relative path.
+        return None if self.expected_digest and self.requested == self.path else digest

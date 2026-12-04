@@ -101,7 +101,7 @@ def _save_settings(
         write_credentials=credentials,
         create_only=previous is None,
         expected_connection=previous,
-        file_digest=shared.digest() if shared else None,
+        file_digest=shared.revision_digest() if shared else None,
         credentials_only=credentials_only,
     )
 

@@ -7,10 +7,10 @@ import { proxyToBackend } from '@/auth/proxy-backend';
 
 // connectionsApi.update — rewrite a connection's settings (admin only).
 export const PUT = withPermission({ connection: ['manage'] })((req, { user }) =>
-	proxyToBackend(req, { uploadManager: user.id }),
+	proxyToBackend(req, { fileGrantUserId: user.id }),
 );
 
 // connectionsApi.delete — remove a connection (admin only).
 export const DELETE = withPermission({ connection: ['manage'] })((req, { user }) =>
-	proxyToBackend(req, { uploadManager: user.id }),
+	proxyToBackend(req, { fileGrantUserId: user.id }),
 );

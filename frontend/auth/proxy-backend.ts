@@ -19,6 +19,26 @@ import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
 
 const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 
+/** Issue a short-lived assertion after the caller's route permission check. */
+export async function fileGrantHeaders(
+	userId: string,
+	method: string,
+	pathname: string,
+): Promise<Record<string, string>> {
+	const secret = process.env.AUTH_SECRET ?? '';
+	if (Buffer.byteLength(secret) < 32) return {};
+	const key = createHmac('sha256', secret).update('auto-ontology:connection-uploads:v1').digest();
+	const token = await new SignJWT({})
+		.setProtectedHeader({ alg: 'HS256' })
+		.setSubject(userId)
+		.setIssuer('auto-ontology-frontend')
+		.setAudience(method + ' ' + decodeURIComponent(pathname).replace(/\/$/, ''))
+		.setIssuedAt()
+		.setExpirationTime('60s')
+		.sign(key);
+	return { 'x-auto-ontology-upload-grant': token };
+}
+
 /**
  * What every proxied answer is allowed to be kept in, which is nothing shared.
  *
@@ -48,8 +68,8 @@ export async function proxyToBackend(
 	{
 		userId,
 		streamBody = false,
-		uploadManager,
-	}: { userId?: string; streamBody?: boolean; uploadManager?: string } = {},
+		fileGrantUserId,
+	}: { userId?: string; streamBody?: boolean; fileGrantUserId?: string } = {},
 ): Promise<Response> {
 	const incoming = new URL(req.url);
 	const target = `${PYTHON_API_URL}${incoming.pathname}${incoming.search}`;
@@ -59,23 +79,11 @@ export async function proxyToBackend(
 	if (contentType) headers['Content-Type'] = contentType;
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));
 
-	const secret = process.env.AUTH_SECRET ?? '';
-	// The backend requires this assertion for managed database files. Existing
-	// network-connector routes also work in deployments without upload storage.
-	if (uploadManager && Buffer.byteLength(secret) >= 32) {
-		const key = createHmac('sha256', secret)
-			.update('auto-ontology:connection-uploads:v1')
-			.digest();
-		headers['x-auto-ontology-upload-grant'] = await new SignJWT({})
-			.setProtectedHeader({ alg: 'HS256' })
-			.setSubject(uploadManager)
-			.setIssuer('auto-ontology-frontend')
-			.setAudience(
-				req.method + ' ' + decodeURIComponent(incoming.pathname).replace(/\/$/, ''),
-			)
-			.setIssuedAt()
-			.setExpirationTime('60s')
-			.sign(key);
+	if (fileGrantUserId) {
+		Object.assign(
+			headers,
+			await fileGrantHeaders(fileGrantUserId, req.method, incoming.pathname),
+		);
 	}
 
 	const hasBody = req.method !== 'GET' && req.method !== 'HEAD';

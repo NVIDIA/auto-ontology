@@ -21,7 +21,6 @@ from pydantic import BaseModel
 
 from auto_ontology.connectors.file_database import (
     file_connections_dir,
-    resolve_source_path,
     is_file_database,
 )
 from auto_ontology.connectors.registry import parse_connection_strings
@@ -131,12 +130,15 @@ def stage_upload(uploads: Path, size: int) -> Iterator[Path]:
 
 
 def file_save_lock(connection: dict[str, Any]) -> AbstractContextManager[None]:
-    if is_file_database(connection.get("type")) and connection.get("file_path"):
-        path = resolve_source_path(
-            file_connections_dir() / str(connection["file_path"]).strip()
-        )
-        if path.is_relative_to(upload_directory()):
-            return upload_lock()
+    # An operator may retarget a shared alias into the upload volume while a
+    # save validates it. Decide to lock from storage configuration, not the alias.
+    if (
+        is_file_database(connection.get("type"))
+        and connection.get("file_path")
+        and upload_directory().is_dir()
+        and not upload_directory().is_symlink()
+    ):
+        return upload_lock()
     return nullcontext()
 
 

@@ -7,7 +7,7 @@ import { proxyToBackend } from '@/auth/proxy-backend';
 
 // connectionsApi.test — validate a connection config (admin only).
 export const POST = withPermission({ connection: ['manage'] })((req, { user }) =>
-	proxyToBackend(req, { uploadManager: user.id }),
+	proxyToBackend(req, { fileGrantUserId: user.id }),
 );
 
 // A file such as test.sqlite has this literal route as its connection URL.
