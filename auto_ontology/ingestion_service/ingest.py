@@ -17,6 +17,7 @@ from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import batch_embed_chunks
 from auto_ontology.utils.embedding_rows import (
     CatalogEmbeddingRowsOp,
+    COLUMN_SAMPLE_MARKER,
 )
 from auto_ontology.connectors.base import SQLDatabase
 
@@ -25,6 +26,7 @@ from auto_ontology.catalog.store.db import delete_schema
 from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
 from auto_ontology.dal.pii import (
     pii_tagged_column_ids,
+    pii_columns_for_database,
     unprocessed_columns_for_published_file,
 )
 from auto_ontology.dal.session import write_transaction
@@ -36,6 +38,7 @@ from auto_ontology.dal.connections import (
     can_ingest_unrevisioned,
     current_file_revision,
     finish_file_ingest,
+    reopen_file_ingest,
     pending_connection_resets,
 )
 from auto_ontology.infra.connection_work import (
@@ -124,6 +127,26 @@ def _apply_pii_policy(
         )
 
 
+def _refresh_published_file_policy(name: str, revision: str) -> bool:
+    """Return true if privacy catch-up must replace the acknowledged tabular index."""
+    detect = is_flag_enabled(PII_DETECTION_ENABLED_KEY)
+    columns = unprocessed_columns_for_published_file(name, revision) if detect else []
+    ids = set(pii_columns_for_database(name))
+    ids.update(row["id"] for row in columns)
+    if ids:
+        try:
+            vdb = get_data_vdb(database_name=name)
+            stale = vdb.ids_with_content_containing(sorted(ids), COLUMN_SAMPLE_MARKER)
+        except Exception:
+            reopen_file_ingest(name, revision)
+            raise
+        if stale:
+            return reopen_file_ingest(name, revision)
+    if detect:
+        _apply_pii_policy(pd.DataFrame.from_records(columns), name)
+    return False
+
+
 def run_ingest(connector: SQLDatabase, *, scheduled: bool = False) -> bool:
     """Index pending revisions; scheduled passes also retry newly enabled PII detection."""
     revision = getattr(connector, "file_revision", None)
@@ -143,15 +166,16 @@ def run_ingest(connector: SQLDatabase, *, scheduled: bool = False) -> bool:
             name, revision, shared_digest=shared.revision_digest() if shared else None
         )
         if pending is None:
-            if (
+            if not (
                 scheduled
-                and is_flag_enabled(PII_DETECTION_ENABLED_KEY)
                 and current_file_revision(name) == revision
+                and _refresh_published_file_policy(name, revision)
             ):
-                columns = unprocessed_columns_for_published_file(name, revision)
-                _apply_pii_policy(pd.DataFrame.from_records(columns), name)
-            logger.info("Skipping published or superseded file ingestion for %s", name)
-            return False
+                logger.info(
+                    "Skipping published or superseded file ingestion for %s", name
+                )
+                return False
+            pending = revision
         _run_ingest(connector)
         if shared:
             shared.check_unchanged()
@@ -181,6 +205,11 @@ def _run_ingest(connector: SQLDatabase) -> None:
         raise ValueError("Connector is not set")
 
     database_name = connector.database_name
+    managed = isinstance(getattr(connector, "file_revision", None), str)
+    if managed:
+        # Pending files are withheld from queries. Remove the retired index
+        # before extraction or an external embedding call, including on retry.
+        get_data_vdb().delete_by_database(database_name)
     embed_params = get_embed_params()
 
     started = time.monotonic()
@@ -189,7 +218,6 @@ def _run_ingest(connector: SQLDatabase) -> None:
     with _shared_connection(connector):
         tables_df, columns_df = ingest_catalog(connector)
 
-    managed = isinstance(getattr(connector, "file_revision", None), str)
     detect = is_flag_enabled(PII_DETECTION_ENABLED_KEY)
     if managed or detect:
         _apply_pii_policy(columns_df, database_name, required=managed, detect=detect)
@@ -223,7 +251,7 @@ def _run_ingest(connector: SQLDatabase) -> None:
             # spend minutes embedding, so a failed embed — a bad key, a dead
             # endpoint — would leave retrieval with nothing instead of with the
             # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
+            data_vdb = get_data_vdb(database_name=database_name, reset=not managed)
         rows_written += data_vdb.run(records)
 
     # Managed file settings are acknowledged by the caller. The embedder may
@@ -240,7 +268,6 @@ def _run_ingest(connector: SQLDatabase) -> None:
             with write_transaction():
                 for schema in get_schemas_ids_and_names(database_name=database_name):
                     delete_schema(schema["schema_id"])
-            get_data_vdb().delete_by_database(database_name)
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:

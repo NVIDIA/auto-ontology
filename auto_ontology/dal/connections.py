@@ -316,6 +316,23 @@ def current_file_revision(database_name: str) -> str | None:
     return rows[0]["file_revision"] if rows else None
 
 
+def reopen_file_ingest(database_name: str, revision: str) -> bool:
+    """Withhold this published revision until its tabular index has been rebuilt."""
+    table = s.catalog_database
+    return bool(
+        store().query_write(
+            update(table)
+            .where(
+                table.c.name == database_name,
+                table.c.file_revision == revision,
+                table.c.ingested_file_revision == revision,
+            )
+            .values(ingested_file_revision=None)
+            .returning(table.c.id)
+        )
+    )
+
+
 def finish_file_ingest(database_name: str, revision: str) -> None:
     """A late completion cannot acknowledge a newer save or a removed connection."""
     store().query_write(

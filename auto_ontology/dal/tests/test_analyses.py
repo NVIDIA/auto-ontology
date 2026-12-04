@@ -1250,3 +1250,95 @@ def test_manual_reset_preserves_an_active_operator_file(
     data.assert_called_once_with(world.prefix)
     semantic.assert_called_once_with(world.prefix)
     assert path.is_file()
+
+
+@pytest.mark.parametrize("interruption", ["embedding", "inspection"])
+def test_enabling_detection_rebuilds_a_sample_bearing_published_file_index(
+    world: World, monkeypatch: pytest.MonkeyPatch, interruption: str
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import pandas as pd
+    from auto_ontology.dal import tags
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.pii_detection.service import PiiTaggingResult
+
+    settings = {
+        "type": "sqlite",
+        "database": world.prefix,
+        "file_path": "orders.sqlite",
+    }
+    rev = conn.insert_connection(
+        database_name=world.prefix, connection=json.dumps(settings)
+    )["file_revision"]
+    table = world.table("orders", ("contact",))
+    (row,) = store().query_read(
+        select(s.catalog_column.c.id).where(s.catalog_column.c.table_id == table)
+    )
+    column = row["id"]
+    source = SimpleNamespace(database_name=world.prefix, file_revision=rev)
+    conn.finish_file_ingest(world.prefix, rev)
+    texts = {column: "contact, sample_values: private sample"}
+    vdb = Mock()
+    vdb.ids_with_content_containing.side_effect = lambda ids, marker: [
+        i for i in ids if marker in texts.get(i, "")
+    ]
+    vdb.delete_by_database.side_effect = lambda name: texts.clear()
+
+    def write(records: list[list[dict]]) -> int:
+        for record in records[0]:
+            m = record["metadata"]
+            texts[m["id"]] = m["content"]
+        return len(records[0])
+
+    vdb.run.side_effect = write
+    monkeypatch.setattr(ingest, "get_data_vdb", lambda **kw: vdb)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
+    frame = pd.DataFrame(
+        [
+            {
+                "id": column,
+                "column_name": "contact",
+                "table_name": "orders",
+                "sample_values": ["private sample"],
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        ingest,
+        "ingest_catalog",
+        lambda _: (pd.DataFrame([{"id": table, "table_name": "orders"}]), frame.copy()),
+    )
+
+    def classify(columns: pd.DataFrame) -> PiiTaggingResult:
+        assert conn.file_ingestion_revisions()[world.prefix] == (rev, None)
+        assert not texts
+        pii = tags.get_or_create_tag(name=tags.PII_TAG_NAME)
+        tags.attach_tag(tag_id=pii["id"], kind=tags.TARGET_COLUMN, item_id=column)
+        return PiiTaggingResult(scanned=1, processed=1)
+
+    monkeypatch.setattr(ingest, "detect_and_tag_pii", classify)
+
+    def embed(rows: pd.DataFrame, params: dict, *, label: str) -> list[list[dict]]:
+        records = rows.to_dict("records")
+        for record in records:
+            record["metadata"]["embedding"] = [0.5]
+        return [records]
+
+    if interruption == "inspection":
+        vdb.ids_with_content_containing.side_effect = RuntimeError("offline")
+    monkeypatch.setattr(
+        ingest, "batch_embed_chunks", Mock(side_effect=RuntimeError("offline"))
+    )
+    with pytest.raises(RuntimeError, match="offline"):
+        ingest.run_ingest(source, scheduled=True)
+    assert conn.file_ingestion_revisions()[world.prefix] == (rev, None)
+    if interruption == "embedding":
+        assert not texts
+    monkeypatch.setattr(ingest, "batch_embed_chunks", embed)
+    assert ingest.run_ingest(source, scheduled=True)
+    assert conn.file_ingestion_revisions()[world.prefix] == (rev, rev)
+    assert column in texts and all(
+        "private sample" not in value for value in texts.values()
+    )

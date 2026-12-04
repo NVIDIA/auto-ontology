@@ -307,3 +307,43 @@ def test_purge_expired_removes_only_lapsed_tokens() -> None:
     databricks_oauth._purge_expired(now=100.0)
 
     assert set(databricks_oauth._cache) == {("host", "live")}
+
+
+def test_chat_resolves_databricks_credentials_from_current_settings(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.dal import connections
+
+    settings = {
+        "type": "databricks",
+        "host": "example.invalid",
+        "http_path": "/sql/warehouse",
+        "database": "orders",
+        "password": "test-credential",
+    }
+    warmed = registry.create_connector(build_connection_string(settings))
+    monkeypatch.setattr(registry, "get_connectors", lambda: [warmed])
+    current = [dict(settings, sso_federation=True)]
+    monkeypatch.setattr(connections, "list_connections", lambda: current)
+    monkeypatch.setattr(
+        databricks_oauth, "exchange_subject_token", lambda host, token: "test-exchanged"
+    )
+    with pytest.raises(DatabricksOAuthError):
+        registry.get_connectors_for_subject_token(None)
+    (authorized,) = registry.get_connectors_for_subject_token("test-subject")
+    assert authorized is not warmed and authorized.database_name == "orders"
+    assert authorized._connect_kwargs["access_token"] == "test-exchanged"
+    current.clear()
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
+    assert registry.get_connectors_for_subject_token(None) == []
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        build_connection_string(dict(settings, database="operator")),
+    )
+    assert [
+        c.database_name for c in registry.get_connectors_for_subject_token(None)
+    ] == ["operator"]

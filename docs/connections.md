@@ -83,8 +83,13 @@ expected. Before publication, standing PII rules apply to the new catalog and
 tagged samples are withheld, including from tabular embeddings. The worker applies
 column rules for this database and their tag prerequisites until no new labels
 are added. Attribute tagging, value-profile clearing and vector cleanup for
-publication are scoped to columns of this database. Enabling automatic PII detection also requires classification to finish. Scheduled passes revisit unprocessed
-column metadata on published files without rebuilding their index. Saving while a worker is updating that database returns a retryable
+publication are scoped to columns of this database. Enabling automatic PII
+detection also requires classification to finish. Scheduled passes classify
+unprocessed columns on published files. If the tabular
+index holds samples for an unprocessed or PII-tagged column, the worker marks
+the file pending, clears its old index, and republishes after rebuilding it.
+Files with no affected index entries remain available during metadata catch-up.
+Saving while a worker is updating that database returns a retryable
 conflict and preserves the current settings.
 A Vault-backed removal first records the pending credential deletion in the
 catalog. Interrupted credential removal is retried before the name can be

@@ -231,8 +231,8 @@ def get_connectors_for_subject_token(
 
     Connections with "Authenticate as signed-in user" enabled get their stored
     PAT replaced by a token exchanged from *subject_token* (the caller's SSO
-    JWT), so SQL runs under that user's Unity Catalog grants. Every other
-    connection is untouched and reuses the shared cache.
+    JWT), so SQL runs under that user's Unity Catalog grants. Other database
+    engines reuse the shared cache.
 
     Fail-closed: a federated connection with no usable subject token raises
     rather than falling back to the stored PAT — otherwise the query would
@@ -248,45 +248,48 @@ def get_connectors_for_subject_token(
     )
     from auto_ontology.dal.connections import list_connections
 
-    try:
-        connections = list_connections()
-    except Exception:
-        logger.exception("Failed to load connections for per-user Databricks auth")
-        raise
+    cached = get_connectors()
+    if subject_token is None and not any(
+        isinstance(c, DatabricksDatabase) for c in cached
+    ):
+        return cached
 
-    federated = [conn for conn in connections if uses_sso_federation(conn)]
-    if not federated:
-        return get_connectors()
-
-    if not subject_token:
-        raise DatabricksOAuthError(
-            "This connection authenticates as the signed-in user, but the "
-            "request carried no SSO token"
-        )
-
+    # Bind the Databricks authority and credentials to one settings read after
+    # resolving the cache. A cache refresh can bring in newly federated sources.
+    connections = list_connections()
     loaded: list[SQLDatabase] = []
     federated_names: set[str] = set()
-    for conn in federated:
-        access_token = exchange_subject_token(
-            str(conn.get("host") or ""), subject_token
-        )
-        connection_string = build_connection_string(
-            {**conn, "access_token_override": access_token}
-        )
+    for conn in connections:
+        if str(conn.get("type") or "").strip().lower() != "databricks":
+            continue
+        federated = uses_sso_federation(conn)
+        if federated:
+            if not subject_token:
+                raise DatabricksOAuthError(
+                    "This connection authenticates as the signed-in user, but the request carried no SSO token"
+                )
+            token = exchange_subject_token(str(conn.get("host") or ""), subject_token)
+            conn = {**conn, "access_token_override": token}
         connector = create_connector(
-            connection_string,
+            build_connection_string(conn),
             schemas=_schema_filter(conn),
             table_filter=_table_filter(conn),
         )
-        federated_names.add(connector.database_name)
+        if federated:
+            federated_names.add(connector.database_name)
         loaded.append(connector)
 
-    # Non-federated connections keep their own credentials; reuse the shared
-    # cache rather than rebuilding them per request.
+    if not connections:
+        # A removed Settings connector must not survive a switch to deployment
+        # configuration. Only the current operator URLs authorize stored tokens.
+        for url in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")):
+            if url.partition(":")[0].lower().split("+", 1)[0] == "databricks":
+                loaded.append(create_connector(url))
     loaded.extend(
-        connector
-        for connector in get_connectors()
-        if connector.database_name not in federated_names
+        c
+        for c in cached
+        if not isinstance(c, DatabricksDatabase)
+        and c.database_name not in federated_names
     )
     return loaded
 

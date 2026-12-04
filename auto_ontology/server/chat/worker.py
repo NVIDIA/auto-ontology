@@ -83,6 +83,7 @@ def _worker_loop(
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
         from auto_ontology.connectors import get_connectors
+        from auto_ontology.connectors.registry import get_connectors_for_subject_token
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
@@ -144,18 +145,9 @@ def _worker_loop(
             evidence,
         ) = payload
         try:
-            # Per-user Databricks auth trades the prewarmed connectors for ones
-            # bound to the caller's exchanged token. Databricks connectors open
-            # connections per operation, so rebuilding them here is cheap.
-            if subject_token is not None:
-                from auto_ontology.connectors.registry import (
-                    get_connectors_for_subject_token,
-                )
-
-                ask_connectors = get_connectors_for_subject_token(subject_token)
-            else:
-                # The registry reuses healthy instances and retries missing files when due.
-                ask_connectors = get_connectors()
+            # Recheck per-user authority against the connectors for this ask,
+            # including when the router admitted it without an SSO token.
+            ask_connectors = get_connectors_for_subject_token(subject_token)
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,

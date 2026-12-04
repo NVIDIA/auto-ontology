@@ -157,6 +157,18 @@ def _pii_column_scope(
     ]
 
 
+def pii_columns_for_database(database_name: str) -> list[str]:
+    """Column IDs whose stored tabular vectors must no longer carry samples."""
+    scope = _pii_column_scope(None, database_name)
+    if scope is None:
+        return []
+    tagged, _ = scope
+    return [
+        row["id"]
+        for row in store().query_read(select(s.catalog_column.c.id).where(tagged))
+    ]
+
+
 def clear_values_of_pii_columns(
     column_ids: list[str] | None = None, *, database_name: str | None = None
 ) -> int:

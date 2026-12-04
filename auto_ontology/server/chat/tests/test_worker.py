@@ -65,6 +65,9 @@ def _run_loop(
 
     monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
     monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_connectors", fake_get_connectors
+    )
+    monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
     monkeypatch.setattr(
@@ -324,3 +327,17 @@ def test_standby_that_fails_to_start_is_not_kept(monkeypatch: MonkeyPatch) -> No
     pool._spawn_sync()
 
     assert pool._standby is None
+
+
+def test_worker_checks_tokenless_authority_before_streaming(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.connectors.databricks_oauth import DatabricksOAuthError
+
+    resolve = Mock(side_effect=DatabricksOAuthError("Sign-in required"))
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_connectors_for_subject_token", resolve
+    )
+    assert _run_loop(monkeypatch, [["cached-connector"]]) == {}
+    resolve.assert_called_once_with(None)

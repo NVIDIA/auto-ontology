@@ -42,6 +42,7 @@
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_for_cleanup": "() -> 'list[dict[str, Any]]'",
     "pending_connection_resets": "() -> 'list[str]'",
+    "reopen_file_ingest": "(database_name: 'str', revision: 'str') -> 'bool'",
     "verify_connectivity": "() -> 'None'"
   },
   "custom_analyses": {
@@ -149,6 +150,7 @@
     "clear_values_of_pii_columns": "(column_ids: 'list[str] | None' = None, *, database_name: 'str | None' = None) -> 'int'",
     "fetch_attributes_of_pii_columns": "(column_ids: 'list[str] | None' = None, *, database_name: 'str | None' = None) -> 'list[dict[str, Any]]'",
     "mark_columns_pii_processed": "(column_ids: 'list[str]') -> 'int'",
+    "pii_columns_for_database": "(database_name: 'str') -> 'list[str]'",
     "pii_tagged_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
     "realign_sql_attribute_pii": "(attr_id: 'str', tag_id: 'str | None') -> 'bool'",
     "tag_attributes_of_tagged_columns": "(tag_id: 'str', *, database_name: 'str | None' = None) -> 'tuple[int, int]'",
