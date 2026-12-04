@@ -152,6 +152,7 @@ class MySQLDatabase(SQLDatabase):
             connection.close()
 
     def get_tables(self) -> pd.DataFrame:
+        # MySQL uses TABLE_COMMENT for a metadata marker on views.
         view_type = TableTypes.VIEW
         base_table_type = TableTypes.BASE_TABLE
         return self.execute(
@@ -162,7 +163,9 @@ class MySQLDatabase(SQLDatabase):
                 CASE TABLE_TYPE
                     WHEN 'VIEW' THEN '{view_type}'
                     ELSE '{base_table_type}'
-                END AS table_type
+                END AS table_type,
+                CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN NULLIF(TABLE_COMMENT, '')
+                END AS description
             FROM information_schema.tables
             WHERE TABLE_SCHEMA = DATABASE()
               AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
@@ -179,7 +182,8 @@ class MySQLDatabase(SQLDatabase):
                 COLUMN_NAME AS column_name,
                 DATA_TYPE AS data_type,
                 IS_NULLABLE AS is_nullable,
-                ORDINAL_POSITION AS ordinal_position
+                ORDINAL_POSITION AS ordinal_position,
+                NULLIF(COLUMN_COMMENT, '') AS description
             FROM information_schema.columns
             WHERE TABLE_SCHEMA = DATABASE()
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
