@@ -5,20 +5,20 @@
 import { getPrisma } from '@/lib/prisma';
 import { FEATURE_FLAG_DEFAULTS, readFlag, type FeatureFlagKey } from '@/lib/featureFlags';
 
-/** Key in the `configurations` table written by Settings > Management. */
+/** Key in the `configurations` table written by Settings > Configuration. */
 export const VISUALIZATION_ENABLED_KEY = 'visualization_enabled';
 
 /**
- * Key written by the SQL Query Timeout field on Settings > Management. Its
+ * Key written by the SQL Query Timeout field on Settings > Configuration. Its
  * default, bounds and parser live in `@/lib/sqlQueryTimeout`, which is free of
  * Prisma so the settings page and the OpenAPI generator can import them.
  */
 export const SQL_QUERY_TIMEOUT_SECONDS_KEY = 'sql_query_timeout_seconds';
 
-/** Key written by the Distinct Column Sample Values toggle on Settings > Management. */
+/** Key written by the Distinct Column Sample Values toggle on Settings > Configuration. */
 export const DISTINCT_VALUE_PROBING_ENABLED_KEY = 'distinct_value_probing_enabled';
 
-/** Key written by the PII Detection toggle on Settings > Management. */
+/** Key written by the PII Detection toggle on Settings > Configuration. */
 export const PII_DETECTION_ENABLED_KEY = 'pii_detection_enabled';
 
 /**

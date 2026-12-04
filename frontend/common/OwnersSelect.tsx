@@ -28,7 +28,7 @@ const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
 	if (owner == null) {
 		return (
 			<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-illustration-green text-action">
-				<Icon name={IconName.User} className="h-3.5 w-3.5" />
+				<Icon name={IconName.User} className="h-6 w-6" />
 			</span>
 		);
 	}

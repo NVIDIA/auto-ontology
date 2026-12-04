@@ -9400,7 +9400,7 @@
     },
     "/api/tags": {
       "get": {
-        "description": "Return tags, ordered by name.\n\n*query*, when given, keeps the tags whose name contains it -- a name is the\nwhole of what the settings list shows, so there is nothing else to search\nby.\n\n*skip*/*limit* select one page of that order, and ``total`` counts every\nmatch so a caller knows when to stop asking. Omitting *limit* returns every\nmatching tag, which is what the tag picker asks for: it offers the whole\nvocabulary on every detail page and narrows it in the browser.",
+        "description": "Return tags, ordered by *sort_by* (name by default).\n\n*query*, when given, keeps the tags whose name contains it -- a name is the\nwhole of what the settings list shows, so there is nothing else to search\nby.\n\n*skip*/*limit* select one page of that order, and ``total`` counts every\nmatch so a caller knows when to stop asking. Omitting *limit* returns every\nmatching tag, which is what the tag picker asks for: it offers the whole\nvocabulary on every detail page and narrows it in the browser.",
         "operationId": "list_tags_api_tags_get",
         "parameters": [
           {
@@ -9419,6 +9419,75 @@
               ],
               "description": "Case-insensitive substring filter on the tag name.",
               "title": "Query"
+            }
+          },
+          {
+            "description": "Keep the tags this account created.",
+            "in": "query",
+            "name": "created_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep the tags this account created.",
+              "title": "Created By"
+            }
+          },
+          {
+            "description": "Keep the tags this account last renamed.",
+            "in": "query",
+            "name": "modified_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep the tags this account last renamed.",
+              "title": "Modified By"
+            }
+          },
+          {
+            "description": "What to order by.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order by.",
+              "enum": [
+                "name",
+                "created",
+                "modified"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ascending or descending.",
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "description": "Ascending or descending.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Direction",
+              "type": "string"
             }
           },
           {

@@ -108,11 +108,11 @@ export const FileUpload = ({
 			aria-label={ariaLabel}
 			className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 				disabled
-					? `cursor-default border-zinc-200 dark:border-zinc-800 ${uploading ? '' : 'opacity-60'}`
+					? `cursor-default border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#18181b] ${uploading ? '' : 'opacity-60'}`
 					: `cursor-pointer ${
 							isDragOver
 								? 'border-action bg-action-light-hover'
-								: 'border-zinc-200 hover:border-secondary dark:border-zinc-700 dark:hover:border-secondary'
+								: 'border-zinc-200 bg-white hover:border-secondary dark:border-zinc-700 dark:bg-[#18181b] dark:hover:border-secondary'
 						}`
 			} ${className}`}
 		>
@@ -136,7 +136,7 @@ export const FileUpload = ({
 						}}
 						aria-label="Remove selected file"
 					>
-						<Icon name={IconName.Close} className="h-3.5 w-3.5" />
+						<Icon name={IconName.Close} className="h-6 w-6" />
 					</Button>
 				</div>
 			) : (

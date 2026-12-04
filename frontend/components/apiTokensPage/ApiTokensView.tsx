@@ -186,7 +186,7 @@ export const ApiTokensView = () => {
 						setRevoking(token);
 					}}
 				>
-					<Icon name={IconName.Trash} className="h-4 w-4" />
+					<Icon name={IconName.Trash} className="h-6 w-6" />
 				</Button>
 			),
 		},
@@ -204,7 +204,7 @@ export const ApiTokensView = () => {
 						</p>
 					</div>
 					<Button theme={ButtonTheme.Primary} size={Size.SMALL} onClick={openCreate}>
-						<Icon name={IconName.Plus} className="mr-1.5 h-4 w-4" />
+						<Icon name={IconName.Plus} className="mr-1.5 h-6 w-6" />
 						New Token
 					</Button>
 				</div>

@@ -134,7 +134,7 @@ export const CertificationBadge = ({
 			title={title}
 			className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${PILL_CLASS[status]} ${className}`}
 		>
-			<Icon name={IconName.Certification} className="h-3.5 w-3.5" />
+			<Icon name={IconName.Certification} className="h-6 w-6" />
 			{title}
 		</span>
 	);

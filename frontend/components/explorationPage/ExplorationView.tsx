@@ -171,7 +171,7 @@ const LegendItem = ({
 				className="h-3 w-3 rounded-full border"
 				style={{ borderColor: color, backgroundColor: `${color}33` }}
 			/>
-			<Icon name={icon} className="h-4 w-4" style={{ color }} />
+			<Icon name={icon} className="h-6 w-6" style={{ color }} />
 			{label}
 			{count != null ? ` ${count}` : null}
 		</span>
@@ -2174,7 +2174,7 @@ export const ExplorationView = () => {
 														? IconName.Terms
 														: catalogNodeInfo[node.nodeType].icon
 												}
-												className={`h-4 w-4 shrink-0 ${
+												className={`h-6 w-6 shrink-0 ${
 													node.layer === ExplorationLayer.Semantic
 														? 'text-action'
 														: 'text-obj-table'

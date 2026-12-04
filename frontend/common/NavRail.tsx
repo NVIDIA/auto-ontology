@@ -192,7 +192,7 @@ export const NavRail = ({
 					<span className={`${TILE_CLIP} h-9 ${fallbackIconColor}`}>
 						<span className="flex size-9 items-center justify-center">
 							{item.icon ? (
-								<Icon name={item.icon} className="h-5 w-5 shrink-0" />
+								<Icon name={item.icon} className="h-6 w-6 shrink-0" />
 							) : null}
 						</span>
 					</span>

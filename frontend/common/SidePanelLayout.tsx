@@ -151,6 +151,7 @@ const DragBar = ({
 
 export const SidePanelLayout = ({
 	panel,
+	collapsedPanel,
 	children,
 	panelAriaLabel,
 	expandAriaLabel = 'Expand panel',
@@ -201,8 +202,9 @@ export const SidePanelLayout = ({
 				className={`flex h-full shrink-0 border-r font-sf ${DIVIDER_BORDER} ${PANEL_BG} ${collapsed ? collapsedWidthClass : expandedWidth}`}
 			>
 				{collapsed ? (
-					<div className="flex h-full w-8 min-w-8 justify-center py-1">
+					<div className="flex h-full w-8 min-w-8 flex-col items-center py-1">
 						<ExpandButton onClick={toggleCollapsed} ariaLabel={expandAriaLabel} />
+						{collapsedPanel}
 					</div>
 				) : (
 					<>

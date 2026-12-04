@@ -1411,7 +1411,7 @@ export const TermsView = () => {
 											title="Edit"
 											iconPosition="left"
 										>
-											<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+											<Icon name={IconName.Pencil} className="h-6 w-6" />
 											Edit
 										</Button>
 										<Button
@@ -1429,7 +1429,7 @@ export const TermsView = () => {
 											title="Delete"
 											iconPosition="left"
 										>
-											<Icon name={IconName.Trash} className="h-3.5 w-3.5" />
+											<Icon name={IconName.Trash} className="h-6 w-6" />
 											Delete
 										</Button>
 									</>
@@ -1549,7 +1549,7 @@ export const TermsView = () => {
 										title="Edit"
 										iconPosition="left"
 									>
-										<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+										<Icon name={IconName.Pencil} className="h-6 w-6" />
 										Edit
 									</Button>
 								)}
@@ -1604,7 +1604,7 @@ export const TermsView = () => {
 										}}
 										iconPosition="left"
 									>
-										<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+										<Icon name={IconName.Pencil} className="h-6 w-6" />
 										Edit
 									</Button>
 								)}
@@ -1617,7 +1617,7 @@ export const TermsView = () => {
 										iconPosition="left"
 										shadow
 									>
-										<Icon name={IconName.Plus} className="h-4 w-4" />
+										<Icon name={IconName.Plus} className="h-6 w-6" />
 										Create New SQL Attribute
 									</Button>
 								) : null}

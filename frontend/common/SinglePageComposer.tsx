@@ -180,10 +180,6 @@ export type SinglePageComposerProps = {
 	catalogStyle?: boolean;
 };
 
-/** The design's filled green button, as the catalog toolbar draws Edit and Save. */
-const CATALOG_PRIMARY_BUTTON =
-	'inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[var(--color-action-fill-hover)] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#202026] dark:enabled:hover:bg-[var(--color-action-fill-hover)] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]';
-
 /** The design's catalog card: a 32px title row over a 1px rule, then the body. */
 const CatalogCard = ({
 	id,
@@ -416,13 +412,13 @@ const DescriptionSuggestion = ({
 								>
 									<Icon name={IconName.Copy} className="h-6 w-6" />
 								</button>
-								<button
-									type="button"
+								<Button
+									theme={ButtonTheme.Outline}
+									size={Size.SMALL}
 									onClick={() => onApply(suggestion)}
-									className="inline-flex items-center rounded-lg border border-[#76b900] px-2 py-1 text-xs text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026]"
 								>
 									Apply as Description
-								</button>
+								</Button>
 							</>
 						) : null}
 					</div>
@@ -740,7 +736,7 @@ const EditableEntityTagsCard = ({
 							onClick={toggle}
 							iconPosition="left"
 						>
-							<Icon name={IconName.Plus} className="h-3.5 w-3.5" />
+							<Icon name={IconName.Plus} className="h-6 w-6" />
 							Add Tag
 						</Button>
 					)}
@@ -1325,7 +1321,7 @@ function renderComposerSection(
 									aria-label={`Edit ${section.title}`}
 									title="Edit"
 								>
-									<Icon name={IconName.Pencil} className="h-4 w-4" />
+									<Icon name={IconName.Pencil} className="h-6 w-6" />
 								</Button>
 							</div>
 						</div>
@@ -1603,18 +1599,18 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			((hasEditableSections && entityId && !isEditingActive) || isEditingActive) ? (
 				<>
 					{catalogStyle && hasEditableSections && entityId && !isEditingActive && (
-						<button
-							type="button"
+						<Button
+							theme={ButtonTheme.Primary}
+							iconPosition="left"
 							onClick={() => {
 								pendingEditsRef.current = {};
 								setSaveError(null);
 								setLocalEditingMode(true);
 							}}
-							className={CATALOG_PRIMARY_BUTTON + ' pr-4 pl-2'}
 						>
 							<Icon name={IconName.Edit} className="h-6 w-6" />
 							Edit
-						</button>
+						</Button>
 					)}
 					{!catalogStyle && hasEditableSections && entityId && !isEditingActive && (
 						<Button
@@ -1628,15 +1624,15 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 							}}
 							iconPosition="left"
 						>
-							<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+							<Icon name={IconName.Pencil} className="h-6 w-6" />
 							Edit
 						</Button>
 					)}
 					{catalogStyle && isEditingActive && (
 						<div className="flex items-center gap-2">
 							{/* "Discard" and "Save" from the design's edit mode. */}
-							<button
-								type="button"
+							<Button
+								theme={ButtonTheme.DangerOutline}
 								disabled={saving}
 								onClick={() => {
 									if (saving) return;
@@ -1644,26 +1640,23 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 									setSaveError(null);
 									onCancel?.();
 								}}
-								className="inline-flex h-9 items-center rounded-lg border border-[#ea0027] px-4 text-sm text-[#d92b48] transition-colors enabled:hover:bg-[#ea0027] enabled:hover:text-white disabled:border-[#e9eaea] disabled:text-[#8d9096] dark:border-[#f12c2c] dark:text-[#fb6262] dark:enabled:hover:bg-[#f12c2c] dark:enabled:hover:text-[#1b1b1d] dark:disabled:border-[#3a3a43] dark:disabled:text-[#8a8a94]"
 							>
 								Discard
-							</button>
+							</Button>
 							{inlineSaveSectionId == null && (
-								<button
-									type="button"
+								<Button
+									theme={ButtonTheme.Primary}
+									iconPosition={saving ? 'left' : undefined}
 									disabled={saving || holdSave}
 									onClick={() => {
 										void handleSave();
 									}}
-									className={
-										CATALOG_PRIMARY_BUTTON + (saving ? ' pr-4 pl-2' : ' px-4')
-									}
 								>
 									{saving ? (
 										<Spinner aria-label="Saving" className="h-6 w-6" />
 									) : null}
 									{saving ? 'Saving…' : 'Save'}
-								</button>
+								</Button>
 							)}
 						</div>
 					)}
