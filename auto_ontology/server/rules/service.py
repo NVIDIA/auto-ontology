@@ -43,6 +43,7 @@ from typing import Any, Callable
 
 from sqlalchemy import Select
 
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal import rules as rules_dal
 from auto_ontology.dal import tags as tags_dal
 from auto_ontology.dal.tags import (
@@ -60,6 +61,7 @@ from auto_ontology.semantic.constants import (
 )
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.server.search import service as search_service
+from auto_ontology.server.search.constants import UNTAGGED_FILTER_VALUE
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +240,7 @@ def replay_search(rule: dict[str, Any]) -> dict[str, Select]:
     return _taggable_selects(selects)
 
 
-def reapply_rules(*, require_pii_rules: bool = False) -> tuple[int, int]:
+def reapply_rules() -> tuple[int, int]:
     """Replay every stored rule, and report the labels the pass changed.
 
     The ingest hook. Called after a pass has finished writing the catalog and
@@ -274,13 +276,9 @@ def reapply_rules(*, require_pii_rules: bool = False) -> tuple[int, int]:
     of labels it was about to re-apply; a rule that fails a phase has only that
     phase skipped.
 
-    When a saved file is about to become queryable, ``require_pii_rules``
-    reports failures that could leave a standing PII rule unapplied.
-
-    Rules still do not read each other's work -- a rule's search matches names,
-    descriptions and aliases, never tags -- so within a phase the order is free.
-    Worth stating because the obvious next feature, filtering by tag, would end
-    that and would need an order these phases do not impose.
+    The ordinary replay evaluates tag filters against the labels present in each
+    phase. Saved file publication additionally resolves column-tag dependencies
+    within that database in :func:`apply_file_pii_rules`.
     """
     rules = rules_dal.list_rules()
     if not rules:
@@ -324,13 +322,6 @@ def reapply_rules(*, require_pii_rules: bool = False) -> tuple[int, int]:
             applied,
             removed,
         )
-        if require_pii_rules:
-            for rule in rules:
-                if not any(tags_dal.is_protected_tag(tag) for tag in rule["tags"]):
-                    continue
-                # A PII rule filtered by tags can depend on a failed rule's labels.
-                if rule["id"] in failed or (rule["filters"] or {}).get("tags"):
-                    raise RuntimeError("Standing PII rules could not be fully applied.")
     else:
         logger.info(
             "Re-applied %d rule(s) — %d label(s) applied, %d taken back",
@@ -343,6 +334,74 @@ def reapply_rules(*, require_pii_rules: bool = False) -> tuple[int, int]:
 
 #: One rule and what its search matches, as the phases below consume it.
 _Replayed = list[tuple[dict[str, Any], dict[str, Select]]]
+
+
+def _file_pii_rule_plans(database_name: str) -> _Replayed:
+    rules = rules_dal.list_rules()
+    needed = {
+        tag["id"]
+        for rule in rules
+        for tag in rule["tags"]
+        if tags_dal.is_protected_tag(tag)
+    }
+    if not needed:
+        return []
+    scope = rules_dal.column_rule_data_ids(database_name)
+    pending = {}
+    for rule in rules:
+        filters = rule["filters"] or {}
+        objects = filters.get("objects")
+        data = scope.intersection(filters["data"]) if filters.get("data") else scope
+        if data and (not objects or Labels.COLUMN in objects):
+            pending[rule["id"]] = {
+                **rule,
+                "filters": {
+                    **filters,
+                    "objects": [Labels.COLUMN],
+                    "data": sorted(data),
+                },
+            }
+
+    plans: _Replayed = []
+    while needed:
+        producers = [
+            r for r in pending.values() if any(t["id"] in needed for t in r["tags"])
+        ]
+        needed = set()
+        for rule in producers:
+            del pending[rule["id"]]
+            filters = rule["filters"]
+            # Look up upstream labels only if this rule's text and data filters
+            # could actually match a column of this file.
+            candidates = replay_search({**rule, "filters": {**filters, "tags": []}})
+            if not rules_dal.rule_has_candidates(candidates[TARGET_COLUMN]):
+                continue
+            prerequisites = filters.get("tags") or []
+            if UNTAGGED_FILTER_VALUE in prerequisites:
+                # The rule API rejects this non-monotone filter. A legacy row
+                # with it cannot establish a stable publication decision.
+                raise ValueError(
+                    "A standing file PII rule depends on an untagged filter."
+                )
+            needed.update(prerequisites)
+            plans.append((rule, replay_search(rule) if prerequisites else candidates))
+    return plans
+
+
+def apply_file_pii_rules(database_name: str) -> None:
+    """Apply the file's column rules and their tag prerequisites before publication.
+
+    Positive tag filters and additive writes converge even with cycles. Each
+    round can advance a tag by one rule on a given column. A dependency path
+    never needs the same rule twice, so one extra round must see no writes.
+    The regular catalog replay still owns removals and other object types.
+    """
+    with write_transaction():
+        plans = _file_pii_rule_plans(database_name)
+        for _ in range(len(plans) + 1):
+            if sum(_apply_one(rule, targets) for rule, targets in reversed(plans)) == 0:
+                return
+        raise RuntimeError("Standing PII rules did not stabilize for this file.")
 
 
 def _replay_searches(rules: list[dict[str, Any]]) -> tuple[_Replayed, set[str]]:

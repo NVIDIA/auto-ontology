@@ -1145,22 +1145,41 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
         ingest, "get_data_vdb", lambda **kw: Mock(run=lambda batch: len(batch[0]))
     )
     pii = tags.get_or_create_tag(name=tags.PII_TAG_NAME)
-    rule = rules.create_rule(
-        name=world.prefix,
-        search_term=pii_name,
-        text_match_option="contains",
-        filters={"objects": ["Column"]},
-        tags=[pii["id"]],
-        created_by="test",
-    )
+    first = tags.get_or_create_tag(name=world.prefix + "-initial")["id"]
+    second = tags.get_or_create_tag(name=world.prefix + "-reviewed")["id"]
+    created = []
+
+    def save(name: str, term: str, output: str, **filters: list[str]) -> None:
+        created.append(
+            rules.create_rule(
+                name=f"{world.prefix}-{name}",
+                search_term=term,
+                text_match_option="contains",
+                filters={"objects": ["Column"], **filters},
+                tags=[output],
+                created_by="test",
+            )
+        )
+
     try:
+        # The protected rule sorts before its two prerequisites. The reverse
+        # edge exercises a seeded cycle without relying on rule name order.
+        save("a", pii_name, pii["id"], tags=[second], data=[world.database])
+        save("b", pii_name, second, tags=[first], data=[world.schema])
+        save("c", pii_name, first)
+        save("d", pii_name, first, tags=[second])
+        # Neither an invalid search scoped to another database, nor an
+        # invalid label outside the prerequisite chain, can block this file.
+        save("foreign", "", pii["id"], data=[str(uuid.uuid4())])
+        unrelated = tags.get_or_create_tag(name=world.prefix + "-unrelated")["id"]
+        save("unrelated", "", unrelated)
         with monkeypatch.context() as failure:
             failure.setattr(
                 rule_service,
                 "_apply_one",
                 Mock(side_effect=RuntimeError("interrupted")),
             )
-            with pytest.raises(RuntimeError, match="Standing PII rules"):
+            with pytest.raises(RuntimeError, match="interrupted"):
                 ingest.run_ingest(source)
         assert conn.file_ingestion_revisions()[world.prefix] == (revision, None)
         assert not seen
@@ -1178,4 +1197,56 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
         assert all("private sample" not in text for text in seen)
         assert any("public sample" in text for text in seen)
     finally:
-        rules.delete_rule(rule)
+        for rule_id in created:
+            rules.delete_rule(rule_id)
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "duckdb"])
+def test_manual_reset_preserves_an_active_operator_file(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import Mock
+    import duckdb
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.dal import reset
+
+    path = tmp_path / f"{world.prefix}.{kind}"
+    with closing(
+        (duckdb.connect if kind == "duckdb" else sqlite3.connect)(str(path))
+    ) as db:
+        db.execute("CREATE TABLE orders (id INTEGER)")
+        db.commit()
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        build_connection_string({"type": kind, "file_path": path.name}),
+    )
+    monkeypatch.setattr(conn, "list_connections", lambda: [])
+    data = Mock(return_value=0)
+    semantic = Mock(return_value=0)
+    monkeypatch.setattr(reset, "_delete_data_vectors", data)
+    monkeypatch.setattr(reset, "_delete_semantic_vectors", semantic)
+    table = world.table("orders")
+
+    def has_table() -> bool:
+        return bool(
+            store().query_read(
+                select(s.catalog_table.c.id).where(s.catalog_table.c.id == table)
+            )
+        )
+
+    for detached in (False, True):
+        reset.reset_connection_data(world.prefix, only_if_detached=detached)
+        assert has_table()
+    data.assert_not_called()
+    semantic.assert_not_called()
+    monkeypatch.delenv("CONNECTION_STRINGS")
+    reset.reset_connection_data(world.prefix, only_if_detached=False)
+    assert not has_table()
+    data.assert_called_once_with(world.prefix)
+    semantic.assert_called_once_with(world.prefix)
+    assert path.is_file()

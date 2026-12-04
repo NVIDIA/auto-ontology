@@ -445,6 +445,15 @@ def reset_connection_data(database_name: str, *, only_if_detached: bool) -> Rese
             .where(s.catalog_database.c.name == database_name)
             .with_for_update()
         )
+        if not only_if_detached and not (rows and rows[0]["connection_reset_pending"]):
+            from auto_ontology.connectors.registry import environment_file_revision
+
+            if environment_file_revision(database_name):
+                logger.info(
+                    "Skipping reset of configured file source %s", database_name
+                )
+                return ResetResult(database_name, 0, 0)
+
         if not rows:
             # A completed Settings reset has already cleared every vector. A manual
             # reset can also sweep older orphaned vectors. The worker serializes

@@ -51,7 +51,7 @@ from auto_ontology.infra.feature_flags import (
     is_flag_enabled,
 )
 from auto_ontology.ingestion_service.rules import replay_rules
-from auto_ontology.server.rules.service import reapply_rules
+from auto_ontology.server.rules.service import apply_file_pii_rules
 from auto_ontology.ingestion_service.pii import run_pii_propagation
 from auto_ontology.pii_detection.service import detect_and_tag_pii
 
@@ -101,7 +101,7 @@ def _apply_pii_policy(
                     f"PII detection is incomplete for file {database_name!r}."
                 )
         if required:
-            reapply_rules(require_pii_rules=True)
+            apply_file_pii_rules(database_name)
     except Exception:
         if required:
             raise
@@ -281,9 +281,9 @@ def trigger_ingest(
                     return
                 if not run_ingest(connector):
                     return
-                # Saved files applied their rules before being marked ready.
-                if not isinstance(getattr(connector, "file_revision", None), str):
-                    replay_rules("ingest")
+            # The file-specific privacy pass handles column rules. General
+            # labels and other object types follow the normal catalog replay.
+            replay_rules("ingest")
         except Exception:
             logger.exception(
                 "Background ingest failed for database %s",

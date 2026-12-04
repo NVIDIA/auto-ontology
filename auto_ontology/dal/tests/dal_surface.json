@@ -178,10 +178,12 @@
     "reset_connection_data": "(database_name: 'str', *, only_if_detached: 'bool') -> 'ResetResult'"
   },
   "rules": {
+    "column_rule_data_ids": "(database_name: 'str') -> 'set[str]'",
     "count_rules": "(*, search: 'str | None' = None) -> 'int'",
     "create_rule": "(*, name: 'str', search_term: 'str', text_match_option: 'str', filters: 'dict[str, Any]', tags: 'list[str]', created_by: 'str') -> 'str'",
     "delete_rule": "(rule_id: 'str', *, keep_tags: 'bool' = False) -> 'bool'",
     "list_rules": "(*, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "rule_has_candidates": "(matched: 'Select') -> 'bool'",
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {

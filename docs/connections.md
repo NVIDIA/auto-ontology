@@ -83,7 +83,9 @@ changes are still in its write-ahead log.
 Only a fully indexed file revision is available to query connectors. A file
 revision stays pending if an embedding batch fails or writes fewer rows than
 expected. Before publication, standing PII rules apply to the new catalog and
-tagged samples are withheld, including from tabular embeddings. Enabling
+tagged samples are withheld, including from tabular embeddings. The worker applies
+column rules for this database and their tag prerequisites until no new labels
+are added. Enabling
 automatic PII detection also requires classification to finish. Scheduled passes revisit unprocessed
 column metadata on published files without rebuilding their index. Saving while a worker is updating that database returns a retryable
 conflict and preserves the current settings.
@@ -97,7 +99,8 @@ replacement even if they could never open the previous file.
 Settings records the pending removal in the catalog. If cleanup is interrupted,
 the ingestion scheduler retries on startup and on its next pass, including
 when there are no connections left. The ingestion reset endpoint preserves active
-managed file connections. A busy cleanup request returns HTTP 409 and
+managed file connections, including active file URLs in `CONNECTION_STRINGS`.
+A busy cleanup request returns HTTP 409 and
 releases its worker slot.
 
 The frontend, API and ingestion service must share a randomly generated `AUTH_SECRET`
