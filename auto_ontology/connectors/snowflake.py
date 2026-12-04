@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+import re
 import time
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
@@ -26,8 +27,27 @@ logger = logging.getLogger(__name__)
 _STATEMENT_TIMEOUT_ERRNO = 630
 
 
+_UNQUOTED_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
 def _quoted_identifier(name: str) -> str:
-    """Return a Snowflake-quoted identifier (preserves case and special chars)."""
+    """Return *name* as a quoted identifier naming the object the user meant.
+
+    The warehouse and database come from the connection form, where people type
+    them as they would in a worksheet: ``compute_wh`` for ``COMPUTE_WH``.
+    Snowflake resolves such a plain name by upper-casing it, as it does for the
+    ``database`` login parameter, but a quoted name is matched exactly, so
+    quoting it as typed named an object that does not exist. So an all-lower-case
+    plain name is quoted in upper case (quoted rather than bare so a reserved
+    word still works). A name in mixed case is quoted as written, as before, so
+    a connection to an object created as ``"Analytics"`` keeps working. A name
+    wrapped in double quotes, ``"compute_wh"``, is used exactly, which is how to
+    name a lower-case object.
+    """
+    if len(name) >= 2 and name.startswith('"') and name.endswith('"'):
+        name = name[1:-1].replace('""', '"')
+    elif _UNQUOTED_IDENTIFIER.fullmatch(name) and name == name.lower():
+        name = name.upper()
     return '"' + name.replace('"', '""') + '"'
 
 

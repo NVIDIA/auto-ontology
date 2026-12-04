@@ -13,6 +13,7 @@ from pytest import MonkeyPatch
 from auto_ontology.connectors.snowflake import (
     SnowflakeDatabase,
     _parse_connection_string,
+    _quoted_identifier,
 )
 
 
@@ -198,3 +199,44 @@ def test_columns_spell_out_the_scale_of_a_number(monkeypatch: MonkeyPatch) -> No
     assert (
         "'NUMBER(' || NUMERIC_PRECISION || ',' || NUMERIC_SCALE || ')'" in captured_sql
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # Typed as in a worksheet: Snowflake resolves these by upper-casing.
+        ("compute_wh", '"COMPUTE_WH"'),
+        ("MY_DB$1", '"MY_DB$1"'),
+        # Mixed case is kept as written, which is what existing connections use.
+        ("Analytics", '"Analytics"'),
+        # Wrapped in double quotes: used exactly.
+        ('"compute_wh"', '"compute_wh"'),
+        ('"we""ird"', '"we""ird"'),
+        # Only creatable quoted, so matched as written.
+        ("my db", '"my db"'),
+        ('we"ird', '"we""ird"'),
+    ],
+)
+def test_a_plain_name_is_quoted_as_snowflake_resolves_it(
+    name: str, expected: str
+) -> None:
+    assert _quoted_identifier(name) == expected
+
+
+def test_show_statements_name_the_database_snowflake_resolves(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database = SnowflakeDatabase(_connection_string())
+    statements: list[str] = []
+
+    def execute(sql: str) -> pd.DataFrame:
+        statements.append(sql)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(database, "execute", execute)
+
+    database.get_views()
+
+    # The connection string's database is "db"; quoted as typed, that names a
+    # database that does not exist while the login parameter found DB.
+    assert statements == ['SHOW VIEWS IN DATABASE "DB"']
