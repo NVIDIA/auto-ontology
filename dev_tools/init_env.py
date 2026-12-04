@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
 def main() -> None:
@@ -25,16 +26,21 @@ def main() -> None:
             raise SystemExit(f".env.example must define {name} exactly once.")
 
     env_path = Path(".env")
-    try:
-        fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise SystemExit(".env already exists. Edit it directly.") from None
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as env_file:
-            env_file.write(template)
-    except OSError:
-        env_path.unlink(missing_ok=True)
-        raise
+    with NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        newline="\n",
+        dir=env_path.parent,
+        prefix=".env.",
+        suffix=".local",
+        delete_on_close=False,
+    ) as staged_env:
+        staged_env.write(template)
+        staged_env.close()
+        try:
+            os.link(staged_env.name, env_path)
+        except FileExistsError:
+            raise SystemExit(".env already exists. Edit it directly.") from None
 
     print("Created .env with a generated auth secret and bootstrap admin password.")
 

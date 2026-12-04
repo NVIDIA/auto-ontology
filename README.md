@@ -52,7 +52,9 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    ```
 
    The command creates `.env` with a fresh `AUTH_SECRET` and bootstrap admin
-   password. Set the remaining values in `.env` before starting Compose.
+   password. For manual setup, copy `.env.example` to `.env` and set a random
+   `AUTH_SECRET` and `AUTO_ONTOLOGY_ADMIN_PASSWORD`. Set the remaining values
+   in `.env` before starting Compose.
 
    ```dotenv
    DEFAULT_MODELS_API_KEY=nvapi-...

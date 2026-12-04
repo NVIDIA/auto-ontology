@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from dev_tools import init_env
+
 ROOT = Path(__file__).resolve().parents[2]
 AUTH_SETTINGS = re.compile(
     r"^(AUTH_SECRET|AUTO_ONTOLOGY_ADMIN_PASSWORD)=(.*)$", re.MULTILINE
@@ -98,3 +100,21 @@ def test_init_rejects_incomplete_template(local_project: Path) -> None:
     assert result.returncode != 0
     assert "AUTO_ONTOLOGY_ADMIN_PASSWORD" in result.stderr
     assert not (local_project / ".env").exists()
+
+
+def test_init_discards_staged_env_when_publish_fails(
+    local_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_link(source: str, destination: Path) -> None:
+        assert not destination.exists()
+        settings = _read_auth_settings(Path(source))
+        assert len(settings) == 2 and all(settings.values())
+        raise OSError("publication failed")
+
+    monkeypatch.chdir(local_project)
+    monkeypatch.setattr(init_env.os, "link", fail_link)
+
+    with pytest.raises(OSError, match="publication failed"):
+        init_env.main()
+
+    assert [entry.name for entry in local_project.iterdir()] == [".env.example"]
