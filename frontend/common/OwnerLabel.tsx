@@ -79,7 +79,7 @@ export const OwnerLabel = ({
 					<Icon name={IconName.Users} className="h-3.5 w-3.5" />
 				</span>
 			) : (
-				<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action text-xs font-semibold text-light">
+				<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action text-xs font-semibold text-brand-foreground">
 					{initials(owner.name)}
 				</span>
 			)}

@@ -4,6 +4,7 @@
 
 'use client';
 
+import { useBranding } from '@/common/Branding';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -157,6 +158,7 @@ export type GlobalSearchModalProps = {
  * and part of what gets stored.
  */
 export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => {
+	const { name } = useBranding();
 	const router = useRouter();
 	const [query, setQuery] = useState('');
 	const [selectedTab, setSelectedTab] = useState(GLOBAL_SEARCH_ALL_TAB);
@@ -319,7 +321,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 						value={query}
 						onChange={handleQueryChange}
 						placeholder="Search…"
-						aria-label="Search Auto Ontology"
+						aria-label={`Search ${name}`}
 						autoFocus
 						className="w-full"
 					/>
@@ -364,6 +366,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 
 /** The top bar's search pill and the dialog it opens. */
 export const GlobalSearch = () => {
+	const { name } = useBranding();
 	const [open, setOpen] = useState(false);
 
 	// ⌘/ (Ctrl+/ elsewhere) opens the search from anywhere, as the label says.
@@ -383,18 +386,18 @@ export const GlobalSearch = () => {
 			<button
 				type="button"
 				onClick={() => setOpen(true)}
-				aria-label="Search Auto Ontology"
+				aria-label={`Search ${name}`}
 				aria-keyshortcuts="Meta+/ Control+/"
-				className="group inline-flex cursor-pointer items-center rounded-[28px] bg-surface-text-edit py-1.5 pl-3 pr-4 text-sm text-link hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link/40"
+				className="group inline-flex max-w-[min(16rem,40vw)] cursor-pointer items-center rounded-[28px] bg-surface-text-edit py-1.5 pl-3 pr-4 text-sm text-link hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link/40"
 			>
-				<span className="flex items-center gap-1">
-					<span className="group-hover:hidden">
+				<span className="flex min-w-0 items-center gap-1">
+					<span className="shrink-0 group-hover:hidden">
 						<HeaderIcon name="search" />
 					</span>
-					<span className="hidden group-hover:block">
+					<span className="hidden shrink-0 group-hover:block">
 						<HeaderIcon name="search-hover" />
 					</span>
-					Search Auto Ontology (⌘/)
+					<span className="truncate">Search {name} (⌘/)</span>
 				</span>
 			</button>
 			<GlobalSearchModal open={open} onClose={() => setOpen(false)} />

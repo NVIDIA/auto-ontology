@@ -4,6 +4,7 @@
 
 'use client';
 
+import { BrandLogo, BrandName } from '@/common/Branding';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from '@/auth/auth-client';
@@ -208,8 +209,10 @@ export const ChatSidebar = ({
 			>
 				<div className="flex h-[65px] w-full shrink-0 items-center border-b border-zinc-200 px-4 dark:border-zinc-800">
 					<Link href="/" className="flex items-center gap-3">
-						<Icon name={IconName.NvidiaLogo} className="h-6 w-auto text-action" />
-						<span className="text-sm font-semibold text-heading">Auto Ontology</span>
+						<BrandLogo className="h-6 w-auto" />
+						<span className="text-sm font-semibold text-heading">
+							<BrandName />
+						</span>
 					</Link>
 				</div>
 
@@ -222,7 +225,9 @@ export const ChatSidebar = ({
 						iconPosition="left"
 						full
 					>
-						<span className="text-xl text-action">+</span>
+						<span aria-hidden="true" className="text-xl leading-none">
+							+
+						</span>
 						New Chat
 					</Button>
 				</div>

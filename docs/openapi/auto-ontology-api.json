@@ -859,6 +859,43 @@
         "x-auto-ontology-proxied": false
       }
     },
+    "/api/branding/{asset}": {
+      "get": {
+        "tags": ["branding"],
+        "operationId": "get_api_branding_asset_",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": ["logo", "favicon"]
+            },
+            "name": "asset",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The uploaded branding image.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested uploaded image does not exist."
+          }
+        },
+        "security": [],
+        "x-auto-ontology-source": "frontend/app/api/branding/[asset]/route.ts",
+        "x-auto-ontology-permissions": "public",
+        "x-auto-ontology-proxied": false
+      }
+    },
     "/api/chat/cancel": {
       "post": {
         "tags": ["chat"],

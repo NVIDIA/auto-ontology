@@ -10,6 +10,16 @@
 /* Dark mode follows `data-theme` on <html> (set from the Mode preference), not the OS directly. */
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
+@custom-variant branded-primary (&:where([data-brand-primary], [data-brand-primary] *));
+@custom-variant branded-secondary (&:where([data-brand-secondary], [data-brand-secondary] *));
+
+@theme inline {
+	--color-brand-foreground: var(--branding-foreground, var(--color-light));
+	--color-brand-secondary: var(--branding-secondary, var(--color-action));
+	--color-brand-code: var(--branding-code, var(--color-action));
+	--color-control-focus: var(--control-focus);
+}
+
 @theme {
 	--color-foreground: #171b20;
 
@@ -683,4 +693,130 @@ body {
 	text-align: center;
 	font-size: 0.75rem;
 	color: var(--result-chart-muted);
+}
+
+/* A deployment palette overrides the design-system action tokens in both themes. */
+:root[data-brand-primary] {
+	--color-action: var(--branding-primary);
+	--color-action-dark-hover: var(--branding-primary);
+	--color-action-selected: color-mix(in srgb, var(--branding-primary) 24%, transparent);
+	--color-action-light-hover: color-mix(in srgb, var(--branding-primary) 12%, transparent);
+	--color-action-fill: color-mix(in srgb, var(--branding-primary) 40%, black);
+	--color-action-fill-hover: color-mix(in srgb, var(--branding-primary) 30%, black);
+	--color-on-action: var(--branding-foreground);
+	--branding-code: color-mix(in srgb, var(--branding-primary) 45%, white);
+}
+
+:root[data-brand-primary][data-theme='dark'] {
+	--color-action-fill: color-mix(in srgb, var(--branding-primary) 50%, white);
+	--color-action-fill-hover: color-mix(in srgb, var(--branding-primary) 35%, white);
+}
+
+/* Keep the deployment's foreground on the solid secondary fill in every state. */
+:root[data-brand-secondary] .brand-secondary-button:enabled {
+	border-color: transparent;
+	background-color: var(--branding-secondary);
+	color: var(--branding-secondary-foreground);
+}
+
+:root {
+	--control-focus: #52525b;
+}
+
+:root[data-theme='dark'] {
+	--control-focus: #d4d4d8;
+}
+
+/* Keep native form and keyboard behavior, including on browsers with OS pickers. */
+:root {
+	--select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2385878a' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+}
+
+select:not([multiple]):not([size]) {
+	appearance: none;
+	padding-inline-end: 2rem;
+	background-image: var(--select-chevron);
+	background-size: 0.75rem;
+	background-repeat: no-repeat;
+	background-position: right 0.75rem center;
+}
+
+select:not(:disabled):focus-visible {
+	outline: 2px solid var(--control-focus);
+	outline-offset: 2px;
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+	select:not([multiple]):not([size]),
+	select:not([multiple]):not([size])::picker(select) {
+		appearance: base-select;
+	}
+
+	select:not([multiple]):not([size]) {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		background-image: none;
+		padding-inline-end: 0.75rem;
+	}
+
+	select:not([multiple]):not([size])::picker-icon {
+		content: '';
+		flex: 0 0 0.75rem;
+		width: 0.75rem;
+		height: 0.75rem;
+		background: var(--select-chevron) center / contain no-repeat;
+		transition: rotate 150ms ease;
+	}
+
+	select:not([multiple]):not([size]):open::picker-icon {
+		rotate: 180deg;
+	}
+
+	select::picker(select) {
+		margin-block-start: 0.25rem;
+		padding: 0.25rem;
+		border: 1px solid light-dark(#d4d4d8, #3f3f46);
+		border-radius: 0.625rem;
+		background: light-dark(#fff, #18181b);
+		color: light-dark(#252a30, #f4f4f5);
+		box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+	}
+
+	select:not([multiple]):not([size]) option {
+		gap: 0.5rem;
+		padding: 0.5rem 0.65rem;
+		border-radius: 0.375rem;
+	}
+
+	select:not([multiple]):not([size]) option:is(:checked, :hover, :focus-visible) {
+		background: color-mix(in srgb, var(--color-action) 14%, transparent);
+	}
+}
+
+@media (forced-colors: active) {
+	select:not([multiple]):not([size]) {
+		appearance: auto;
+		display: revert;
+		background-image: none;
+	}
+
+	select:not([multiple]):not([size])::picker-icon {
+		content: revert;
+	}
+}
+
+.brand-color-picker::-webkit-color-swatch-wrapper {
+	padding: 0;
+}
+
+.brand-color-picker::-webkit-color-swatch {
+	border: 0;
+	border-radius: 0.25rem;
+}
+
+.brand-color-picker::-moz-color-swatch {
+	border: 0;
+	border-radius: 0.25rem;
 }

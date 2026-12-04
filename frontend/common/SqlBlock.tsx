@@ -20,7 +20,7 @@ export const SqlBlock = ({ sql, label = 'SQL', className }: SqlBlockProps) => (
 			<span className="text-xs font-semibold text-disabled">{label}</span>
 			<CopyButton text={sql} />
 		</div>
-		<pre className="p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action">
+		<pre className="p-3 text-xs whitespace-pre-wrap wrap-anywhere text-brand-code">
 			<code>{sql}</code>
 		</pre>
 	</div>
@@ -56,7 +56,7 @@ export const SqlEditor = ({
 			rows={rows}
 			spellCheck={false}
 			aria-label={label}
-			className="block w-full resize-y bg-transparent p-3 font-mono text-xs text-action outline-none placeholder:text-zinc-400"
+			className="block w-full resize-y bg-transparent p-3 font-mono text-xs text-brand-code outline-none placeholder:text-zinc-400"
 		/>
 	</div>
 );

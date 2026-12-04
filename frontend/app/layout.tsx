@@ -13,6 +13,9 @@ import {
 	dehydrate,
 	type DehydratedState,
 } from '@tanstack/react-query';
+import { BrandingProvider } from '@/common/Branding';
+import { automaticForeground } from '@/lib/branding-colors';
+import { DEFAULT_BRAND_NAME, getBranding } from '@/lib/branding';
 import { NavRail } from '@/common/NavRail';
 import { AppTopBar } from '@/common/AppTopBar';
 import { BreadcrumbProvider } from '@/contexts/BreadcrumbContext';
@@ -40,15 +43,17 @@ const geistMono = Geist_Mono({
 	subsets: ['latin'],
 });
 
-export const metadata: Metadata = {
-	title: {
-		default: 'Auto Ontology — NVIDIA',
-		template: 'Auto Ontology - %s',
-	},
-	description: 'NVIDIA Auto Ontology',
-	icons: {
-		icon: '/favicon.svg',
-	},
+export const generateMetadata = async (): Promise<Metadata> => {
+	const brand = await getBranding();
+	const isDefaultName = brand.name === DEFAULT_BRAND_NAME;
+	return {
+		title: {
+			default: brand.name,
+			template: isDefaultName ? 'Auto Ontology - %s' : `%s · ${brand.name}`,
+		},
+		description: isDefaultName ? 'NVIDIA Auto Ontology' : brand.name,
+		icons: { icon: brand.favicon },
+	};
 };
 
 /**
@@ -89,7 +94,15 @@ export default async function RootLayout({
 }: Readonly<{
 	children: React.ReactNode;
 }>) {
-	const session = await getCurrentSession();
+	const [session, brand] = await Promise.all([getCurrentSession(), getBranding()]);
+	const brandStyles = [
+		brand.customPrimary &&
+			`--branding-primary:${brand.primary};--branding-foreground:${brand.primaryForeground ?? automaticForeground(brand.primary)}`,
+		brand.customSecondary &&
+			`--branding-secondary:${brand.secondary};--branding-secondary-foreground:${brand.secondaryForeground ?? automaticForeground(brand.secondary)}`,
+	]
+		.filter(Boolean)
+		.join(';');
 	const isAdmin = session?.user.role === Role.Admin;
 	// Injected at runtime by the Helm chart from the chart version (.Chart.Version).
 	// Falls back to the package version where the chart does not set it (local dev).
@@ -107,33 +120,41 @@ export default async function RootLayout({
 	return (
 		<html
 			lang="en"
+			data-brand-primary={brand.customPrimary ? '' : undefined}
+			data-brand-secondary={brand.customSecondary ? '' : undefined}
 			className={`${geistMono.variable} h-full font-sans antialiased`}
 			suppressHydrationWarning
 		>
 			<head>
 				<script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+				{brandStyles && <style>{`:root{${brandStyles}}`}</style>}
 			</head>
 			<body className="flex h-full flex-col bg-surface-default text-heading dark:bg-zinc-950">
-				<QueryProvider>
-					<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
-						{showAppChrome ? (
-							// Only the signed-in app reads the shared lists; the login
-							// and consent screens have no picker to fill and no session
-							// to read them with.
-							<HydrationBoundary state={prefetchSharedData(userId)}>
-								<BreadcrumbProvider>
-									<AppTopBar version={appVersion} />
-									<div className="flex min-h-0 flex-1">
-										<NavRail isAdmin={isAdmin} showAnalysis={showAnalysis} />
-										<div className="min-w-0 flex-1">{children}</div>
-									</div>
-								</BreadcrumbProvider>
-							</HydrationBoundary>
-						) : (
-							children
-						)}
-					</TooltipProvider>
-				</QueryProvider>
+				<BrandingProvider brand={{ name: brand.name, logo: brand.logo }}>
+					<QueryProvider>
+						<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
+							{showAppChrome ? (
+								// Only the signed-in app reads the shared lists; the login
+								// and consent screens have no picker to fill and no session
+								// to read them with.
+								<HydrationBoundary state={prefetchSharedData(userId)}>
+									<BreadcrumbProvider>
+										<AppTopBar version={appVersion} />
+										<div className="flex min-h-0 flex-1">
+											<NavRail
+												isAdmin={isAdmin}
+												showAnalysis={showAnalysis}
+											/>
+											<div className="min-w-0 flex-1">{children}</div>
+										</div>
+									</BreadcrumbProvider>
+								</HydrationBoundary>
+							) : (
+								children
+							)}
+						</TooltipProvider>
+					</QueryProvider>
+				</BrandingProvider>
 			</body>
 		</html>
 	);

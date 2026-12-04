@@ -4,6 +4,7 @@
 
 'use client';
 
+import { automaticForeground, contrastRatio } from '@/lib/branding-colors';
 import { useEffect, useRef } from 'react';
 import { UndirectedGraph } from 'graphology';
 import Sigma from 'sigma';
@@ -146,8 +147,6 @@ const HOVER_LABEL_BACKGROUND_DARK = '#222226';
 
 const prefersDarkMode = () =>
 	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
-
-const EDGE_BRAND_COLOR = '#76b900';
 
 const hexToRgb = (hex: string) => {
 	const value = hex.replace('#', '');
@@ -352,12 +351,21 @@ const EDGE_DIMMED_OPACITY_LIGHT = 0.6;
 const EDGE_DIMMED_OPACITY_DARK = 0.5;
 
 const getEdgeColors = (isDark: boolean) => {
+	const customPrimary = getComputedStyle(document.documentElement)
+		.getPropertyValue('--branding-primary')
+		.trim();
+	const brandColor = customPrimary || '#76b900';
 	const alpha = isDark ? EDGE_ALPHA_DARK : EDGE_ALPHA_LIGHT;
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
 	const dimmedOpacity = isDark ? EDGE_DIMMED_OPACITY_DARK : EDGE_DIMMED_OPACITY_LIGHT;
+	const dimmedBrand = mixTowardColor(brandColor, canvasBackground, dimmedOpacity);
+	const edgeColor =
+		!customPrimary || contrastRatio(canvasBackground, dimmedBrand) >= 3
+			? brandColor
+			: automaticForeground(canvasBackground);
 	return {
-		base: withAlpha(EDGE_BRAND_COLOR, alpha),
-		dimmed: mixTowardColor(EDGE_BRAND_COLOR, canvasBackground, dimmedOpacity),
+		base: withAlpha(edgeColor, alpha),
+		dimmed: mixTowardColor(edgeColor, canvasBackground, dimmedOpacity),
 	};
 };
 

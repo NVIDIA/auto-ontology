@@ -115,7 +115,9 @@ export const MessageBubble = ({ message }: MessageBubbleProps) => {
 		<div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
 			<div
 				className={`max-w-[80%] rounded-2xl px-4 py-3 ${wideAssistant ? 'w-full' : ''} ${
-					isUser ? 'bg-action text-light' : 'bg-zinc-100 text-heading dark:bg-zinc-800'
+					isUser
+						? 'bg-action text-brand-foreground'
+						: 'bg-zinc-100 text-heading dark:bg-zinc-800'
 				}`}
 			>
 				{showText && <FormattedContent content={message.content} className="text-sm" />}

@@ -205,7 +205,7 @@ const ActivityBody = ({ bulk }: { bulk: SidePanelActivity }) => {
 					className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
 						name === ''
 							? 'bg-zinc-200 text-secondary dark:bg-zinc-700'
-							: 'bg-action text-light'
+							: 'bg-action text-brand-foreground'
 					}`}
 				>
 					{label.charAt(0).toUpperCase()}

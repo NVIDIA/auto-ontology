@@ -4,9 +4,9 @@
 
 'use client';
 
+import { BrandLogo, BrandName } from '@/common/Branding';
 import { Suspense, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Icon, IconName } from '@/common/icons';
 import { deliverLoopbackCallback, isLoopbackCallback } from '@/auth/oauth-loopback';
 import { OauthStatus } from '@/app/oauth/OauthStatus';
 
@@ -49,8 +49,10 @@ const HandoffPage = () => (
 	<div className="flex h-full w-full items-center justify-center bg-surface-default p-6 dark:bg-zinc-950">
 		<div className="flex flex-col items-center gap-6">
 			<div className="flex items-center gap-2">
-				<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />
-				<span className="text-xl font-semibold text-heading">Auto Ontology</span>
+				<BrandLogo className="h-6 w-6" />
+				<span className="text-xl font-semibold text-heading">
+					<BrandName />
+				</span>
 			</div>
 			<Suspense fallback={null}>
 				<HandoffStatus />

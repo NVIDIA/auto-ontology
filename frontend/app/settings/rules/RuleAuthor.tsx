@@ -29,7 +29,7 @@ export const RuleAuthor = ({ author }: { author?: TagAuthor | null }) => {
 		<span className="flex min-w-0 items-center gap-2">
 			<span
 				aria-hidden="true"
-				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${name === '' ? 'bg-zinc-200 text-secondary dark:bg-zinc-700 ' : 'bg-action text-light'}`}
+				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${name === '' ? 'bg-zinc-200 text-secondary dark:bg-zinc-700 ' : 'bg-action text-brand-foreground'}`}
 			>
 				{label.charAt(0).toUpperCase()}
 			</span>

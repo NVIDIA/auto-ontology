@@ -8,11 +8,11 @@ import { ButtonTheme, Size } from '@/enums/button';
 
 const themeClasses: Record<ButtonTheme, string> = {
 	[ButtonTheme.Primary]:
-		'border border-transparent bg-action text-light hover:bg-action-dark-hover disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
+		'border border-transparent bg-action text-brand-foreground hover:bg-action-dark-hover branded-primary:enabled:hover:ring-2 branded-primary:enabled:hover:ring-action/40 disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
 	[ButtonTheme.Secondary]:
-		'border border-zinc-200 bg-surface-default text-body hover:border-action hover:bg-action-light-hover hover:text-action-fill dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:border-transparent disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
+		'brand-secondary-button border border-zinc-200 bg-surface-default text-body hover:border-action hover:bg-action-light-hover hover:text-action-fill dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-action-selected dark:hover:text-action-fill-hover branded-secondary:enabled:hover:ring-2 branded-secondary:enabled:hover:ring-brand-secondary/40 disabled:border-transparent disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
 	[ButtonTheme.Outline]:
-		'border border-action bg-surface-default text-action-fill hover:bg-action-dark-hover hover:text-light dark:bg-zinc-900 disabled:border-zinc-200 disabled:bg-transparent disabled:text-disabled dark:disabled:border-zinc-700',
+		'border border-action bg-surface-default text-action-fill hover:bg-action-dark-hover hover:text-brand-foreground dark:bg-zinc-900 disabled:border-zinc-200 disabled:bg-transparent disabled:text-disabled dark:disabled:border-zinc-700',
 	[ButtonTheme.Danger]:
 		'border border-transparent bg-error text-light hover:bg-error disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
 	[ButtonTheme.DangerOutline]:

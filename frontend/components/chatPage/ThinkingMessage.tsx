@@ -4,6 +4,7 @@
 
 'use client';
 
+import { BrandLogo, BrandName } from '@/common/Branding';
 import type { GraphStep } from '@/types/chat';
 import { Icon, IconName } from '@/common/icons';
 import { SqlBlock } from '@/common/SqlBlock';
@@ -44,9 +45,11 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 			<div className="w-full max-w-[80%] rounded-2xl bg-zinc-100 px-4 py-3 dark:bg-zinc-800">
 				<div className="mb-2 flex items-center gap-2">
 					<div className="flex h-6 w-6 items-center justify-center rounded-md bg-action-light-hover">
-						<Icon name={IconName.NvidiaLogo} className="h-4 w-4 text-action" />
+						<BrandLogo className="h-4 w-4" />
 					</div>
-					<span className="text-xs font-semibold text-body">Auto Ontology Agent</span>
+					<span className="text-xs font-semibold text-body">
+						<BrandName /> Agent
+					</span>
 				</div>
 
 				{completedSteps.length > 0 && (

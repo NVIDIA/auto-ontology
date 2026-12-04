@@ -4,10 +4,10 @@
 
 'use client';
 
+import { BrandLogo, BrandName } from '@/common/Branding';
 import { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Button } from '@/common/Button';
-import { Icon, IconName } from '@/common/icons';
 import { authClient } from '@/auth/auth-client';
 import {
 	deliverLoopbackCallback,
@@ -73,7 +73,7 @@ const ConsentForm = () => {
 			<div className="space-y-2 text-center">
 				<h1 className="text-xl font-semibold text-heading">Authorize MCP access</h1>
 				<p className="text-sm text-body dark:text-secondary">
-					{clientId} is requesting access to Auto Ontology as your account.
+					{clientId} is requesting access to <BrandName /> as your account.
 				</p>
 			</div>
 
@@ -120,8 +120,10 @@ const ConsentPage = () => (
 	<div className="flex h-full w-full items-center justify-center bg-surface-default p-6 dark:bg-zinc-950">
 		<div className="flex flex-col items-center gap-6">
 			<div className="flex items-center gap-2">
-				<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />
-				<span className="text-xl font-semibold text-heading">Auto Ontology</span>
+				<BrandLogo className="h-6 w-6" />
+				<span className="text-xl font-semibold text-heading">
+					<BrandName />
+				</span>
 			</div>
 			<Suspense fallback={null}>
 				<ConsentForm />

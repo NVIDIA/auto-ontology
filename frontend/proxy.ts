@@ -67,5 +67,5 @@ export function proxy(request: NextRequest) {
 export const config = {
 	// Run on all pages (for the auth gate), excluding Next internals and static
 	// assets.
-	matcher: ['/((?!_next/static|_next/image|favicon.svg|.*\\.svg$).*)'],
+	matcher: ['/((?!_next/static|_next/image|favicon.svg|branding/[^/]+\\.ico|.*\\.svg$).*)'],
 };

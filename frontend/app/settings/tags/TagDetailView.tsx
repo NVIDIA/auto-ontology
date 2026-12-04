@@ -80,7 +80,7 @@ const TaggedByCell = ({ item }: { item: TagItem }) => {
 		<span className="flex min-w-0 items-center gap-2" title={label}>
 			<span
 				aria-hidden="true"
-				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${known ? 'bg-action text-light' : 'bg-zinc-200 text-secondary dark:bg-zinc-700 dark:text-secondary'}`}
+				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${known ? 'bg-action text-brand-foreground' : 'bg-zinc-200 text-secondary dark:bg-zinc-700 dark:text-secondary'}`}
 			>
 				{label.charAt(0).toUpperCase()}
 			</span>
