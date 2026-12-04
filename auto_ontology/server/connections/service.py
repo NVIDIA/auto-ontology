@@ -66,6 +66,18 @@ def _catalog_connection(connection: dict[str, Any], vault_configured: bool) -> s
     return json.dumps({key: connection[key] for key in fields if key in connection})
 
 
+def _save_settings(database_name: str, settings: dict[str, Any]) -> dict[str, Any]:
+    vault = is_vault_configured()
+    payload = _catalog_connection(settings, vault)
+    if vault and not is_file_database(settings.get("type")):
+        return insert_connection(
+            connection=payload,
+            database_name=database_name,
+            write_credentials=lambda: write_secret(database_name, settings),
+        )
+    return insert_connection(connection=payload, database_name=database_name)
+
+
 def validate_file_connection(connection: dict[str, Any]) -> dict[str, Any]:
     """Read the catalog using the same driver and identity as ingestion."""
     with create_connector(build_connection_string(connection)) as connector:
@@ -249,15 +261,7 @@ def create_connection(
                 f"A connection for database {database_name!r} already exists"
             )
 
-        # With Vault configured, store credentials in Vault and keep them off the
-        # catalog row; otherwise fall back to persisting the JSON on the row.
-        vault_configured = is_vault_configured()
-        if vault_configured and not is_file_database(connection.get("type")):
-            write_secret(database_name, connection)
-        insert_connection(
-            connection=_catalog_connection(connection, vault_configured),
-            database_name=database_name,
-        )
+        _save_settings(database_name, connection)
 
     _refresh_connection_caches()
 
@@ -311,13 +315,7 @@ def update_connection(
             updated = validate_file_connection(updated)
             from_connection(updated)
 
-        vault_configured = is_vault_configured()
-        if vault_configured and not is_file_database(updated["type"]):
-            write_secret(database_name, updated)
-        row = insert_connection(
-            connection=_catalog_connection(updated, vault_configured),
-            database_name=database_name,
-        )
+        row = _save_settings(database_name, updated)
 
     _refresh_connection_caches()
 

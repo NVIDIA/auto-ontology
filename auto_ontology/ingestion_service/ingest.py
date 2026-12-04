@@ -8,7 +8,7 @@ import asyncio
 import logging
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import Any, Iterator
 
 from auto_ontology.utils import get_embed_params
@@ -33,7 +33,10 @@ from auto_ontology.dal.connections import (
     finish_file_ingest,
     pending_connection_resets,
 )
-from auto_ontology.infra.connection_work import connection_work_lock
+from auto_ontology.infra.connection_work import (
+    ConnectionWorkBusy,
+    try_connection_work_lock,
+)
 from auto_ontology.dal.reset import (
     delete_all_data,
     delete_semantic_layer,
@@ -95,17 +98,20 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase) -> None:
+def run_ingest(connector: SQLDatabase) -> bool:
     """Ingest the exact file revision the registry opened and acknowledge success."""
     revision = getattr(connector, "file_revision", None)
     if not isinstance(revision, str):
         _run_ingest(connector)
-        return
+        return True
     name = connector.database_name
-    with connection_work_lock(name):
-        if begin_file_ingest(name, revision):
-            _run_ingest(connector)
-            finish_file_ingest(name, revision)
+    with try_connection_work_lock(name) as acquired:
+        if not acquired or not begin_file_ingest(name, revision):
+            logger.info("Skipping busy or superseded file ingestion for %s", name)
+            return False
+        _run_ingest(connector)
+        finish_file_ingest(name, revision)
+        return True
 
 
 def _run_ingest(connector: SQLDatabase) -> None:
@@ -231,7 +237,8 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                     database_name,
                 )
                 return
-            run_ingest(connector)
+            if not run_ingest(connector):
+                return
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
             # connection asks for an ingest without asking for a compilation
@@ -263,38 +270,54 @@ def retry_detached_resets() -> None:
         return
     for name in pending:
         try:
-            with connection_work_lock(name, wait=False) as acquired:
+            with try_connection_work_lock(name) as acquired:
                 if acquired:
                     reset_connection_data(name, only_if_detached=True)
         except Exception:
             logger.exception("Could not finish pending connection reset for %s", name)
 
 
+# Bound work admitted by the HTTP endpoint before starting a thread or opening
+# a database session. The scheduler separately retries durable Settings removals.
+_reset_slots = threading.BoundedSemaphore(4)
+
+
 def trigger_delete_ingest(
     database_name: str | None = None, *, only_if_detached: bool = False
 ) -> None:
-    """Delete a database's ingested graph and embeddings without blocking."""
+    """Reserve reset capacity without waiting on an in-flight file operation."""
+    if not _reset_slots.acquire(blocking=False):
+        raise ConnectionWorkBusy("Connection cleanup is busy. Please retry.")
+
+    with ExitStack() as admission:
+        admission.callback(_reset_slots.release)
+        if database_name and not admission.enter_context(
+            try_connection_work_lock(database_name)
+        ):
+            raise ConnectionWorkBusy(
+                f"Connection {database_name!r} is busy. Please retry cleanup."
+            )
+        reservation = admission.pop_all()
 
     def _run() -> None:
-        try:
-            if database_name:
-                with connection_work_lock(database_name):
+        with reservation:
+            try:
+                if database_name:
                     reset_connection_data(
                         database_name, only_if_detached=only_if_detached
                     )
-            else:
-                delete_all_data(database_name)
-        except Exception:
-            logger.exception(
-                "Background delete-ingest failed for database %s",
-                database_name,
-            )
+                else:
+                    delete_all_data()
+            except Exception:
+                logger.exception(
+                    "Background delete-ingest failed for database %s", database_name
+                )
 
-    threading.Thread(
-        target=_run,
-        daemon=True,
-        name=f"delete-ingest-{database_name}",
-    ).start()
+    try:
+        threading.Thread(target=_run, name="delete-ingest", daemon=True).start()
+    except BaseException:
+        reservation.close()
+        raise
 
 
 # How long to wait for an in-flight compilation pass to stop before resetting

@@ -108,7 +108,7 @@ def world():
     for zone_id in w.zones.values():
         store().query_write(s.zone.delete().where(s.zone.c.id == zone_id))
     store().query_write(
-        s.catalog_database.delete().where(s.catalog_database.c.id == w.database)
+        s.catalog_database.delete().where(s.catalog_database.c.name == w.prefix)
     )
     for table in (s.custom_analysis, s.pql_analysis):
         store().query_write(table.delete().where(table.c.name.like(f"{w.prefix}%")))
@@ -555,7 +555,7 @@ def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
     world,
 ) -> None:
     from auto_ontology.infra.connection_work import (
-        connection_work_lock,
+        try_connection_work_lock,
         ConnectionWorkBusy,
     )
     from auto_ontology.ingestion_service.ingest import retry_detached_resets
@@ -573,7 +573,7 @@ def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
     first = save(world.prefix, "first.sqlite")
     save(other, "other.sqlite")
     conn.clear_connection(database_name=other)
-    with connection_work_lock(world.prefix):
+    with try_connection_work_lock(world.prefix):
         with pytest.raises(ConnectionWorkBusy, match="retry the save"):
             save(world.prefix, "second.sqlite")
         assert conn.current_file_revision(world.prefix) == first["file_revision"]
@@ -583,6 +583,61 @@ def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
         assert other not in conn.pending_connection_resets()
     retry_detached_resets()
     assert world.prefix not in conn.pending_connection_resets()
+
+
+def test_failed_reuse_cannot_publish_vault_credentials(world, monkeypatch) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal.reset import reset_connection_data
+
+    conn.clear_connection(database_name=world.prefix)
+    secret = {"database": world.prefix, "type": "postgresql"}
+    monkeypatch.setattr(
+        conn, "read_secret", lambda name: secret if name == world.prefix else None
+    )
+    assert secret not in conn.list_connections()
+    publish = Mock()
+    monkeypatch.setattr(
+        conn,
+        "reset_connection_data",
+        Mock(side_effect=RuntimeError("cleanup interrupted")),
+    )
+    with pytest.raises(RuntimeError, match="cleanup interrupted"):
+        conn.insert_connection(
+            connection="", database_name=world.prefix, write_credentials=publish
+        )
+    publish.assert_not_called()
+    assert world.prefix in conn.pending_connection_resets()
+    monkeypatch.setattr(conn, "reset_connection_data", reset_connection_data)
+    conn.insert_connection(
+        connection="", database_name=world.prefix, write_credentials=publish
+    )
+    publish.assert_called_once_with()
+    assert secret in conn.list_connections()
+
+
+def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
+    from types import SimpleNamespace
+    from auto_ontology.dal.datasources import fetch_tables_by_ids
+    from auto_ontology.retrieval.text_to_sql.react.catalog import _in_database
+
+    tid = world.table("sales")
+    settings = {"type": "sqlite", "database": world.prefix, "file_path": "sales.sqlite"}
+    rev = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )["file_revision"]
+    assert fetch_tables_by_ids([tid]) == []
+    conn.finish_file_ingest(world.prefix, rev)
+    (table,) = fetch_tables_by_ids([tid])
+    for target in (None, world.prefix):
+        ctx = SimpleNamespace(database_name=target, connectors=[])
+        assert not _in_database(ctx, table)
+        connector = SimpleNamespace(database_name=world.prefix, file_revision="old")
+        ctx.connectors.append(connector)
+        assert not _in_database(ctx, table)
+        connector.file_revision = rev
+        assert _in_database(ctx, table)
+    conn.clear_connection(database_name=world.prefix)
+    assert fetch_tables_by_ids([tid]) == []
 
 
 def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:

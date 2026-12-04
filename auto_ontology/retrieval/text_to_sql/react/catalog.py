@@ -407,6 +407,13 @@ def _in_database(ctx: ToolContext, table: dict) -> bool:
     would send the model after SQL that has nowhere to run.
     """
     database_name = table.get("database_name")
+    revision = table.get("file_revision")
+    if revision and not any(
+        getattr(c, "database_name", None) == database_name
+        and getattr(c, "file_revision", None) == revision
+        for c in ctx.connectors
+    ):
+        return False
     if ctx.database_name:
         return database_name == ctx.database_name
     if not database_name or not ctx.connectors:

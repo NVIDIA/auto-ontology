@@ -208,3 +208,31 @@ def test_query_workers_admit_only_the_ready_file_revision(
         assert registry.get_connectors() == [second]
     finally:
         registry.invalidate_connectors_cache()
+
+
+def test_replaced_pending_file_recovers_on_another_replica(
+    file_source, monkeypatch
+) -> None:
+    from auto_ontology.dal import connections
+
+    missing = {
+        **file_source,
+        "file_path": "removed/" + Path(file_source["file_path"]).name,
+        "_file_revision": "old",
+        "database": "orders",
+    }
+    settings = [missing]
+    revisions = {"orders": ("old", "old")}
+    monkeypatch.setattr(connections, "list_connections", lambda: settings)
+    monkeypatch.setattr(connections, "file_ingestion_revisions", lambda: revisions)
+    monkeypatch.setattr(registry, "_connectors", None)
+    try:
+        assert registry.get_connectors() == []
+        settings[:] = [
+            {**file_source, "_file_revision": "replacement", "database": "orders"}
+        ]
+        revisions["orders"] = ("replacement", "replacement")
+        (ready,) = registry.get_connectors()
+        assert ready.database_name == "orders" and ready.file_revision == "replacement"
+    finally:
+        registry.invalidate_connectors_cache()

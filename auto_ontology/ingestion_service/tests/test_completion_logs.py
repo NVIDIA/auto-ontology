@@ -120,7 +120,7 @@ def test_file_revision_requires_every_embedding(
     )
     source = _Connector("orders")
     source.file_revision = "snapshot"
-    monkeypatch.setattr(mod, "connection_work_lock", lambda name: nullcontext(True))
+    monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
     monkeypatch.setattr(mod, "begin_file_ingest", lambda name, revision: True)
     acknowledge = Mock()
     monkeypatch.setattr(mod, "finish_file_ingest", acknowledge)
@@ -148,6 +148,37 @@ def test_file_revision_requires_every_embedding(
     else:
         mod.run_ingest(source)
         acknowledge.assert_called_once_with("orders", "snapshot")
+
+
+def test_reset_resources_are_released_after_busy_lock_and_start_failure(
+    monkeypatch,
+) -> None:
+    from contextlib import nullcontext
+    from threading import BoundedSemaphore
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+    import auto_ontology.ingestion_service.ingest as mod
+
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(mod, "_reset_slots", slots)
+    lock = Mock(return_value=nullcontext(False))
+    monkeypatch.setattr(mod, "try_connection_work_lock", lock)
+    with pytest.raises(ConnectionWorkBusy, match="busy"):
+        mod.trigger_delete_ingest("orders")
+    lock.assert_called_once_with("orders")
+    assert slots.acquire(blocking=False)
+    with pytest.raises(ConnectionWorkBusy, match="busy"):
+        mod.trigger_delete_ingest("other")
+    lock.assert_called_once()
+    slots.release()
+    lock.return_value = nullcontext(True)
+    monkeypatch.setattr(
+        mod.threading, "Thread", Mock(side_effect=RuntimeError("cannot start"))
+    )
+    with pytest.raises(RuntimeError, match="cannot start"):
+        mod.trigger_delete_ingest("orders")
+    assert slots.acquire(blocking=False)
+    slots.release()
 
 
 def test_run_ingest_logs_no_success_when_extraction_raises(
@@ -328,7 +359,12 @@ def _patch_data_scheduler(
     monkeypatch.setattr(mod, "retry_detached_resets", lambda: None)
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: connectors)
-    monkeypatch.setattr(mod, "run_ingest", run)
+
+    def run_successfully(connector):
+        run(connector)
+        return True
+
+    monkeypatch.setattr(mod, "run_ingest", run_successfully)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
 

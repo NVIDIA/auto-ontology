@@ -1238,6 +1238,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
                 s.catalog_database.c.name.label("database_name"),
+                s.catalog_database.c.file_revision,
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.id.label("column_id"),
                 s.catalog_column.c.name.label("column_name"),
@@ -1258,7 +1259,15 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     s.catalog_column.c.table_id == s.catalog_table.c.id,
                 )
             )
-            .where(s.catalog_table.c.id.in_(list(table_ids)))
+            .where(
+                s.catalog_table.c.id.in_(list(table_ids)),
+                ~s.catalog_database.c.connection_reset_pending,
+                s.catalog_database.c.file_revision.is_(None)
+                | (
+                    s.catalog_database.c.file_revision
+                    == s.catalog_database.c.ingested_file_revision
+                ),
+            )
             .order_by(
                 s.catalog_table.c.id,
                 s.catalog_column.c.ordinal_position,
@@ -1279,6 +1288,11 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 "description": row["description"] or "",
                 "description_certified": bool(row["description_certified"]),
                 "database_name": row["database_name"] or "",
+                **(
+                    {"file_revision": row["file_revision"]}
+                    if row["file_revision"]
+                    else {}
+                ),
                 "schema_name": row["schema_name"] or "",
                 "label": "Table",
                 # The prediction graph keys its entities on this: a table

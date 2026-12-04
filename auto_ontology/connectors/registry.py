@@ -68,7 +68,7 @@ class _PendingFile:
     schemas: list[str] | None
     table_filter: TableFilter
     retry_at: float
-    revision: str | None = None
+    file_revision: str | None = None
     delay: float = 1.0
 
 
@@ -296,21 +296,24 @@ def get_connectors() -> list[SQLDatabase]:
 
     with _cache_lock:
         connectors = _load_connectors()
-        files = [
-            c for c in connectors if isinstance(getattr(c, "file_revision", None), str)
-        ]
-        if not files:
-            return connectors
+        # Revisions are generated UUIDs. Compare the complete set of cached
+        # sources, including files which could not yet be opened and the empty
+        # cache on a replica where the first file has just been added.
+        cached = {
+            entry.file_revision
+            for entry in (_connectors or ())
+            if isinstance(getattr(entry, "file_revision", None), str)
+        }
         try:
             revisions = file_ingestion_revisions()
         except Exception:
             logger.exception("Could not verify managed file revisions for querying")
-            return [c for c in connectors if c not in files]
-        if any(
-            revisions.get(c.database_name, (None, None))[0] != c.file_revision
-            for c in files
-        ):
-            # Another API replica may have replaced or removed a cached file.
+            return [
+                c
+                for c in connectors
+                if not isinstance(getattr(c, "file_revision", None), str)
+            ]
+        if cached != {saved for saved, _ in revisions.values()}:
             invalidate_connectors_cache()
             connectors = _load_connectors()
         return [
@@ -406,8 +409,8 @@ def _load_connectors() -> list[SQLDatabase]:
                 connector = create_connector(
                     entry.url, schemas=entry.schemas, table_filter=entry.table_filter
                 )
-                if entry.revision:
-                    connector.file_revision = entry.revision
+                if entry.file_revision:
+                    connector.file_revision = entry.file_revision
                 _connectors[index] = connector
             except Exception:
                 entry.delay = min(60.0, 2 * entry.delay)

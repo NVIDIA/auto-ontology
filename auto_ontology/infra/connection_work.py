@@ -20,20 +20,14 @@ class ConnectionWorkBusy(ValueError):
 
 
 @contextmanager
-def connection_work_lock(database_name: str, *, wait: bool = True) -> Iterator[bool]:
+def try_connection_work_lock(database_name: str) -> Iterator[bool]:
     # A dedicated session holds the lock across the separate catalog and vector
     # transactions. Closing it releases the lock even on failure.
     with psycopg.connect(
         get_postgres_connection_string(), autocommit=True, connect_timeout=3
     ) as connection:
         keys = (CONNECTION_WORK_NAMESPACE, database_name)
-        if wait:
-            connection.execute(
-                "SELECT pg_advisory_lock(hashtext(%s), hashtext(%s))", keys
-            )
-            yield True
-        else:
-            row = connection.execute(
-                "SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s))", keys
-            ).fetchone()
-            yield bool(row and row[0])
+        row = connection.execute(
+            "SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s))", keys
+        ).fetchone()
+        yield bool(row and row[0])

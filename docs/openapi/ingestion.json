@@ -193,6 +193,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Cleanup is busy. Retry the request."
+          },
           "422": {
             "content": {
               "application/json": {

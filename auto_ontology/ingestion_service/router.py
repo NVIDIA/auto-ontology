@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
     get_last_successful_run,
@@ -78,16 +79,22 @@ async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str,
     return {"status": "accepted"}
 
 
-@router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
-async def ingest_delete(
-    database_name: str, only_if_detached: bool = False
-) -> dict[str, str]:
+@router.post(
+    "/ingest/delete",
+    status_code=202,
+    response_model=StatusResponse,
+    responses={409: {"description": "Cleanup is busy. Retry the request."}},
+)
+def ingest_delete(database_name: str, only_if_detached: bool = False) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
     Active managed file settings and their snapshots are preserved. Settings
     requests a detached-only reset after recording the removal in the catalog.
     """
-    trigger_delete_ingest(database_name, only_if_detached=only_if_detached)
+    try:
+        trigger_delete_ingest(database_name, only_if_detached=only_if_detached)
+    except ConnectionWorkBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "accepted"}
 
 

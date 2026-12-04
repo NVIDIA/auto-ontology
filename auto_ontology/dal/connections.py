@@ -65,8 +65,11 @@ def _resolved_connections(
             s.catalog_database.c.connection,
             s.catalog_database.c.file_revision,
             s.catalog_database.c.ingested_file_revision,
+            s.catalog_database.c.connection_reset_pending,
         ).order_by(s.catalog_database.c.name)
     ):
+        if row["connection_reset_pending"] and not include_fallback:
+            continue
         stored = row["connection"]
         revision = row["file_revision"]
         if not revision or include_fallback:
@@ -93,18 +96,15 @@ def insert_connection(
     *,
     connection: str,
     database_name: str,
+    write_credentials: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Attach connection metadata to the catalog database, creating it if needed.
 
     Creating it matters: a connection is normally configured *before* anything
     is ingested, so there is usually no database row to attach to yet.
     """
-    # An empty string means "no connection JSON on the row" -- the Vault path
-    # writes the credentials to Vault and deliberately keeps them off the
-    # catalog. `json.loads("")` raises, and because the Vault write happens
-    # first, the secret was already stored when the insert 500s: no
-    # catalog_database row, so the connection is invisible to list_connections
-    # and cannot be ingested.
+    # An empty string denotes Vault-backed credentials. The catalog keeps the
+    # connection identity without storing the secret JSON.
     payload = json.loads(connection) if connection and connection.strip() else None
     revision = (
         uuid4().hex if payload and is_file_database(payload.get("type")) else None
@@ -127,18 +127,15 @@ def insert_connection(
     # Check the same advisory lock the worker holds before exposing new file
     # settings. An interactive file save can retry without waiting for embedding.
     with write_transaction():
-        acquire = (
-            func.pg_try_advisory_xact_lock if revision else func.pg_advisory_xact_lock
-        )
         locked = store().query_read(
             select(
-                acquire(
+                func.pg_try_advisory_xact_lock(
                     func.hashtext(CONNECTION_WORK_NAMESPACE),
                     func.hashtext(database_name),
                 ).label("acquired")
             )
         )
-        if revision and not locked[0]["acquired"]:
+        if not locked[0]["acquired"]:
             raise ConnectionWorkBusy(
                 f"Connection {database_name!r} is being ingested or cleaned up. Please retry the save."
             )
@@ -159,6 +156,10 @@ def insert_connection(
                 },
             ).returning(s.catalog_database)
         )
+        # Vault publication follows teardown and the catalog upsert. If either
+        # fails, readers and a retry still see the previous credential state.
+        if write_credentials is not None:
+            write_credentials()
     return dict(rows[0])
 
 

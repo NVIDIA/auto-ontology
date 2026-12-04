@@ -77,11 +77,13 @@ revision stays pending if an embedding batch fails or writes fewer rows than
 expected. Saving while a worker is updating that database returns a retryable
 conflict and preserves the current settings.
 Reusing a removed name finishes cleanup of its previous catalog, semantic
-data and vectors before saving the replacement. A delayed removal skips the new connection.
+data and vectors before saving the replacement. A delayed removal skips the new connection. Other replicas pick up the
+replacement even if they could never open the previous file.
 Settings records the pending removal in the catalog. If cleanup is interrupted,
 the ingestion scheduler retries on startup and on its next pass, including
 when there are no connections left. The ingestion reset endpoint preserves active
-managed file connections.
+managed file connections. A busy cleanup request returns HTTP 409 and
+releases its worker slot.
 
 The frontend and API must share a randomly generated `AUTH_SECRET` of at least
 32 bytes to manage snapshots and to test, create or update file connections. Helm supplies one by default. For Compose or

@@ -66,8 +66,8 @@ class DataScheduler(IntervalScheduler):
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
-                await asyncio.to_thread(run_ingest, connector)
-                succeeded += 1
+                if await asyncio.to_thread(run_ingest, connector):
+                    succeeded += 1
             except Exception:
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
