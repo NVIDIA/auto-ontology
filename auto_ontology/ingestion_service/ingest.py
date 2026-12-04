@@ -11,8 +11,6 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-import psycopg
-
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import batch_embed_chunks
 from auto_ontology.utils.embedding_rows import (
@@ -27,15 +25,15 @@ from auto_ontology.dal.session import write_transaction
 from auto_ontology.vdb import get_data_vdb
 from auto_ontology.vdb.records import to_vdb_records
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    get_ingestion_connectors,
     invalidate_connectors_cache,
 )
 from auto_ontology.dal.connections import (
-    current_file_revision,
+    begin_file_ingest,
     finish_file_ingest,
     pending_connection_resets,
 )
-from auto_ontology.infra.postgres import get_postgres_connection_string
+from auto_ontology.infra.connection_work import connection_work_lock
 from auto_ontology.dal.reset import (
     delete_all_data,
     delete_semantic_layer,
@@ -97,20 +95,6 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-@contextmanager
-def _database_work_lock(database_name: str) -> Iterator[None]:
-    # A dedicated session spans both catalog and vector writes. Ordinary DAL
-    # operations keep using their normal transactions while a worker waits.
-    with psycopg.connect(
-        get_postgres_connection_string(), autocommit=True, connect_timeout=3
-    ) as connection:
-        connection.execute(
-            "SELECT pg_advisory_lock(hashtext('auto-ontology:file-ingestion'), hashtext(%s))",
-            (database_name,),
-        )
-        yield
-
-
 def run_ingest(connector: SQLDatabase) -> None:
     """Ingest the exact file revision the registry opened and acknowledge success."""
     revision = getattr(connector, "file_revision", None)
@@ -118,8 +102,8 @@ def run_ingest(connector: SQLDatabase) -> None:
         _run_ingest(connector)
         return
     name = connector.database_name
-    with _database_work_lock(name):
-        if current_file_revision(name) == revision:
+    with connection_work_lock(name):
+        if begin_file_ingest(name, revision):
             _run_ingest(connector)
             finish_file_ingest(name, revision)
 
@@ -236,7 +220,7 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             connector = next(
                 (
                     c
-                    for c in get_connectors()
+                    for c in get_ingestion_connectors()
                     if str(getattr(c, "database_name", "")).casefold() == key
                 ),
                 None,
@@ -279,8 +263,9 @@ def retry_detached_resets() -> None:
         return
     for name in pending:
         try:
-            with _database_work_lock(name):
-                reset_connection_data(name, only_if_detached=True)
+            with connection_work_lock(name, wait=False) as acquired:
+                if acquired:
+                    reset_connection_data(name, only_if_detached=True)
         except Exception:
             logger.exception("Could not finish pending connection reset for %s", name)
 
@@ -293,7 +278,7 @@ def trigger_delete_ingest(
     def _run() -> None:
         try:
             if database_name:
-                with _database_work_lock(database_name):
+                with connection_work_lock(database_name):
                     reset_connection_data(
                         database_name, only_if_detached=only_if_detached
                     )

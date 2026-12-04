@@ -463,3 +463,32 @@ def test_shared_budget_counts_reservations_and_reclaims_abandoned_stages(
             assert current.is_dir()
     with upload_files.stage_upload(uploads, 90):
         assert not current.exists()
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "handler"),
+    [
+        ("post", "/connections", "create_connection"),
+        ("put", "/connections/orders", "update_connection"),
+    ],
+)
+def test_busy_file_save_reports_a_retryable_conflict(
+    client, monkeypatch, method, path, handler
+):
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+
+    monkeypatch.setattr(
+        service, handler, Mock(side_effect=ConnectionWorkBusy("Please retry the save."))
+    )
+    response = getattr(client, method)(
+        path,
+        json={
+            "connection": {
+                "type": "sqlite",
+                "database": "orders",
+                "file_path": "orders.sqlite",
+            }
+        },
+    )
+    assert response.status_code == 409
+    assert "retry" in response.json()["detail"]

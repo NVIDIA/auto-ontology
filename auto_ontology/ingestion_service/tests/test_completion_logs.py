@@ -120,8 +120,8 @@ def test_file_revision_requires_every_embedding(
     )
     source = _Connector("orders")
     source.file_revision = "snapshot"
-    monkeypatch.setattr(mod, "_database_work_lock", lambda name: nullcontext())
-    monkeypatch.setattr(mod, "current_file_revision", lambda name: "snapshot")
+    monkeypatch.setattr(mod, "connection_work_lock", lambda name: nullcontext(True))
+    monkeypatch.setattr(mod, "begin_file_ingest", lambda name, revision: True)
     acknowledge = Mock()
     monkeypatch.setattr(mod, "finish_file_ingest", acknowledge)
     monkeypatch.setattr(
@@ -295,7 +295,7 @@ def test_trigger_ingest_re_applies_the_rules(
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("pagila")])
+    monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: [_Connector("pagila")])
     pii_runs: list[bool] = []
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append(True)
@@ -327,7 +327,7 @@ def _patch_data_scheduler(
 
     monkeypatch.setattr(mod, "retry_detached_resets", lambda: None)
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
+    monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: connectors)
     monkeypatch.setattr(mod, "run_ingest", run)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)

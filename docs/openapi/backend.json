@@ -6769,6 +6769,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "The file is being ingested or cleaned up. Retry the save."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -7073,6 +7076,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "The file is being ingested or cleaned up. Retry the save."
           },
           "422": {
             "content": {

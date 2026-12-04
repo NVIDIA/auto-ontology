@@ -292,6 +292,37 @@ def get_connectors() -> list[SQLDatabase]:
     returned list — use ``metadata_database`` on Snowflake URLs (or distinct
     physical databases) when wiring multiple connections.
     """
+    from auto_ontology.dal.connections import file_ingestion_revisions
+
+    with _cache_lock:
+        connectors = _load_connectors()
+        files = [
+            c for c in connectors if isinstance(getattr(c, "file_revision", None), str)
+        ]
+        if not files:
+            return connectors
+        try:
+            revisions = file_ingestion_revisions()
+        except Exception:
+            logger.exception("Could not verify managed file revisions for querying")
+            return [c for c in connectors if c not in files]
+        if any(
+            revisions.get(c.database_name, (None, None))[0] != c.file_revision
+            for c in files
+        ):
+            # Another API replica may have replaced or removed a cached file.
+            invalidate_connectors_cache()
+            connectors = _load_connectors()
+        return [
+            c
+            for c in connectors
+            if not isinstance(getattr(c, "file_revision", None), str)
+            or revisions.get(c.database_name) == (c.file_revision, c.file_revision)
+        ]
+
+
+def get_ingestion_connectors() -> list[SQLDatabase]:
+    """Workers must be able to open a source before its index is ready."""
     with _cache_lock:
         return _load_connectors()
 

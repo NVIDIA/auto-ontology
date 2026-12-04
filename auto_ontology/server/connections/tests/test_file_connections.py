@@ -182,3 +182,29 @@ def test_resaving_file_retries_only_unfinished_ingest(
     ingest.reset_mock()
     service.update_connection(database_name="orders", connection=settings)
     ingest.assert_not_called()
+
+
+def test_query_workers_admit_only_the_ready_file_revision(
+    file_source, monkeypatch
+) -> None:
+    from auto_ontology.dal import connections
+
+    settings = {**file_source, "database": "orders", "_file_revision": "v1"}
+    revisions = {"orders": ("v1", None)}
+    monkeypatch.setattr(connections, "list_connections", lambda: [settings])
+    monkeypatch.setattr(connections, "file_ingestion_revisions", lambda: revisions)
+    monkeypatch.setattr(registry, "_connectors", None)
+    try:
+        (first,) = registry.get_ingestion_connectors()
+        assert registry.get_connectors() == []
+        revisions["orders"] = ("v1", "v1")
+        assert registry.get_connectors() == [first]
+        settings["_file_revision"] = "v2"
+        revisions["orders"] = ("v2", "v1")
+        assert registry.get_connectors() == []
+        (second,) = registry.get_ingestion_connectors()
+        assert second.file_revision == "v2"
+        revisions["orders"] = ("v2", "v2")
+        assert registry.get_connectors() == [second]
+    finally:
+        registry.invalidate_connectors_cache()

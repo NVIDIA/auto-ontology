@@ -21,7 +21,7 @@ import time
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    get_ingestion_connectors,
     invalidate_connectors_cache,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -51,7 +51,7 @@ class DataScheduler(IntervalScheduler):
         # owned by the cache (run_ingest must not close them).
         await asyncio.to_thread(retry_detached_resets)
         invalidate_connectors_cache()
-        connectors = get_connectors()
+        connectors = get_ingestion_connectors()
         if not connectors:
             logger.info(
                 "ingest: no connections configured. "

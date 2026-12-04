@@ -19,13 +19,18 @@ from functools import partial
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.connectors.vault import read_secret
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.session import store
+from auto_ontology.dal.reset import reset_connection_data
+from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.infra.connection_work import (
+    CONNECTION_WORK_NAMESPACE,
+    ConnectionWorkBusy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -119,19 +124,41 @@ def insert_connection(
             ),
             else_=statement.excluded.file_revision,
         )
-    rows = store().query_write(
-        statement.on_conflict_do_update(
-            index_elements=[s.catalog_database.c.name],
-            set_={
-                "connection": statement.excluded.connection,
-                "file_revision": saved_revision,
-                "connection_reset_pending": False,
-                "ingested_file_revision": s.catalog_database.c.ingested_file_revision
-                if revision
-                else None,
-            },
-        ).returning(s.catalog_database)
-    )
+    # Check the same advisory lock the worker holds before exposing new file
+    # settings. An interactive file save can retry without waiting for embedding.
+    with write_transaction():
+        acquire = (
+            func.pg_try_advisory_xact_lock if revision else func.pg_advisory_xact_lock
+        )
+        locked = store().query_read(
+            select(
+                acquire(
+                    func.hashtext(CONNECTION_WORK_NAMESPACE),
+                    func.hashtext(database_name),
+                ).label("acquired")
+            )
+        )
+        if revision and not locked[0]["acquired"]:
+            raise ConnectionWorkBusy(
+                f"Connection {database_name!r} is being ingested or cleaned up. Please retry the save."
+            )
+        # Complete any interrupted removal before reusing the name. The
+        # previous connection's semantic and conversation data must not
+        # become part of an unrelated replacement.
+        reset_connection_data(database_name, only_if_detached=True)
+        rows = store().query_write(
+            statement.on_conflict_do_update(
+                index_elements=[s.catalog_database.c.name],
+                set_={
+                    "connection": statement.excluded.connection,
+                    "file_revision": saved_revision,
+                    "connection_reset_pending": False,
+                    "ingested_file_revision": s.catalog_database.c.ingested_file_revision
+                    if revision
+                    else None,
+                },
+            ).returning(s.catalog_database)
+        )
     return dict(rows[0])
 
 
@@ -167,6 +194,36 @@ def pending_connection_resets() -> list[str]:
         )
     )
     return [row["name"] for row in rows]
+
+
+def file_ingestion_revisions() -> dict[str, tuple[str, str | None]]:
+    """Saved and fully indexed revisions used to admit query connectors."""
+    rows = store().query_read(
+        select(
+            s.catalog_database.c.name,
+            s.catalog_database.c.file_revision,
+            s.catalog_database.c.ingested_file_revision,
+        ).where(s.catalog_database.c.file_revision.is_not(None))
+    )
+    return {
+        row["name"]: (row["file_revision"], row["ingested_file_revision"])
+        for row in rows
+    }
+
+
+def begin_file_ingest(database_name: str, revision: str) -> bool:
+    """Keep this source out of new queries until every catalog write finishes."""
+    return bool(
+        store().query_write(
+            update(s.catalog_database)
+            .where(
+                s.catalog_database.c.name == database_name,
+                s.catalog_database.c.file_revision == revision,
+            )
+            .values(ingested_file_revision=None)
+            .returning(s.catalog_database.c.id)
+        )
+    )
 
 
 def current_file_revision(database_name: str) -> str | None:

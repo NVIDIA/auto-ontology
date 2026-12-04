@@ -478,11 +478,19 @@ def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
     first = conn.insert_connection(
         connection=json.dumps(settings), database_name=world.prefix
     )
+    world.table("old_orders")
+    old_analysis = world.analysis(
+        "old-report", sql="select * from old_orders", tables=("old_orders",)
+    )
     conn.clear_connection(database_name=world.prefix)
     second = conn.insert_connection(
         connection=json.dumps(settings), database_name=world.prefix
     )
     assert second["file_revision"] != first["file_revision"]
+    assert second["id"] != first["id"]
+    assert not store().query_read(
+        select(s.custom_analysis.c.id).where(s.custom_analysis.c.id == old_analysis)
+    )
     result = reset_connection_data(world.prefix, only_if_detached=True)
     assert result.data_rows == result.semantic_rows == 0
     assert conn.current_file_revision(world.prefix) == second["file_revision"]
@@ -541,6 +549,40 @@ def test_pending_reset_leaves_a_recreated_vault_only_connection_alone(
     assert store().query_read(
         s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
     )
+
+
+def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
+    world,
+) -> None:
+    from auto_ontology.infra.connection_work import (
+        connection_work_lock,
+        ConnectionWorkBusy,
+    )
+    from auto_ontology.ingestion_service.ingest import retry_detached_resets
+
+    other = world.prefix + "-other"
+
+    def save(name, path):
+        return conn.insert_connection(
+            connection=json.dumps(
+                {"type": "sqlite", "database": name, "file_path": path}
+            ),
+            database_name=name,
+        )
+
+    first = save(world.prefix, "first.sqlite")
+    save(other, "other.sqlite")
+    conn.clear_connection(database_name=other)
+    with connection_work_lock(world.prefix):
+        with pytest.raises(ConnectionWorkBusy, match="retry the save"):
+            save(world.prefix, "second.sqlite")
+        assert conn.current_file_revision(world.prefix) == first["file_revision"]
+        conn.clear_connection(database_name=world.prefix)
+        retry_detached_resets()
+        assert world.prefix in conn.pending_connection_resets()
+        assert other not in conn.pending_connection_resets()
+    retry_detached_resets()
+    assert world.prefix not in conn.pending_connection_resets()
 
 
 def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:

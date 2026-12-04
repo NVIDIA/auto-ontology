@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.dal.connections import list_connections as _list_connections
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.uploads import (
     require_upload_manager,
@@ -27,7 +28,12 @@ from auto_ontology.server.responses import (
     SsoFederationResponse,
 )
 
+
 logger = logging.getLogger(__name__)
+
+_FILE_SAVE_CONFLICT = {
+    409: {"description": "The file is being ingested or cleaned up. Retry the save."}
+}
 
 router = APIRouter()
 router.include_router(uploads_router)
@@ -115,7 +121,12 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     return {"success": True, "schemas": schemas}
 
 
-@router.post("/connections", status_code=201, response_model=ConnectionResponse)
+@router.post(
+    "/connections",
+    status_code=201,
+    response_model=ConnectionResponse,
+    responses=_FILE_SAVE_CONFLICT,
+)
 def create_connection(body: ConnectionBody, request: Request) -> dict:
     """Register a database connection and return it credential-free.
 
@@ -127,6 +138,8 @@ def create_connection(body: ConnectionBody, request: Request) -> dict:
     body.authorize_file_access(request)
     try:
         row = service.create_connection(connection=body.connection)
+    except ConnectionWorkBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -138,7 +151,11 @@ def create_connection(body: ConnectionBody, request: Request) -> dict:
     return {"data": _serialize_connection(row)}
 
 
-@router.put("/connections/{database_name}", response_model=ConnectionResponse)
+@router.put(
+    "/connections/{database_name}",
+    response_model=ConnectionResponse,
+    responses=_FILE_SAVE_CONFLICT,
+)
 def update_connection(
     body: ConnectionBody,
     request: Request,
@@ -164,6 +181,8 @@ def update_connection(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConnectionWorkBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
