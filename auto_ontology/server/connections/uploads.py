@@ -6,7 +6,6 @@
 
 import errno
 import hashlib
-import hmac
 import os
 import logging
 from pathlib import Path
@@ -19,6 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from auto_ontology.connectors.file_database import file_connections_dir
+from auto_ontology.infra.auth_settings import signing_key
 from auto_ontology.server.connections import upload_files
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.sqlite import SQLiteDatabase
@@ -30,12 +30,10 @@ MAX_UPLOAD_BYTES = 1024**3
 
 def require_file_grant(request: Request) -> None:
     """Verify the frontend checked permission for this exact method and route."""
-    secret = os.getenv("AUTH_SECRET", "").encode()
-    if len(secret) < 32:
-        raise HTTPException(
-            503, "Configure a shared authentication secret for database uploads."
-        )
-    key = hmac.digest(secret, b"auto-ontology:connection-uploads:v1", "sha256")
+    try:
+        key = signing_key(b"auto-ontology:connection-uploads:v1")
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from exc
     try:
         jwt.decode(
             request.headers.get("x-auto-ontology-upload-grant", ""),

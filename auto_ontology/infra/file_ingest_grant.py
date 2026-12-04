@@ -4,24 +4,15 @@
 
 """Authorize a Settings notification for one saved database-file revision."""
 
-import hmac
-import os
 from time import time
 
 import jwt
 
+from auto_ontology.infra.auth_settings import signing_key
+
 HEADER = "x-auto-ontology-file-ingest-grant"
 _ISSUER = "auto-ontology-backend"
 _AUDIENCE = "POST /ingest"
-
-
-def _key() -> bytes:
-    secret = os.environ.get("AUTH_SECRET", "").encode()
-    if len(secret) < 32:
-        raise ValueError(
-            "Configure the shared authentication secret for file ingestion."
-        )
-    return hmac.digest(secret, b"auto-ontology:file-ingestion:v1", "sha256")
 
 
 def issue_grant(name: str, revision: str) -> str:
@@ -35,7 +26,7 @@ def issue_grant(name: str, revision: str) -> str:
             "iat": now,
             "exp": now + 60,
         },
-        _key(),
+        signing_key(b"auto-ontology:file-ingestion:v1"),
         algorithm="HS256",
     )
 
@@ -46,7 +37,7 @@ def granted_revision(name: str, token: str | None) -> str | None:
     try:
         claims = jwt.decode(
             token,
-            _key(),
+            signing_key(b"auto-ontology:file-ingestion:v1"),
             algorithms=["HS256"],
             issuer=_ISSUER,
             audience=_AUDIENCE,

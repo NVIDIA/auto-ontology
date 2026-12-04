@@ -907,6 +907,73 @@ def test_shared_file_refreshes_changed_bytes_at_the_same_path(
     assert index.call_count == 3
 
 
+@pytest.mark.parametrize("failure", ["classifier", "partial", "propagation"])
+def test_enabled_pii_pass_must_finish_before_a_file_is_published(
+    world: World, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import pandas as pd
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.pii_detection.service import PiiTaggingResult
+
+    table = world.table("orders", ("contact_email",))
+    column = store().query_read(
+        select(s.catalog_column.c.id).where(s.catalog_column.c.table_id == table)
+    )[0]
+    settings = {
+        "type": "sqlite",
+        "file_path": "orders.sqlite",
+        "database": world.prefix,
+    }
+    revision = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )["file_revision"]
+    source = SimpleNamespace(database_name=world.prefix, file_revision=revision)
+    columns = pd.DataFrame(
+        [{"id": column["id"], "column_name": "contact_email", "table_name": "orders"}]
+    )
+    catalog = Mock(return_value=(pd.DataFrame([{"id": table}]), columns))
+    monkeypatch.setattr(ingest, "ingest_catalog", catalog)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: None)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(ingest, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: [])
+    monkeypatch.setattr(ingest, "batch_embed_chunks", lambda *args, **kw: [])
+    detect = Mock(
+        return_value=PiiTaggingResult(
+            scanned=1, processed=0 if failure == "partial" else 1
+        )
+    )
+    if failure == "classifier":
+        detect.side_effect = RuntimeError("classifier unavailable")
+    propagate = Mock(return_value=failure != "propagation")
+    monkeypatch.setattr(ingest, "detect_and_tag_pii", detect)
+    monkeypatch.setattr(ingest, "run_pii_propagation", propagate)
+    with pytest.raises(RuntimeError):
+        ingest.run_ingest(source)
+    propagate.assert_called_once_with(world.prefix)
+    assert conn.file_ingestion_revisions()[world.prefix] == (revision, None)
+    detect.side_effect = None
+    detect.return_value = PiiTaggingResult(scanned=1, processed=1)
+    propagate.return_value = True
+    assert ingest.run_ingest(source, scheduled=True)
+    assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
+    detect.reset_mock()
+    assert not ingest.run_ingest(source)
+    detect.assert_not_called()
+    assert not ingest.run_ingest(source, scheduled=True)
+    (retry_frame,) = detect.call_args.args
+    assert retry_frame["column_name"].tolist() == ["contact_email"]
+    assert set(retry_frame.columns) == {
+        "id",
+        "table_name",
+        "column_name",
+        "description",
+    }
+    assert catalog.call_count == 2
+    assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
+
+
 def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:
     from types import SimpleNamespace
     from unittest.mock import Mock

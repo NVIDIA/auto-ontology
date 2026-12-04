@@ -66,7 +66,7 @@ class DataScheduler(IntervalScheduler):
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
-                if await asyncio.to_thread(run_ingest, connector):
+                if await asyncio.to_thread(run_ingest, connector, scheduled=True):
                     succeeded += 1
             except Exception:
                 failed += 1

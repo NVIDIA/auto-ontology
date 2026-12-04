@@ -24,6 +24,35 @@ from auto_ontology.dal.tags import (
 )
 
 
+def unprocessed_columns_for_published_file(
+    database_name: str, revision: str
+) -> list[dict]:
+    """Read classifier metadata only for the admitted file and its unprocessed columns."""
+    column, table, schema, db = (
+        s.catalog_column,
+        s.catalog_table,
+        s.catalog_schema,
+        s.catalog_database,
+    )
+    return list(
+        store().query_read(
+            select(
+                column.c.id,
+                column.c.name.label("column_name"),
+                table.c.name.label("table_name"),
+                column.c.description,
+            )
+            .select_from(column.join(table).join(schema).join(db))
+            .where(
+                db.c.name == database_name,
+                db.c.file_revision == revision,
+                db.c.ingested_file_revision == revision,
+                column.c.pii_processed.is_not(True),
+            )
+        )
+    )
+
+
 def mark_columns_pii_processed(column_ids: list[str]) -> int:
     """Mark successfully classified catalog columns as processed.
 

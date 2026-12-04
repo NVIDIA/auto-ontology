@@ -11,6 +11,8 @@ import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Iterator
 
+import pandas as pd
+
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import batch_embed_chunks
 from auto_ontology.utils.embedding_rows import (
@@ -21,6 +23,7 @@ from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.store.db import delete_schema
 from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
+from auto_ontology.dal.pii import unprocessed_columns_for_published_file
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.vdb import get_data_vdb
 from auto_ontology.vdb.records import to_vdb_records
@@ -31,6 +34,7 @@ from auto_ontology.connectors.registry import (
 from auto_ontology.dal.connections import (
     begin_file_ingest,
     can_ingest_unrevisioned,
+    current_file_revision,
     finish_file_ingest,
     pending_connection_resets,
 )
@@ -84,22 +88,32 @@ def _row_count(frame: Any) -> int:
         return 0
 
 
-def _run_pii_detection(columns_df: Any, database_name: str) -> None:
-    """Enrich persisted columns without making catalog ingestion depend on it."""
-
+def _run_pii_detection(
+    columns_df: Any, database_name: str, *, required: bool = False
+) -> None:
+    """Always propagate earlier tags. A new file revision also needs a complete pass."""
     try:
-        detect_and_tag_pii(columns_df)
+        result = detect_and_tag_pii(columns_df)
     except Exception:
+        if required:
+            run_pii_propagation(database_name)
+            raise
         logger.exception(
             "PII detection failed for database %s; catalog ingestion will "
             "continue. Unprocessed columns will be retried on the next ingest",
             database_name,
         )
-    run_pii_propagation(database_name)
+        run_pii_propagation(database_name)
+        return
+    propagated = run_pii_propagation(database_name)
+    if required and (result.processed != result.scanned or not propagated):
+        raise RuntimeError(
+            f"PII detection or propagation is incomplete for file {database_name!r}."
+        )
 
 
-def run_ingest(connector: SQLDatabase) -> bool:
-    """Ingest the exact file revision the registry opened and acknowledge success."""
+def run_ingest(connector: SQLDatabase, *, scheduled: bool = False) -> bool:
+    """Index pending revisions; scheduled passes also retry newly enabled PII detection."""
     revision = getattr(connector, "file_revision", None)
     name = connector.database_name
     with try_connection_work_lock(name) as acquired:
@@ -117,6 +131,13 @@ def run_ingest(connector: SQLDatabase) -> bool:
             name, revision, shared_digest=shared.revision_digest() if shared else None
         )
         if pending is None:
+            if (
+                scheduled
+                and is_flag_enabled(PII_DETECTION_ENABLED_KEY)
+                and current_file_revision(name) == revision
+            ):
+                columns = unprocessed_columns_for_published_file(name, revision)
+                _run_pii_detection(pd.DataFrame.from_records(columns), name)
             logger.info("Skipping published or superseded file ingestion for %s", name)
             return False
         _run_ingest(connector)
@@ -157,7 +178,11 @@ def _run_ingest(connector: SQLDatabase) -> None:
         tables_df, columns_df = ingest_catalog(connector)
 
     if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
-        _run_pii_detection(columns_df, database_name)
+        _run_pii_detection(
+            columns_df,
+            database_name,
+            required=isinstance(getattr(connector, "file_revision", None), str),
+        )
     else:
         logger.info(
             "PII detection skipped for database %s (disabled in settings)",

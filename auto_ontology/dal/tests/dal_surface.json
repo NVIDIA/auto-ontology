@@ -152,6 +152,7 @@
     "pii_tagged_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
     "realign_sql_attribute_pii": "(attr_id: 'str', tag_id: 'str | None') -> 'bool'",
     "tag_attributes_of_tagged_columns": "(tag_id: 'str') -> 'tuple[int, int]'",
+    "unprocessed_columns_for_published_file": "(database_name: 'str', revision: 'str') -> 'list[dict]'",
     "untag_attributes_of_column": "(column_id: 'str', tag_id: 'str') -> 'None'",
     "untag_attributes_of_columns_being_deleted": "(column_ids: 'list[str]') -> 'None'"
   },

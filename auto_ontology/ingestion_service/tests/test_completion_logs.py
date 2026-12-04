@@ -21,6 +21,7 @@ import logging
 import threading
 from typing import Any
 
+import httpx
 import pytest
 
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler
@@ -74,8 +75,10 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
-    monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
-    monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
+    from auto_ontology.pii_detection.service import PiiTaggingResult
+
+    monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: PiiTaggingResult())
+    monkeypatch.setattr(mod, "run_pii_propagation", lambda label: True)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
     monkeypatch.setattr(
         mod, "batch_embed_chunks", lambda rows, params, label="": iter(())
@@ -356,7 +359,7 @@ def test_settings_file_notification_is_bound_to_its_saved_revision(
     monkeypatch.setattr(routes, "trigger_ingest", worker)
     forwarded: dict = {}
 
-    def post(url: str, *, json: dict, headers: dict, timeout: float):
+    def post(url: str, *, json: dict, headers: dict, timeout: float) -> httpx.Response:
         forwarded.update(headers)
         return client.post("/ingest", json=json, headers=headers)
 
@@ -432,7 +435,8 @@ def _patch_data_scheduler(
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: connectors)
 
-    def run_successfully(connector: _Connector) -> bool:
+    def run_successfully(connector: _Connector, *, scheduled: bool) -> bool:
+        assert scheduled
         run(connector)
         return True
 
