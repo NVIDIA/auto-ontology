@@ -37,7 +37,7 @@ const CollapseButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel
 		onClick={onClick}
 		aria-label={ariaLabel}
 		data-side-panel-toggle
-		className="flex size-6 shrink-0 items-center justify-center rounded text-[#2b3036] focus-visible:outline-2 focus-visible:outline-[#76b900] dark:text-[#f0f0f3]"
+		className="flex size-6 shrink-0 items-center justify-center rounded text-[#2b3036] focus-visible:outline-2 focus-visible:outline-action dark:text-[#f0f0f3]"
 	>
 		<span
 			aria-hidden
@@ -55,7 +55,7 @@ const ExpandButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: 
 		onClick={onClick}
 		aria-label={ariaLabel}
 		data-side-panel-toggle
-		className="flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-[#76b900]"
+		className="flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-action"
 	>
 		<img
 			src="/side-panel/collapse-right-light.svg"
@@ -135,7 +135,7 @@ const DragBar = ({
 			onPointerUp={onPointerUp}
 			onPointerCancel={onPointerUp}
 			onKeyDown={onKeyDown}
-			className={`group relative h-full w-3 shrink-0 cursor-col-resize touch-none border-l focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#76b900] ${DIVIDER_BORDER} ${DRAG_BAR_BG}`}
+			className={`group relative h-full w-3 shrink-0 cursor-col-resize touch-none border-l focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-action ${DIVIDER_BORDER} ${DRAG_BAR_BG}`}
 		>
 			<span
 				aria-hidden

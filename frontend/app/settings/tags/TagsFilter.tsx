@@ -26,7 +26,7 @@ type TagsFilterProps = {
 
 /** "AO-IL Menu Items": the same 32px row the sort menu uses. */
 const ITEM =
-	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-body transition-colors hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[#8ad21a]/12';
+	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-body transition-colors hover:bg-action-light-hover hover:text-action';
 
 const HEADING = 'py-1.5 pl-4 text-sm text-secondary';
 

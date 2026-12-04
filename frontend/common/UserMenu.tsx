@@ -100,7 +100,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 			{({ close }) => (
 				<>
 					<div className="flex items-center gap-2 bg-[var(--color-menu-header)] py-4 pl-3">
-						<div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#76b900] text-base font-semibold text-white">
+						<div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-action text-base font-semibold text-white">
 							{initial}
 						</div>
 						<div className="min-w-0 pr-3">

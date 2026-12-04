@@ -215,7 +215,7 @@ const CatalogCard = ({
 					<button
 						type="button"
 						aria-label={`About ${title}`}
-						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
+						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]"
 					>
 						<Icon name={IconName.Info} className="h-6 w-6" />
 					</button>
@@ -408,7 +408,7 @@ const DescriptionSuggestion = ({
 									type="button"
 									aria-label="Copy suggestion"
 									onClick={() => void navigator.clipboard?.writeText(suggestion)}
-									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
+									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]"
 								>
 									<Icon name={IconName.Copy} className="h-6 w-6" />
 								</button>
@@ -971,7 +971,7 @@ function renderComposerSection(
 									{values.map((v, i) => (
 										<li
 											key={`${v}-${i}`}
-											className="max-w-full min-w-0 rounded-lg bg-[#f1f8e5] px-2 py-0.5 text-[#76b900] dark:bg-[#8ad21a]/12 dark:text-[#8ad21a]"
+											className="max-w-full min-w-0 rounded-lg bg-action-light-hover px-2 py-0.5 text-action"
 										>
 											<Text text={v} />
 										</li>
@@ -1061,7 +1061,7 @@ function renderComposerSection(
 					}
 					rowClassName={
 						catalog
-							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:hover:bg-[#27272e] dark:hover:text-[#8ad21a]'
+							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-action-light-hover hover:text-action dark:border-[#2e2e33] dark:hover:bg-[#27272e]'
 							: 'border-b border-zinc-100 transition-colors hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50'
 					}
 					columns={section.columns.map((col) => {

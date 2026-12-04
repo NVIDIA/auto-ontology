@@ -72,7 +72,7 @@ export const TABLE_FRAME =
 
 /** A table row, with the design system's hover colours. */
 export const TABLE_ROW =
-	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#27272e] dark:hover:text-[#8ad21a]';
+	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-action-light-hover hover:text-action dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#27272e]';
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
 export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
@@ -82,7 +82,7 @@ export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIco
 		aria-label={label}
 		title={label}
 		onClick={onClick}
-		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] disabled:text-[#8d9096] dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a] dark:disabled:text-[#8a8a94]"
+		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action disabled:text-[#8d9096] dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:disabled:text-[#8a8a94]"
 	>
 		<Icon name={icon} className="h-6 w-6" />
 	</button>

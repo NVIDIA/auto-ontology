@@ -65,31 +65,29 @@ type Theme = 'light' | 'dark';
 // The icons are static, fixed-size files, so a plain <img> is all they need.
 /* eslint-disable @next/next/no-img-element */
 
-// Chat's hover state is the only one the design draws on a pale tile, so the
-// tile is a span behind the icon. The icon is one 36px file drawn exactly over
-// the default one, so the glyph does not shift when hover swaps them.
-const ChatHoverIcon = ({ theme }: { theme: Theme }) => {
-	const dark = theme === 'dark';
-
-	return (
-		<span
-			className={`${TILE} hidden rounded group-hover:block group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none ${
-				dark ? 'bg-action-light-hover' : 'bg-action-light-hover'
-			}`}
-		>
-			<img
-				src={dark ? '/nav/dark/chat-hover.svg' : '/nav/chat-hover.svg'}
-				alt=""
-				width={36}
-				height={36}
-				className={TILE}
-			/>
-		</span>
-	);
+// The default glyphs are drawn in the text color, so they double as masks: the hover and
+// selected states paint them with the accent (`bg-action`) on an accent tile, which the
+// design's baked-in lime files could not follow. Tailwind needs each URL written out whole.
+const GLYPH_MASK: Record<DesignIconName, string> = {
+	chat: '[mask-image:url(/nav/chat-default.svg)]',
+	discovery: '[mask-image:url(/nav/discovery-default.svg)]',
+	glossary: '[mask-image:url(/nav/glossary-default.svg)]',
+	observability: '[mask-image:url(/nav/observability-default.svg)]',
+	exploration: '[mask-image:url(/nav/exploration-default.svg)]',
+	data: '[mask-image:url(/nav/data-default.svg)]',
+	settings: '[mask-image:url(/nav/settings-default.svg)]',
 };
+
+const Glyph = ({ name }: { name: DesignIconName }) => (
+	<span
+		aria-hidden
+		className={`${TILE} bg-action [mask-position:center] [mask-repeat:no-repeat] [mask-size:36px_36px] ${GLYPH_MASK[name]}`}
+	/>
+);
 
 // One theme's icon states. Which theme shows is the page's color scheme,
 // decided in CSS by the wrapper in `DesignIcon`, so nothing waits on JavaScript.
+// Hover and selected sit on an accent tile; the tile is a span so it follows the theme.
 const IconStates = ({
 	name,
 	active,
@@ -103,13 +101,11 @@ const IconStates = ({
 
 	if (active) {
 		return (
-			<img
-				src={`${dir}/${name}-selected.svg`}
-				alt=""
-				width={36}
-				height={36}
-				className={TILE}
-			/>
+			<span
+				className={`${TILE} rounded-lg bg-action-selected group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none`}
+			>
+				<Glyph name={name} />
+			</span>
 		);
 	}
 
@@ -122,17 +118,11 @@ const IconStates = ({
 				height={36}
 				className={`${TILE} group-hover:hidden`}
 			/>
-			{name === 'chat' ? (
-				<ChatHoverIcon theme={theme} />
-			) : (
-				<img
-					src={`${dir}/${name}-hover.svg`}
-					alt=""
-					width={36}
-					height={36}
-					className={`${TILE} hidden group-hover:block`}
-				/>
-			)}
+			<span
+				className={`${TILE} hidden rounded bg-action-light-hover group-hover:block group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none`}
+			>
+				<Glyph name={name} />
+			</span>
 		</>
 	);
 };
@@ -173,8 +163,8 @@ export const NavRail = ({
 		// green on hover, a stronger green for the current page. The tile carries
 		// its own color, so the two meet without doubling up.
 		const labelColor = isActive
-			? '[--r:8px] [--row:#ddedbf] bg-action-selected text-action dark:[--row:rgba(138,210,26,0.28)] dark:bg-action-selected'
-			: '[--r:4px] [--row:transparent] text-body group-hover:[--row:#f1f8e5] group-hover:bg-action-light-hover group-hover:text-action dark:group-hover:[--row:rgba(138,210,26,0.12)] dark:group-hover:bg-action-light-hover';
+			? '[--r:8px] [--row:var(--color-action-selected)] bg-action-selected text-action'
+			: '[--r:4px] [--row:transparent] text-body group-hover:[--row:var(--color-action-light-hover)] group-hover:bg-action-light-hover group-hover:text-action';
 
 		const fallbackIconColor = isActive
 			? 'rounded-lg group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none bg-action-selected text-action'

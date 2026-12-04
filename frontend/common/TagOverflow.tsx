@@ -9,7 +9,7 @@ import { Tooltip } from '@nvidia/foundations-react-core';
 import { TOOLTIP_CLASS } from '@/common/Text';
 
 const PILL =
-	'inline-flex h-6 shrink-0 items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[#76b900] dark:text-[#8ad21a]';
+	'inline-flex h-6 shrink-0 items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-action';
 const GAP = 4;
 
 /**
