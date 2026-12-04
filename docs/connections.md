@@ -105,6 +105,13 @@ managed file connections, including active file URLs in `CONNECTION_STRINGS`.
 A busy cleanup request returns HTTP 409 and
 releases its worker slot.
 
+A semantic reset is a separate administrator operation. The web API requires
+`semanticCompilation:manage` to reset one database or the entire semantic
+layer, including managed file sources. It preserves the database files and their
+saved connections. The internal service listeners trust their network. Compose
+publishes ports 3001 and 3002 on host loopback by default. Services in the
+Compose network continue using their service names.
+
 The frontend, API and ingestion service must share a randomly generated `AUTH_SECRET`
 of at least 32 bytes. Settings signs its authorized requests for managed files,
 including connection listing. The API signs each immediate ingestion notification
