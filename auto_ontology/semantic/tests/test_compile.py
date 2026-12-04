@@ -38,6 +38,7 @@ def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
             semantic_compile, "build_semantic_embedder", return_value=MagicMock()
         ),
         patch.object(semantic_compile, "compile_semantic_layer", return_value=1),
+        patch.object(semantic_compile, "embed_semantic_database", return_value=0),
         patch.object(semantic_compile, "is_cancelled", return_value=False),
         patch.object(semantic_compile, "resolve_term_families", return_value=0),
         patch.object(semantic_compile, "resolve_extension_tables", return_value=0),
@@ -67,6 +68,38 @@ def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
     assert events == ["unmatched", "report"]
     assert "1 placeholder Term(s)" in caplog.text
     assert "Order Customer Map" in caplog.text
+
+
+def test_existing_semantic_vectors_are_refreshed_after_compilation() -> None:
+    with (
+        patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
+        patch.object(
+            semantic_compile, "build_semantic_embedder", return_value=MagicMock()
+        ),
+        patch.object(semantic_compile, "compile_semantic_layer", return_value=0),
+        patch.object(
+            semantic_compile, "embed_semantic_database", return_value=3
+        ) as refresh,
+        patch.object(semantic_compile, "is_cancelled", return_value=False),
+        patch.object(semantic_compile, "resolve_term_families", return_value=0),
+        patch.object(semantic_compile, "resolve_extension_tables", return_value=0),
+        patch.object(semantic_compile, "resolve_semantic_fks", return_value=0),
+        patch.object(semantic_compile, "attach_unmatched_fk_columns", return_value=0),
+        patch(
+            "auto_ontology.semantic.sql_attribute_suggester.suggest_sql_attributes",
+            return_value=0,
+        ),
+        patch.object(
+            semantic_compile, "build_bridge_tables_sql_attributes", return_value=0
+        ),
+        patch.object(semantic_compile, "describe_column_attributes", return_value=0),
+        patch.object(
+            semantic_compile, "fetch_fallback_term_names_for_database", return_value=[]
+        ),
+    ):
+        semantic_compile._run_semantic_compilation("dbx")
+
+    refresh.assert_called_once_with("dbx")
 
 
 def test_a_failed_fallback_count_does_not_fail_reporting(

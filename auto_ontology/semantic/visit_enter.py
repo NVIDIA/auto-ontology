@@ -18,11 +18,15 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 import pandas as pd
+from sqlalchemy import select
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import is_infrastructure_error
+from auto_ontology.dal import schema as s
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
+    _merge_column_distinct_values,
+    _merge_column_sample_values,
     clear_column_values,
     mark_table_as_junction,
     set_not_useful_columns,
@@ -33,9 +37,11 @@ from auto_ontology.dal.datasources import (
     store_column_uniqueness,
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.dal.session import store
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
 from auto_ontology.dal.terms import (
+    _embedding_input_from_table_attrs,
     fetch_terms_and_attributes_for_table,
     upsert_table_term,
 )
@@ -422,6 +428,40 @@ def _keep_persisted_sample(value: Any) -> bool:
     return len(_sample_key(value)) <= _MAX_SAMPLE_VALUE_LEN
 
 
+def _sampled_table(
+    connector: "SQLDatabase",
+    table: dict[str, Any],
+    columns: list[str] | None,
+) -> pd.DataFrame:
+    """Run the bounded row sample through the connector's sampling hook.
+
+    ``SQLDatabase.sampled_table`` gives ClickHouse a place to expand
+    parameterized views. Lightweight connectors and test doubles predating that
+    hook still need the historical ``SELECT ... LIMIT`` behaviour, so fall back
+    to ``execute`` when the method is unavailable.
+    """
+    sampled_table = getattr(connector, "sampled_table", None)
+    if callable(sampled_table):
+        return sampled_table(
+            table.get("schema_name"),
+            table["name"],
+            columns=columns,
+            limit=_PROFILING_SAMPLE_LIMIT,
+            timeout_s=_PROFILING_QUERY_TIMEOUT_SECONDS,
+        )
+    dialect = getattr(connector, "dialect", None)
+    selected = (
+        "*"
+        if columns is None
+        else ", ".join(quoted_identifier(name, dialect) for name in columns)
+    )
+    qualified = connector.qualify(table.get("schema_name"), table["name"])
+    return execute_capped(
+        connector,
+        f"SELECT {selected} FROM {qualified} LIMIT {_PROFILING_SAMPLE_LIMIT}",
+    )
+
+
 def _distinct_values_if_low_cardinality(
     connector: "SQLDatabase",
     qualified: str,
@@ -625,10 +665,10 @@ def calculate_columns_profiling(
 
     if pii_columns is None:
         pii_columns = pii_column_names(columns)
+    selected = None
     if pii_columns:
-        dialect = getattr(connector, "dialect", None)
         selected = [
-            quoted_identifier(name, dialect)
+            name
             for col in columns
             if (name := col.get("name")) and name not in pii_columns
         ]
@@ -638,15 +678,9 @@ def calculate_columns_profiling(
                 table_name,
             )
             return {}
-        select_list = ", ".join(selected)
-    else:
-        select_list = "*"
 
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT {select_list} FROM {qualified} LIMIT {_PROFILING_SAMPLE_LIMIT}",
-        )
+        df = _sampled_table(connector, table, selected)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -937,7 +971,20 @@ def calculate_columns_profiling(
 
     table_id = table["id"]
     if capture_sample_values:
-        store_column_sample_values(table_id, sample_values)
+        low_cardinality = {
+            name: values
+            for name, values in sample_values.items()
+            if str(type_by_column.get(name) or "")
+            .casefold()
+            .startswith("lowcardinality(")
+        }
+        ordinary = {
+            name: values
+            for name, values in sample_values.items()
+            if name not in low_cardinality
+        }
+        store_column_sample_values(table_id, ordinary)
+        _merge_column_sample_values(table_id, low_cardinality)
     if profile_uniqueness:
         store_column_uniqueness(table_id, uniqueness)
         store_column_distinct_ratios(table_id, distinct_ratios)
@@ -945,6 +992,100 @@ def calculate_columns_profiling(
         store_column_date_formats(table_id, date_formats)
 
     return profiling
+
+
+def enrich_low_cardinality_values(connector: "SQLDatabase", database_name: str) -> int:
+    """Persist the complete source vocabulary of every ``LowCardinality`` column.
+
+    This is additive by design. A dictionary can gain values between ingests,
+    but absence from a later read cannot prove an old value was removed, so
+    existing samples are merged with the newly observed set. Both the visible
+    ``sample_values`` and key-oriented ``distinct_values`` receive the full set.
+    Values of PII-tagged columns are skipped and their stored profiles are left
+    untouched; the normal PII propagation path owns clearing them.
+
+    Returns the number of columns whose values were stored.
+    """
+    get_values = getattr(connector, "get_low_cardinality_values", None)
+    if get_values is None:
+        return 0
+    try:
+        columns = connector.get_columns()
+        source_values = get_values(columns)
+        if source_values:
+            source_values = {
+                key: [_json_ready_sample(value) for value in values]
+                for key, values in source_values.items()
+            }
+    except Exception:
+        logger.warning(
+            "Could not discover LowCardinality values for %s",
+            database_name,
+            exc_info=True,
+        )
+        return 0
+    if not source_values:
+        return 0
+
+    rows = store().query_read(
+        select(
+            s.catalog_database.c.name.label("database_name"),
+            s.catalog_schema.c.name.label("table_schema"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_column.c.name.label("column_name"),
+        )
+        .select_from(
+            s.catalog_database.join(
+                s.catalog_schema,
+                s.catalog_schema.c.database_id == s.catalog_database.c.id,
+            )
+            .join(s.catalog_table, s.catalog_table.c.schema_id == s.catalog_schema.c.id)
+            .join(s.catalog_column, s.catalog_column.c.table_id == s.catalog_table.c.id)
+        )
+        .where(s.catalog_database.c.name == database_name)
+    )
+    catalog_by_key = {
+        (row["table_schema"], row["table_name"], row["column_name"]): row
+        for row in rows
+    }
+    matched_ids = [
+        catalog_by_key[key]["column_id"]
+        for key in source_values
+        if key in catalog_by_key
+    ]
+    try:
+        pii_ids = pii_tagged_column_ids(matched_ids)
+    except Exception:
+        logger.warning(
+            "Could not read PII tags before storing LowCardinality values for %s; "
+            "the values were not stored",
+            database_name,
+            exc_info=True,
+        )
+        return 0
+
+    by_table: dict[str, tuple[str, dict[str, list]]] = {}
+    matched = 0
+    for key, values in source_values.items():
+        row = catalog_by_key.get(key)
+        if row is None or row["column_id"] in pii_ids:
+            continue
+        table_id = row["table_id"]
+        table_values = by_table.setdefault(table_id, (row["table_name"], {}))[1]
+        table_values[row["column_name"]] = list(values)
+        matched += 1
+
+    for table_id, (table_name, values) in by_table.items():
+        _merge_column_sample_values(table_id, values)
+        _merge_column_distinct_values(table_id, values)
+        logger.info(
+            "[%s] Stored complete LowCardinality values for %d column(s)",
+            table_name,
+            len(values),
+        )
+    return matched
 
 
 def process_table(
@@ -1206,6 +1347,7 @@ def process_table(
         # Fetch persisted terms — used for embedding.
         try:
             terms, attrs = fetch_terms_and_attributes_for_table(table_id)
+            attrs = _embedding_input_from_table_attrs(attrs)
             for attr in attrs:
                 if attr.get("term_name"):
                     attrs_by_term[attr["term_name"]].append(attr)

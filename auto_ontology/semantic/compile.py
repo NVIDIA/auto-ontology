@@ -16,7 +16,10 @@ from auto_ontology.semantic.attribute_descriptions import describe_column_attrib
 from auto_ontology.semantic.bridge_tables import build_bridge_tables_sql_attributes
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
-from auto_ontology.semantic.embed import build_semantic_embedder
+from auto_ontology.semantic.embed import (
+    build_semantic_embedder,
+    embed_semantic_database,
+)
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 from auto_ontology.semantic.term_families import resolve_term_families
@@ -111,6 +114,21 @@ def _run_semantic_compilation(
     logger.info("=" * 60)
     logger.info("Semantic compilation finished — %d table visits", count)
     logger.info("=" * 60)
+
+    # Tables that already had Terms were deliberately skipped above, but their
+    # source-owned sample values may have changed during ingest. Refresh the
+    # embodied semantic layer by id without recompiling or replacing curated
+    # Terms.
+    if not is_cancelled():
+        try:
+            refreshed = embed_semantic_database(database_name)
+            logger.info("Semantic value vectors refreshed: %d", refreshed)
+        except Exception:
+            logger.warning(
+                "Could not refresh existing semantic value vectors for %s",
+                database_name,
+                exc_info=True,
+            )
 
     # The stages below are the long tail — FK resolution alone has run
     # past 300s on one database — and none of them is required for the Terms

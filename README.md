@@ -162,7 +162,11 @@ databases, and people refine it. Semantic compilation starts once you turn it
 on in **Settings → Management**.
 
 - **Catalog ingest:** read tables, columns, keys, views, and query history; tag
-  PII if you turn on PII detection; embed tables and columns in pgvector.
+  PII if you turn on PII detection; embed tables and columns in pgvector. For
+  ClickHouse, dictionary-backed `LowCardinality` columns also receive their
+  complete non-null value set. Re-running ingest adds newly observed values in
+  place and upserts embeddings by catalog id, without clearing the database's
+  existing vectors.
 - **Per table:** profile values with SQL. A model finds foreign key candidates
   and junction tables, writes column descriptions, and names the terms.
 - **Across tables:** group copies of a schema into term families, and link

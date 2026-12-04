@@ -56,6 +56,10 @@ def _withhold(
             f"{_MODULE}.fetch_terms_and_attributes_for_table",
             return_value=(_TERMS, _ATTRS),
         ),
+        patch(
+            f"{_MODULE}._embedding_input_from_table_attrs",
+            side_effect=lambda rows: rows,
+        ),
         patch(f"{_MODULE}.build_semantic_embedder", return_value=embedder),
     ):
         return withhold_pii_column_values()

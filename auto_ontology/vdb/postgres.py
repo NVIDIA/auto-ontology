@@ -490,6 +490,59 @@ class PostgresVDB:
         )
         return deleted
 
+    def ids_by_database(self, database_name: str) -> set[str]:
+        """The metadata ids currently stored for *database_name*.
+
+        Used by incremental catalog ingestion to find vectors whose source
+        Table or Column disappeared without deleting and rebuilding every
+        other row in the collection.
+        """
+        if not database_name or not self._table_exists():
+            return set()
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        SELECT DISTINCT langchain_metadata ->> 'id'
+                        FROM {table}
+                        WHERE {database} = %s
+                          AND langchain_metadata ->> 'id' IS NOT NULL
+                        """
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    ),
+                    (database_name,),
+                )
+                return {str(row[0]) for row in cur.fetchall() if row[0] is not None}
+
+    def delete_by_ids(self, node_ids: list[str]) -> int:
+        """Delete several rows by metadata id, preserving every other database."""
+        ids = list(dict.fromkeys(str(node_id) for node_id in node_ids if node_id))
+        if not ids or not self._table_exists():
+            return 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        DELETE FROM {table}
+                        WHERE langchain_metadata ->> 'id' = ANY(%s)
+                        """
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name)
+                    ),
+                    (ids,),
+                )
+                deleted = cur.rowcount
+        logger.info(
+            "PostgresVDB.delete_by_ids: deleted %d rows from %s",
+            deleted,
+            self.collection_name,
+        )
+        return deleted
+
     def delete_by_id(self, node_id: str) -> int:
         """Delete every row whose metadata ``id`` matches ``node_id``.
 

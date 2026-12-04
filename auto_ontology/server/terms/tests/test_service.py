@@ -94,7 +94,7 @@ def test_a_rename_re_embeds_from_the_column_description(
 
     service.update_column_attribute("term-1", "attr-1", name="Order Total")
 
-    embedder.vdb.delete_by_id.assert_called_once_with("attr-1")
+    embedder.vdb.delete_by_id.assert_not_called()
     (_, (attr,)) = embedder.embed_term.call_args.args
     assert attr["column_description"] == "Order total"
     assert attr["family_prefix"] == "NEW_"

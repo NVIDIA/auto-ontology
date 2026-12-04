@@ -52,6 +52,7 @@ from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
 from auto_ontology.utils.sample_values import (
     dump_sample_values,
     parse_sample_values,
+    render_sample_value,
     stringify_sample_values,
 )
 
@@ -507,6 +508,44 @@ def _set_column_property(table_id: str, values: dict[str, Any], column: str) -> 
     )
 
 
+def _merge_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
+    """Add value observations to a table's column samples without replacing them.
+
+    This is for values read from source-owned dictionaries, where a later
+    ingest can discover an addition but cannot prove an older value has gone
+    away. Equality is based on the rendered value so an existing scalar and a
+    newly discovered one compare the same way regardless of the JSON round
+    trip, while values already stored under another scalar type remain
+    distinct.
+    """
+    names = list(samples)
+    if not names:
+        return
+    existing_rows = store().query_read(
+        select(s.catalog_column.c.name, s.catalog_column.c.sample_values).where(
+            s.catalog_column.c.table_id == table_id,
+            s.catalog_column.c.name.in_(names),
+        )
+    )
+    existing_by_name = {row["name"]: row["sample_values"] for row in existing_rows}
+    merged: dict[str, str] = {}
+    for name, incoming in samples.items():
+        current = parse_sample_values(existing_by_name.get(name)) or []
+        values = list(current)
+        seen = {render_sample_value(value) for value in current}
+        for value in incoming:
+            if value is None:
+                continue
+            key = render_sample_value(value)
+            if key not in seen:
+                seen.add(key)
+                values.append(value)
+        encoded = dump_sample_values(values)
+        if encoded is not None:
+            merged[name] = encoded
+    _set_column_property(table_id, merged, "sample_values")
+
+
 def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
     """Write sample values, JSON-encoded, onto a table's columns.
 
@@ -569,6 +608,41 @@ def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
         {name: bool(flag) for name, flag in uniqueness.items()},
         "is_unique",
     )
+
+
+def _merge_column_distinct_values(table_id: str, values: dict[str, list]) -> None:
+    """Add distinct values onto a table's columns without dropping prior values.
+
+    Like :func:`_merge_column_sample_values`, this is for source-owned
+    dictionaries: a later ingest can add a member, while an omitted member is
+    not evidence that it disappeared. Existing values retain their order.
+    """
+    names = list(values)
+    if not names:
+        return
+    existing_rows = store().query_read(
+        select(s.catalog_column.c.name, s.catalog_column.c.distinct_values).where(
+            s.catalog_column.c.table_id == table_id,
+            s.catalog_column.c.name.in_(names),
+        )
+    )
+    existing_by_name = {row["name"]: row["distinct_values"] for row in existing_rows}
+    merged: dict[str, str] = {}
+    for name, incoming in values.items():
+        current = parse_sample_values(existing_by_name.get(name)) or []
+        candidates = list(current)
+        seen = {render_sample_value(value) for value in current}
+        for value in incoming:
+            if value is None:
+                continue
+            key = render_sample_value(value)
+            if key not in seen:
+                seen.add(key)
+                candidates.append(value)
+        encoded = dump_sample_values(candidates)
+        if encoded is not None:
+            merged[name] = encoded
+    _set_column_property(table_id, merged, "distinct_values")
 
 
 def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None:

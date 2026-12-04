@@ -609,11 +609,16 @@ def test_tables_in_another_database_do_not_use_up_the_limit(
     monkeypatch.setattr(
         tool,
         "_get_candidates_information",
-        lambda *a, **k: [
-            {"id": "t-other", "label": "Table", "name": "customers"},
-            {"id": "t-customers", "label": "Table", "name": "customers"},
-        ],
+        lambda retriever, query, *a, **k: (
+            [
+                {"id": "t-other", "label": "Table", "name": "customers"},
+                {"id": "t-customers", "label": "Table", "name": "customers"},
+            ]
+            if retriever is DATA_STORE
+            else [CUSTOMER_TERM]
+        ),
     )
+    monkeypatch.setattr(tool, "fetch_semantic_coverage", lambda *_: (set(), set()))
 
     text = tool.retrieve(_ctx(), "customers")
 

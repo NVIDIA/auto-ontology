@@ -256,8 +256,8 @@ def _embed_and_ingest_rows(rows: list[dict[str, Any]], vdb: Any) -> int:
     if not rows:
         return 0
     embedded = embed_rows(rows, get_embed_params(), what="imported")
-    write_embedded_rows(vdb, embedded)
-    return len(embedded)
+    written = write_embedded_rows(vdb, embedded, upsert=True)
+    return written
 
 
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:

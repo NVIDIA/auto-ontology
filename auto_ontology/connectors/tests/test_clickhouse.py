@@ -12,6 +12,7 @@ JSONCompact body, so no ClickHouse has to be reachable.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -20,6 +21,7 @@ import pandas as pd
 import pytest
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.table_filter import TableFilter
 from auto_ontology.connectors.clickhouse import (
     ClickHouseDatabase,
     ClickHouseError,
@@ -387,6 +389,268 @@ def test_get_columns_derives_nullability_from_the_type() -> None:
         "tag": True,
         # An array that may hold nulls is not itself a nullable column.
         "tags": False,
+    }
+
+
+def test_get_columns_infers_parameterized_view_result_shape() -> None:
+    """A parameterized view has no system.columns rows until it is queried."""
+    db, server = _database()
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("column_name", "String"),
+            ("data_type", "String"),
+            ("ordinal_position", "UInt64"),
+        ],
+        [["analytics", "orders", "id", "UInt64", 1]],
+    )
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("view_definition", "String"),
+        ],
+        [
+            [
+                "analytics",
+                "scoped_orders",
+                "CREATE VIEW analytics.scoped_orders AS "
+                "SELECT id, cityHash64(id) AS digest FROM remote_orders "
+                "WHERE tenant_id IN ({tenants:Array(String)})",
+            ]
+        ],
+    )
+    server.queue_rows(
+        [("id", "UInt64"), ("digest", "UInt64")],
+        [],
+    )
+
+    frame = db.get_columns()
+
+    assert frame[["table_name", "column_name", "data_type"]].to_dict(
+        orient="records"
+    ) == [
+        {"table_name": "orders", "column_name": "id", "data_type": "UInt64"},
+        {
+            "table_name": "scoped_orders",
+            "column_name": "id",
+            "data_type": "UInt64",
+        },
+        {
+            "table_name": "scoped_orders",
+            "column_name": "digest",
+            "data_type": "UInt64",
+        },
+    ]
+    assert frame.iloc[-2:]["ordinal_position"].tolist() == [1, 2]
+    assert frame.iloc[-2:]["is_nullable"].tolist() == [False, False]
+    statement = server.statements[2]
+    assert statement.startswith("SELECT * FROM (SELECT id, cityHash64(id)")
+    assert statement.endswith(") LIMIT 0")
+    assert "WHERE tenant_id IN" in statement
+    assert server.params[2]["param_tenants"] == ["[]"]
+    assert "max_result_rows" not in server.params[2]
+
+
+def test_get_columns_does_not_query_views_already_described() -> None:
+    """Do not execute every view's definition merely because it is a view."""
+    db, server = _database()
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("column_name", "String"),
+            ("data_type", "String"),
+            ("ordinal_position", "UInt64"),
+        ],
+        [["analytics", "orders", "id", "UInt64", 1]],
+    )
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("view_definition", "String"),
+        ],
+        [
+            [
+                "analytics",
+                "orders",
+                "CREATE VIEW analytics.orders AS SELECT id FROM base",
+            ]
+        ],
+    )
+
+    frame = db.get_columns()
+
+    assert frame["column_name"].tolist() == ["id"]
+    assert len(server.statements) == 2
+
+
+def test_sampled_table_expands_a_parameterized_view() -> None:
+    """Profiling must bind placeholders before querying the relation."""
+    db, server = _database()
+    server.queue_rows(
+        [
+            ("table_schema", "String"),
+            ("table_name", "String"),
+            ("view_definition", "String"),
+        ],
+        [
+            [
+                "analytics",
+                "scoped_orders",
+                "CREATE VIEW analytics.scoped_orders AS "
+                "SELECT id, cityHash64(id) AS digest FROM remote_orders "
+                "WHERE tenant_id IN ({tenants:Array(String)})",
+            ]
+        ],
+    )
+    server.queue_rows(
+        [("id", "UInt64"), ("digest", "UInt64")],
+        [[1, 99]],
+    )
+
+    frame = db.sampled_table(
+        "analytics",
+        "scoped_orders",
+        columns=None,
+        limit=1000,
+        timeout_s=120,
+    )
+
+    assert frame.to_dict(orient="records") == [{"id": 1, "digest": 99}]
+    assert server.statements[0].strip().startswith("SELECT")
+    assert "database AS table_schema" in server.statements[0]
+    assert server.statements[1].startswith("SELECT * FROM (SELECT id")
+    assert server.statements[1].endswith(") LIMIT 1000")
+    assert server.params[1]["param_tenants"] == ["[]"]
+    assert server.params[1]["max_execution_time"] == ["120"]
+
+
+def test_get_low_cardinality_values_reads_every_matching_column() -> None:
+    db, server = _database()
+    server.queue_rows(
+        [
+            ("__lc_0", "Array(String)"),
+            ("__lc_1", "Array(String)"),
+        ],
+        [[["open", "closed", "banned"], ["INFO", "ERROR"]]],
+    )
+    columns = pd.DataFrame(
+        [
+            {
+                "table_schema": "analytics",
+                "table_name": "orders",
+                "column_name": "status",
+                "data_type": "LowCardinality(String)",
+            },
+            {
+                "table_schema": "analytics",
+                "table_name": "orders",
+                "column_name": "level",
+                "data_type": "LowCardinality(Nullable(String))",
+            },
+            {
+                "table_schema": "analytics",
+                "table_name": "orders",
+                "column_name": "comment",
+                "data_type": "String",
+            },
+        ]
+    )
+
+    values = db.get_low_cardinality_values(columns)
+
+    assert values == {
+        ("analytics", "orders", "status"): ["open", "closed", "banned"],
+        ("analytics", "orders", "level"): ["INFO", "ERROR"],
+    }
+    statement = server.statements[0]
+    assert statement.startswith("SELECT ")
+    assert 'groupUniqArray("status")' in statement
+    assert 'groupUniqArray("level")' in statement
+    assert '"analytics"."orders"' in statement
+    assert '"comment"' not in statement
+
+
+def test_get_low_cardinality_values_respects_the_table_filter() -> None:
+    db, server = _database()
+    db.table_filter = TableFilter(deny=re.compile(r"^denied$"))
+    columns = pd.DataFrame(
+        [
+            {
+                "table_schema": "analytics",
+                "table_name": "allowed",
+                "column_name": "status",
+                "data_type": "LowCardinality(String)",
+            },
+            {
+                "table_schema": "analytics",
+                "table_name": "denied",
+                "column_name": "status",
+                "data_type": "LowCardinality(String)",
+            },
+        ]
+    )
+    server.queue_rows([("__lc_0", "Array(String)")], [[["ok"]]])
+
+    values = db.get_low_cardinality_values(columns)
+
+    assert values == {("analytics", "allowed", "status"): ["ok"]}
+    assert len(server.statements) == 1
+
+
+def test_get_low_cardinality_values_keeps_other_tables_when_one_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    db, server = _database()
+    server.queue_error(
+        400,
+        "Code: 306. DB::Exception: Aggregate function groupUniqArray has "
+        "too many values",
+    )
+    server.queue_rows([("__lc_0", "Array(String)")], [[["ok"]]])
+    columns = pd.DataFrame(
+        [
+            {
+                "table_schema": "analytics",
+                "table_name": "first",
+                "column_name": "status",
+                "data_type": "LowCardinality(String)",
+            },
+            {
+                "table_schema": "analytics",
+                "table_name": "second",
+                "column_name": "status",
+                "data_type": "LowCardinality(String)",
+            },
+        ]
+    )
+
+    with caplog.at_level("WARNING"):
+        values = db.get_low_cardinality_values(columns)
+
+    assert values == {("analytics", "second", "status"): ["ok"]}
+    assert "Aggregate function groupUniqArray has too many values" in caplog.text
+
+
+def test_get_low_cardinality_values_omits_the_value_set_on_null() -> None:
+    db, server = _database()
+    server.queue_rows([("__lc_0", "Array(String)")], [[[]]])
+    columns = pd.DataFrame(
+        [
+            {
+                "table_schema": "analytics",
+                "table_name": "orders",
+                "column_name": "status",
+                "data_type": "LowCardinality(String)",
+            }
+        ]
+    )
+
+    assert db.get_low_cardinality_values(columns) == {
+        ("analytics", "orders", "status"): []
     }
 
 

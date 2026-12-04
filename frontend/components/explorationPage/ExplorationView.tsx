@@ -212,30 +212,30 @@ export const ExplorationView = () => {
 		activeNodeIdRef.current = activeNodeId;
 	}, [activeNodeId]);
 	const [hoveredNodePosition, setHoveredNodePosition] = useState<HoveredNode | null>(null);
-	const [selectedSemanticEdgeId, setSelectedSemanticEdgeId] = useState<string | null>(null);
+	const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 	// The real hop chain behind each currently-expanded connection (see
 	// `expandSemanticConnection`), keyed by edge id — fetched from
 	// `explorationApi.getSemanticLinkPath`. A missing key means that edge's
 	// request is still in flight (`ConnectionDetails` in
 	// `ActiveExpansionCard.tsx` treats `undefined` the same as `null`,
 	// distinct from `[]`, an edge whose two terms genuinely share no path),
-	// read via `activeSemanticConnectionEntity`'s `connectionHops` below.
+	// read via `activeConnectionEntity`'s `connectionHops` below.
 	// Kept as one map (rather than a single "current" value) so multiple
 	// connections can be expanded at once, each remembering its own hops —
 	// same rationale as `expandedNodesById` below for node expansions.
 	const [connectionHopsByEdgeId, setConnectionHopsByEdgeId] = useState<
 		Map<string, ExplorationLinkPathHopDto[]>
 	>(new Map());
-	// Mirrors `selectedSemanticEdgeId` for the same reason every other ref
+	// Mirrors `selectedEdgeId` for the same reason every other ref
 	// in this file mirrors its state — `loadSemanticLinkPath`'s fetch can
 	// resolve after the user has already clicked a different edge (or
 	// deselected entirely), and this lets it recognize that and bail
 	// instead of clobbering a newer selection's own path/highlight with a
 	// stale response.
-	const selectedSemanticEdgeIdRef = useRef<string | null>(null);
+	const selectedEdgeIdRef = useRef<string | null>(null);
 	useEffect(() => {
-		selectedSemanticEdgeIdRef.current = selectedSemanticEdgeId;
-	}, [selectedSemanticEdgeId]);
+		selectedEdgeIdRef.current = selectedEdgeId;
+	}, [selectedEdgeId]);
 	// Which nodes/edges to highlight (dimming everything else) — set by
 	// `handleSelectEdge` when a `relationship` edge on either layer is
 	// clicked; see `HighlightedPath` in `GraphCanvas.tsx`.
@@ -623,6 +623,7 @@ export const ExplorationView = () => {
 							`${tableNode.databaseId}|${tableNode.schemaId}|${tableNode.id}`,
 						),
 						sqlText: query.sql,
+						sqlProfile: query.profile ?? undefined,
 					});
 				});
 			}
@@ -1501,7 +1502,7 @@ export const ExplorationView = () => {
 			// toggle back on the very thing that expanded it (see
 			// `handleSelectEdge`) — never as a side effect of clicking
 			// something else.
-			setSelectedSemanticEdgeId(null);
+			setSelectedEdgeId(null);
 			setHighlightedPath(null);
 			setRelationshipsNodeId(null);
 			setDataDetailsType(null);
@@ -1838,7 +1839,7 @@ export const ExplorationView = () => {
 			// reducers actually read — see that effect's own comment, and
 			// `handleSelectNode`'s, for why that stale-ref race is a bug
 			// rather than a harmless extra repaint.
-			if (selectedSemanticEdgeIdRef.current === edgeId) {
+			if (selectedEdgeIdRef.current === edgeId) {
 				setHighlightedPath({
 					nodeIds: Array.from(pathNodeIds),
 					edgeKeys: Array.from(pathEdgeKeys),
@@ -1871,67 +1872,51 @@ export const ExplorationView = () => {
 		[collapseExpansion],
 	);
 
-	// Only ever fires for a Semantic-layer (Term↔Term) edge — a Data-layer
-	// (Table↔Table) one is drawn with the click-inert `structural` kind
-	// instead (see `buildGraphologyGraph` in `GraphCanvas.tsx`), since that
-	// edge's own SQL query/foreign key details are no longer surfaced here.
-	// Clicking a connection toggles its own expansion exactly like
-	// double-clicking a node does (see `handleDoubleClickNode`): clicking an
-	// already-expanded connection collapses it back down, and clicking a
-	// not-yet-expanded one expands it — without collapsing any *other*
-	// connection (or node) that's already expanded, same guarantee every
-	// other expansion on this graph gives.
+	// Clicking either layer's edge opens the shared connection card. Data edges
+	// already carry their FK column pairs, so they open immediately. Semantic
+	// edges first fetch the ordered table/column/attribute path between terms.
 	const handleSelectEdge = useCallback(
 		(edgeId: string) => {
 			setActiveNodeId(null);
-			if (expandedConnectionIdsRef.current.has(edgeId)) {
+			if (
+				layer === ExplorationLayer.Semantic &&
+				expandedConnectionIdsRef.current.has(edgeId)
+			) {
 				collapseSemanticConnection(edgeId);
-				if (selectedSemanticEdgeIdRef.current === edgeId) {
-					setSelectedSemanticEdgeId(null);
+				if (selectedEdgeIdRef.current === edgeId) {
+					setSelectedEdgeId(null);
 					setHighlightedPath(null);
 				}
 				return;
 			}
-
-			setSelectedSemanticEdgeId(edgeId);
-			const link = semanticGraph.links.find(
+			setSelectedEdgeId(edgeId);
+			const links = layer === ExplorationLayer.Data ? dataGraph.links : semanticGraph.links;
+			const link = links.find(
 				(candidate) => `${candidate.source}:${candidate.target}` === edgeId,
 			);
 			if (link == null) {
+				setSelectedEdgeId(null);
 				setHighlightedPath(null);
 				return;
 			}
-			// Highlights just the two terms/edge immediately, then widens to
-			// the full hop chain once `expandSemanticConnection` resolves —
-			// so there's no flash of a fully-undimmed graph while that
-			// request is in flight.
 			setHighlightedPath({ nodeIds: [link.source, link.target], edgeKeys: [edgeId] });
-			void expandSemanticConnection(link.source, link.target, edgeId);
+			if (layer === ExplorationLayer.Semantic) {
+				void expandSemanticConnection(link.source, link.target, edgeId);
+			}
 		},
-		[semanticGraph.links, expandSemanticConnection, collapseSemanticConnection],
+		[
+			dataGraph.links,
+			semanticGraph.links,
+			layer,
+			expandSemanticConnection,
+			collapseSemanticConnection,
+		],
 	);
 
-	// `GraphCanvas`'s own effect tears down and rebuilds its `graphology`/
-	// controller from scratch whenever `graph` changes (see its own doc
-	// comment) — switching layer always does, and so does narrowing the
-	// data graph by database. These refs otherwise keep marking nodes as
-	// "already expanded" from the graph just left, so re-expanding the
-	// very same node on the freshly-rebuilt (graft-free) canvas would
-	// silently no-op. Iterates `expandedIdsRefs` (every one of them,
-	// together) rather than `.clear()`-ing each by name, so a future
-	// expansion kind's ref can't be added elsewhere and forgotten here.
-	//
-	// Also drops any id flagged mid-flight (collapsed before its own
-	// `expandXNode` fetch resolved — see `collapseExpansion`). Left
-	// uncleared, a stale entry here would silently swallow a *later*,
-	// unrelated `expandXNode` call for the same id after this canvas is
-	// rebuilt — its own pending-cancel guard would find this leftover
-	// entry and bail without grafting anything, even though nothing is
-	// actually pending anymore.
 	const clearGraphInteraction = useCallback(() => {
 		setActiveNodeId(null);
 		setHoveredNodePosition(null);
-		setSelectedSemanticEdgeId(null);
+		setSelectedEdgeId(null);
 		setHighlightedPath(null);
 		setRelationshipsNodeId(null);
 		setDataDetailsType(null);
@@ -2046,12 +2031,12 @@ export const ExplorationView = () => {
 		() => graph.nodes.find((node) => node.id === hoveredNodePosition?.id) ?? null,
 		[graph.nodes, hoveredNodePosition?.id],
 	);
-	const selectedSemanticEdge = useMemo(
+	const selectedEdge = useMemo(
 		() =>
 			graph.links.find(
-				(link) => `${link.source}:${link.target}` === selectedSemanticEdgeId,
+				(link) => `${link.source}:${link.target}` === selectedEdgeId,
 			) ?? null,
-		[graph.links, selectedSemanticEdgeId],
+		[graph.links, selectedEdgeId],
 	);
 	// Memoized (rather than plain `const`s recomputed every render) since
 	// `graph.nodes` is typically hundreds of nodes and every hover move
@@ -2059,59 +2044,61 @@ export const ExplorationView = () => {
 	// — without this, moving the mouse re-scanned it twice on every single
 	// frame for a value that only actually changes when the graph itself or
 	// the selected connection does.
-	const semanticEdgeSourceName = useMemo(
-		() => graph.nodes.find((node) => node.id === selectedSemanticEdge?.source)?.name ?? '',
-		[graph.nodes, selectedSemanticEdge],
+	const edgeSourceName = useMemo(
+		() => graph.nodes.find((node) => node.id === selectedEdge?.source)?.name ?? '',
+		[graph.nodes, selectedEdge],
 	);
-	const semanticEdgeTargetName = useMemo(
-		() => graph.nodes.find((node) => node.id === selectedSemanticEdge?.target)?.name ?? '',
-		[graph.nodes, selectedSemanticEdge],
+	const edgeTargetName = useMemo(
+		() => graph.nodes.find((node) => node.id === selectedEdge?.target)?.name ?? '',
+		[graph.nodes, selectedEdge],
 	);
 	// The `connection`-kind entity `ActiveExpansionCard` shows for a clicked
-	// Semantic-layer edge — reuses that same card/kind (see its own
-	// `ExpansionEntityKind` doc comment) for one consistent card shape
-	// across every Exploration side panel. A Data-layer (Table↔Table) edge
-	// no longer shows anything on click at all (see `buildGraphologyGraph`
-	// in `GraphCanvas.tsx`). `viewHref` is never read: the card skips its
-	// own "View" button entirely for this kind.
-	const activeSemanticConnectionEntity: ExpansionEntity | null = useMemo(
+	// edge. Data edges render the exact foreign-key pairs already carried by
+	// the graph payload; semantic edges render the fetched hop chain.
+	const activeConnectionEntity: ExpansionEntity | null = useMemo(
 		() =>
-			selectedSemanticEdge == null
+			selectedEdge == null
 				? null
 				: {
-						id: selectedSemanticEdgeId ?? '',
+						id: selectedEdgeId ?? '',
 						kind: 'connection',
-						name: `${semanticEdgeSourceName} ↔ ${semanticEdgeTargetName}`,
+						name: `${edgeSourceName} ↔ ${edgeTargetName}`,
 						description: null,
 						viewHref: '',
-						relationshipTypes: selectedSemanticEdge.relationshipTypes,
+						relationshipTypes: selectedEdge.relationshipTypes,
+						connectionKind: layer === ExplorationLayer.Data ? 'data' : 'semantic',
+						connectionForeignKeys:
+							layer === ExplorationLayer.Data ? (selectedEdge.foreignKeys ?? []) : undefined,
+						connectionQueries:
+							layer === ExplorationLayer.Data ? selectedEdge.queryProfiles : undefined,
 						connectionHops:
-							selectedSemanticEdgeId != null
-								? (connectionHopsByEdgeId.get(selectedSemanticEdgeId) ?? null)
-								: null,
+							layer === ExplorationLayer.Semantic && selectedEdgeId != null
+								? (connectionHopsByEdgeId.get(selectedEdgeId) ?? null)
+								: undefined,
 						connectionSource: {
-							id: selectedSemanticEdge.source,
-							name: semanticEdgeSourceName,
+							id: selectedEdge.source,
+							name: edgeSourceName,
 						},
 						connectionTarget: {
-							id: selectedSemanticEdge.target,
-							name: semanticEdgeTargetName,
+							id: selectedEdge.target,
+							name: edgeTargetName,
 						},
 					},
 		[
-			selectedSemanticEdge,
-			selectedSemanticEdgeId,
-			semanticEdgeSourceName,
-			semanticEdgeTargetName,
+			selectedEdge,
+			selectedEdgeId,
+			edgeSourceName,
+			edgeTargetName,
 			connectionHopsByEdgeId,
+			layer,
 		],
 	);
 
 	// Counts every Data-layer node's `nodeType` in one pass over `graph.nodes`
 	// rather than the bottom-right legend running its own separate
 	// `graph.nodes.filter(...).length` per `TableType` (three full scans) —
-	// same "recomputed on every hover" waste `semanticEdgeSourceName`/
-	// `semanticEdgeTargetName` above had, since this component re-renders on
+	// same "recomputed on every hover" waste `edgeSourceName`/
+	// `edgeTargetName` above had, since this component re-renders on
 	// every `handleHoverNode` call. Only actually used by the Data-layer
 	// legend below, so it skips the scan entirely on the Semantic layer.
 	const dataLayerTableTypeCounts = useMemo(() => {
@@ -2402,18 +2389,14 @@ export const ExplorationView = () => {
 				)}
 			</div>
 
-			{activeSemanticConnectionEntity != null && (
+			{activeConnectionEntity != null && (
 				<ActiveExpansionCard
-					key={selectedSemanticEdgeId}
-					node={activeSemanticConnectionEntity}
+					key={selectedEdgeId}
+					node={activeConnectionEntity}
 					onClose={() => {
 						// Closing the card only deselects/un-highlights this
-						// connection — same as closing a node's own card
-						// (`handleSelectNode(null)`) never collapses that
-						// node's expansion. Collapsing a connection is only
-						// ever the explicit toggle in `handleSelectEdge`
-						// (clicking the same edge again).
-						setSelectedSemanticEdgeId(null);
+						// connection. Any semantic path graft remains expanded.
+						setSelectedEdgeId(null);
 						setHighlightedPath(null);
 					}}
 					onView={() => {}}

@@ -26,11 +26,12 @@ from auto_ontology.semantic.visit_enter import (
     _sample_key,
     _sampling_breaker,
     calculate_columns_profiling,
+    enrich_low_cardinality_values,
     probe_ascending_distinct_values,
     process_table,
     reset_sampling_breaker,
 )
-from auto_ontology.utils.sql_identifiers import qualified_name
+from auto_ontology.utils.sql_identifiers import qualified_name, quoted_identifier
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +77,13 @@ def _mock_connector(dialect: str = "postgres") -> MagicMock:
     connector.dialect = dialect
     connector.qualify.side_effect = lambda schema, table: qualified_name(
         schema, table, dialect=dialect
+    )
+    connector.supports_statement_timeout = False
+    connector.sampled_table.side_effect = (
+        lambda schema, table, *, columns, limit, timeout_s=None: connector.execute(
+            f"SELECT {'*' if columns is None else ', '.join(quoted_identifier(name, dialect) for name in columns)} "
+            f"FROM {qualified_name(schema, table, dialect=dialect)} LIMIT {limit}"
+        )
     )
     return connector
 
@@ -210,6 +218,8 @@ def test_profiling_probe_uses_the_connectors_qualification(
     # where the tables do not exist -- 197/197 tables failed, silently.
     connector = MagicMock()
     connector.dialect = "spark"
+    connector.supports_statement_timeout = False
+    del connector.sampled_table
     connector.qualify.side_effect = lambda schema, table: qualified_name(
         "nvapp", schema, table, dialect="spark"
     )
@@ -220,7 +230,7 @@ def test_profiling_probe_uses_the_connectors_qualification(
 
     _profile(table, columns, connector)
 
-    connector.qualify.assert_called_once_with("nvapp_client", "tbl_Click")
+    assert connector.qualify.call_args.args == ("nvapp_client", "tbl_Click")
     sql = connector.execute.call_args_list[0][0][0]
     assert "`nvapp`.`nvapp_client`.`tbl_Click`" in sql
 
@@ -349,6 +359,33 @@ def test_calculate_columns_profiling_does_not_flatten_object_arrays(
 
     stored = mock_store_samples.call_args[0][1]
     assert stored["meta"] == ["name [e.g. 'a']", "items"]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter._merge_column_sample_values")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_profiling_merges_instead_of_overwriting_low_cardinality_samples(
+    mock_store_samples: MagicMock,
+    mock_merge_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+) -> None:
+    df = pd.DataFrame({"severity": ["low", "low", "medium"]})
+    connector = _mock_connector()
+    connector.execute.side_effect = [
+        df,
+        pd.DataFrame({"severity": ["low", "medium", "critical"]}),
+    ]
+    table = {"id": "t1", "name": "alerts", "schema_name": "events"}
+    columns = [{"name": "severity", "data_type": "LowCardinality(String)"}]
+
+    calculate_columns_profiling(table, columns, connector)
+
+    assert mock_store_samples.call_args.args[1] == {}
+    mock_merge_samples.assert_called_once()
+    merged = mock_merge_samples.call_args.args[1]
+    assert set(merged["severity"]) == {"low", "medium", "critical"}
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
@@ -550,7 +587,7 @@ def test_calculate_columns_profiling_infers_date_format(
             "created_at": ["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"],
         }
     )
-    connector = MagicMock()
+    connector = _mock_connector()
     connector.execute.return_value = df
 
     table = {"id": "t1", "name": "orders", "schema_name": "public"}
@@ -590,7 +627,7 @@ def test_text_column_with_date_format_keeps_sample_values(
             "signup_date": ["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"],
         }
     )
-    connector = MagicMock()
+    connector = _mock_connector()
     connector.execute.return_value = df
 
     table = {"id": "t1", "name": "users", "schema_name": "public"}
@@ -652,6 +689,90 @@ def test_calculate_columns_profiling_distinct_only_when_under_top_n(
     assert "banned" in result["status"]["sample_values"]
     assert "open" in result["status"]["sample_values"]
     assert "closed" in result["status"]["sample_values"]
+
+
+@patch("auto_ontology.semantic.visit_enter.pii_tagged_column_ids", return_value=set())
+@patch("auto_ontology.semantic.visit_enter._merge_column_distinct_values")
+@patch("auto_ontology.semantic.visit_enter._merge_column_sample_values")
+@patch("auto_ontology.semantic.visit_enter.store")
+def test_low_cardinality_values_are_merged_into_the_catalog(
+    mock_store: MagicMock,
+    mock_merge: MagicMock,
+    mock_distinct: MagicMock,
+    _mock_pii: MagicMock,
+) -> None:
+    connector = MagicMock()
+    connector.get_columns.return_value = pd.DataFrame(
+        [
+            {
+                "table_schema": "events",
+                "table_name": "alerts",
+                "column_name": "severity",
+                "data_type": "LowCardinality(String)",
+            }
+        ]
+    )
+    connector.get_low_cardinality_values.return_value = {
+        ("events", "alerts", "severity"): ["low", "high"]
+    }
+    mock_store.return_value.query_read.side_effect = [
+        [
+            {
+                "table_schema": "events",
+                "table_name": "alerts",
+                "table_id": "t1",
+                "column_id": "c1",
+                "column_name": "severity",
+            }
+        ],
+    ]
+
+    stored = enrich_low_cardinality_values(connector, "analytics")
+
+    assert stored == 1
+    mock_merge.assert_called_once_with("t1", {"severity": ["low", "high"]})
+    mock_distinct.assert_called_once_with("t1", {"severity": ["low", "high"]})
+
+
+@patch("auto_ontology.semantic.visit_enter.pii_tagged_column_ids", return_value={"c1"})
+@patch("auto_ontology.semantic.visit_enter._merge_column_distinct_values")
+@patch("auto_ontology.semantic.visit_enter._merge_column_sample_values")
+@patch("auto_ontology.semantic.visit_enter.store")
+def test_low_cardinality_values_skip_pii_columns(
+    mock_store: MagicMock,
+    mock_merge: MagicMock,
+    mock_distinct: MagicMock,
+    _mock_pii: MagicMock,
+) -> None:
+    connector = MagicMock()
+    connector.get_columns.return_value = pd.DataFrame(
+        [
+            {
+                "table_schema": "events",
+                "table_name": "alerts",
+                "column_name": "operator",
+                "data_type": "LowCardinality(String)",
+            }
+        ]
+    )
+    connector.get_low_cardinality_values.return_value = {
+        ("events", "alerts", "operator"): ["alice", "bob"]
+    }
+    mock_store.return_value.query_read.side_effect = [
+        [
+            {
+                "table_schema": "events",
+                "table_name": "alerts",
+                "table_id": "t1",
+                "column_id": "c1",
+                "column_name": "operator",
+            }
+        ],
+    ]
+
+    assert enrich_low_cardinality_values(connector, "analytics") == 0
+    mock_merge.assert_not_called()
+    mock_distinct.assert_not_called()
 
 
 @patch("auto_ontology.semantic.visit_enter.merge_column_attribute")
@@ -998,6 +1119,12 @@ def test_row_sample_runs_even_with_the_setting_off(
         return pd.DataFrame({"amount": [1, 2, 3]})
 
     spy.execute.side_effect = _record
+    spy.sampled_table.side_effect = (
+        lambda schema, table, *, columns, limit, timeout_s=None: spy.execute(
+            f"SELECT {'*' if columns is None else ', '.join(columns)} "
+            f"FROM {spy.qualify(schema, table)} LIMIT {limit}"
+        )
+    )
     mock_get_connectors.return_value = [spy]
 
     table = {"id": "t1", "name": "orders", "description": "", "schema_name": "public"}
@@ -1363,6 +1490,21 @@ class _CappedConnector:
         if self.error is not None:
             raise self.error
         return pd.DataFrame({"id": [1, 2]})
+
+    def sampled_table(
+        self,
+        schema: str | None,
+        table: str,
+        *,
+        columns: list[str] | None,
+        limit: int,
+        timeout_s: float | None = None,
+    ) -> pd.DataFrame:
+        sql = (
+            f"SELECT {'*' if columns is None else ', '.join(columns)} "
+            f"FROM {self.qualify(schema, table)} LIMIT {limit}"
+        )
+        return self.execute(sql, timeout_s=timeout_s)
 
 
 TABLE = {"id": "t1", "name": "elk_log", "schema_name": "raw"}

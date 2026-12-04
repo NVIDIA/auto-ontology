@@ -14,6 +14,7 @@ from types import TracebackType
 
 from auto_ontology.dal.datasources import (
     fetch_all_tables_without_term,
+    fetch_databases,
     fetch_table_context,
 )
 from auto_ontology.infra.feature_flags import (
@@ -191,8 +192,21 @@ def compile_semantic_layer(
     # must not stay un-sampled for this one.
     reset_sampling_breaker(database_name)
     summary = domain_summary or load_domain_summary(database_name)
+    pending_tables = fetch_all_tables_without_term(database_name)
+    if not pending_tables:
+        # An empty work list has two materially different meanings: a settled
+        # catalog whose terms are current, or a connection that never landed in
+        # the catalog. Reporting the latter as a successful compilation hides a
+        # failed ingest behind the same zero count. A catalog database with at
+        # least one table makes "nothing needed compiling" legitimate.
+        catalog_databases = {str(row.get("name") or "") for row in fetch_databases()}
+        if database_name not in catalog_databases:
+            raise RuntimeError(
+                f"Database {database_name!r} has no ingested catalog tables; "
+                "run and verify data ingestion before semantic compilation"
+            )
     tables = sorted(
-        fetch_all_tables_without_term(database_name),
+        pending_tables,
         key=lambda table: _table_commit_key(database_name, table),
     )
     commit_queue = _OrderedCommitQueue()

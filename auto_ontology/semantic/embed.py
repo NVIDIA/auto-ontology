@@ -63,7 +63,7 @@ class SemanticEmbedder:
         """
         with_embeddings = self.embed_term_rows(term, attrs)
         if with_embeddings:
-            write_embedded_rows(self.vdb, with_embeddings)
+            write_embedded_rows(self.vdb, with_embeddings, upsert=True)
         return len(with_embeddings)
 
     def embed_term_rows(
@@ -128,6 +128,44 @@ def build_semantic_embedder(
     )
 
 
+def embed_semantic_database(
+    database_name: str,
+) -> int:
+    """Re-embed the semantic nodes represented by one database.
+
+    Source changes can alter a ColumnAttribute's value examples without
+    re-running taxonomy compilation. Rows are upserted by their existing ids,
+    so this refreshes those vectors in place and leaves curated semantic data
+    intact. Returns zero when semantic embedding is not configured.
+    """
+    from collections import defaultdict
+
+    from auto_ontology.dal.terms import _fetch_terms_and_attributes_for_database
+
+    embedder = build_semantic_embedder(database_name, reset=False)
+    if embedder is None:
+        return 0
+    terms, attrs = _fetch_terms_and_attributes_for_database(database_name)
+    if not terms and not attrs:
+        return 0
+    from auto_ontology.dal.terms import _embedding_input_from_table_attrs
+
+    attrs = _embedding_input_from_table_attrs(attrs)
+    attrs_by_term: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for attr in attrs:
+        owner = attr.get("term_name") or ""
+        if owner:
+            attrs_by_term[owner].append(attr)
+
+    written = 0
+    for term in terms:
+        written += embedder.embed_term(
+            term,
+            attrs_by_term.get(term.get("name") or "", []),
+        )
+    return written
+
+
 def embed_all_semantic_nodes(
     embedder: SemanticEmbedder,
 ) -> int:
@@ -139,9 +177,13 @@ def embed_all_semantic_nodes(
     """
     from collections import defaultdict
 
-    from auto_ontology.dal.terms import fetch_all_terms_and_attributes
+    from auto_ontology.dal.terms import (
+        _embedding_input_from_table_attrs,
+        fetch_all_terms_and_attributes,
+    )
 
     terms, attrs = fetch_all_terms_and_attributes()
+    attrs = _embedding_input_from_table_attrs(attrs)
     if not terms and not attrs:
         logger.info("embed_all_semantic_nodes: nothing to embed")
         return 0
@@ -191,7 +233,7 @@ def embed_all_semantic_nodes(
         )
         return 0
 
-    write_embedded_rows(embedder.vdb, with_embeddings)
+    write_embedded_rows(embedder.vdb, with_embeddings, upsert=True)
     logger.info("embed_all_semantic_nodes: %d VDB row(s) written", len(with_embeddings))
     return len(with_embeddings)
 
@@ -210,9 +252,14 @@ def _format_sample_values(raw: Any, data_type: str | None = None) -> str:
         if "json" in (data_type or "").lower()
         else _MAX_EMBEDDED_SAMPLE_LEN
     )
-    values = stringify_sample_values(raw, max_len=max_len)
+    values = stringify_sample_values(raw)
     if not values:
         return ""
+    # A LowCardinality column's persisted profile is its complete source
+    # vocabulary. Length filtering still applies to ordinary samples, where
+    # prose and blobs are why the cap exists.
+    if not (data_type or "").casefold().startswith("lowcardinality("):
+        values = [value for value in values if len(value) <= max_len]
     return f" {SAMPLE_VALUES_MARKER} " + ", ".join(values) + "."
 
 

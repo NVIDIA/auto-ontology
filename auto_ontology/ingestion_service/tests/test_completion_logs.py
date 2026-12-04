@@ -70,6 +70,7 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(mod, "enrich_low_cardinality_values", lambda c, db: 0)
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
     monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)

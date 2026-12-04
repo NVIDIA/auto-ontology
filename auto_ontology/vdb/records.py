@@ -102,8 +102,15 @@ def to_vdb_records(
 
 
 def write_embedded_rows(
-    vdb: "PostgresVDB", rows: "Iterable[dict[str, Any]] | pd.DataFrame"
+    vdb: "PostgresVDB",
+    rows: "Iterable[dict[str, Any]] | pd.DataFrame",
+    *,
+    upsert: bool = False,
 ) -> int:
-    """Write the embedded *rows* to *vdb*; returns the number of rows written."""
+    """Write the embedded *rows* to *vdb*; returns the number of rows written.
+
+    An upsert writes by metadata ``id``; without one, a rerun appends another
+    vector. Catalog ingestion uses it to update changed samples in place.
+    """
     records = to_vdb_records(rows)
-    return vdb.run(records) if records else 0
+    return vdb.run(records, upsert=upsert) if records else 0

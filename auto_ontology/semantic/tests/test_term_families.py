@@ -265,6 +265,10 @@ def test_resolve_re_embeds_only_tables_whose_family_changed() -> None:
             f"{module}.fetch_terms_and_attributes_for_table",
             side_effect=lambda table_id: ([], [{"id": f"attr:{table_id}"}]),
         ) as fetch,
+        patch(
+            f"{module}._embedding_input_from_table_attrs",
+            side_effect=lambda rows: rows,
+        ),
     ):
         resolve_term_families("warehouse", embedder)
 

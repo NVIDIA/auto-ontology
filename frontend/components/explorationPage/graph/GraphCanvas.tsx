@@ -541,17 +541,13 @@ const buildGraphologyGraph = (
 	graph.links.forEach((link) => {
 		if (!graphology.hasNode(link.source) || !graphology.hasNode(link.target)) return;
 		if (link.source === link.target || graphology.hasEdge(link.source, link.target)) return;
-		// A Data-layer (Table↔Table) edge used to open its own `LinkPathCard`
-		// with the SQL query/foreign key behind it — no longer wanted, so
-		// these are drawn as plain `structural` edges instead: click-inert,
-		// so hover keeps the canvas `grab` cursor rather than `pointer` (see
-		// `syncCanvasCursor`). A Semantic-layer (Term↔Term) edge still
-		// opens its own `connection` card, so it keeps the `relationship` kind.
-		const isDataLayerEdge = graphology.getNodeAttribute(link.source, 'kind') === 'table';
+		// Every graph edge on either layer opens its connection card. Data
+		// edges show the exact FK columns from their payload; semantic edges
+		// expand the path between terms.
 		graphology.addEdgeWithKey(`${link.source}:${link.target}`, link.source, link.target, {
 			color: edgeColor,
 			size: 1.5,
-			kind: isDataLayerEdge ? 'structural' : 'relationship',
+			kind: 'relationship',
 		});
 	});
 

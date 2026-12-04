@@ -6,7 +6,13 @@
 
 from __future__ import annotations
 
-from auto_ontology.semantic.embed import _build_rows, _format_sample_values
+from unittest.mock import MagicMock, patch
+
+from auto_ontology.semantic.embed import (
+    _build_rows,
+    _format_sample_values,
+    embed_semantic_database,
+)
 
 
 def test_format_sample_values_handles_legacy_json_string_and_native_list() -> None:
@@ -14,6 +20,14 @@ def test_format_sample_values_handles_legacy_json_string_and_native_list() -> No
     assert _format_sample_values('["a", "b"]') == " Sample values: a, b."
     # Current writers store a native list.
     assert _format_sample_values(["a", "b"]) == " Sample values: a, b."
+
+
+def test_low_cardinality_values_keep_long_members() -> None:
+    long_value = "x" * 31
+    assert (
+        _format_sample_values([long_value, "ok"], "LowCardinality(String)")
+        == f" Sample values: {long_value}, ok."
+    )
 
 
 def test_format_sample_values_filters_long_values_and_handles_empty() -> None:
@@ -29,6 +43,31 @@ def _attr_text(**attr: object) -> str:
     base = {"id": "a1", "name": "Total", "term_name": "Order", "source_column": "t"}
     (row,) = _build_rows("shop", {}, [{**base, **attr}])
     return row["text"]
+
+
+def test_embed_semantic_database_groups_attributes_under_their_terms() -> None:
+    term = {"id": "term-1", "name": "Alert", "description": ""}
+    attr = {"id": "attr-1", "name": "Severity", "term_name": "Alert"}
+    embedder = MagicMock()
+    embedder.embed_term.return_value = 2
+
+    with (
+        patch(
+            "auto_ontology.dal.terms._fetch_terms_and_attributes_for_database",
+            return_value=([term], [attr]),
+        ),
+        patch(
+            "auto_ontology.dal.terms._embedding_input_from_table_attrs",
+            side_effect=lambda rows: rows,
+        ),
+        patch(
+            "auto_ontology.semantic.embed.build_semantic_embedder",
+            return_value=embedder,
+        ),
+    ):
+        assert embed_semantic_database("events") == 2
+
+    embedder.embed_term.assert_called_once_with(term, [attr])
 
 
 def test_the_columns_description_is_embedded_not_the_attributes() -> None:
