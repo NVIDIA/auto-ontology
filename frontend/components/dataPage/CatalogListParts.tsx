@@ -34,27 +34,26 @@ export const TagPill = ({ tag }: { tag: TagChip }) => (
 );
 
 /**
- * "Tags in Cards": the tag icon, the "Tags" label, then one pill each. Read-only it is left out
- * when there are none; in edit mode `editor` (the pencil that opens the tag picker) follows the
- * pills and the row always shows.
+ * "Tags in Cards": the tag icon, the "Tags" label, then one pill each. With none it reads "None";
+ * in edit mode `editor` (the pencil that opens the tag picker) follows the pills.
  */
-export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) =>
-	tags.length > 0 || editor != null ? (
-		<div className="flex items-center gap-2">
-			<div className="flex items-center gap-1">
-				<Icon name={IconName.Tag} className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]" />
-				<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">
-					Tags
-				</span>
-			</div>
-			<div className="flex items-start gap-1">
-				{tags.map((tag) => (
-					<TagPill key={tag.id} tag={tag} />
-				))}
-				{editor}
-			</div>
+export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) => (
+	<div className="flex items-center gap-2">
+		<div className="flex items-center gap-1">
+			<Icon name={IconName.Tag} className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]" />
+			<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">Tags</span>
 		</div>
-	) : null;
+		<div className="flex items-start gap-1">
+			{tags.length === 0 ? (
+				<span className="inline-flex h-6 items-center text-sm text-disabled">None</span>
+			) : null}
+			{tags.map((tag) => (
+				<TagPill key={tag.id} tag={tag} />
+			))}
+			{editor}
+		</div>
+	</div>
+);
 
 /** "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right. */
 export const TABLE_HEADER_CELL =
