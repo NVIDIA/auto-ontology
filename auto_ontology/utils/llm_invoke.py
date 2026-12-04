@@ -662,7 +662,7 @@ def safe_invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
     schema: Type[T],
-) -> T:
+) -> T | None:
     """LLM structured call with retry."""
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
@@ -745,19 +745,33 @@ def safe_invoke_with_structured_output(
             raise
 
         if result is None:
-            logger.warning(
-                "LLM returned None for %s on attempt %d/%d — retrying.",
-                schema_name,
-                attempt + 1,
-                RETRY_MAX_ATTEMPTS,
-            )
             if attempt < RETRY_MAX_ATTEMPTS - 1:
+                logger.warning(
+                    "LLM returned None for %s on attempt %d/%d — retrying.",
+                    schema_name,
+                    attempt + 1,
+                    RETRY_MAX_ATTEMPTS,
+                )
                 wait = 2 ** (attempt + 1) + random.uniform(0, 1)
                 time.sleep(wait)
             continue
         if isinstance(result, schema):
             return result
         return schema.model_validate(result)
+
+    # The last attempt parsed to None (every error on the last attempt is raised
+    # above). Callers fall back to an empty result, so say so here: otherwise a
+    # lost result leaves no trace above warning level.
+    logger.error(
+        "LLM returned None for %s on attempt %d/%d; giving up. An empty reply "
+        "parses to None; on a self-hosted NIM or with tool-calling structured "
+        "output, so does a reply cut off at max_tokens (finish_reason=length) or "
+        "one that doesn't match the schema.",
+        schema_name,
+        RETRY_MAX_ATTEMPTS,
+        RETRY_MAX_ATTEMPTS,
+    )
+    return None
 
 
 def invoke_with_structured_output(
