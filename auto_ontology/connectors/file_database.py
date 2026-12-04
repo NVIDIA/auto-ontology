@@ -17,8 +17,17 @@ def is_file_database(kind: object) -> bool:
     return isinstance(kind, str) and kind.strip().lower() in ("duckdb", "sqlite")
 
 
+def resolve_source_path(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Could not resolve the database source path.") from exc
+
+
 def file_connections_dir() -> Path:
-    return Path(os.environ.get("FILE_CONNECTIONS_DIR") or "/data/connections").resolve()
+    return resolve_source_path(
+        Path(os.environ.get("FILE_CONNECTIONS_DIR") or "/data/connections")
+    )
 
 
 def managed_file_source(
@@ -30,7 +39,7 @@ def managed_file_source(
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("Use a relative path within the shared database directory.")
     requested = root / relative
-    path = requested.resolve()
+    path = resolve_source_path(requested)
     if not path.is_relative_to(root):
         raise ValueError("Use a relative path within the shared database directory.")
     if not path.is_file():
@@ -83,7 +92,7 @@ class SharedFile:
                     pass
         current = self.path.stat()
         if (
-            self.requested.resolve() != self.path
+            resolve_source_path(self.requested) != self.path
             or not os.path.samestat(self.opened, current)
             or self.opened.st_size != current.st_size
             or self.opened.st_mtime_ns != current.st_mtime_ns

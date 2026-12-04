@@ -26,7 +26,7 @@ from sqlalchemy.dialects.postgresql import insert
 from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.connectors.vault import read_secret
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.reset import reset_connection_data
+from auto_ontology.dal.reset import PENDING_VAULT_DELETE, reset_connection_data
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.infra.connection_work import (
     CONNECTION_WORK_NAMESPACE,
@@ -91,7 +91,8 @@ def _resolved_connections(
                     "_file_revision": revision,
                     "file_ingest_pending": revision != row["ingested_file_revision"],
                 }
-            connections.append(settings)
+            if settings != PENDING_VAULT_DELETE:
+                connections.append(settings)
     return connections
 
 
@@ -99,7 +100,7 @@ def _resolved_connections(
 def connection_for_removal(name: str) -> Iterator[dict[str, Any] | None]:
     """Authorize and detach the same row even when its name is reused concurrently."""
     with write_transaction():
-        rows = _resolved_connections(read_secret, lock_name=name)
+        rows = _resolved_connections(partial(read_secret, strict=True), lock_name=name)
         yield rows[0] if rows else None
 
 
@@ -111,6 +112,7 @@ def insert_connection(
     create_only: bool = False,
     expected_connection: dict[str, Any] | None = None,
     file_digest: str | None = None,
+    credentials_only: bool = False,
 ) -> dict[str, Any]:
     """Attach connection metadata to the catalog database, creating it if needed.
 
@@ -149,18 +151,28 @@ def insert_connection(
     # Check the same advisory lock the worker holds before exposing new file
     # settings. An interactive file save can retry without waiting for embedding.
     with write_transaction():
-        locked = store().query_read(
-            select(
-                func.pg_try_advisory_xact_lock(
-                    func.hashtext(CONNECTION_WORK_NAMESPACE),
-                    func.hashtext(database_name),
-                ).label("acquired")
+        # Identity-only edits still lock and compare the active catalog row.
+        # They cannot create a connection, reuse a detached name or change a file.
+        if credentials_only and (
+            not expected_connection
+            or revision
+            or create_only
+            or is_file_database(expected_connection.get("type"))
+        ):
+            raise ValueError("Credential edits require an existing network connection.")
+        if not credentials_only:
+            locked = store().query_read(
+                select(
+                    func.pg_try_advisory_xact_lock(
+                        func.hashtext(CONNECTION_WORK_NAMESPACE),
+                        func.hashtext(database_name),
+                    ).label("acquired")
+                )
             )
-        )
-        if not locked[0]["acquired"]:
-            raise ConnectionWorkBusy(
-                f"Connection {database_name!r} is being ingested or cleaned up. Please retry the save."
-            )
+            if not locked[0]["acquired"]:
+                raise ConnectionWorkBusy(
+                    f"Connection {database_name!r} is being ingested or cleaned up. Please retry the save."
+                )
         if create_only or expected_connection is not None:
             live = _resolved_connections(
                 partial(read_secret, strict=True), lock_name=database_name
@@ -185,7 +197,8 @@ def insert_connection(
         # Complete any interrupted removal before reusing the name. The
         # previous connection's semantic and conversation data must not
         # become part of an unrelated replacement.
-        reset_connection_data(database_name, only_if_detached=True)
+        if not credentials_only:
+            reset_connection_data(database_name, only_if_detached=True)
         rows = store().query_write(
             statement.on_conflict_do_update(
                 index_elements=[s.catalog_database.c.name],
@@ -206,7 +219,7 @@ def insert_connection(
     return dict(rows[0])
 
 
-def clear_connection(*, database_name: str) -> None:
+def clear_connection(*, database_name: str, delete_vault_secret: bool = False) -> None:
     """Detach connection metadata from the catalog database.
 
     The counterpart to :func:`insert_connection`, and the write that actually
@@ -223,7 +236,7 @@ def clear_connection(*, database_name: str) -> None:
         update(s.catalog_database)
         .where(s.catalog_database.c.name == database_name)
         .values(
-            connection=None,
+            connection=PENDING_VAULT_DELETE if delete_vault_secret else None,
             file_revision=None,
             ingested_file_revision=None,
             connection_reset_pending=True,

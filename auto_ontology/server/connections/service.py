@@ -23,7 +23,6 @@ from auto_ontology.connectors.registry import (
     invalidate_connectors_cache,
 )
 from auto_ontology.connectors.vault import (
-    delete_secrets,
     is_vault_configured,
     read_secret,
     write_secret,
@@ -31,6 +30,7 @@ from auto_ontology.connectors.vault import (
 from auto_ontology.server.connections.upload_files import file_save_lock
 from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
+from auto_ontology.dal.reset import finish_pending_vault_delete
 from auto_ontology.dal.connections import (
     clear_connection,
     connection_for_removal,
@@ -85,6 +85,16 @@ def _save_settings(
         if vault and not is_file_database(settings.get("type"))
         else None
     )
+    credentials_only = (
+        previous is not None
+        and not is_file_database(settings.get("type"))
+        and all(
+            settings.get(key) == previous.get(key)
+            for key in (settings.keys() | previous.keys())
+            - SECRET_FIELDS
+            - {"user", "sso_federation"}
+        )
+    )
     return insert_connection(
         connection=_catalog_connection(settings, vault),
         database_name=database_name,
@@ -92,6 +102,7 @@ def _save_settings(
         create_only=previous is None,
         expected_connection=previous,
         file_digest=shared.digest() if shared else None,
+        credentials_only=credentials_only,
     )
 
 
@@ -404,12 +415,18 @@ def delete_connection(
         managed = is_file_database(stored.get("type"))
         if managed and authorize_file is not None:
             authorize_file()
-        if is_vault_configured() and (
-            not managed or read_secret(database_name, strict=True)
-        ):
-            delete_secrets(database_name)
-        clear_connection(database_name=database_name)
+        delete_vault = is_vault_configured() and (
+            not managed or bool(read_secret(database_name, strict=True))
+        )
+        clear_connection(database_name=database_name, delete_vault_secret=delete_vault)
 
+    if delete_vault:
+        try:
+            finish_pending_vault_delete(database_name)
+        except Exception:
+            # The committed removal is hidden from connection readers. Both
+            # scheduled teardown and reusing the name retry the remote deletion.
+            logger.exception("Vault credential removal pending for %s", database_name)
     _refresh_connection_caches()
 
     trigger_reset(database_name)

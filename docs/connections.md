@@ -83,6 +83,10 @@ Only a fully indexed file revision is available to query connectors. A file
 revision stays pending if an embedding batch fails or writes fewer rows than
 expected. Saving while a worker is updating that database returns a retryable
 conflict and preserves the current settings.
+A Vault-backed removal first records the pending credential deletion in the
+catalog. Interrupted credential removal is retried before the name can be
+reused. Rotating credentials or changing the SSO setting on an existing
+network connection remains available during ingestion.
 Reusing a removed name finishes cleanup of its previous catalog, semantic
 data and vectors before saving the replacement. A delayed removal skips the new connection. Other replicas pick up the
 replacement even if they could never open the previous file.

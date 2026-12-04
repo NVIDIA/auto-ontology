@@ -28,9 +28,10 @@ import json
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select, union
+from sqlalchemy import delete, select, union, update
 
 from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.connectors.vault import delete_secrets, is_vault_configured
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.vdb import (
@@ -398,6 +399,34 @@ def _delete_data_vectors(database_name: str | None) -> int:
     return data_deleted
 
 
+# A detached row can retain this non-secret cleanup instruction until Vault
+# acknowledges deletion. The catalog row lock serializes it with name reuse.
+PENDING_VAULT_DELETE = {"_pending_vault_delete": True}
+
+
+def _delete_named_vault_secret(database_name: str) -> None:
+    if not database_name or not database_name.strip():
+        raise ValueError("A database name is required for credential removal.")
+    if not is_vault_configured():
+        raise RuntimeError(
+            "Vault is required to finish the pending credential removal."
+        )
+    delete_secrets(database_name)
+
+
+def finish_pending_vault_delete(database_name: str) -> None:
+    table = s.catalog_database
+    with write_transaction():
+        marked = (
+            (table.c.name == database_name)
+            & table.c.connection_reset_pending
+            & (table.c.connection == PENDING_VAULT_DELETE)
+        )
+        if store().query_read(select(table.c.id).where(marked).with_for_update()):
+            _delete_named_vault_secret(database_name)
+            store().query_write(update(table).where(marked).values(connection=None))
+
+
 def reset_connection_data(database_name: str, *, only_if_detached: bool) -> ResetResult:
     """Complete a service reset while saves of the same catalog row wait.
 
@@ -443,6 +472,8 @@ def reset_connection_data(database_name: str, *, only_if_detached: bool) -> Rese
             return ResetResult(database_name, 0, 0)
 
         if row["connection_reset_pending"]:
+            if settings == PENDING_VAULT_DELETE:
+                _delete_named_vault_secret(database_name)
             # A failed vector operation rolls back the row deletion, keeping
             # the Settings marker for the scheduler to retry.
             return delete_all_data(database_name)

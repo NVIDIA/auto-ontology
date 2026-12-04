@@ -125,6 +125,8 @@ def delete_secrets(database_name: str | None = None) -> None:
     def delete(path: str) -> None:
         try:
             client.secrets.kv.v1.delete_secret(path=path, mount_point=mount_point)
+        except hvac.exceptions.InvalidPath:
+            return  # A prior attempt may already have removed the named credential.
         except Exception:
             logger.exception(
                 "Failed to delete Vault secret %r (mount=%s)", path, mount_point

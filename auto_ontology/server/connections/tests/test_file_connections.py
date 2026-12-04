@@ -314,3 +314,42 @@ def test_operator_alias_tracks_the_bytes_of_a_published_upload(
         )
     ) as direct:
         assert direct.shared_file is None
+
+
+def test_broken_shared_alias_does_not_hide_a_healthy_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal import connections
+
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    settings, revisions = [], {}
+    alias = tmp_path / "alias.sqlite"
+    for name in ("orders", "payments"):
+        path = tmp_path / f"{name}.sqlite"
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("CREATE TABLE items (id INTEGER)")
+            writer.commit()
+        if name == "orders":
+            alias.symlink_to(path)
+        source = {
+            "type": "sqlite",
+            "database": name,
+            "file_path": alias.name if name == "orders" else path.name,
+        }
+        with create_connector(build_connection_string(source)) as connector:
+            revision = "saved:" + connector.shared_file.digest()
+        settings.append({**source, "_file_revision": revision})
+        revisions[name] = (revision, revision)
+    monkeypatch.setattr(connections, "list_connections", lambda: settings)
+    monkeypatch.setattr(connections, "file_ingestion_revisions", lambda: revisions)
+    monkeypatch.setattr(registry, "_connectors", None)
+    try:
+        assert {c.database_name for c in registry.get_connectors()} == {
+            "orders",
+            "payments",
+        }
+        alias.unlink()
+        alias.symlink_to(alias)
+        assert [c.database_name for c in registry.get_connectors()] == ["payments"]
+    finally:
+        registry.invalidate_connectors_cache()

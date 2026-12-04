@@ -529,6 +529,88 @@ def test_manual_network_reset_commits_catalog_deletion_before_vectors(
     )
 
 
+def test_network_credentials_and_sso_can_change_during_ingestion(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import (
+        ConnectionWorkBusy,
+        try_connection_work_lock,
+    )
+    from auto_ontology.server.connections import service
+
+    settings = {
+        "type": "databricks",
+        "database": world.prefix,
+        "host": "local",
+        "password": "old-fixture",
+    }
+    conn.insert_connection(database_name=world.prefix, connection=json.dumps(settings))
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    ingest = Mock()
+    monkeypatch.setattr(service, "trigger_ingest", ingest)
+    with try_connection_work_lock(world.prefix) as acquired:
+        assert acquired
+        settings["password"] = "rotated-fixture"
+        service.update_connection(database_name=world.prefix, connection=settings)
+        service.set_sso_federation(database_name=world.prefix, enabled=True)
+        with pytest.raises(ConnectionWorkBusy):
+            service.update_connection(
+                database_name=world.prefix,
+                connection={**settings, "schemas": ["sales"]},
+            )
+    ingest.assert_not_called()
+    assert {**settings, "sso_federation": True} in conn.list_connections()
+
+
+def test_interrupted_vault_removal_is_completed_before_name_reuse(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+    from auto_ontology.server.connections import service
+
+    secrets = {world.prefix: {"type": "postgresql", "database": world.prefix}}
+    conn.insert_connection(database_name=world.prefix, connection="")
+    monkeypatch.setattr(conn, "read_secret", lambda name, **kw: secrets.get(name, ""))
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    monkeypatch.setattr(service, "trigger_reset", Mock())
+    world.table("previous_orders")
+    analysis = world.analysis(
+        "report", sql="select * from previous_orders", tables=("previous_orders",)
+    )
+
+    def interrupted(name: str) -> None:
+        assert name in conn.pending_connection_resets()
+        secrets.pop(name)
+        raise ConnectionError("Vault acknowledgment unavailable")
+
+    monkeypatch.setattr(reset, "delete_secrets", interrupted)
+    assert service.delete_connection(world.prefix) == {"database_name": world.prefix}
+    assert world.prefix in conn.pending_connection_resets()
+    assert not any(
+        row.get("database") == world.prefix for row in conn.list_connections()
+    )
+    retry = Mock()
+    monkeypatch.setattr(reset, "delete_secrets", retry)
+    conn.insert_connection(
+        database_name=world.prefix,
+        create_only=True,
+        connection=json.dumps(
+            {"type": "sqlite", "file_path": "orders.sqlite", "database": world.prefix}
+        ),
+    )
+    retry.assert_called_once_with(world.prefix)
+    assert not store().query_read(
+        select(s.custom_analysis.c.id).where(s.custom_analysis.c.id == analysis)
+    )
+    assert world.prefix not in conn.pending_connection_resets()
+    reset.finish_pending_vault_delete(world.prefix)
+    retry.assert_called_once_with(world.prefix)
+
+
 def test_network_ingestion_is_fenced_from_a_managed_successor(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -33,12 +33,12 @@
   "connections": {
     "begin_file_ingest": "(database_name: 'str', revision: 'str', *, shared_digest: 'str | None' = None) -> 'str | None'",
     "can_ingest_unrevisioned": "(database_name: 'str', catalog_name: 'str | None') -> 'bool'",
-    "clear_connection": "(*, database_name: 'str') -> 'None'",
+    "clear_connection": "(*, database_name: 'str', delete_vault_secret: 'bool' = False) -> 'None'",
     "connection_for_removal": "(name: 'str') -> 'Iterator[dict[str, Any] | None]'",
     "current_file_revision": "(database_name: 'str') -> 'str | None'",
     "file_ingestion_revisions": "() -> 'dict[str, tuple[str, str | None]]'",
     "finish_file_ingest": "(database_name: 'str', revision: 'str') -> 'None'",
-    "insert_connection": "(*, connection: 'str', database_name: 'str', write_credentials: 'Callable[[], None] | None' = None, create_only: 'bool' = False, expected_connection: 'dict[str, Any] | None' = None, file_digest: 'str | None' = None) -> 'dict[str, Any]'",
+    "insert_connection": "(*, connection: 'str', database_name: 'str', write_credentials: 'Callable[[], None] | None' = None, create_only: 'bool' = False, expected_connection: 'dict[str, Any] | None' = None, file_digest: 'str | None' = None, credentials_only: 'bool' = False) -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_for_cleanup": "() -> 'list[dict[str, Any]]'",
     "pending_connection_resets": "() -> 'list[str]'",
@@ -173,6 +173,7 @@
     "delete_all_data": "(database_name: 'str | None' = None) -> 'ResetResult'",
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
     "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'",
+    "finish_pending_vault_delete": "(database_name: 'str') -> 'None'",
     "reset_connection_data": "(database_name: 'str', *, only_if_detached: 'bool') -> 'ResetResult'"
   },
   "rules": {

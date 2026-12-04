@@ -188,7 +188,9 @@ def test_keep_reuse_delete_and_cleanup(
         ),
     )
     monkeypatch.setattr(
-        service, "clear_connection", lambda *, database_name: catalog.pop(database_name)
+        service,
+        "clear_connection",
+        lambda *, database_name, **kwargs: catalog.pop(database_name),
     )
     monkeypatch.setattr(
         service, "connection_for_removal", lambda name: nullcontext(catalog.get(name))
