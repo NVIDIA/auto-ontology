@@ -238,7 +238,7 @@ def replay_search(rule: dict[str, Any]) -> dict[str, Select]:
     return _taggable_selects(selects)
 
 
-def reapply_rules() -> tuple[int, int]:
+def reapply_rules(*, require_pii_rules: bool = False) -> tuple[int, int]:
     """Replay every stored rule, and report the labels the pass changed.
 
     The ingest hook. Called after a pass has finished writing the catalog and
@@ -273,6 +273,9 @@ def reapply_rules() -> tuple[int, int]:
     *search* fails is dropped before either phase, so it is never left stripped
     of labels it was about to re-apply; a rule that fails a phase has only that
     phase skipped.
+
+    When a saved file is about to become queryable, ``require_pii_rules``
+    reports failures that could leave a standing PII rule unapplied.
 
     Rules still do not read each other's work -- a rule's search matches names,
     descriptions and aliases, never tags -- so within a phase the order is free.
@@ -321,6 +324,13 @@ def reapply_rules() -> tuple[int, int]:
             applied,
             removed,
         )
+        if require_pii_rules:
+            for rule in rules:
+                if not any(tags_dal.is_protected_tag(tag) for tag in rule["tags"]):
+                    continue
+                # A PII rule filtered by tags can depend on a failed rule's labels.
+                if rule["id"] in failed or (rule["filters"] or {}).get("tags"):
+                    raise RuntimeError("Standing PII rules could not be fully applied.")
     else:
         logger.info(
             "Re-applied %d rule(s) — %d label(s) applied, %d taken back",

@@ -82,8 +82,9 @@ file in the shared directory as well. Close the writer or export a backup while
 changes are still in its write-ahead log.
 Only a fully indexed file revision is available to query connectors. A file
 revision stays pending if an embedding batch fails or writes fewer rows than
-expected. When PII detection is enabled, a new file also waits for classification,
-tag propagation and value withholding. Scheduled passes revisit unprocessed
+expected. Before publication, standing PII rules apply to the new catalog and
+tagged samples are withheld, including from tabular embeddings. Enabling
+automatic PII detection also requires classification to finish. Scheduled passes revisit unprocessed
 column metadata on published files without rebuilding their index. Saving while a worker is updating that database returns a retryable
 conflict and preserves the current settings.
 A Vault-backed removal first records the pending credential deletion in the

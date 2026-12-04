@@ -72,6 +72,7 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
     monkeypatch.setattr(mod, "can_ingest_unrevisioned", lambda name, catalog: True)
+    monkeypatch.setattr(mod, "reapply_rules", lambda **kwargs: (0, 0))
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)

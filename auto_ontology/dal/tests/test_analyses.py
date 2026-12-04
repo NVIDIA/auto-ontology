@@ -1085,3 +1085,97 @@ def test_only_successful_ingestion_of_the_saved_revision_clears_pending(
     third = save("three.db")
     conn.finish_file_ingest(world.prefix, second)
     assert third != second and pending()
+
+
+def test_standing_pii_rule_withholds_file_samples_before_publication(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pandas as pd
+    from auto_ontology.dal import rules, tags
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.server.rules import service as rule_service
+
+    settings = {"type": "sqlite", "database": world.prefix, "file_path": "sales.sqlite"}
+    revision = conn.insert_connection(
+        database_name=world.prefix, connection=json.dumps(settings)
+    )["file_revision"]
+    source = SimpleNamespace(database_name=world.prefix, file_revision=revision)
+    pii_name = "private" + world.database.replace("-", "")
+    table = world.table("orders", (pii_name, "title"))
+    columns = store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.table_id == table)
+        .values(sample_values='["original sample"]')
+        .returning(s.catalog_column.c.id, s.catalog_column.c.name)
+    )
+    column_frame = pd.DataFrame(
+        [
+            {
+                "id": col["id"],
+                "column_name": col["name"],
+                "table_name": "orders",
+                "sample_values": [
+                    "private sample" if col["name"] == pii_name else "public sample"
+                ],
+            }
+            for col in columns
+        ]
+    )
+    tables = pd.DataFrame([{"id": table, "table_name": "orders"}])
+    monkeypatch.setattr(
+        ingest, "ingest_catalog", lambda _: (tables, column_frame.copy())
+    )
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda _: False)
+    seen = []
+
+    def embed(rows: pd.DataFrame, params: dict, *, label: str) -> list[list[dict]]:
+        assert conn.file_ingestion_revisions()[label] == (revision, None)
+        records = rows.to_dict("records")
+        for record in records:
+            seen.append(record["text"])
+            record["metadata"]["embedding"] = [0.5]
+        return [records]
+
+    monkeypatch.setattr(ingest, "batch_embed_chunks", embed)
+    monkeypatch.setattr(
+        ingest, "get_data_vdb", lambda **kw: Mock(run=lambda batch: len(batch[0]))
+    )
+    pii = tags.get_or_create_tag(name=tags.PII_TAG_NAME)
+    rule = rules.create_rule(
+        name=world.prefix,
+        search_term=pii_name,
+        text_match_option="contains",
+        filters={"objects": ["Column"]},
+        tags=[pii["id"]],
+        created_by="test",
+    )
+    try:
+        with monkeypatch.context() as failure:
+            failure.setattr(
+                rule_service,
+                "_apply_one",
+                Mock(side_effect=RuntimeError("interrupted")),
+            )
+            with pytest.raises(RuntimeError, match="Standing PII rules"):
+                ingest.run_ingest(source)
+        assert conn.file_ingestion_revisions()[world.prefix] == (revision, None)
+        assert not seen
+        assert ingest.run_ingest(source, scheduled=True)
+        assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
+        profiles = store().query_read(
+            select(s.catalog_column.c.name, s.catalog_column.c.sample_values).where(
+                s.catalog_column.c.table_id == table
+            )
+        )
+        assert {row["name"]: row["sample_values"] for row in profiles} == {
+            pii_name: None,
+            "title": '["original sample"]',
+        }
+        assert all("private sample" not in text for text in seen)
+        assert any("public sample" in text for text in seen)
+    finally:
+        rules.delete_rule(rule)

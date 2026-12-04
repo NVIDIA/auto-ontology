@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import duckdb
 import hvac
+import httpx
 import pytest
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
@@ -185,7 +186,7 @@ def test_resaving_file_retries_only_unfinished_ingest(
 
 
 def test_query_workers_admit_only_the_ready_file_revision(
-    file_source, monkeypatch
+    file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from auto_ontology.dal import connections
 
@@ -214,7 +215,7 @@ def test_query_workers_admit_only_the_ready_file_revision(
 
 
 def test_replaced_pending_file_recovers_on_another_replica(
-    file_source, monkeypatch
+    file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from auto_ontology.dal import connections
 
@@ -356,7 +357,7 @@ def test_broken_shared_alias_does_not_hide_a_healthy_database(
 
 
 def test_notified_settings_worker_opens_only_its_saved_source(
-    file_source, monkeypatch
+    file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = {**file_source, "database": "orders", "_file_revision": "saved"}
     monkeypatch.setattr(
@@ -374,7 +375,7 @@ def test_notified_settings_worker_opens_only_its_saved_source(
 
 
 def test_operator_file_notifications_follow_the_configured_url(
-    file_source, tmp_path, monkeypatch
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import secrets
     from fastapi import FastAPI
@@ -393,9 +394,11 @@ def test_operator_file_notifications_follow_the_configured_url(
     monkeypatch.setenv("CONNECTION_STRINGS", url)
     worker = Mock()
     monkeypatch.setattr(routes, "trigger_ingest", worker)
-    headers_sent = {}
+    headers_sent: dict[str, str] = {}
 
-    def forward(url, *, json, headers, timeout):
+    def forward(
+        url: str, *, json: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         headers_sent.update(headers)
         return client.post("/ingest", json=json, headers=headers)
 

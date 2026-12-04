@@ -23,7 +23,10 @@ from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.store.db import delete_schema
 from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
-from auto_ontology.dal.pii import unprocessed_columns_for_published_file
+from auto_ontology.dal.pii import (
+    pii_tagged_column_ids,
+    unprocessed_columns_for_published_file,
+)
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.vdb import get_data_vdb
 from auto_ontology.vdb.records import to_vdb_records
@@ -48,6 +51,7 @@ from auto_ontology.infra.feature_flags import (
     is_flag_enabled,
 )
 from auto_ontology.ingestion_service.rules import replay_rules
+from auto_ontology.server.rules.service import reapply_rules
 from auto_ontology.ingestion_service.pii import run_pii_propagation
 from auto_ontology.pii_detection.service import detect_and_tag_pii
 
@@ -85,12 +89,19 @@ def _row_count(frame: Any) -> int:
         return 0
 
 
-def _run_pii_detection(
-    columns_df: Any, database_name: str, *, required: bool = False
+def _apply_pii_policy(
+    columns_df: Any, database_name: str, *, required: bool = False, detect: bool = True
 ) -> None:
-    """Always propagate earlier tags. A new file revision also needs a complete pass."""
+    """Classify columns and apply standing rules before publishing a saved file."""
     try:
-        result = detect_and_tag_pii(columns_df)
+        if detect:
+            result = detect_and_tag_pii(columns_df)
+            if required and result.processed != result.scanned:
+                raise RuntimeError(
+                    f"PII detection is incomplete for file {database_name!r}."
+                )
+        if required:
+            reapply_rules(require_pii_rules=True)
     except Exception:
         if required:
             raise
@@ -107,7 +118,7 @@ def _run_pii_detection(
             )
         else:
             propagated = run_pii_propagation(database_name)
-    if required and (result.processed != result.scanned or not propagated):
+    if required and not propagated:
         raise RuntimeError(
             f"PII detection or propagation is incomplete for file {database_name!r}."
         )
@@ -138,7 +149,7 @@ def run_ingest(connector: SQLDatabase, *, scheduled: bool = False) -> bool:
                 and current_file_revision(name) == revision
             ):
                 columns = unprocessed_columns_for_published_file(name, revision)
-                _run_pii_detection(pd.DataFrame.from_records(columns), name)
+                _apply_pii_policy(pd.DataFrame.from_records(columns), name)
             logger.info("Skipping published or superseded file ingestion for %s", name)
             return False
         _run_ingest(connector)
@@ -178,17 +189,21 @@ def _run_ingest(connector: SQLDatabase) -> None:
     with _shared_connection(connector):
         tables_df, columns_df = ingest_catalog(connector)
 
-    if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
-        _run_pii_detection(
-            columns_df,
-            database_name,
-            required=isinstance(getattr(connector, "file_revision", None), str),
-        )
-    else:
+    managed = isinstance(getattr(connector, "file_revision", None), str)
+    detect = is_flag_enabled(PII_DETECTION_ENABLED_KEY)
+    if managed or detect:
+        _apply_pii_policy(columns_df, database_name, required=managed, detect=detect)
+    if not detect:
         logger.info(
             "PII detection skipped for database %s (disabled in settings)",
             database_name,
         )
+    if managed and "sample_values" in columns_df:
+        # The extracted frame predates the rule pass and catalog cleanup.
+        ids = columns_df["id"].astype(str)
+        columns_df.loc[
+            ids.isin(pii_tagged_column_ids(ids.tolist())), "sample_values"
+        ] = None
 
     embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(
         (tables_df, columns_df)
@@ -214,7 +229,7 @@ def _run_ingest(connector: SQLDatabase) -> None:
     # Managed file settings are acknowledged by the caller. The embedder may
     # skip a failed chunk or the VDB may drop an unusable record, so a normal
     # return from either stage alone cannot establish that the index is complete.
-    if isinstance(getattr(connector, "file_revision", None), str):
+    if managed:
         if rows_written != len(embed_rows):
             raise RuntimeError(
                 f"File ingestion for {database_name} wrote {rows_written}/{len(embed_rows)} expected embedding rows"
@@ -266,15 +281,9 @@ def trigger_ingest(
                     return
                 if not run_ingest(connector):
                     return
-            # Unconditional, unlike the ingest pass's own replay: neither
-            # scheduler covers this path. It is a bare thread, and creating a
-            # connection asks for an ingest without asking for a compilation
-            # (see ``server/connections/service.py``), so nothing would label
-            # the database that was just ingested until a scheduler tick hours
-            # later. Runs even when compilation is on, which at worst repeats
-            # work the next semantic pass would have done -- the replay is a
-            # diff and writes nothing where the labels are already right.
-            replay_rules("ingest")
+                # Saved files applied their rules before being marked ready.
+                if not isinstance(getattr(connector, "file_revision", None), str):
+                    replay_rules("ingest")
         except Exception:
             logger.exception(
                 "Background ingest failed for database %s",
