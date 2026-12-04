@@ -2,13 +2,16 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
+from auto_ontology.retrieval.evidence import Citations
 from auto_ontology.retrieval.text_to_sql import pipeline
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
 from auto_ontology.retrieval.text_to_sql.react import agent as agent_module
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.loop import EpisodeResult, Submission
 
 
@@ -36,8 +39,17 @@ def _episode(submission: Submission | None, reason: str) -> EpisodeResult:
 def test_an_answer_is_handed_to_formatting(monkeypatch: pytest.MonkeyPatch) -> None:
     db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
     submission = Submission("SELECT 1", "Revenue of active customers.", "", db_response)
+    synthesis_calls = []
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
     monkeypatch.setattr(
         agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "synthesize_answer",
+        lambda *a, **k: (
+            synthesis_calls.append((a, k)) or "Active-customer revenue is 160."
+        ),
     )
 
     result = agent_module.ReactSQLAgent().execute(_state())
@@ -46,13 +58,113 @@ def test_an_answer_is_handed_to_formatting(monkeypatch: pytest.MonkeyPatch) -> N
     assert result["decision"] == "valid_sql"
     assert path_state["sql_generation_result"].sql_code == "SELECT 1"
     assert (
-        path_state["sql_generation_result"].response == "Revenue of active customers."
+        path_state["sql_generation_result"].response
+        == "Active-customer revenue is 160."
     )
+    assert synthesis_calls[0][1]["result"] == ['[{"total": 160.0}]']
+    assert synthesis_calls[0][1]["draft"] == "Revenue of active customers."
     assert path_state["sql_response_from_db"] == ['[{"total": 160.0}]']
     assert path_state["thoughts_log"] == [
         {"node": "react_sql_agent", "text": "Searching for: revenue"}
     ]
     assert pipeline.route_react(result) == "format_and_respond"
+
+
+def test_synthesis_is_given_the_tables_and_analyses_of_the_episode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import answer_synthesis
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+    analyses = [
+        {"id": "a1", "name": "Revenue", "fingerprint": "f", "stage": "executed"}
+    ]
+    table = {
+        "id": "t1",
+        "name": "orders",
+        "description": "One row per order.",
+        "columns": [{"name": "total", "description": "USD."}],
+    }
+    db_response = QueryResponse(result=['[{"revenue": 160}]'], sliced=False)
+    submission = Submission(
+        "SELECT SUM(total) AS revenue FROM orders", "stale", "", db_response
+    )
+
+    def episode(_llm: object, ctx: object, *a: object, **k: object) -> EpisodeResult:
+        ctx.seen_tables["t1"] = table
+        return _episode(submission, "submitted")
+
+    seen = {}
+
+    def invoke(llm: object, messages: list, schema: object) -> object:
+        seen["payload"] = json.loads(messages[1].content)
+        return answer_synthesis.GroundedAnswer(response="Revenue is 160.")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+    monkeypatch.setattr(agent_module, "custom_analyses_used", lambda *a, **k: analyses)
+    monkeypatch.setattr(answer_synthesis, "invoke_with_structured_output", invoke)
+    state = {**_state(), "llm": SimpleNamespace(with_structured_output=lambda *a: None)}
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    metadata = seen["payload"]["reviewed_semantic_metadata"]
+    assert metadata["custom_analyses_used"] == analyses
+    assert metadata["relevant_tables"][0]["name"] == "orders"
+    assert metadata["relevant_tables"][0]["columns_used"][0]["name"] == "total"
+    assert seen["payload"]["question"] == "How much revenue came from active customers?"
+    assert result["path_state"]["custom_analyses_used"] == analyses
+    assert result["path_state"]["sql_generation_result"].response == "Revenue is 160."
+
+
+def test_an_unrun_submission_keeps_the_draft_instead_of_claiming_no_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submission = Submission(
+        "SELECT 1",
+        "Not checked against data.",
+        "",
+        QueryResponse(result=[], sliced=False),
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    response = result["path_state"]["sql_generation_result"].response
+    assert response == "Not checked against data."
+
+
+@pytest.mark.parametrize(
+    ("draft", "expected"),
+    [
+        ("Revenue of active customers.", "Revenue of active customers."),
+        ("", "Here is the result of the query."),
+    ],
+)
+def test_without_the_flag_the_answer_is_the_draft_and_synthesis_never_runs(
+    monkeypatch: pytest.MonkeyPatch, draft: str, expected: str
+) -> None:
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", raising=False)
+    submission = Submission(
+        "SELECT 1",
+        draft,
+        "",
+        QueryResponse(result=['[{"total": 160.0}]'], sliced=False),
+    )
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    def not_called(*a: object, **k: object) -> str:
+        raise AssertionError("synthesis must not run while the flag is off")
+
+    monkeypatch.setattr(agent_module, "synthesize_answer", not_called)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["path_state"]["sql_generation_result"].response == expected
 
 
 def test_an_information_answer_is_the_final_response(
@@ -94,6 +206,43 @@ def test_calculation_only_turns_information_answers_off(
     assert contexts[0].information_answers is False
 
 
+def test_information_is_the_callers_switch_and_defaults_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contexts = []
+
+    def episode(_llm: object, ctx: object, *a: object, **k: object) -> EpisodeResult:
+        contexts.append(ctx)
+        return _episode(None, "budget_exhausted")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+
+    # Calculation and information default on, conversation off, and each is
+    # the caller's to set; calculation_only is the older spelling of the first
+    # alone and overrides all three.
+    for state, expected in (
+        ({}, (True, True, False)),
+        ({"information": False}, (True, False, False)),
+        ({"conversation": True}, (True, True, True)),
+        # Conversation alone: the shape a database of transcripts needs.
+        (
+            {"calculation": False, "information": False, "conversation": True},
+            (False, False, True),
+        ),
+        # A grader that scores the SQL cannot read a prose answer, whether or
+        # not the caller also asked for one.
+        ({"conversation": True, "calculation_only": True}, (True, False, False)),
+    ):
+        agent_module.ReactSQLAgent().execute({**_state(), **state})
+        ctx = contexts[-1]
+        got = (
+            ctx.calculation_answers,
+            ctx.information_answers,
+            ctx.conversation_answers,
+        )
+        assert got == expected, state
+
+
 def test_examples_anchors_and_short_answers_reach_the_episode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -119,6 +268,62 @@ def test_examples_anchors_and_short_answers_reach_the_episode(
     assert calls[0]["sql_examples"] == examples
     assert calls[0]["value_anchors"] == anchors
     assert calls[0]["shorten_answer"] is True
+
+
+def test_what_the_answer_said_it_rests_on_leaves_with_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller measuring an arm cannot reach the episode's context, so the
+    record travels where the trajectory does."""
+
+    def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
+        ctx.citations = Citations(("c1#14",), unread=("c1#14",))
+        ctx.unread_refused = ("c1#14", "c1#20")
+        return _episode(None, "budget_exhausted")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["path_state"]["react_citations"] == {
+        "cited": ("c1#14",),
+        "read": (),
+        "unread": ("c1#14",),
+        "unseen": (),
+        "noted": (),
+    }
+    assert result["path_state"]["react_unread_refused"] == ["c1#14", "c1#20"]
+
+
+def test_a_run_that_kept_no_record_leaves_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "budget_exhausted")
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert "react_citations" not in result["path_state"]
+    assert "react_unread_refused" not in result["path_state"]
+
+
+def test_a_record_from_the_turn_before_is_not_reported_as_this_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "budget_exhausted")
+    )
+    state = _state()
+    state["path_state"] |= {
+        "react_citations": {"cited": ("c1#14",)},
+        "react_unread_refused": ["c1#14"],
+    }
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert "react_citations" not in result["path_state"]
+    assert "react_unread_refused" not in result["path_state"]
 
 
 def test_no_answer_is_reported_as_unconstructable(

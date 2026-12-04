@@ -17,6 +17,8 @@ class ProcessTableResult:
 
     term_names: list[str] = field(default_factory=list)
     attr_names: list[str] = field(default_factory=list)
+    sql_attr_names: list[str] = field(default_factory=list)
+    sql_attr_failed_terms: list[str] = field(default_factory=list)
 
 
 class TermColumnRef(BaseModel):
@@ -92,6 +94,9 @@ class TableTermsResult(BaseModel):
     """Sanitized Terms and column assignments for a single physical table."""
 
     terms: list[TermProposal] = Field(...)
+    # Why these Terms are a deterministic placeholder rather than the model's
+    # proposal; ``None`` when the model produced them.
+    fallback_reason: str | None = None
 
 
 class SeedSelectionResult(BaseModel):
@@ -179,6 +184,13 @@ class PotentialFkResult(BaseModel):
         default="",
         description="Brief reason for the junction-table decision.",
     )
+    not_useful_column_names: list[str] | None = Field(
+        default=None,
+        description=(
+            "Columns whose description says they carry no useful information; "
+            "None when the model gave no answer."
+        ),
+    )
 
 
 class FkAndPkResult(BaseModel):
@@ -208,6 +220,13 @@ class FkAndPkResult(BaseModel):
         default="",
         description="Brief reason for the junction-table decision.",
     )
+    not_useful_column_names: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose provided description states they carry no useful "
+            "information. Usually empty."
+        ),
+    )
 
 
 class FkHitSelection(BaseModel):
@@ -226,36 +245,100 @@ class FkHitSelection(BaseModel):
     rationale: str = Field(default="")
 
 
-class ConceptMergeDecision(BaseModel):
-    """LLM output: whether two tables are parts of one real-world entity."""
+class ExtensionParentSelection(BaseModel):
+    """LLM output: the table another table extends, or null when none."""
 
     model_config = ConfigDict(extra="forbid")
 
-    same_entity: bool = Field(
+    parent_table_id: str | None = Field(
         ...,
         description=(
-            "True only when both tables describe the same entity, one row per "
-            "entity in each, split across two tables. False when they are two "
-            "entities that merely share an id, such as an order and its shipment."
+            "The table_id of the candidate whose rows this table's primary key "
+            "identifies, exactly as shown in the candidate list. Return null when "
+            "the table is an entity of its own or no candidate is a confident match."
         ),
     )
-    name: str | None = Field(
-        default=None,
-        description="A short singular business name for the entity, when same_entity.",
+    rationale: str = Field(default="")
+
+
+class FkMeaningJudgement(BaseModel):
+    """LLM output: whether an inferred FK refers to its target, judged by meaning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    references: bool = Field(
+        ...,
+        description=(
+            "True when each value of the source column identifies one row of the "
+            "target table, the way a foreign key does."
+        ),
     )
     rationale: str = Field(default="")
 
 
 class SemanticFkJoinDefaultSelection(BaseModel):
-    """LLM output selecting one FK column as the default join relationship."""
+    """LLM output selecting one relationship as the default join between two tables."""
 
     model_config = ConfigDict(extra="forbid")
 
-    selected_column_id: str | None = Field(
+    selected_relationship_id: str | None = Field(
         ...,
         description=(
-            "The exact source-column ID of the relationship that best represents "
+            "The exact relationship_id of the relationship that best represents "
             "the default join between the supplied tables, or null when uncertain."
         ),
     )
     rationale: str = Field(default="")
+
+
+# ---------------------------------------------------------------------------
+# Table-derived SqlAttribute extraction
+# ---------------------------------------------------------------------------
+
+
+class SqlAttributeProposal(BaseModel):
+    """LLM output: one derived business metric built from table columns."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(
+        ...,
+        description=(
+            "A realistic natural-language question a business user would ask "
+            'that this metric answers (e.g. "What is the profit margin?").'
+        ),
+    )
+    name: str = Field(
+        ...,
+        description=(
+            "User-friendly metric name with spaces between words "
+            "(e.g. Net Revenue, Profit Margin)."
+        ),
+    )
+    description: str = Field(
+        ...,
+        description="Short business definition of this metric.",
+    )
+    expression: str = Field(
+        ...,
+        description=(
+            "A valid SQL SELECT statement that computes the metric using "
+            "qualified column references (schema.table.column). "
+            "Must reference columns from the provided table only."
+        ),
+    )
+
+
+class SqlAttributeExtractionResult(BaseModel):
+    """LLM output: derived metrics for a single table."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metrics: list[SqlAttributeProposal] = Field(
+        default_factory=list,
+        description=(
+            "Non-trivial derived business metrics that combine two or more columns. "
+            "Return an empty list when no meaningful metrics can be derived. "
+            "Only include metrics that are genuinely useful for business analysis."
+        ),
+    )

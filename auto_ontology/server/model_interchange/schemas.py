@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -43,6 +43,31 @@ class ImportRequest(BaseModel):
     """Optional import flags when YAML is supplied as raw body text."""
 
     replace: bool = True
+
+
+class ModelImportConflict(BaseModel):
+    kind: Literal[
+        "duplicate_payload_id",
+        "duplicate_payload_path",
+        "ambiguous_id",
+        "identity_path_mismatch",
+        "natural_name_conflict",
+        "integrity_conflict",
+    ]
+    existing_ids: list[str]
+    entity_type: str | None = None
+    proposed_id: str | None = None
+    path: list[str] = Field(default_factory=list)
+
+
+class ModelImportConflictDetail(BaseModel):
+    code: Literal["model_import_conflict"] = "model_import_conflict"
+    conflicts: list[ModelImportConflict]
+    resolution: str
+
+
+class ModelImportConflictResponse(BaseModel):
+    detail: ModelImportConflictDetail
 
 
 class ModelColumn(BaseModel):
@@ -108,37 +133,15 @@ class ModelTerm(BaseModel):
     id: str
     name: str = ""
     description: str = ""
+    generation_status: Literal["generated", "fallback"] = "generated"
+    generation_note: str | None = None
     represents: list[str] = Field(default_factory=list)
     columns_attributes: list[ModelColumnAttribute] = Field(default_factory=list)
 
 
-class ModelConceptKey(BaseModel):
-    id: str
-    name: str = ""
-    column_ids: list[str] = Field(default_factory=list)
-
-
-class ModelConcept(BaseModel):
-    """Terms that are one real-world entity, and the keys identifying it."""
-
-    id: str
-    name: str = ""
-    description: str = ""
-    term_ids: list[str] = Field(default_factory=list)
-    keys: list[ModelConceptKey] = Field(default_factory=list)
-
-
 class ModelSemanticFk(BaseModel):
-    """``column_id`` references the Concept key ``concept_key_id``.
-
-    ``column_attribute_id`` is an attribute on one of the key's columns. It is
-    exported for readers that predate Concept keys, and is the key an import
-    falls back to when ``concept_key_id`` is absent or out of scope.
-    """
-
+    column_attribute_id: str
     column_id: str
-    concept_key_id: str = ""
-    column_attribute_id: str = ""
     use_in_join_paths: bool = True
 
 
@@ -168,7 +171,6 @@ class ModelCustomAnalysis(BaseModel):
 
 class ModelSemanticLayer(BaseModel):
     terms: list[ModelTerm] = Field(default_factory=list)
-    concepts: list[ModelConcept] = Field(default_factory=list)
     semantic_fks: list[ModelSemanticFk] = Field(default_factory=list)
     sql_attributes: ModelSqlAttributesBySource = Field(
         default_factory=ModelSqlAttributesBySource,

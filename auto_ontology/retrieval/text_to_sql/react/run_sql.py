@@ -39,10 +39,12 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 )
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
-    resolve_connector_from_tables,
+    databases_for_sql,
+    resolve_connector_for_sql,
+    wildcard_for,
 )
-from auto_ontology.retrieval.text_to_sql.react import config
-from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react import config, fanout
+from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +166,21 @@ def _suggest(name: str, options: list[str]) -> str:
     return f" (did you mean: {', '.join(close)}?)" if close else ""
 
 
+def catalog_table(name: str, schema: str | None, catalog: CatalogNames) -> str:
+    """*name*, or the catalog's wildcard table when *name* reads some of its shards.
+
+    BigQuery reads ``events_20210131`` and ``events_2021*`` from the same
+    shards as ``events_*``, the one table the catalog holds for them; the
+    query still runs as written.
+    """
+    if catalog.columns(name, schema) is not None:
+        return name
+    wildcard = wildcard_for(name)
+    if wildcard and catalog.columns(wildcard, schema) is not None:
+        return wildcard
+    return name
+
+
 def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list[str]:
     """Tables and columns *statement* names that the catalog does not have.
 
@@ -183,6 +200,7 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
         name = table.name
         if not name or name.lower() in derived:
             continue
+        name = catalog_table(name, table.db or None, catalog)
         columns = catalog.columns(name, table.db or None)
         tables[table.alias_or_name.lower()] = columns
         tables.setdefault(name.lower(), columns)
@@ -248,8 +266,11 @@ def find_side_effects(statement: exp.Expression) -> list[str]:
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
-def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResult:
-    """Parse *sql*, refuse anything but one side-effect-free read, find unknown names."""
+def check_read_query(sql: str, dialect: str | None) -> CheckResult:
+    """Parse *sql* and refuse anything but one side-effect-free read.
+
+    The gate for every model-written statement, wherever it is run from.
+    """
     try:
         statements = [s for s in sqlglot.parse(sql, read=dialect or None) if s]
     except sqlglot.errors.ParseError as error:
@@ -259,10 +280,15 @@ def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResu
     statement = statements[0]
     if not isinstance(statement, exp.Query):
         return CheckResult(["Only read queries (SELECT or WITH … SELECT) can run."])
-    side_effects = find_side_effects(statement)
-    if side_effects:
-        return CheckResult(side_effects)
-    return CheckResult(find_unknown_names(statement, catalog), statement)
+    return CheckResult(find_side_effects(statement), statement)
+
+
+def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResult:
+    """Parse *sql*, refuse anything but one side-effect-free read, find unknown names."""
+    check = check_read_query(sql, dialect)
+    if check.problems:
+        return CheckResult(check.problems)
+    return CheckResult(find_unknown_names(check.statement, catalog), check.statement)
 
 
 def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
@@ -302,8 +328,9 @@ def tables_not_shown(
     for table in statement.find_all(exp.Table):
         if not table.name or table.name.lower() in derived:
             continue
-        owners = catalog.schemas_with(table.name)
-        if ctx.was_shown(table.db or None, table.name, owners):
+        name = catalog_table(table.name, table.db or None, catalog)
+        owners = catalog.schemas_with(name)
+        if ctx.was_shown(table.db or None, name, owners):
             continue
         if not table.db and len(owners) > 1:
             problems.append(
@@ -364,11 +391,24 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
     return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
 
 
-def connector_for(ctx: ToolContext) -> SQLDatabase | None:
+def join_fanouts(
+    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
+) -> list[fanout.Fanout]:
+    """Aggregates in *statement* that a join repeats (:mod:`.fanout`)."""
+    if statement is None:
+        return []
+    database_name = getattr(connector, "database_name", None)
+    catalog = catalog_for(ctx, connector)
+    return fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
+
+
+def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | None:
     """The database the episode's SQL runs on.
 
-    The target database when the caller named one; otherwise the connector that
-    owns the tables ``retrieve`` has shown, or the only one configured.
+    The target database when the caller named one; otherwise the only one
+    configured, or the connector that owns the tables ``retrieve`` has shown.
+    When those span several databases, *sql* decides: the one database
+    holding every table it reads.
     """
     if ctx.database_name:
         for connector in ctx.connectors:
@@ -376,12 +416,33 @@ def connector_for(ctx: ToolContext) -> SQLDatabase | None:
                 return connector
     if len(ctx.connectors) == 1:
         return ctx.connectors[0]
-    try:
-        return resolve_connector_from_tables(
-            list(ctx.seen_tables.values()), ctx.connectors
+    return resolve_connector_for_sql(
+        list(ctx.seen_tables.values()), ctx.connectors, sql
+    )
+
+
+def no_database_error(ctx: ToolContext, sql: str) -> str:
+    """Why :func:`connector_for` found no database for *sql*."""
+    candidates = databases_for_sql(list(ctx.seen_tables.values()), ctx.connectors, sql)
+    if len(candidates) > 1:
+        return (
+            "Error: the tables this query reads are in more than one database "
+            f"({', '.join(candidates)}), and the query cannot say which. Use "
+            "tables only one of them has."
         )
-    except ValueError:
-        return None
+    shown = sorted(
+        {
+            str(name)
+            for t in ctx.seen_tables.values()
+            if (name := t.get("database_name"))
+        }
+    )
+    if len(shown) > 1:
+        return (
+            "Error: no single shown database holds every table this query reads. "
+            f"Shown databases: {', '.join(shown)}. Query one database at a time."
+        )
+    return "Error: no database to run on. Retrieve the tables you need first."
 
 
 def _cell(value: Any) -> str:
@@ -408,9 +469,10 @@ def render_rows(frame: Any) -> str:
     return summary + "\n" + "\n".join(lines)
 
 
-def _clip(text: str) -> str:
-    limit = config.max_observation_chars()
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+def _clip(text: str, reserve: int = 0) -> str:
+    """*text* within the observation limit, less *reserve* chars kept for a note."""
+    limit = config.max_observation_chars() - reserve
+    return text if len(text) <= limit else text[: max(limit - 1, 0)] + "…"
 
 
 def run_sql(ctx: ToolContext, sql: str) -> str:
@@ -427,9 +489,9 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
             "Error: no exploratory run_sql calls left in this episode. Run your "
             "best query with final=true."
         )
-    connector = connector_for(ctx)
+    connector = connector_for(ctx, sql)
     if connector is None:
-        return "Error: no database to run on. Retrieve the tables you need first."
+        return no_database_error(ctx, sql)
     dialect = getattr(connector, "dialect", None)
     check = check_query(ctx, connector, sql)
     if check.problems:
@@ -445,21 +507,27 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     except Exception as error:  # noqa: BLE001 — the model must see the failure
         logger.info("ReAct run_sql failed: %s", error)
         return _clip(f"Error from the database: {' '.join(str(error).split())}")
+    ctx.last_run = SqlRun(sql, connector, frame)
     frame = _deduplicate_result_columns(frame)
+    hint = fanout.run_sql_hint(
+        join_fanouts(ctx, connector, check.statement),
+        config.max_observation_chars() // 2,
+    )
     text = render_rows(frame)
     if config.grep_enabled():
-        text = _save_page(ctx, frame, text)
-    return _clip(text)
+        text = _save_page(ctx, frame, text, reserve=len(hint))
+    return _clip(text, reserve=len(hint)) + hint
 
 
-def _save_page(ctx: ToolContext, frame: Any, text: str) -> str:
+def _save_page(ctx: ToolContext, frame: Any, text: str, reserve: int = 0) -> str:
     """Keep a result too long to show for ``grep``, and say so on its first line.
 
     The note goes on the summary line because clipping keeps the start.
+    *reserve* is room :func:`_clip` will keep for a note after the rows.
     """
     if (
         len(frame) <= config.max_result_rows()
-        and len(text) <= config.max_observation_chars()
+        and len(text) <= config.max_observation_chars() - reserve
     ):
         return text
     kept = frame.head(config.max_page_rows())

@@ -24,6 +24,11 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    value = os.environ.get(name, "").strip().lower()
+    return value in _TRUTHY if value else default
+
+
 def max_tool_calls() -> int:
     """Tool calls an episode may make before it has to answer.
 
@@ -48,13 +53,39 @@ def max_sql_runs() -> int:
     return _int_env("TEXT_TO_SQL_REACT_MAX_SQL_RUNS", 10)
 
 
+#: Spelled once because the conversation ceiling has to ask whether the
+#: general one was set before it can decide to stand aside for it.
+_OBSERVATION_CAP = "TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS"
+_CONVERSATION_CAP = "TEXT_TO_SQL_REACT_MAX_CONVERSATION_OBSERVATION_CHARS"
+
+
 def max_observation_chars() -> int:
     """Ceiling on one tool result as it goes back into the conversation.
 
     A 10,000-column table cannot be shown, and a result that overflows the
     context window loses the question outright rather than answering it badly.
     """
-    return _int_env("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", 8000)
+    return _int_env(_OBSERVATION_CAP, 8000)
+
+
+def max_conversation_observation_chars() -> int:
+    """Ceiling on one conversation search, which needs more room than a table.
+
+    A catalog hit is a table's name and its columns; a transcript hit is a
+    question and an answer, often with a pasted code block, and averages some
+    4,700 characters. Three of them pass the general ceiling on their own, so
+    one number for both was always going to be wrong for one of them. Measured
+    on BEAM: the general default answers 0.828 and 24,000 answers 0.868.
+
+    A caller that set the general ceiling meant it -- a smaller context window
+    is the usual reason -- so that setting still decides. This one applies
+    only when nothing was said.
+    """
+    if os.environ.get(_CONVERSATION_CAP, "").strip():
+        return _int_env(_CONVERSATION_CAP, 24000)
+    if os.environ.get(_OBSERVATION_CAP, "").strip():
+        return max_observation_chars()
+    return 24000
 
 
 def max_result_rows() -> int:
@@ -78,8 +109,18 @@ def siblings_enabled() -> bool:
     On by default; ``TEXT_TO_SQL_REACT_SIBLINGS=false`` turns it off so the
     two can be compared on the same questions.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_SIBLINGS", "").strip().lower()
-    return value in _TRUTHY or not value
+    return _bool_env("TEXT_TO_SQL_REACT_SIBLINGS", True)
+
+
+def attribute_descriptions_enabled() -> bool:
+    """Whether a column's description may come from its ColumnAttribute.
+
+    Off by default: a column shows only its own catalog description.
+    ``TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS=true`` picks between the
+    column's and its attribute's by certification instead.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "")
+    return value.strip().lower() in _TRUTHY
 
 
 def max_sibling_counts() -> int:
@@ -102,8 +143,74 @@ def submit_tool_enabled() -> bool:
     On by default; ``TEXT_TO_SQL_REACT_SUBMIT_TOOL=false`` drops it, and the
     model answers with ``run_sql(final=true)`` instead.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_SUBMIT_TOOL", "").strip().lower()
+    return _bool_env("TEXT_TO_SQL_REACT_SUBMIT_TOOL", True)
+
+
+def citations_recorded() -> bool:
+    """Whether ``submit`` asks what the answer rests on, and records the reply.
+
+    On by default; ``TEXT_TO_SQL_REACT_CITATIONS=false`` drops ``cited``
+    from ``submit``. With it on, what the answer named is written beside the
+    submission, so every answer says where it came from; what is refused on
+    it is :func:`citations_read_first`'s to decide. An answer may rest on a
+    turn, on the conversation note, or on neither -- a day count or a summary
+    is in no single turn -- so a rule that demanded a turn would refuse
+    correct answers.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS", "").strip().lower()
     return value in _TRUTHY or not value
+
+
+def citations_read_first() -> bool:
+    """Whether ``submit`` refuses, once, an answer citing what nothing shown supports.
+
+    On by default; ``TEXT_TO_SQL_REACT_CITATIONS_READ=false`` turns it off,
+    and it is off whenever :func:`citations_recorded` is, since without
+    ``cited`` there is nothing to check. A cited turn is supported when its
+    text reached the model or a note line it read was taken from it; one seen
+    only by its question is not. The refusal names those turns, and the next
+    submission is accepted whatever it cites, so an answer is never held back
+    for good.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS_READ", "").strip().lower()
+    return citations_recorded() and (value in _TRUTHY or not value)
+
+
+def fanout_check_enabled() -> bool:
+    """Whether fanout profiling, refusals and advisory notes are enabled.
+
+    On by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=false`` turns all three off
+    so deployments can opt out or measure an evaluation arm.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_FANOUT_CHECK", True)
+
+
+def empty_result_check_enabled() -> bool:
+    """Whether empty-result filter probes and their retry are enabled.
+
+    On by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false`` turns off
+    probing, which may otherwise consume another model turn.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", True)
+
+
+def requirements_check_enabled() -> bool:
+    """Whether ``submit`` checks the SQL against what the question states.
+
+    Off by default; ``TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK=true`` turns on one
+    extraction call per question and may consume another model turn.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "").strip().lower()
+    return value in _TRUTHY
+
+
+def answer_synthesis_enabled() -> bool:
+    """Whether final calculation prose is rewritten from the executed rows.
+
+    Off by default: the answer is the pre-execution draft until
+    ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true`` turns synthesis on.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", False)
 
 
 def grep_enabled() -> bool:
@@ -112,8 +219,16 @@ def grep_enabled() -> bool:
     Off by default. ``TEXT_TO_SQL_REACT_GREP=true`` turns it on: such a result
     is then saved as a page and the model gets a ``grep`` tool to search it.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_GREP", "").strip().lower()
-    return value in _TRUTHY
+    return _bool_env("TEXT_TO_SQL_REACT_GREP", False)
+
+
+def ask_user_enabled() -> bool:
+    """Whether an episode whose caller can reach the user offers ``ask_user``.
+
+    Off by default. ``TEXT_TO_SQL_REACT_ASK_USER=true`` turns it on; the tool
+    is still offered only when the caller sets ``ToolContext.ask_user``.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_ASK_USER", False)
 
 
 def max_page_rows() -> int:
@@ -137,15 +252,6 @@ def max_columns_per_table() -> int:
     that reference other tables; the rest are reachable by a narrower query.
     """
     return _int_env("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", 25)
-
-
-def prediction_enabled() -> bool:
-    """Whether this deployment can answer with a KumoRFM prediction.
-
-    ``KUMO_RFM_API_URL`` must name a Universal TFM NIM serving the
-    ``kumo-relational`` model; without it the ``predict`` tool is never offered.
-    """
-    return bool(os.environ.get("KUMO_RFM_API_URL", "").strip())
 
 
 def max_predict_calls() -> int:

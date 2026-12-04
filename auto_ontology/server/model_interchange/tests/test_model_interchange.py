@@ -344,6 +344,53 @@ def test_assemble_export_document_keeps_in_scope_references() -> None:
     assert document.semantic_layer.terms[0].represents == ["tbl-1"]
 
 
+def test_assemble_export_document_keeps_term_generation_provenance() -> None:
+    rows = _export_rows()
+    rows["terms"][0]["generation_status"] = "fallback"
+    rows["terms"][0]["generation_note"] = "the model returned no structured result"
+
+    document = assemble_export_document(
+        rows,
+        dialect_by_db_name={"retail": "sqlite"},
+        sql_column_resolver=lambda _sql, _db: [],
+    )
+
+    term = document.semantic_layer.terms[0]
+    assert term.generation_status == "fallback"
+    assert term.generation_note == "the model returned no structured result"
+
+
+def test_legacy_term_without_generation_fields_defaults_to_generated() -> None:
+    document = AutoOntologyModelDocument.model_validate(
+        {
+            "semantic_layer": {
+                "terms": [{"id": "term-1", "name": "Order"}],
+            }
+        }
+    )
+
+    term = document.semantic_layer.terms[0]
+    assert term.generation_status == "generated"
+    assert term.generation_note is None
+
+
+def test_unknown_term_generation_status_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        AutoOntologyModelDocument.model_validate(
+            {
+                "semantic_layer": {
+                    "terms": [
+                        {
+                            "id": "term-1",
+                            "name": "Order",
+                            "generation_status": "unknown",
+                        }
+                    ],
+                }
+            }
+        )
+
+
 def test_assemble_export_document_drops_sql_attributes_of_absent_terms() -> None:
     rows = _export_rows()
     rows["terms"] = []
@@ -837,17 +884,79 @@ def test_build_catalog_embed_rows_match_tabular_shape() -> None:
 
 @patch("auto_ontology.dal.model_interchange.get_schemas")
 @patch("auto_ontology.dal.model_interchange.get_dialects")
-@patch("auto_ontology.dal.model_interchange.validate_sql")
+@patch("auto_ontology.dal.model_interchange.parse_query_single")
 def test_resolve_sql_column_ids_returns_parser_column_ids(
-    mock_validate: MagicMock,
+    mock_parse: MagicMock,
     mock_dialects: MagicMock,
     mock_schemas: MagicMock,
 ) -> None:
     mock_dialects.return_value = ["sqlite"]
     mock_schemas.return_value = {}
-    mock_validate.return_value.get_column_ids.return_value = ["col-1", "col-2"]
+    mock_parse.return_value.get_column_ids.return_value = ["col-1", "col-2"]
 
     assert resolve_sql_column_ids("SELECT id FROM orders", "retail") == [
         "col-1",
         "col-2",
     ]
+
+
+def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#525: embed first, then delete the replaced rows' old vectors, then
+    write: the store appends, so the old vector must go, but only once its
+    replacement exists."""
+    from auto_ontology.server.model_interchange import embed
+
+    calls: list[tuple[str, object]] = []
+
+    class FakeVDB:
+        def delete_by_id(self, node_id: str) -> int:
+            calls.append(("delete", node_id))
+            return 1
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(
+        embed,
+        "embed_rows",
+        lambda rows, params, what: calls.append(("embed", len(rows))) or rows,
+    )
+    monkeypatch.setattr(
+        embed,
+        "write_embedded_rows",
+        lambda vdb, rows: calls.append(("write", len(rows))),
+    )
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[{"metadata": {"id": "t1"}}], replaced_semantic_ids={"t1"}
+    )
+
+    embed.flush_import_embeddings(buffer)
+
+    assert calls == [("embed", 1), ("delete", "t1"), ("write", 1)]
+
+
+def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from auto_ontology.server.model_interchange import embed
+
+    deleted: list[str] = []
+
+    class FakeVDB:
+        def delete_by_id(self, node_id: str) -> int:
+            deleted.append(node_id)
+            return 1
+
+    def failing_embed(rows: list, params: object, what: str) -> list:
+        raise RuntimeError("embedding endpoint down")
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(embed, "embed_rows", failing_embed)
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[{"metadata": {"id": "t1"}}], replaced_semantic_ids={"t1"}
+    )
+
+    with pytest.raises(RuntimeError):
+        embed.flush_import_embeddings(buffer)
+
+    assert deleted == []
