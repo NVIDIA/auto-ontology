@@ -4,9 +4,16 @@
 
 'use client';
 
+import {
+	PaginationArrowButton,
+	PaginationItemRangeText,
+	PaginationNavigationGroup,
+	PaginationPageList,
+	PaginationRoot,
+} from '@nvidia/foundations-react-core';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { tagsApi, type TagSortField } from '@/api/tags';
@@ -14,12 +21,12 @@ import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { EmptyState, NoResults } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
-import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { InputsSearch } from '@/common/InputsSearch';
 import { SortMenu } from '@/common/SortMenu';
 import { SkeletonRows } from '@/common/Skeleton';
+import { ProductSpinner } from '@/common/Spinner';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { AUTO_GENERATED_LABEL, MAX_TAG_NAME_LENGTH } from '@/constants/tags';
@@ -39,6 +46,16 @@ import { FOCUS_PARAM, TAGS_PANEL_CLASSNAME, TAGS_PANEL_PADDING, tagPath } from '
 
 /** As long as the Rules list waits: long enough to type a word into the box. */
 const SEARCH_DEBOUNCE_MS = 1000;
+// The page holds as many rows as fit, so the list never scrolls. Heights in px:
+// a body row is the Table's h-9 plus its 1px divider; the rest is what surrounds
+// the rows — the panel's padding, the title, the toolbar, the pagination bar, the
+// gaps between them, the card's borders and its header — plus a little slack.
+const TAG_ROW_HEIGHT = 37;
+// The space under the pagination bar: the column's 20px gap plus a 20px spacer.
+const TAG_BOTTOM_SPACE = 40;
+const TAG_PAGE_CHROME = 80 + 28 + 36 + 40 + 3 * 20 + 2 + 33 + 8 + TAG_BOTTOM_SPACE;
+const MIN_TAG_PAGE_SIZE = 5;
+const MAX_TAG_PAGE_SIZE = 50;
 
 const SORT_OPTIONS: SortMenuOption<TagSortField>[] = [
 	{ key: 'name', label: 'Name' },
@@ -72,7 +89,7 @@ const CELL_LINE = 'text-body';
 
 /** The tag drawn as the chip it is everywhere else in the app, as in the legacy list. */
 const TAG_PILL =
-	'inline-flex h-6 min-w-0 max-w-full items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[#76b900] dark:text-[#8ad21a]';
+	'inline-flex h-6 min-w-0 max-w-full items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-action';
 
 /**
  * Who an author column names, with the initial the rest of the app draws a
@@ -96,7 +113,7 @@ const TagAuthorCell = ({ author }: { author: TagAuthor | null | undefined }) => 
 			>
 				{label.charAt(0).toUpperCase()}
 			</span>
-			<span className="min-w-0 truncate text-body">{label}</span>
+			<span className="text-body">{label}</span>
 		</span>
 	);
 };
@@ -126,6 +143,34 @@ const TagsList = () => {
 	const [direction, setDirection] = useState<SortDirection>('asc');
 	const [filter, setFilter] = useState<TagsFilterValue>({ createdBy: null, modifiedBy: null });
 
+	// The height of the panel the list sits in, which is what sets the page size.
+	// Nothing is read until it is known, so the first request is already the right size.
+	const panelRef = useRef<HTMLDivElement>(null);
+	const [panelHeight, setPanelHeight] = useState<number | null>(null);
+	useEffect(() => {
+		const panel = panelRef.current;
+		if (panel == null) return undefined;
+		const observer = new ResizeObserver(() => setPanelHeight(panel.clientHeight));
+		observer.observe(panel);
+		setPanelHeight(panel.clientHeight);
+		return () => observer.disconnect();
+	}, []);
+	const pageSize =
+		panelHeight == null
+			? MIN_TAG_PAGE_SIZE
+			: Math.min(
+					MAX_TAG_PAGE_SIZE,
+					Math.max(
+						MIN_TAG_PAGE_SIZE,
+						Math.floor((panelHeight - TAG_PAGE_CHROME) / TAG_ROW_HEIGHT),
+					),
+				);
+
+	// The list is paged. Another search, filter, order or page size starts it over at page one.
+	const listingKey = JSON.stringify([debouncedQuery, sortBy, direction, filter, pageSize]);
+	const [pageState, setPageState] = useState({ key: listingKey, page: 1 });
+	const page = pageState.key === listingKey ? pageState.page : 1;
+
 	const fetchTagsPage = useCallback(
 		async (skip: number, limit: number) => {
 			// The one caller that asks for authors: this is the page with the two
@@ -137,25 +182,32 @@ const TagsList = () => {
 				direction,
 				...(filter.createdBy ? { createdBy: filter.createdBy } : {}),
 				...(filter.modifiedBy ? { modifiedBy: filter.modifiedBy } : {}),
-				skip,
+				skip: skip + (page - 1) * pageSize,
 				limit,
 			});
 			setHasLoaded(true);
 			if (response.error) return { error: response.message ?? 'Failed to load tags.' };
 			return { items: response.data ?? [], total: response.total ?? 0 };
 		},
-		[debouncedQuery, sortBy, direction, filter],
+		[debouncedQuery, sortBy, direction, filter, page, pageSize],
 	);
 
 	const {
 		items: tags,
 		isLoading: loading,
-		isLoadingMore,
 		error,
-		hasMore,
-		loadMore,
+		total,
 		reload,
-	} = useInfiniteList(fetchTagsPage, { itemKey: (tag) => tag.id });
+	} = useInfiniteList(fetchTagsPage, {
+		pageSize,
+		itemKey: (tag) => tag.id,
+		enabled: panelHeight != null,
+	});
+
+	// True until the first page has landed (or failed), and never again after.
+	const [firstLoadDone, setFirstLoadDone] = useState(false);
+	if (!firstLoadDone && !loading && (hasLoaded || error != null)) setFirstLoadDone(true);
+	const initialLoading = !firstLoadDone;
 
 	const trimmedName = name.trim();
 	const renaming = dialog?.mode === 'rename' ? dialog.tag : null;
@@ -246,8 +298,10 @@ const TagsList = () => {
 		// Re-read rather than drop the row locally, for the reason the create
 		// path re-reads: the pages already loaded were windows on a list one tag
 		// longer, so keeping them would leave it a row short at every window
-		// boundary the reader has scrolled past.
-		reload();
+		// boundary the reader has scrolled past. Deleting the only tag on the last
+		// page steps back to the page before it, which re-reads by itself.
+		if (tags.length === 1 && page > 1) setPageState({ key: listingKey, page: page - 1 });
+		else reload();
 	};
 
 	// The list is narrowed by a query rather than by the rows on screen: with a
@@ -280,13 +334,14 @@ const TagsList = () => {
 		{
 			key: 'created_by',
 			header: 'Created By',
-			width: 'w-40',
+			width: 'w-px',
+			nowrap: true,
 			cell: (tag) => <TagAuthorCell author={tag.created_by_user} />,
 		},
 		{
 			key: 'created',
 			header: 'Created Date',
-			width: 'w-32',
+			width: 'w-px',
 			nowrap: true,
 			className: CELL_LINE,
 			cell: (tag) => formatDate(tag.created),
@@ -294,7 +349,8 @@ const TagsList = () => {
 		{
 			key: 'modified_by',
 			header: 'Modified By',
-			width: 'w-40',
+			width: 'w-px',
+			nowrap: true,
 			// Blank rather than an author for a tag nothing has edited: there is no
 			// editor at all, which is the same thing the date column says as "Never".
 			cell: (tag) =>
@@ -305,7 +361,7 @@ const TagsList = () => {
 		{
 			key: 'modified',
 			header: 'Modified Date',
-			width: 'w-32',
+			width: 'w-px',
 			nowrap: true,
 			className: CELL_LINE,
 			cell: (tag) => modifiedLabel(tag),
@@ -313,7 +369,7 @@ const TagsList = () => {
 		{
 			key: 'actions',
 			header: <span className="sr-only">Actions</span>,
-			width: 'w-20',
+			width: 'w-px',
 			nowrap: true,
 			headerClassName: 'text-right',
 			cell: (tag) =>
@@ -358,22 +414,28 @@ const TagsList = () => {
 
 	return (
 		<>
-			<InfiniteScroll
-				className={`flex flex-1 flex-col ${TAGS_PANEL_PADDING}`}
-				onLoadMore={loadMore}
-				isLoading={isLoadingMore}
-				hasMore={hasMore}
-				// Only a failed *first* page is rendered below — a failed later page
-				// keeps the rows already loaded and gets its own retry control.
-				error={tags.length > 0 ? error : null}
+			{/* Paged, so the list never scrolls: the pagination below moves between
+			    pages, and the panel is clipped rather than scrolled. */}
+			<div
+				ref={panelRef}
+				className={`flex min-h-0 flex-1 flex-col overflow-hidden ${TAGS_PANEL_PADDING}`}
 			>
 				<div className="flex w-full flex-1 flex-col gap-5">
-					<div className="flex items-center gap-3">
-						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
-						<h1 className="text-base font-semibold text-heading">Tags</h1>
-					</div>
+					{initialLoading ? (
+						// Nothing of the page is shown until the first list is known: the
+						// title, toolbar and rows, or the empty state, would flash and then
+						// be swapped out. Later reloads (search, sort) keep the page.
+						<div className="flex flex-1 items-center justify-center">
+							<ProductSpinner aria-label="Loading tags" />
+						</div>
+					) : (
+						<>
+							<div className="flex items-center gap-3">
+								<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
+								<h1 className="text-xl font-semibold text-heading">Tags</h1>
+							</div>
 
-					{/* A box for narrowing a list, so there is none until there is a
+							{/* A box for narrowing a list, so there is none until there is a
 					    list: the empty state is a page about making the first tag,
 					    and a search over nothing is one more control to read past.
 					    It survives a query that matches nothing, though — that list
@@ -381,98 +443,130 @@ const TagsList = () => {
 					    no way to clear the query and get the tags back. It also stays
 					    through a reload, which empties the rows for a moment: unmounting
 					    the sort menu then would close it mid-choice. */}
-					{hasLoaded && (tags.length > 0 || searching || loading) ? (
-						<div className="flex items-center gap-3">
-							<InputsSearch
-								value={query}
-								onChange={setQuery}
-								placeholder="Search Tags…"
-								aria-label="Search tags"
-								className="min-w-0 flex-1"
-							/>
-							<TagsFilter
-								value={filter}
-								onChange={(change) =>
-									setFilter((current) => ({ ...current, ...change }))
-								}
-							/>
-							<SortMenu
-								bordered
-								options={SORT_OPTIONS}
-								sortBy={sortBy}
-								direction={direction}
-								onChange={(nextSortBy, nextDirection) => {
-									setSortBy(nextSortBy);
-									setDirection(nextDirection);
-								}}
-							/>
-							<Button
-								theme={ButtonTheme.Primary}
-								size={Size.REGULAR}
-								type="button"
-								onClick={openCreateModal}
-								iconPosition="left"
-								shadow
-							>
-								<Icon name={IconName.Tag} className="h-6 w-6" />
-								Create New Tag
-							</Button>
-						</div>
-					) : null}
+							{hasLoaded && (tags.length > 0 || searching || loading) ? (
+								<div className="flex items-center gap-3">
+									<InputsSearch
+										value={query}
+										onChange={setQuery}
+										placeholder="Search Tags…"
+										aria-label="Search tags"
+										className="min-w-0 flex-1"
+									/>
+									<TagsFilter
+										value={filter}
+										onChange={(change) =>
+											setFilter((current) => ({ ...current, ...change }))
+										}
+									/>
+									<SortMenu
+										bordered
+										options={SORT_OPTIONS}
+										sortBy={sortBy}
+										direction={direction}
+										onChange={(nextSortBy, nextDirection) => {
+											setSortBy(nextSortBy);
+											setDirection(nextDirection);
+										}}
+									/>
+									<Button
+										theme={ButtonTheme.Primary}
+										size={Size.REGULAR}
+										type="button"
+										onClick={openCreateModal}
+										iconPosition="left"
+									>
+										<Icon name={IconName.Tag} className="h-6 w-6" />
+										Create New Tag
+									</Button>
+								</div>
+							) : null}
 
-					{!loading && error != null && tags.length === 0 ? (
-						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-							{error}
-						</div>
-					) : null}
+							{!loading && error != null && tags.length === 0 ? (
+								<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+									{error}
+								</div>
+							) : null}
 
-					{loading ? (
-						<div className="py-2" role="status" aria-label="Loading tags">
-							<SkeletonRows rows={4} />
-						</div>
-					) : tags.length > 0 ? (
-						<Table
-							columns={columns}
-							rows={tags}
-							rowKey={(tag) => tag.id}
-							onRowClick={(tag) => router.push(tagPath(tag.id))}
-							rowClickIsPointerShortcut
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
-						/>
-					) : null}
+							{loading ? (
+								<div className="py-2" role="status" aria-label="Loading tags">
+									<SkeletonRows rows={4} />
+								</div>
+							) : tags.length > 0 ? (
+								<Table
+									columns={columns}
+									layout="auto"
+									rows={tags}
+									rowKey={(tag) => tag.id}
+									onRowClick={(tag) => router.push(tagPath(tag.id))}
+									rowClickIsPointerShortcut
+									containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+								/>
+							) : null}
 
-					{/* A search that matches nothing is not a deployment with no
+							{!loading && tags.length > 0 && (
+								<PaginationRoot
+									totalItems={total}
+									pageSize={pageSize}
+									page={page}
+									onPageChange={(next) =>
+										setPageState({ key: listingKey, page: next })
+									}
+								>
+									<PaginationNavigationGroup withTabs>
+										<PaginationArrowButton direction="previous" />
+										<PaginationPageList />
+										<PaginationArrowButton direction="next" />
+									</PaginationNavigationGroup>
+									<PaginationItemRangeText
+										rangeTextFormatFn={({
+											firstItemIndex,
+											lastItemIndex,
+											totalItems,
+										}) =>
+											`${firstItemIndex}-${lastItemIndex} out of ${totalItems}`
+										}
+									/>
+								</PaginationRoot>
+							)}
+
+							{/* With the column's 20px gap, 40px under the last control. */}
+							<div className="h-5 shrink-0" aria-hidden />
+
+							{/* A search that matches nothing is not a deployment with no
 					    tags, so it says so and offers no first tag to make — the
 					    box above is what to change. */}
-					{!loading && error == null && tags.length === 0 ? (
-						searching ? (
-							// The Glossary's own "not found" state, so a search that matches
-							// nothing reads the same on both pages.
-							<NoResults
-								className="flex-1"
-								message={
-									debouncedQuery
-										? `'${debouncedQuery}' Tag Not Found`
-										: 'No Tags Match The Filters'
-								}
-							/>
-						) : (
-							<EmptyState
-								variant={EmptyStateVariant.Inline}
-								icon={IconName.Tag}
-								title="No Tags Yet"
-								description="Tags label catalog items so they can be found and governed together."
-								action={{
-									label: 'Create New Tag',
-									icon: IconName.Tag,
-									onClick: openCreateModal,
-								}}
-								className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
-							/>
-						)
-					) : null}
+							{!loading && error == null && tags.length === 0 ? (
+								searching ? (
+									// The Glossary's own "not found" state, so a search that matches
+									// nothing reads the same on both pages.
+									<NoResults
+										className="flex-1"
+										message={
+											debouncedQuery
+												? `'${debouncedQuery}' Tag Not Found`
+												: 'No Tags Match The Filters'
+										}
+									/>
+								) : (
+									<EmptyState
+										variant={EmptyStateVariant.Inline}
+										icon={IconName.Tag}
+										title="No Tags Yet"
+										description="Tags label catalog items so they can be found and governed together."
+										action={{
+											shadow: false,
+											label: 'Create New Tag',
+											icon: IconName.Tag,
+											onClick: openCreateModal,
+										}}
+										className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+									/>
+								)
+							) : null}
+						</>
+					)}
 				</div>
-			</InfiniteScroll>
+			</div>
 
 			<ModalCreateNewItem
 				open={dialog !== null}
@@ -542,11 +636,8 @@ const TagsList = () => {
 /** The panel while the boundary above resolves, so the Suspense fallback matches. */
 export const TagsSettingsSkeleton = () => (
 	<main className={TAGS_PANEL_CLASSNAME}>
-		<div className={`w-full space-y-5 ${TAGS_PANEL_PADDING}`}>
-			<h1 className="text-base font-semibold text-heading">Tags</h1>
-			<div className="py-2" role="status" aria-label="Loading tags">
-				<SkeletonRows rows={4} />
-			</div>
+		<div className={`flex w-full flex-1 items-center justify-center ${TAGS_PANEL_PADDING}`}>
+			<ProductSpinner aria-label="Loading tags" />
 		</div>
 	</main>
 );

@@ -200,7 +200,6 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 
 	const {
 		items,
-		total,
 		isLoading: itemsLoading,
 		isLoadingMore,
 		error: itemsError,
@@ -367,7 +366,11 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 					icon={IconName.Tag}
 					title="This tag could not be opened"
 					description={error}
-					action={{ label: 'Back to Tags', onClick: () => router.push(TAGS_PATH) }}
+					action={{
+						label: 'Back to Tags',
+						onClick: () => router.push(TAGS_PATH),
+						shadow: false,
+					}}
 				/>
 			</div>
 		);
@@ -400,23 +403,13 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 										setDraftName(e.target.value);
 										setSaveError(null);
 									}}
-									className="min-w-0 max-w-md flex-1 rounded-lg border border-zinc-200 bg-surface-default px-3 py-1 text-base font-semibold text-heading outline-none focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
+									className="min-w-0 max-w-md flex-1 rounded-lg border border-zinc-200 bg-surface-default px-3 py-1 text-xl font-semibold text-heading outline-none focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 								/>
 							) : (
-								<h1 className="min-w-0 truncate text-base font-semibold text-heading">
+								<h1 className="min-w-0 truncate text-xl leading-8 font-semibold text-heading">
 									{tag.name}
 								</h1>
 							)}
-							{/* How many objects carry the tag, which a scrolled list
-							    cannot say by its length: what is on screen is as far
-							    as the reader has got, not how far there is to go.
-							    Withheld until a page has landed, since a list that
-							    failed to load has no count rather than a count of
-							    none. */}
-							<span className="ml-auto shrink-0 text-xs text-secondary">
-								{itemsLoading || itemsError != null ? null : `${total} tagged · `}
-								Created {formatDate(tag.created)}
-							</span>
 						</>
 					)}
 				</div>
@@ -460,7 +453,6 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 								type="button"
 								onClick={handleSave}
 								disabled={!canSave}
-								shadow
 							>
 								Save
 							</Button>
@@ -472,7 +464,6 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 							type="button"
 							onClick={startEditing}
 							iconPosition="left"
-							shadow
 						>
 							<Icon name={IconName.Pencil} className="h-6 w-6" />
 							Edit

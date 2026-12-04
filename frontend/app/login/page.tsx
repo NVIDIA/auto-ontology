@@ -200,7 +200,7 @@ const LoginForm = () => {
 				type="submit"
 				disabled={submitting}
 			>
-				{submitting ? 'Signing in…' : 'Sign in'}
+				{submitting ? 'Signing In…' : 'Sign in'}
 			</Button>
 
 			{ssoEnabled ? (

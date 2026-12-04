@@ -20,7 +20,7 @@ export const tagPath = (tagId: string): string =>
 	`${TAGS_PATH}?${FOCUS_PARAM}=${encodeURIComponent(tagId)}`;
 
 /** What separates the panel's content from its edges, wherever it is applied. */
-export const TAGS_PANEL_PADDING = 'px-7 py-6 sm:px-10 sm:py-7';
+export const TAGS_PANEL_PADDING = 'p-10';
 
 const TAGS_PANEL_FRAME = 'min-h-0 min-w-0 flex-1 bg-surface-system ';
 

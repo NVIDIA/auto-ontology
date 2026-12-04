@@ -34,10 +34,20 @@ const CONFIGURATION_NAV_ITEM: NavItem = {
 	href: '/settings/management',
 	icon: IconName.Settings,
 };
+const THEMES_NAV_ITEM: NavItem = {
+	label: 'Themes',
+	href: '/settings/themes',
+	icon: IconName.Theme,
+};
 const USERS_NAV_ITEM: NavItem = {
 	label: 'Users',
 	href: '/settings/users',
 	icon: IconName.UserManagement,
+};
+const GROUPS_NAV_ITEM: NavItem = {
+	label: 'Groups',
+	href: '/settings/groups',
+	icon: IconName.Users,
 };
 const SSO_NAV_ITEM: NavItem = {
 	label: 'Single Sign-On',
@@ -82,11 +92,12 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 				...(connectionsEnvManaged ? [] : [CONNECTIONS_NAV_ITEM]),
 				SEMANTIC_INPUT_NAV_ITEM,
 				CONFIGURATION_NAV_ITEM,
+				THEMES_NAV_ITEM,
 			],
 		},
 		{
 			title: 'Management',
-			items: [USERS_NAV_ITEM, SSO_NAV_ITEM, IMPORT_EXPORT_NAV_ITEM],
+			items: [USERS_NAV_ITEM, GROUPS_NAV_ITEM, SSO_NAV_ITEM, IMPORT_EXPORT_NAV_ITEM],
 		},
 	];
 

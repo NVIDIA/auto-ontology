@@ -4,6 +4,7 @@
 
 'use client';
 
+import { InfoHint } from '@/common/InfoHint';
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSession } from '@/auth/auth-client';
@@ -17,7 +18,7 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { InvitationKind, InvitationStatus } from '@/enums/invitation';
 import { ToastVariant } from '@/enums/toast';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
-import { SkeletonTable } from '@/common/Skeleton';
+import { ProductSpinner } from '@/common/Spinner';
 import { Toast } from '@/common/Toast';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { ConfirmModal } from '@/common/modal';
@@ -25,7 +26,6 @@ import type { TableColumn } from '@/types/table';
 import type { UpdateUserInput, User } from '@/types/auth';
 import type { Invitation } from '@/types/invitation';
 import { invalidateOwners } from '@/lib/queries/owners';
-import { GroupsSection } from './GroupsSection';
 import { EditUserModal } from './EditUserModal';
 import { InviteUserModal, type InviteUserInput } from './InviteUserModal';
 
@@ -54,7 +54,6 @@ export const UsersManager = () => {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const [busyId, setBusyId] = useState<string | null>(null);
-	const [groupsRefresh, setGroupsRefresh] = useState(0);
 	const [inviteOpen, setInviteOpen] = useState(false);
 	const [inviting, setInviting] = useState(false);
 	const [inviteError, setInviteError] = useState<string | null>(null);
@@ -94,7 +93,6 @@ export const UsersManager = () => {
 		const listed = await usersApi.list();
 		setUsers(listed.users);
 		if (listed.error) setError(listed.error);
-		setGroupsRefresh((current) => current + 1);
 		setBusyId(null);
 	};
 
@@ -190,14 +188,14 @@ export const UsersManager = () => {
 
 	const columns: TableColumn<User>[] = [
 		{
-			key: 'user',
-			header: 'User',
-			cell: (user) => (
-				<div>
-					<div className="font-semibold">{user.name || '—'}</div>
-					<div className="text-xs text-secondary">{user.email}</div>
-				</div>
-			),
+			key: 'name',
+			header: 'User Name',
+			cell: (user) => user.name || '—',
+		},
+		{
+			key: 'email',
+			header: 'Email',
+			cell: (user) => user.email,
 		},
 		{
 			key: 'role',
@@ -232,7 +230,7 @@ export const UsersManager = () => {
 								},
 								{
 									label: 'Reset Password',
-									icon: <Icon name={IconName.Key} className="h-6 w-6" />,
+									icon: <Icon name={IconName.Password} className="h-6 w-6" />,
 									onClick: () => resetPassword(user),
 									disabled: isSelf,
 								},
@@ -341,8 +339,20 @@ export const UsersManager = () => {
 		},
 	];
 
+	// Nothing of the page is shown until both lists are known, so the header and
+	// empty tables do not flash before the data replaces them.
+	if (loading) {
+		return (
+			<div className="flex h-full flex-col overflow-auto p-10">
+				<div className="mx-auto flex w-full max-w-[900px] flex-1 items-center justify-center">
+					<ProductSpinner aria-label="Loading users" />
+				</div>
+			</div>
+		);
+	}
+
 	return (
-		<div className="h-full overflow-auto p-6 pt-[100px]">
+		<div className="h-full overflow-auto p-10">
 			<div className="mx-auto max-w-[900px]">
 				<div className="mb-4">
 					<div className="mb-1 flex items-center gap-2">
@@ -351,38 +361,26 @@ export const UsersManager = () => {
 							className="h-6 w-6 shrink-0 text-body"
 						/>
 						<h1 className="text-xl font-semibold text-heading">Users</h1>
+						<InfoHint hint="Admins manage users; viewers can read the other pages and use chat." />
 					</div>
-					<p className="text-xs text-secondary">
-						Admins manage users; viewers can read the other pages and use chat.
-					</p>
 				</div>
 
-				{loading ? (
-					<div role="status" aria-label="Loading users">
-						<SkeletonTable columns={3} rows={8} />
-					</div>
-				) : (
-					<Table
-						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
-						columns={columns}
-						rows={users}
-						rowKey={(user) => user.id}
-						layout="auto"
-						emptyMessage="No Users Found"
-					/>
-				)}
-
-				<GroupsSection users={users} usersLoading={loading} refreshToken={groupsRefresh} />
+				<Table
+					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+					columns={columns}
+					rows={users}
+					rowKey={(user) => user.id}
+					layout="auto"
+					emptyMessage="No Users Found"
+				/>
 
 				<div className="mt-8">
 					<div className="mb-3 flex items-start justify-between gap-4">
 						<div className="min-w-0">
-							<h2 className="mb-1 text-sm font-semibold text-heading">Invitations</h2>
-							<p className="text-xs text-secondary">
-								Invite by email. Copy the link and send it yourself — they set a
-								password on it. A join invite creates the account; a reset invite
-								only changes the password.
-							</p>
+							<div className="flex items-center gap-1">
+								<h2 className="text-sm font-semibold text-heading">Invitations</h2>
+								<InfoHint hint="Invite by email. Copy the link and send it yourself — they set a password on it. A join invite creates the account; a reset invite only changes the password." />
+							</div>
 						</div>
 						<Button
 							theme={ButtonTheme.Primary}
@@ -397,20 +395,14 @@ export const UsersManager = () => {
 							Invite
 						</Button>
 					</div>
-					{loading ? (
-						<div role="status" aria-label="Loading invitations">
-							<SkeletonTable columns={5} rows={4} />
-						</div>
-					) : (
-						<Table
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
-							columns={invitationColumns}
-							rows={invitations}
-							rowKey={(invitation) => invitation.id}
-							layout="auto"
-							emptyMessage="No Invitations"
-						/>
-					)}
+					<Table
+						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+						columns={invitationColumns}
+						rows={invitations}
+						rowKey={(invitation) => invitation.id}
+						layout="auto"
+						emptyMessage="No Invitations"
+					/>
 				</div>
 			</div>
 

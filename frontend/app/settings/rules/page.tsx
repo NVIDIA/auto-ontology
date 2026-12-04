@@ -18,6 +18,7 @@ import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { InputsSearch } from '@/common/InputsSearch';
 import { SkeletonRows } from '@/common/Skeleton';
+import { ProductSpinner } from '@/common/Spinner';
 import { ButtonTheme, Size } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -130,6 +131,11 @@ export default function RulesSettingsPage() {
 		reload,
 	} = useInfiniteList(fetchRulesPage, { itemKey: (rule) => rule.id });
 
+	// True until the first page has landed (or failed), and never again after.
+	const [firstLoadDone, setFirstLoadDone] = useState(false);
+	if (!firstLoadDone && !loading && (hasLoaded || error != null)) setFirstLoadDone(true);
+	const initialLoading = !firstLoadDone;
+
 	// A rule is created in the search dialog, and the answer is an id alone — so
 	// the card it added is read back from the first page rather than assembled
 	// from what was posted.
@@ -202,7 +208,7 @@ export default function RulesSettingsPage() {
 	return (
 		<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-system ">
 			<InfiniteScroll
-				className="flex-1 px-7 pt-[100px] pb-6 sm:px-10 sm:pb-7"
+				className="flex flex-1 flex-col p-10"
 				onLoadMore={loadMore}
 				isLoading={isLoadingMore}
 				hasMore={hasMore}
@@ -210,155 +216,173 @@ export default function RulesSettingsPage() {
 				// keeps the cards already loaded and gets its own retry control.
 				error={rules.length > 0 ? error : null}
 			>
-				<div className="mx-auto w-full max-w-[900px] space-y-5">
-					<div className="flex items-center gap-3">
-						<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0 text-body" />
-						<h1 className="text-xl font-semibold text-heading">Rules</h1>
-					</div>
+				<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col gap-5">
+					{initialLoading ? (
+						// Nothing of the page is shown until the first list is known: the
+						// title, search and cards, or the empty state, would flash and then
+						// be swapped out. Later reloads (search) keep the page.
+						<div className="flex flex-1 items-center justify-center">
+							<ProductSpinner aria-label="Loading rules" />
+						</div>
+					) : (
+						<>
+							<div className="flex items-center gap-3">
+								<Icon
+									name={IconName.Lightning}
+									className="h-6 w-6 shrink-0 text-body"
+								/>
+								<h1 className="text-xl font-semibold text-heading">Rules</h1>
+							</div>
 
-					{/* A box for narrowing a list, so there is none until there is a
+							{/* A box for narrowing a list, so there is none until there is a
 					    list: the empty state is a page about making the first rule,
 					    and a search over nothing is one more control to read past.
 					    It survives a query that matches nothing, though — that list
 					    is empty *because* of the box, and taking it away would leave
 					    no way to clear the query and get the rules back. */}
-					{hasLoaded && (rules.length > 0 || debouncedQuery !== '') ? (
-						<InputsSearch
-							value={query}
-							onChange={setQuery}
-							placeholder="Search Rules…"
-							aria-label="Search rules"
-							className="w-full"
-						/>
-					) : null}
+							{hasLoaded && (rules.length > 0 || debouncedQuery !== '') ? (
+								<InputsSearch
+									value={query}
+									onChange={setQuery}
+									placeholder="Search Rules…"
+									aria-label="Search rules"
+									className="w-full"
+								/>
+							) : null}
 
-					{!loading && error != null && rules.length === 0 ? (
-						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-							{error}
-						</div>
-					) : null}
+							{!loading && error != null && rules.length === 0 ? (
+								<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+									{error}
+								</div>
+							) : null}
 
-					{loading ? (
-						<div className="py-2" role="status" aria-label="Loading rules">
-							<SkeletonRows rows={4} />
-						</div>
-					) : null}
+							{loading ? (
+								<div className="py-2" role="status" aria-label="Loading rules">
+									<SkeletonRows rows={4} />
+								</div>
+							) : null}
 
-					{!loading && error == null && rules.length === 0 ? (
-						<EmptyState
-							variant={EmptyStateVariant.Dashed}
-							illustration={<Placeholders.NoRules />}
-							title={
-								debouncedQuery
-									? 'No Rules Match Your Search'
-									: 'No Rules Created Yet'
-							}
-							description={
-								debouncedQuery
-									? undefined
-									: 'Rules are created on the Discovery page. Search for the items you would like to tag, then create a new rule from the results.'
-							}
-							action={
-								debouncedQuery
-									? undefined
-									: {
-											label: 'Go to Discovery',
-											onClick: () => router.push('/discovery'),
-										}
-							}
-						/>
-					) : null}
+							{!loading && error == null && rules.length === 0 ? (
+								<EmptyState
+									variant={EmptyStateVariant.Dashed}
+									illustration={<Placeholders.NoRules />}
+									title={
+										debouncedQuery
+											? 'No Rules Match Your Search'
+											: 'No Rules Created Yet'
+									}
+									description={
+										debouncedQuery
+											? undefined
+											: 'Rules are created on the Discovery page. Search for the items you would like to tag, then create a new rule from the results.'
+									}
+									action={
+										debouncedQuery
+											? undefined
+											: {
+													label: 'Go to Discovery',
+													shadow: false,
+													onClick: () => router.push('/discovery'),
+												}
+									}
+								/>
+							) : null}
 
-					{rules.length > 0 ? (
-						<ul className="space-y-3">
-							{rules.map((rule) => (
-								<li
-									key={rule.id}
-									className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
-								>
-									<div className="flex items-center gap-2 px-4 py-3">
-										<Icon
-											name={IconName.Lightning}
-											className="h-6 w-6 shrink-0 text-body"
-										/>
-										<span className="min-w-0 flex-1 truncate text-sm font-semibold text-heading">
-											{rule.name}
-										</span>
-										<div className="relative w-[26px] shrink-0">
-											<PopoverMenu
-												items={[
-													{
-														label: 'Information',
-														icon: (
-															<Icon
-																name={IconName.Exploration}
-																className="h-6 w-6"
-															/>
-														),
-														onClick: () => setInformation(rule),
-													},
-													{
-														label: 'Rename Rule',
-														icon: (
-															<Icon
-																name={IconName.Pencil}
-																className="h-6 w-6"
-															/>
-														),
-														onClick: () => openRename(rule),
-													},
-													{
-														label: 'Delete Rule',
-														icon: (
-															<Icon
-																name={IconName.Trash}
-																className="h-6 w-6"
-															/>
-														),
-														onClick: () => {
-															setDeleteError(null);
-															// Back to the default, so the
-															// choice made about one rule is
-															// not inherited by the next.
-															setKeepTags(false);
-															setConfirmDelete(rule);
-														},
-														danger: true,
-													},
-												]}
-												trigger={({ toggle }) => (
-													<Button
-														theme={ButtonTheme.IconNeutral}
-														size={Size.SMALL}
-														iconOnly
-														type="button"
-														onClick={toggle}
-														aria-label={`Actions for ${rule.name}`}
-													>
-														<Icon
-															name={IconName.DotsVertical}
-															className="h-6 w-6"
-														/>
-													</Button>
-												)}
-											/>
-										</div>
-									</div>
-									<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-200/90 px-4 py-2.5 text-xs text-secondary dark:border-zinc-700/90">
-										<Icon name={IconName.Users} className="h-6 w-6 shrink-0" />
-										<span>Created By</span>
-										<RuleAuthor author={rule.created_by_user} />
-										<span className="ml-auto flex items-center gap-3">
-											<span>Last Modified</span>
-											<span className="text-body">
-												{formatDate(rule.modified)}
-											</span>
-										</span>
-									</div>
-								</li>
-							))}
-						</ul>
-					) : null}
+							{rules.length > 0 ? (
+								<ul className="space-y-3">
+									{rules.map((rule) => (
+										<li
+											key={rule.id}
+											className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+										>
+											<div className="flex items-center gap-2 px-4 py-3">
+												<Icon
+													name={IconName.Lightning}
+													className="h-6 w-6 shrink-0 text-body"
+												/>
+												<span className="min-w-0 flex-1 truncate text-sm font-semibold text-heading">
+													{rule.name}
+												</span>
+												<div className="relative w-[26px] shrink-0">
+													<PopoverMenu
+														items={[
+															{
+																label: 'Information',
+																icon: (
+																	<Icon
+																		name={IconName.Exploration}
+																		className="h-6 w-6"
+																	/>
+																),
+																onClick: () => setInformation(rule),
+															},
+															{
+																label: 'Rename Rule',
+																icon: (
+																	<Icon
+																		name={IconName.Pencil}
+																		className="h-6 w-6"
+																	/>
+																),
+																onClick: () => openRename(rule),
+															},
+															{
+																label: 'Delete Rule',
+																icon: (
+																	<Icon
+																		name={IconName.Trash}
+																		className="h-6 w-6"
+																	/>
+																),
+																onClick: () => {
+																	setDeleteError(null);
+																	// Back to the default, so the
+																	// choice made about one rule is
+																	// not inherited by the next.
+																	setKeepTags(false);
+																	setConfirmDelete(rule);
+																},
+																danger: true,
+															},
+														]}
+														trigger={({ toggle }) => (
+															<Button
+																theme={ButtonTheme.IconNeutral}
+																size={Size.SMALL}
+																iconOnly
+																type="button"
+																onClick={toggle}
+																aria-label={`Actions for ${rule.name}`}
+															>
+																<Icon
+																	name={IconName.DotsVertical}
+																	className="h-6 w-6"
+																/>
+															</Button>
+														)}
+													/>
+												</div>
+											</div>
+											<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-200/90 px-4 py-2.5 text-xs text-secondary dark:border-zinc-700/90">
+												<Icon
+													name={IconName.Users}
+													className="h-6 w-6 shrink-0"
+												/>
+												<span>Created By</span>
+												<RuleAuthor author={rule.created_by_user} />
+												<span className="ml-auto flex items-center gap-3">
+													<span>Last Modified</span>
+													<span className="text-body">
+														{formatDate(rule.modified)}
+													</span>
+												</span>
+											</div>
+										</li>
+									))}
+								</ul>
+							) : null}
+						</>
+					)}
 				</div>
 			</InfiniteScroll>
 

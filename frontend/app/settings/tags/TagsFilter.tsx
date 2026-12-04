@@ -26,9 +26,9 @@ type TagsFilterProps = {
 
 /** "AO-IL Menu Items": the same 32px row the sort menu uses. */
 const ITEM =
-	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]';
+	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-body transition-colors hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[#8ad21a]/12';
 
-const HEADING = 'py-1.5 pl-4 text-sm text-[#5a5e64] dark:text-[#b8b8c1]';
+const HEADING = 'py-1.5 pl-4 text-sm text-secondary';
 
 const userLabel = (user: User): string => user.name || user.email;
 

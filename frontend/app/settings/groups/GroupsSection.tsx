@@ -4,6 +4,8 @@
 
 'use client';
 
+import Image from 'next/image';
+import { InfoHint } from '@/common/InfoHint';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { groupsApi } from '@/api/groups';
@@ -11,7 +13,7 @@ import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
-import { SkeletonTable } from '@/common/Skeleton';
+import { ProductSpinner } from '@/common/Spinner';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { ColorPicker } from '@/components/settings/ColorPicker';
 import type { ColorOption } from '@/components/settings/ColorPicker';
@@ -292,26 +294,31 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 		},
 	];
 
+	const isEmpty = !loading && !loadError && groups.length === 0;
+
 	const canSave = (draft?.name.trim() ?? '') !== '' && !saving && !usersLoading;
 
 	return (
-		<section className="mt-10">
-			<div className="mb-4 flex items-start justify-between gap-4">
-				<div>
-					<h2 className="text-xl font-semibold text-heading">Groups</h2>
-					<p className="mt-1 text-xs text-secondary">
-						A group has its own role. Members keep the role on their account.
-					</p>
+		<section className="flex flex-1 flex-col">
+			{!loading && !isEmpty && (
+				<div className="mb-4 flex items-start justify-between gap-4">
+					<div>
+						<div className="flex items-center gap-2">
+							<Icon name={IconName.Users} className="h-6 w-6 shrink-0 text-body" />
+							<h1 className="text-xl font-semibold text-heading">Groups</h1>
+							<InfoHint hint="A group has its own role. Members keep the role on their account." />
+						</div>
+					</div>
+					<Button
+						theme={ButtonTheme.Primary}
+						size={Size.SMALL}
+						type="button"
+						onClick={openCreate}
+					>
+						Create Group
+					</Button>
 				</div>
-				<Button
-					theme={ButtonTheme.Primary}
-					size={Size.SMALL}
-					type="button"
-					onClick={openCreate}
-				>
-					Create group
-				</Button>
-			</div>
+			)}
 
 			{loadError ? (
 				<p className="mb-3 text-xs text-error-text" role="alert">
@@ -320,8 +327,44 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			) : null}
 
 			{loading ? (
-				<div role="status" aria-label="Loading groups">
-					<SkeletonTable columns={4} rows={4} />
+				// Nothing of the page is shown until the list is known: the header and
+				// table, or the empty state, would flash and then be swapped out.
+				<div className="flex flex-1 items-center justify-center">
+					<ProductSpinner aria-label="Loading groups" />
+				</div>
+			) : isEmpty ? (
+				// Same layout and type as the Zones empty state.
+				<div
+					role="status"
+					className="flex w-full flex-1 flex-col items-center justify-center gap-4 text-center"
+				>
+					<Image
+						src="/empty-state/zones-light.svg"
+						alt=""
+						width={684}
+						height={291}
+						unoptimized
+						className="block h-auto w-full max-w-[684px] dark:hidden"
+					/>
+					<Image
+						src="/empty-state/zones-dark.svg"
+						alt=""
+						width={684}
+						height={291}
+						unoptimized
+						className="hidden h-auto w-full max-w-[684px] dark:block"
+					/>
+					<p className="text-sm text-body">No Groups Created Yet</p>
+					<Button
+						theme={ButtonTheme.Primary}
+						size={Size.REGULAR}
+						type="button"
+						onClick={openCreate}
+						iconPosition="left"
+					>
+						<Icon name={IconName.Users} className="h-6 w-6" />
+						Create New Group
+					</Button>
 				</div>
 			) : (
 				<Table

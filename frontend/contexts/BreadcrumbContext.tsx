@@ -49,6 +49,7 @@ const SETTINGS_SECTION_LABELS: Record<string, string> = {
 	sso: 'Single Sign-On',
 	'import-export': 'Import / Export',
 	management: 'Configuration',
+	themes: 'Themes',
 };
 
 // Each settings page's icon, the same ones its side panel row wears.
@@ -62,6 +63,7 @@ const SETTINGS_SECTION_ICONS: Record<string, CrumbIconName> = {
 	sso: 'sso',
 	'import-export': 'import-export',
 	management: 'settings',
+	themes: 'theme',
 };
 
 const EMPTY_TRAIL: BreadcrumbItem[] = [];

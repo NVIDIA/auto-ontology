@@ -127,7 +127,17 @@ type TermBadgeCounts = {
 };
 
 /** Rows on a page of the table view. */
-const TABLE_PAGE_SIZE = 17;
+// The table view holds as many rows as fit under the toolbar, so it does not
+// scroll. Heights in px: a body row, then what surrounds the rows — the
+// panel's 40px padding top and bottom, the table header and card borders, the
+// gap above the pagination bar and the bar itself. A few px of the bottom
+// padding may be used by the last row.
+const TABLE_ROW_HEIGHT = 37;
+const TABLE_PAGE_CHROME = 80 + 33 + 2 + 16 + 36;
+const TABLE_FIT_TOLERANCE = 4;
+const DEFAULT_TABLE_PAGE_SIZE = 17;
+const MIN_TABLE_PAGE_SIZE = 5;
+const MAX_TABLE_PAGE_SIZE = 50;
 
 const EMPTY_BADGE_COUNTS: TermBadgeCounts = {
 	columnAttributes: new Map(),
@@ -178,7 +188,38 @@ export const TermsView = () => {
 	// screen — `useInfiniteList` already discards a stale `items`/`total`
 	// response by its own request id, but the badge counts below are a side
 	// effect of that same callback and need the same guard applied by hand.
-	const listingKey = JSON.stringify([debouncedSearchQuery, filters, sortBy, sortDirection]);
+	// The height of the area under the toolbar, which sets the table's page size.
+	const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
+	const [bodyHeight, setBodyHeight] = useState<number | null>(null);
+	useEffect(() => {
+		if (bodyEl == null) return undefined;
+		const observer = new ResizeObserver(() => setBodyHeight(bodyEl.clientHeight));
+		// Reports the first size as soon as it is observed.
+		observer.observe(bodyEl);
+		return () => observer.disconnect();
+	}, [bodyEl]);
+	const tablePageSize =
+		bodyHeight == null
+			? DEFAULT_TABLE_PAGE_SIZE
+			: Math.min(
+					MAX_TABLE_PAGE_SIZE,
+					Math.max(
+						MIN_TABLE_PAGE_SIZE,
+						Math.floor(
+							(bodyHeight - TABLE_PAGE_CHROME + TABLE_FIT_TOLERANCE) /
+								TABLE_ROW_HEIGHT,
+						),
+					),
+				);
+	// Only the table is sized to the window; the cards do not start over when it is resized.
+	const pagedSize = viewMode === TermsViewMode.Table ? tablePageSize : 0;
+	const listingKey = JSON.stringify([
+		debouncedSearchQuery,
+		filters,
+		sortBy,
+		sortDirection,
+		pagedSize,
+	]);
 	// The table view is paged. Another search, filter or order starts it over at page one.
 	const [tablePageState, setTablePageState] = useState({ key: listingKey, page: 1 });
 	const tablePage = tablePageState.key === listingKey ? tablePageState.page : 1;
@@ -266,12 +307,12 @@ export const TermsView = () => {
 		async (skip: number, limit: number) => {
 			const query = debouncedSearchQuery;
 			const requestKey = JSON.stringify([
-				JSON.stringify([query, filters, sortBy, sortDirection]),
+				JSON.stringify([query, filters, sortBy, sortDirection, pagedSize]),
 				viewMode,
 				tablePage,
 			]);
 			// The table reads the window its page covers; the cards read from the top and go on.
-			const offset = viewMode === TermsViewMode.Table ? (tablePage - 1) * TABLE_PAGE_SIZE : 0;
+			const offset = (tablePage - 1) * pagedSize;
 			const res = await termsApi.list({
 				...(query ? { query } : {}),
 				sortBy: sortBy,
@@ -305,7 +346,7 @@ export const TermsView = () => {
 			setHasLoadedTerms(true);
 			return { items: res.terms ?? [], total: res.total ?? 0 };
 		},
-		[debouncedSearchQuery, filters, sortBy, sortDirection, viewMode, tablePage],
+		[debouncedSearchQuery, filters, sortBy, sortDirection, pagedSize, viewMode, tablePage],
 	);
 
 	const {
@@ -319,7 +360,7 @@ export const TermsView = () => {
 		total: totalTerms,
 		reload: reloadTerms,
 	} = useInfiniteList(fetchTermsPage, {
-		pageSize: viewMode === TermsViewMode.Table ? TABLE_PAGE_SIZE : DEFAULT_PAGE_SIZE,
+		pageSize: viewMode === TermsViewMode.Table ? tablePageSize : DEFAULT_PAGE_SIZE,
 		itemKey: (term) => term.id,
 	});
 
@@ -1750,130 +1791,136 @@ export const TermsView = () => {
 				</div>
 			)}
 
-			<InfiniteScroll
-				className={`min-h-0 flex-1 bg-[#f5f7f9] px-6 py-6 dark:bg-[#0b0b0d] ${
-					showNoResults ? 'flex flex-col' : ''
-				}`}
-				onLoadMore={loadMoreTerms}
-				isLoading={loadingMoreTerms}
-				hasMore={hasMoreTerms && viewMode !== TermsViewMode.Table}
-				// Only a failed *first* page is shown below — a failed later page
-				// keeps the cards already loaded and gets its own retry control
-				// instead (see `error` on `InfiniteScroll`).
-				error={terms.length > 0 ? error : null}
-			>
-				{loading && <TermsLoadingSkeleton />}
+			<div ref={setBodyEl} className="flex min-h-0 flex-1 flex-col">
+				<InfiniteScroll
+					className={`min-h-0 flex-1 bg-[#f5f7f9] dark:bg-[#0b0b0d] ${
+						// The table view has the Settings pages' 40px all round.
+						viewMode === TermsViewMode.Table ? 'p-10' : 'px-6 py-6'
+					} ${showNoResults ? 'flex flex-col' : ''}`}
+					onLoadMore={loadMoreTerms}
+					isLoading={loadingMoreTerms}
+					hasMore={hasMoreTerms && viewMode !== TermsViewMode.Table}
+					// Only a failed *first* page is shown below — a failed later page
+					// keeps the cards already loaded and gets its own retry control
+					// instead (see `error` on `InfiniteScroll`).
+					error={terms.length > 0 ? error : null}
+				>
+					{loading && <TermsLoadingSkeleton />}
 
-				{!loading && error != null && terms.length === 0 && (
-					<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
-						<h2 className="text-xl font-semibold text-error-text">
-							Couldn&apos;t load terms
-						</h2>
-						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
-							{error}
-						</pre>
-						{/* `reload`, not `loadMore`: a failed first page leaves
+					{!loading && error != null && terms.length === 0 && (
+						<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
+							<h2 className="text-xl font-semibold text-error-text">
+								Couldn&apos;t load terms
+							</h2>
+							<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
+								{error}
+							</pre>
+							{/* `reload`, not `loadMore`: a failed first page leaves
 						    nothing fetched, so `loadMore` sees the list as ended
 						    and returns without asking for anything. */}
-						<div className="mt-4 flex justify-center">
-							<Button
-								theme={ButtonTheme.Secondary}
-								size={Size.SMALL}
-								type="button"
-								onClick={reloadTerms}
-							>
-								Retry
-							</Button>
+							<div className="mt-4 flex justify-center">
+								<Button
+									theme={ButtonTheme.Secondary}
+									size={Size.SMALL}
+									type="button"
+									onClick={reloadTerms}
+								>
+									Retry
+								</Button>
+							</div>
 						</div>
-					</div>
-				)}
+					)}
 
-				{showNoResults && (
-					<NoResults
-						className="flex-1"
-						message={
-							debouncedSearchQuery
-								? `'${debouncedSearchQuery}' Term Not Found`
-								: 'No Terms Match The Filters'
-						}
-					/>
-				)}
-
-				{!loading &&
-					error == null &&
-					terms.length === 0 &&
-					!debouncedSearchQuery &&
-					!filtering && (
-						<EmptyState
-							illustration={<Placeholders.NoTerms />}
-							title="No Terms Created Yet"
+					{showNoResults && (
+						<NoResults
+							className="flex-1"
+							message={
+								debouncedSearchQuery
+									? `'${debouncedSearchQuery}' Term Not Found`
+									: 'No Terms Match The Filters'
+							}
 						/>
 					)}
 
-				{!loading && terms.length > 0 && viewMode === TermsViewMode.Card && (
-					<ul className="flex flex-col gap-4">
-						{terms.map((term) => {
-							const stats = {
-								columnAttributes: badgeCounts.columnAttributes.get(term.id) ?? 0,
-								sqlAttributes: badgeCounts.sqlAttributes.get(term.id) ?? 0,
-								relatedTerms: badgeCounts.related.get(term.id) ?? 0,
-							};
-							return listEditing && canEditTerm(term) ? (
-								<TermEditCard
-									key={term.id}
-									term={term}
-									owners={owners}
-									stats={stats}
-									draft={drafts[term.id] ?? {}}
-									onChange={(patch) => changeDraft(term, patch)}
-									disabled={savingDrafts}
-								/>
-							) : (
-								<TermCard
-									key={term.id}
-									term={term}
-									owners={owners}
-									stats={stats}
-									onClick={handleCardClick}
-								/>
-							);
-						})}
-					</ul>
-				)}
+					{!loading &&
+						error == null &&
+						terms.length === 0 &&
+						!debouncedSearchQuery &&
+						!filtering && (
+							<EmptyState
+								illustration={<Placeholders.NoTerms />}
+								title="No Terms Created Yet"
+							/>
+						)}
 
-				{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
-					<TermsTable
-						terms={terms}
-						owners={owners}
-						counts={badgeCounts}
-						edit={listEditing ? listEdit : undefined}
-					/>
-				)}
+					{!loading && terms.length > 0 && viewMode === TermsViewMode.Card && (
+						<ul className="flex flex-col gap-4">
+							{terms.map((term) => {
+								const stats = {
+									columnAttributes:
+										badgeCounts.columnAttributes.get(term.id) ?? 0,
+									sqlAttributes: badgeCounts.sqlAttributes.get(term.id) ?? 0,
+									relatedTerms: badgeCounts.related.get(term.id) ?? 0,
+								};
+								return listEditing && canEditTerm(term) ? (
+									<TermEditCard
+										key={term.id}
+										term={term}
+										owners={owners}
+										stats={stats}
+										draft={drafts[term.id] ?? {}}
+										onChange={(patch) => changeDraft(term, patch)}
+										disabled={savingDrafts}
+									/>
+								) : (
+									<TermCard
+										key={term.id}
+										term={term}
+										owners={owners}
+										stats={stats}
+										onClick={handleCardClick}
+									/>
+								);
+							})}
+						</ul>
+					)}
 
-				{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
-					<PaginationRoot
-						totalItems={totalTerms}
-						pageSize={TABLE_PAGE_SIZE}
-						page={tablePage}
-						// A page change would drop the unsaved edits of the page being left.
-						onPageChange={(page) => {
-							if (!listEditing) setTablePageState({ key: listingKey, page });
-						}}
-						className={`mt-4 ${listEditing ? 'pointer-events-none opacity-50' : ''}`}
-					>
-						<PaginationNavigationGroup withTabs>
-							<PaginationArrowButton direction="previous" />
-							<PaginationPageList />
-							<PaginationArrowButton direction="next" />
-						</PaginationNavigationGroup>
-						<PaginationItemRangeText
-							rangeTextFormatFn={({ firstItemIndex, lastItemIndex, totalItems }) =>
-								`${firstItemIndex}-${lastItemIndex} out of ${totalItems}`
-							}
+					{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
+						<TermsTable
+							terms={terms}
+							owners={owners}
+							counts={badgeCounts}
+							edit={listEditing ? listEdit : undefined}
 						/>
-					</PaginationRoot>
-				)}
-			</InfiniteScroll>
+					)}
+
+					{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
+						<PaginationRoot
+							totalItems={totalTerms}
+							pageSize={tablePageSize}
+							page={tablePage}
+							// A page change would drop the unsaved edits of the page being left.
+							onPageChange={(page) => {
+								if (!listEditing) setTablePageState({ key: listingKey, page });
+							}}
+							className={`mt-4 ${listEditing ? 'pointer-events-none opacity-50' : ''}`}
+						>
+							<PaginationNavigationGroup withTabs>
+								<PaginationArrowButton direction="previous" />
+								<PaginationPageList />
+								<PaginationArrowButton direction="next" />
+							</PaginationNavigationGroup>
+							<PaginationItemRangeText
+								rangeTextFormatFn={({
+									firstItemIndex,
+									lastItemIndex,
+									totalItems,
+								}) => `${firstItemIndex}-${lastItemIndex} out of ${totalItems}`}
+							/>
+						</PaginationRoot>
+					)}
+				</InfiniteScroll>
+			</div>
 		</div>
 	);
 };

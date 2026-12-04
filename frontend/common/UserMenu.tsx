@@ -187,7 +187,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 							}}
 						>
 							<MenuIcon name="sign-out" />
-							{signingOut ? 'Signing out…' : 'Sign out'}
+							{signingOut ? 'Signing Out…' : 'Sign Out'}
 						</button>
 						{version ? (
 							<>

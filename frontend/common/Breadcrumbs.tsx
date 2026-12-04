@@ -30,6 +30,7 @@ export type CrumbIconName =
 	| 'connection'
 	| 'users'
 	| 'sso'
+	| 'theme'
 	| 'import-export';
 
 export type BreadcrumbItem = {
@@ -75,6 +76,7 @@ const ICON_CLASS: Record<CrumbIconName, string> = {
 	connection: 'size-6 [mask-image:url(/icons/connection.svg)]',
 	users: 'size-6 [mask-image:url(/icons/users.svg)]',
 	sso: 'size-6 [mask-image:url(/icons/sso.svg)]',
+	theme: 'size-6 [mask-image:url(/icons/theme.svg)]',
 	'import-export': 'size-6 [mask-image:url(/icons/import-export.svg)]',
 };
 

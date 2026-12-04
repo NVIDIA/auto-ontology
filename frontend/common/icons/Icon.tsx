@@ -26,8 +26,10 @@ import SchemaSvg from './svg/schema.svg';
 import ColumnSvg from './svg/column.svg';
 import ChartLineSvg from './svg/chart-line.svg';
 import UsersSvg from './svg/users.svg';
+import ThemeSvg from './svg/theme.svg';
 import UserSvg from './svg/user.svg';
 import KeySvg from './svg/key.svg';
+import PasswordSvg from './svg/password.svg';
 import TagSvg from './svg/tag.svg';
 import TermsSvg from './svg/terms.svg';
 import ExplorationSvg from './svg/exploration.svg';
@@ -125,8 +127,10 @@ export enum IconName {
 	Schema = 'schema',
 	Column = 'column',
 	Users = 'users',
+	Theme = 'theme',
 	User = 'user',
 	Key = 'key',
+	Password = 'password',
 	Tag = 'tag',
 	Terms = 'terms',
 	Exploration = 'exploration',
@@ -235,8 +239,10 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Schema]: SchemaSvg,
 	[IconName.Column]: ColumnSvg,
 	[IconName.Users]: UsersSvg,
+	[IconName.Theme]: ThemeSvg,
 	[IconName.User]: UserSvg,
 	[IconName.Key]: KeySvg,
+	[IconName.Password]: PasswordSvg,
 	[IconName.Tag]: TagSvg,
 	[IconName.Terms]: TermsSvg,
 	[IconName.Exploration]: ExplorationSvg,

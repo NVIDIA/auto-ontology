@@ -13,6 +13,7 @@ import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { SelectButton } from '@/common/Button';
+import { useMinimumDuration } from '@/hooks/useMinimumDuration';
 import { EmptyState } from '@/common/EmptyState';
 import { SelectButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
@@ -64,6 +65,9 @@ const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 // once, and expanding/collapsing one never touches another's own graft
 // (`GraphController` ref-counts nodes by origin — see `collapseSemanticConnection`).
 // Never a real node id itself, so it can't collide with one.
+/** Minimum time the exploration loader animation stays on screen. */
+const MIN_LOADER_MS = 3000;
+
 const LINK_PATH_ORIGIN_PREFIX = '__link_path__:';
 const linkPathOriginId = (edgeId: string): string => `${LINK_PATH_ORIGIN_PREFIX}${edgeId}`;
 
@@ -1973,7 +1977,9 @@ export const ExplorationView = () => {
 	}, []);
 
 	const graph = layer === ExplorationLayer.Semantic ? semanticGraph : dataGraph;
-	const loading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
+	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
+	// Keep the loader animation up for a few seconds even when data arrives faster.
+	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
 
 	const filteredNodes = useMemo(() => {
@@ -2127,13 +2133,13 @@ export const ExplorationView = () => {
 		return counts;
 	}, [graph.nodes, layer]);
 
+	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
+	// hence the -2px offset from the tile's own centre.
 	const graphBackground =
-		'bg-[radial-gradient(circle,#e4e4e7_1px,transparent_1px)] bg-[size:8px_8px] dark:bg-[radial-gradient(circle,#3f3f46_1px,transparent_1px)]';
+		'bg-zinc-50 bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-[#0b0b0d] dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
 
 	return (
-		<main
-			className={`relative h-full min-h-0 w-full overflow-hidden bg-zinc-50 dark:bg-zinc-950 ${graphBackground}`}
-		>
+		<main className={`relative h-full min-h-0 w-full overflow-hidden ${graphBackground}`}>
 			{/* `pointer-events-none` on the row (re-enabled per child below) so the
 			empty space `justify-between` leaves in the middle of this strip lets
 			clicks/drags on the canvas through to Sigma instead of being swallowed

@@ -80,7 +80,7 @@ export const SemanticCompilationPanel = ({
 	if (!hasDatabases) {
 		return (
 			<div className="flex items-center rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
-				<span className="text-sm font-medium text-heading dark:text-zinc-100">
+				<span className="text-sm font-semibold text-heading">
 					Please connect any data source
 				</span>
 			</div>
@@ -92,7 +92,7 @@ export const SemanticCompilationPanel = ({
 			{enabled && hasHistory && (
 				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
 					<div className="flex flex-col">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
+						<span className="text-sm font-semibold text-heading">
 							{running && 'Semantic compilation is running'}
 							{!running && failed && 'Semantic compilation failed'}
 							{!running && !failed && 'Semantic compilation is ready'}
@@ -109,7 +109,7 @@ export const SemanticCompilationPanel = ({
 					</div>
 					{running ? (
 						<span title="Semantic Compilation Is Running">
-							<Spinner className="h-4 w-4 shrink-0 text-[#76b900]" />
+							<Spinner className="h-4 w-4 shrink-0 text-action" />
 						</span>
 					) : failed ? (
 						<span
@@ -120,7 +120,7 @@ export const SemanticCompilationPanel = ({
 						</span>
 					) : (
 						<span
-							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#76b900]/15 text-[#76b900]"
+							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#76b900]/15 text-action"
 							title="Semantic Compilation Is Ready"
 						>
 							<Icon name={IconName.Check} className="h-6 w-6" />
@@ -134,7 +134,7 @@ export const SemanticCompilationPanel = ({
 			{enabled && (
 				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
 					<div className="flex flex-col pr-4">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
+						<span className="text-sm font-semibold text-heading">
 							Reset Semantic Layer
 						</span>
 						<span className="text-xs text-secondary">

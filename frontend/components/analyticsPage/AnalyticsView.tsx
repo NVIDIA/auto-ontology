@@ -168,7 +168,7 @@ export const AnalyticsView = () => {
 						disabled={total === 0 || downloading}
 						shadow
 					>
-						{downloading ? 'Preparing download…' : 'Download'}
+						{downloading ? 'Preparing Download…' : 'Download'}
 					</Button>
 				</div>
 			</header>

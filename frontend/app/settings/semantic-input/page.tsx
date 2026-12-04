@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
+import { ProductSpinner } from '@/common/Spinner';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import type { TableColumn } from '@/types/table';
 import { Button } from '@/common/Button';
@@ -136,7 +137,7 @@ const acronymColumns = (
 	},
 ];
 
-const AcronymsSection = () => {
+const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 	const [acronyms, setAcronyms] = useState<Acronym[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [modalOpen, setModalOpen] = useState(false);
@@ -183,12 +184,14 @@ const AcronymsSection = () => {
 				if (!cancelled) setAcronyms([]);
 			})
 			.finally(() => {
-				if (!cancelled) setLoading(false);
+				if (cancelled) return;
+				setLoading(false);
+				onLoaded();
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, []);
+	}, [onLoaded]);
 
 	useEffect(() => {
 		if (!needsNameCheck) return;
@@ -294,6 +297,7 @@ const AcronymsSection = () => {
 					title="No Glossary Definitions Created Yet"
 					action={{
 						label: 'Add Definition',
+						shadow: false,
 						icon: IconName.ChatBubble,
 						onClick: openAddModal,
 					}}
@@ -447,6 +451,10 @@ export default function SemanticInputSettingsPage() {
 	const [prompts, setPrompts] = useState<Prompt[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	// Each section reads its own list, so the page is shown once both have arrived.
+	const [acronymsLoaded, setAcronymsLoaded] = useState(false);
+	const markAcronymsLoaded = useCallback(() => setAcronymsLoaded(true), []);
+	const ready = !loading && acronymsLoaded;
 
 	// First load. `loading` starts true and `error` starts null, so nothing is
 	// set up front.
@@ -506,8 +514,16 @@ export default function SemanticInputSettingsPage() {
 				</div>
 			) : null}
 
-			<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface-system px-7 pt-[100px] pb-6 sm:px-10 sm:pb-7">
-				<div className="mx-auto w-full max-w-[900px] space-y-5">
+			<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+				{/* Nothing of the page is shown until both lists are known, so the
+				    title and empty sections do not flash before the data replaces
+				    them. The sections stay mounted, hidden, because they do the loading. */}
+				{!ready && (
+					<div className="flex flex-1 items-center justify-center">
+						<ProductSpinner aria-label="Loading semantic input" />
+					</div>
+				)}
+				<div className={`mx-auto w-full max-w-[900px] space-y-5 ${ready ? '' : 'hidden'}`}>
 					<div className="flex items-center gap-3">
 						<Icon
 							name={IconName.SemanticFabric}
@@ -524,7 +540,7 @@ export default function SemanticInputSettingsPage() {
 						onUpdate={handleUpdate}
 						onDelete={handleDelete}
 					/>
-					<AcronymsSection />
+					<AcronymsSection onLoaded={markAcronymsLoaded} />
 				</div>
 			</main>
 		</>

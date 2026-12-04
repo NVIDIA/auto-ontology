@@ -15,6 +15,8 @@ export type EmptyStateAction = {
 	onClick: () => void;
 	theme?: ButtonTheme;
 	disabled?: boolean;
+	/** Drop shadow under the button. On by default; the Settings pages turn it off to match AO. */
+	shadow?: boolean;
 };
 
 export type EmptyStateProps = {
@@ -104,7 +106,7 @@ export const EmptyState = ({
 					onClick={action.onClick}
 					disabled={action.disabled}
 					iconPosition={iconPosition}
-					shadow
+					shadow={action.shadow ?? true}
 				>
 					{actionContent}
 				</Button>

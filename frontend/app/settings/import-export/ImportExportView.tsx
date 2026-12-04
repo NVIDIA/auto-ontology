@@ -14,6 +14,7 @@ import { FileUpload } from '@/common/FileUpload';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
 import { ProgressBar } from '@/common/ProgressBar';
+import { SectionTitleWithInfo } from '@/common/SectionTitleWithInfo';
 import { SkeletonRows } from '@/common/Skeleton';
 import { Toast } from '@/common/Toast';
 import { Toggle } from '@/common/Toggle';
@@ -208,25 +209,18 @@ export const ImportExportView = () => {
 		<div className="w-full">
 			<div className="mb-12 flex items-center gap-2">
 				<Icon name={IconName.Upload} className="h-6 w-6 shrink-0 text-body" />
-				<h1 className="text-xl font-semibold text-heading dark:text-zinc-100">
-					Import / Export
-				</h1>
+				<h1 className="text-xl font-semibold text-heading">Import / Export</h1>
 			</div>
 
 			<div className="flex flex-col gap-12">
 				<section>
-					<h2 className="mb-1 text-base font-semibold text-heading dark:text-zinc-100">
-						Export Model
-					</h2>
-					<p className="mb-3 text-xs text-secondary">
-						Download the catalog and semantic layer for the selected databases as a YAML
-						file, or as a .zip when the Ossie ontology is included.
-					</p>
+					<SectionTitleWithInfo
+						title="Export Model"
+						hint="Download the catalog and semantic layer for the selected databases as a YAML file, or as a .zip when the Ossie ontology is included."
+					/>
 
 					<fieldset>
-						<legend className="text-sm font-medium text-heading dark:text-zinc-100">
-							Format
-						</legend>
+						<legend className="text-sm font-semibold text-heading">Format</legend>
 						<div className="mt-2 grid gap-2 sm:grid-cols-2">
 							{FORMAT_OPTIONS.map(({ value, description }) => (
 								<label
@@ -255,7 +249,7 @@ export const ImportExportView = () => {
 					{exportFormat === ModelFormat.OSSIE ? (
 						<div className="mt-3 flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
 							<div className="flex flex-col">
-								<span className="text-sm font-medium text-heading dark:text-zinc-100">
+								<span className="text-sm font-semibold text-heading">
 									Include Ontology and Mapping
 								</span>
 								<span className="text-xs text-secondary">
@@ -343,13 +337,10 @@ export const ImportExportView = () => {
 				</section>
 
 				<section>
-					<h2 className="mb-1 text-base font-semibold text-heading dark:text-zinc-100">
-						Import Model
-					</h2>
-					<p className="mb-3 text-xs text-secondary">
-						Upload a native Auto Ontology or Apache Ossie model YAML file to write it
-						into the catalog and semantic layer. The format is detected from the file.
-					</p>
+					<SectionTitleWithInfo
+						title="Import Model"
+						hint="Upload a native Auto Ontology or Apache Ossie model YAML file to write it into the catalog and semantic layer. The format is detected from the file."
+					/>
 
 					<FileUpload
 						value={importFile}

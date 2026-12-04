@@ -31,7 +31,7 @@ export const ChartToolbar: FC<{
 			) : (
 				<Icon name={IconName.ChevronDown} className="h-6 w-6" />
 			)}
-			{dataOpen ? 'Hide data' : 'Show data'}
+			{dataOpen ? 'Hide Data' : 'Show Data'}
 		</Button>
 		<div className="ml-auto">
 			<Button
