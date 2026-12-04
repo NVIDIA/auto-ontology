@@ -55,7 +55,7 @@ def _run_loop(
     remaining = list(connector_batches)
 
     def fake_get_connectors() -> list[str]:
-        return remaining.pop(0) if remaining else []
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
 
     captured: dict = {}
 
@@ -64,6 +64,9 @@ def _run_loop(
         return iter(())
 
     monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_connectors", fake_get_connectors
+    )
     monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
@@ -102,12 +105,19 @@ def test_worker_reresolves_connectors_before_building_the_payload(
 def test_worker_reuses_the_boot_connectors_when_they_are_present(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
+    """A cache with no change returns the prewarmed connectors."""
     payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
 
     assert payload["connectors"] == ["boot-connector"]
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
+
+
+def test_worker_can_use_a_recovered_file_alongside_healthy_connectors(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    payload = _run_loop(monkeypatch, [["healthy"], ["healthy", "recovered"]])
+    assert payload["connectors"] == ["healthy", "recovered"]
 
 
 def test_worker_forwards_evidence_without_changing_question(
@@ -317,3 +327,17 @@ def test_standby_that_fails_to_start_is_not_kept(monkeypatch: MonkeyPatch) -> No
     pool._spawn_sync()
 
     assert pool._standby is None
+
+
+def test_worker_checks_tokenless_authority_before_streaming(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.connectors.databricks_oauth import DatabricksOAuthError
+
+    resolve = Mock(side_effect=DatabricksOAuthError("Sign-in required"))
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_connectors_for_subject_token", resolve
+    )
+    assert _run_loop(monkeypatch, [["cached-connector"]]) == {}
+    resolve.assert_called_once_with(None)

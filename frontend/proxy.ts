@@ -66,6 +66,7 @@ export function proxy(request: NextRequest) {
 
 export const config = {
 	// Run on all pages (for the auth gate), excluding Next internals and static
-	// assets.
-	matcher: ['/((?!_next/static|_next/image|favicon.svg|.*\\.svg$).*)'],
+	// assets. The upload handler enforces connection:manage itself. Sending it
+	// directly to the route avoids the page proxy buffering large request bodies.
+	matcher: ['/((?!api/connections/uploads/?$|_next/static|_next/image|favicon.svg|.*\\.svg$).*)'],
 };

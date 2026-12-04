@@ -21,6 +21,7 @@ import logging
 import threading
 from typing import Any
 
+import httpx
 import pytest
 
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler
@@ -67,11 +68,18 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutralise everything run_ingest touches except the logging."""
     import auto_ontology.ingestion_service.ingest as mod
 
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
+    monkeypatch.setattr(mod, "can_ingest_unrevisioned", lambda name, catalog: True)
+    monkeypatch.setattr(mod, "apply_file_pii_rules", lambda name: None)
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
-    monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
-    monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
+    from auto_ontology.pii_detection.service import PiiTaggingResult
+
+    monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: PiiTaggingResult())
+    monkeypatch.setattr(mod, "run_pii_propagation", lambda label, **kwargs: True)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
     monkeypatch.setattr(
         mod, "batch_embed_chunks", lambda rows, params, label="": iter(())
@@ -103,6 +111,98 @@ def test_run_ingest_logs_the_empty_embed_case(
         run_ingest(_Connector("pagila"))
 
     assert "nothing written to pgvector" in _messages(caplog)
+
+
+@pytest.mark.parametrize(("expected", "written"), [(2, 0), (2, 1), (2, 2), (0, 0)])
+def test_file_revision_requires_every_embedding(
+    expected: int, written: int, _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    import auto_ontology.ingestion_service.ingest as mod
+
+    import pandas as pd
+
+    monkeypatch.setattr(
+        mod, "ingest_catalog", lambda c: (pd.DataFrame({"id": [1]}), pd.DataFrame())
+    )
+    source = _Connector("orders")
+    source.file_revision = "snapshot"
+    monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
+    monkeypatch.setattr(
+        mod, "begin_file_ingest", lambda name, revision, **kwargs: revision
+    )
+    acknowledge = Mock()
+    monkeypatch.setattr(mod, "finish_file_ingest", acknowledge)
+    monkeypatch.setattr(
+        mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: range(expected)
+    )
+    embedded = [
+        {"metadata": {"embedding": [0.3]}, "text": str(i)} for i in range(written)
+    ]
+    monkeypatch.setattr(
+        mod,
+        "batch_embed_chunks",
+        lambda *args, **kw: iter([embedded]) if embedded else iter(()),
+    )
+    monkeypatch.setattr(
+        mod, "get_data_vdb", lambda **kw: Mock(run=lambda records: len(records[0]))
+    )
+
+    if written < expected:
+        with pytest.raises(
+            RuntimeError, match=f"{written}/{expected} expected embedding"
+        ):
+            mod.run_ingest(source)
+        acknowledge.assert_not_called()
+    else:
+        mod.run_ingest(source)
+        acknowledge.assert_called_once_with("orders", "snapshot")
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_reset_requires_a_name_before_admission(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    import auto_ontology.ingestion_service.ingest as mod
+
+    slots = Mock()
+    monkeypatch.setattr(mod, "_reset_slots", slots)
+    with pytest.raises(ValueError, match="database name is required"):
+        mod.trigger_delete_ingest(name, only_if_detached=True)
+    slots.acquire.assert_not_called()
+
+
+def test_reset_resources_are_released_after_busy_lock_and_start_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from threading import BoundedSemaphore
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+    import auto_ontology.ingestion_service.ingest as mod
+
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(mod, "_reset_slots", slots)
+    lock = Mock(return_value=nullcontext(False))
+    monkeypatch.setattr(mod, "try_connection_work_lock", lock)
+    with pytest.raises(ConnectionWorkBusy, match="busy"):
+        mod.trigger_delete_ingest("orders")
+    lock.assert_called_once_with("orders")
+    assert slots.acquire(blocking=False)
+    with pytest.raises(ConnectionWorkBusy, match="busy"):
+        mod.trigger_delete_ingest("other")
+    lock.assert_called_once()
+    slots.release()
+    lock.return_value = nullcontext(True)
+    monkeypatch.setattr(
+        mod.threading, "Thread", Mock(side_effect=RuntimeError("cannot start"))
+    )
+    with pytest.raises(RuntimeError, match="cannot start"):
+        mod.trigger_delete_ingest("orders")
+    assert slots.acquire(blocking=False)
+    slots.release()
 
 
 def test_run_ingest_logs_no_success_when_extraction_raises(
@@ -180,7 +280,7 @@ def test_propagation_failure_is_contained(
 ) -> None:
     import auto_ontology.ingestion_service.pii as pii_mod
 
-    def boom() -> None:
+    def boom(*, database_name: str | None = None) -> None:
         raise RuntimeError("db down")
 
     monkeypatch.setattr(pii_mod, "propagate_pii_to_attributes", boom)
@@ -238,6 +338,58 @@ def test_pii_failure_does_not_fail_catalog_ingestion(
     assert "Data ingestion finished successfully for database pagila" in text
 
 
+def test_settings_file_notification_is_bound_to_its_saved_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import secrets
+    from unittest.mock import Mock
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auto_ontology.infra import file_ingest_grant
+    from auto_ontology.ingestion_service import router as routes
+    from auto_ontology.server.ingestion import proxy
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    client = TestClient(app)
+    monkeypatch.setenv("AUTH_SECRET", secrets.token_hex(32))
+    revision = {"orders": "first", "archive": "other"}
+    monkeypatch.setattr(proxy, "current_file_revision", revision.get)
+    monkeypatch.setattr(routes, "current_file_revision", revision.get)
+    worker = Mock()
+    monkeypatch.setattr(routes, "trigger_ingest", worker)
+    forwarded: dict = {}
+
+    def post(url: str, *, json: dict, headers: dict, timeout: float) -> httpx.Response:
+        forwarded.update(headers)
+        return client.post("/ingest", json=json, headers=headers)
+
+    monkeypatch.setattr(proxy.httpx, "post", post)
+    proxy.trigger_ingest({"database": "orders", "type": "sqlite"})
+    worker.assert_called_once_with(
+        {"database": "orders", "type": "sqlite"}, file_revision="first"
+    )
+    worker.reset_mock()
+    assert client.post("/ingest", json={"database": "orders"}).status_code == 403
+    assert (
+        client.post(
+            "/ingest", json={"database": "archive"}, headers=forwarded
+        ).status_code
+        == 403
+    )
+    revision["orders"] = "replacement"
+    assert (
+        client.post(
+            "/ingest", json={"database": "orders"}, headers=forwarded
+        ).status_code
+        == 403
+    )
+    assert file_ingest_grant.HEADER in forwarded
+    worker.assert_not_called()
+    assert client.post("/ingest", json={"database": "warehouse"}).status_code == 202
+    worker.assert_called_once_with({"database": "warehouse"}, file_revision=None)
+
+
 def test_trigger_ingest_re_applies_the_rules(
     _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,8 +401,13 @@ def test_trigger_ingest_re_applies_the_rules(
     """
     import auto_ontology.ingestion_service.ingest as mod
 
-    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("pagila")])
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        mod,
+        "open_notified_connector",
+        lambda name, revision: nullcontext(_Connector("pagila")),
+    )
     pii_runs: list[bool] = []
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append(True)
@@ -280,11 +437,31 @@ def _patch_data_scheduler(
 ) -> list[bool]:
     import auto_ontology.ingestion_service.data_scheduler as mod
 
+    monkeypatch.setattr(mod, "retry_detached_resets", lambda: None)
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
-    monkeypatch.setattr(mod, "run_ingest", run)
+    monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: connectors)
+
+    def run_successfully(connector: _Connector, *, scheduled: bool) -> bool:
+        assert scheduled
+        run(connector)
+        return True
+
+    monkeypatch.setattr(mod, "run_ingest", run_successfully)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
+
+
+def test_scheduler_retries_removals_with_no_configured_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+    import auto_ontology.ingestion_service.data_scheduler as mod
+
+    _patch_data_scheduler(monkeypatch, [], lambda c: None)
+    retry = Mock()
+    monkeypatch.setattr(mod, "retry_detached_resets", retry)
+    asyncio.run(DataScheduler()._run_once())
+    retry.assert_called_once_with()
 
 
 def test_data_scheduler_reports_success_tally(

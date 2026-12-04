@@ -6,14 +6,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from threading import RLock
+from time import monotonic
 from urllib.parse import urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
 
+from auto_ontology.connectors.file_database import (
+    SharedFile,
+    file_connections_dir,
+    is_file_database,
+    managed_file_paths,
+)
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
@@ -57,7 +69,20 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "bigquery": BigQueryDatabase,
 }
 
-_connectors: list[SQLDatabase] | None = None
+
+@dataclass
+class _PendingFile:
+    url: str
+    schemas: list[str] | None
+    table_filter: TableFilter
+    retry_at: float
+    file_revision: str | None = None
+    catalog_connection_name: str | None = None
+    delay: float = 1.0
+
+
+_cache_lock = RLock()
+_connectors: list[SQLDatabase | _PendingFile] | None = None
 
 
 def parse_connection_strings(raw: str) -> list[str]:
@@ -126,13 +151,18 @@ def _table_filter(connection: dict) -> TableFilter:
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
     global _connectors
-    if _connectors is not None:
-        for connector in _connectors:
-            try:
-                connector.close()
-            except Exception:
-                logger.exception("Failed to close connector during cache invalidation")
-    _connectors = None
+    with _cache_lock:
+        if _connectors is not None:
+            for connector in _connectors:
+                if isinstance(connector, _PendingFile):
+                    continue
+                try:
+                    connector.close()
+                except Exception:
+                    logger.exception(
+                        "Failed to close connector during cache invalidation"
+                    )
+        _connectors = None
 
 
 def create_connector(
@@ -201,8 +231,8 @@ def get_connectors_for_subject_token(
 
     Connections with "Authenticate as signed-in user" enabled get their stored
     PAT replaced by a token exchanged from *subject_token* (the caller's SSO
-    JWT), so SQL runs under that user's Unity Catalog grants. Every other
-    connection is untouched and reuses the shared cache.
+    JWT), so SQL runs under that user's Unity Catalog grants. Other database
+    engines reuse the shared cache.
 
     Fail-closed: a federated connection with no usable subject token raises
     rather than falling back to the stored PAT — otherwise the query would
@@ -218,47 +248,79 @@ def get_connectors_for_subject_token(
     )
     from auto_ontology.dal.connections import list_connections
 
-    try:
-        connections = list_connections()
-    except Exception:
-        logger.exception("Failed to load connections for per-user Databricks auth")
-        raise
+    cached = get_connectors()
+    if subject_token is None and not any(
+        isinstance(c, DatabricksDatabase) for c in cached
+    ):
+        return cached
 
-    federated = [conn for conn in connections if uses_sso_federation(conn)]
-    if not federated:
-        return get_connectors()
-
-    if not subject_token:
-        raise DatabricksOAuthError(
-            "This connection authenticates as the signed-in user, but the "
-            "request carried no SSO token"
-        )
-
+    # Bind the Databricks authority and credentials to one settings read after
+    # resolving the cache. A cache refresh can bring in newly federated sources.
+    connections = list_connections()
     loaded: list[SQLDatabase] = []
     federated_names: set[str] = set()
-    for conn in federated:
-        access_token = exchange_subject_token(
-            str(conn.get("host") or ""), subject_token
-        )
-        connection_string = build_connection_string(
-            {**conn, "access_token_override": access_token}
-        )
+    for conn in connections:
+        if str(conn.get("type") or "").strip().lower() != "databricks":
+            continue
+        federated = uses_sso_federation(conn)
+        if federated:
+            if not subject_token:
+                raise DatabricksOAuthError(
+                    "This connection authenticates as the signed-in user, but the request carried no SSO token"
+                )
+            token = exchange_subject_token(str(conn.get("host") or ""), subject_token)
+            conn = {**conn, "access_token_override": token}
         connector = create_connector(
-            connection_string,
+            build_connection_string(conn),
             schemas=_schema_filter(conn),
             table_filter=_table_filter(conn),
         )
-        federated_names.add(connector.database_name)
+        if federated:
+            federated_names.add(connector.database_name)
         loaded.append(connector)
 
-    # Non-federated connections keep their own credentials; reuse the shared
-    # cache rather than rebuilding them per request.
+    if not connections:
+        # A removed Settings connector must not survive a switch to deployment
+        # configuration. Only the current operator URLs authorize stored tokens.
+        for url in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")):
+            if url.partition(":")[0].lower().split("+", 1)[0] == "databricks":
+                loaded.append(create_connector(url))
     loaded.extend(
-        connector
-        for connector in get_connectors()
-        if connector.database_name not in federated_names
+        c
+        for c in cached
+        if not isinstance(c, DatabricksDatabase)
+        and c.database_name not in federated_names
     )
     return loaded
+
+
+def _shared_source_changed(connector: SQLDatabase) -> bool:
+    source = getattr(connector, "shared_file", None)
+    if not isinstance(source, SharedFile):
+        return False
+    try:
+        source.check_unchanged()
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def _published_source(
+    connector: SQLDatabase, revisions: dict[str, tuple[str, str | None]]
+) -> bool:
+    revision = getattr(connector, "file_revision", None)
+    if not isinstance(revision, str):
+        return True
+    if revisions.get(connector.database_name) != (revision, revision):
+        return False
+    source = connector.shared_file
+    if source is None:
+        return ":" not in revision
+    try:
+        digest = source.revision_digest()
+        return revision.endswith(f":{digest}") if digest else ":" not in revision
+    except (OSError, ValueError):
+        return False
 
 
 def get_connectors() -> list[SQLDatabase]:
@@ -271,35 +333,142 @@ def get_connectors() -> list[SQLDatabase]:
     returned list — use ``metadata_database`` on Snowflake URLs (or distinct
     physical databases) when wiring multiple connections.
     """
+    from auto_ontology.dal.connections import file_ingestion_revisions
+
+    with _cache_lock:
+        connectors = _load_connectors()
+        # Revisions are generated UUIDs. Compare the complete set of cached
+        # sources, including files which could not yet be opened and the empty
+        # cache on a replica where the first file has just been added.
+        cached = {
+            entry.file_revision
+            for entry in (_connectors or ())
+            if isinstance(getattr(entry, "file_revision", None), str)
+        }
+        try:
+            revisions = file_ingestion_revisions()
+        except Exception:
+            logger.exception("Could not verify managed file revisions for querying")
+            return [
+                c
+                for c in connectors
+                if not isinstance(getattr(c, "file_revision", None), str)
+            ]
+        if cached != {saved for saved, _ in revisions.values()} or any(
+            _shared_source_changed(c) for c in connectors
+        ):
+            invalidate_connectors_cache()
+            connectors = _load_connectors()
+        return [c for c in connectors if _published_source(c, revisions)]
+
+
+def get_ingestion_connectors() -> list[SQLDatabase]:
+    """Workers must be able to open a source before its index is ready."""
+    with _cache_lock:
+        return _load_connectors()
+
+
+_ConnectionSpec = tuple[str, list[str] | None, TableFilter, str | None, str | None]
+
+
+def _connection_specs() -> list[_ConnectionSpec]:
+    from auto_ontology.dal.connections import list_connections
+
+    # Specs carry the connection URL, schema/table filters and optional file revision. The
+    # schema filter is honoured only during ingestion introspection
+    # (Databricks, Snowflake, Kyuubi, Trino, and BigQuery); it is inert for retrieval,
+    # which executes SQL rather than introspecting. The table filter is
+    # likewise ingestion-only, but applies to every connector.
+    try:
+        specs: list[_ConnectionSpec] = [
+            (
+                build_connection_string(conn),
+                _schema_filter(conn),
+                _table_filter(conn),
+                conn.get("_file_revision")
+                if is_file_database(conn.get("type"))
+                else None,
+                conn.get("database"),
+            )
+            for conn in list_connections()
+        ]
+    except Exception:
+        logger.exception("Failed to load connection strings from the catalog")
+        specs = []
+    if not specs:
+        # CONNECTION_STRINGS carries no connection dict, so an env-configured
+        # connection cannot express a table filter.
+        raw = os.environ.get("CONNECTION_STRINGS", "")
+        specs = [
+            (connection_string, None, TableFilter(), None, None)
+            for connection_string in parse_connection_strings(raw)
+        ]
+    return specs
+
+
+def _managed_file_url(url: str) -> bool:
+    return url.startswith(("sqlite+file:///", "duckdb+file:///"))
+
+
+def environment_file_revision(database_name: str) -> str | None:
+    """Bind an operator notification to its configured URL without opening the database."""
+    name = database_name.strip().casefold()
+    for url in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")):
+        if not _managed_file_url(url):
+            continue
+        try:
+            _, target = managed_file_paths(url, file_connections_dir())
+        except (ValueError, OSError):
+            continue
+        if target.stem.casefold() == name:
+            # Catalog sources take precedence over the environment in the registry.
+            from auto_ontology.dal.connections import list_connections
+
+            if not list_connections():
+                return _environment_revision(url)
+    return None
+
+
+def _environment_revision(url: str) -> str:
+    return "env:" + hashlib.sha256(url.encode()).hexdigest()
+
+
+@contextmanager
+def open_notified_connector(
+    database_name: str, file_revision: str | None
+) -> Iterator[SQLDatabase | None]:
+    """Open only sources admitted for this notification. The scheduler owns its own cache."""
+    name = database_name.strip().casefold()
+    for url, schemas, table_filter, saved, catalog_name in _connection_specs():
+        if _managed_file_url(url):
+            expected = saved if catalog_name is not None else _environment_revision(url)
+            if not file_revision or expected != file_revision:
+                continue
+            if catalog_name is not None and catalog_name.casefold() != name:
+                continue
+        elif file_revision is not None:
+            continue
+        try:
+            connector = create_connector(
+                url, schemas=schemas, table_filter=table_filter
+            )
+        except Exception:
+            # The factory logged the failure. Another configured source can still match.
+            continue
+        with connector:
+            if connector.database_name.strip().casefold() != name:
+                continue
+            connector.file_revision = saved
+            connector.catalog_connection_name = catalog_name
+            yield connector
+            return
+    yield None
+
+
+def _load_connectors() -> list[SQLDatabase]:
     global _connectors
     if _connectors is None:
-        from auto_ontology.dal.connections import list_connections
-
-        # Each spec is (connection_string, schema_allowlist, table_filter). The
-        # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, and BigQuery); it is inert for retrieval,
-        # which executes SQL rather than introspecting. The table filter is
-        # likewise ingestion-only, but applies to every connector.
-        try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
-                (
-                    build_connection_string(conn),
-                    _schema_filter(conn),
-                    _table_filter(conn),
-                )
-                for conn in list_connections()
-            ]
-        except Exception:
-            logger.exception("Failed to load connection strings from the catalog")
-            specs = []
-        if not specs:
-            # CONNECTION_STRINGS carries no connection dict, so an env-configured
-            # connection cannot express a table filter.
-            raw = os.environ.get("CONNECTION_STRINGS", "")
-            specs = [
-                (connection_string, None, TableFilter())
-                for connection_string in parse_connection_strings(raw)
-            ]
+        specs = _connection_specs()
         if not specs:
             logger.warning(
                 "No connections configured. Add CONNECTION_STRINGS to your .env "
@@ -307,10 +476,33 @@ def get_connectors() -> list[SQLDatabase]:
             )
             return []
 
-        loaded: list[SQLDatabase] = []
+        loaded: list[SQLDatabase | _PendingFile] = []
         seen_database_names: set[str] = set()
-        for cs, schemas, table_filter in specs:
-            connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
+        for cs, schemas, table_filter, revision, catalog_name in specs:
+            try:
+                connector = create_connector(
+                    cs, schemas=schemas, table_filter=table_filter
+                )
+            except Exception:
+                # A removed or writer-locked source file must not take the other
+                # databases offline. create_connector already logs the failure.
+                if _managed_file_url(cs):
+                    loaded.append(
+                        _PendingFile(
+                            cs,
+                            schemas,
+                            table_filter,
+                            monotonic() + 1,
+                            revision,
+                            catalog_name,
+                        )
+                    )
+                    continue
+                raise
+            if catalog_name:
+                connector.catalog_connection_name = catalog_name
+            if revision:
+                connector.file_revision = revision
             database_name = connector.database_name
             if database_name in seen_database_names:
                 logger.warning(
@@ -322,4 +514,19 @@ def get_connectors() -> list[SQLDatabase]:
             seen_database_names.add(database_name)
             loaded.append(connector)
         _connectors = loaded
-    return list(_connectors)
+    else:
+        for index, entry in enumerate(_connectors):
+            if not isinstance(entry, _PendingFile) or monotonic() < entry.retry_at:
+                continue
+            try:
+                connector = create_connector(
+                    entry.url, schemas=entry.schemas, table_filter=entry.table_filter
+                )
+                connector.catalog_connection_name = entry.catalog_connection_name
+                if entry.file_revision:
+                    connector.file_revision = entry.file_revision
+                _connectors[index] = connector
+            except Exception:
+                entry.delay = min(60.0, 2 * entry.delay)
+                entry.retry_at = monotonic() + entry.delay
+    return [entry for entry in _connectors if not isinstance(entry, _PendingFile)]

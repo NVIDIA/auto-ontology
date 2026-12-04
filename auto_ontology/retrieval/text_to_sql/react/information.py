@@ -35,6 +35,7 @@ from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.catalog import (
     _definition_block,
+    _in_database,
     _meaning_hits,
     _merge_hits,
     _name_hits,
@@ -128,14 +129,12 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
     """One term with the tables that store it, its attributes and definitions."""
     term_id = str(term["id"])
     table_ids = [
-        str(pair["table_id"])
-        for pair in fetch_term_table_pairs(
-            database_name=ctx.database_name, term_ids=[term_id]
-        )
+        str(pair["table_id"]) for pair in fetch_term_table_pairs(term_ids=[term_id])
     ]
     tables = {
         str(t["id"]): f"{t['schema_name']}.{t['name']}"
         for t in fetch_tables_by_ids(list(dict.fromkeys(table_ids)))
+        if _in_database(ctx, t)
     }
     lines = [_term_line(term)]
     if tables:
@@ -143,7 +142,7 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
     attributes = [
         a
         for a in fetch_column_attributes_by_term_id(term_id)
-        if not tables or str(a.get("table_id")) in tables
+        if not table_ids or str(a.get("table_id")) in tables
     ]
     if attributes:
         lines.append("  Attributes:")
@@ -230,6 +229,7 @@ def _list_all(ctx: ToolContext, kinds: list[str] | None) -> str:
                 _table_line(t)
                 for schema_id in _schema_ids(ctx)
                 for t in fetch_tables_for_schema(schema_id)
+                if not t.get("file_revision") or _in_database(ctx, t)
             ),
             key=str.casefold,
         )
@@ -269,7 +269,7 @@ def information(ctx: ToolContext, query: str, kinds: list[str] | None = None) ->
     tables = {
         str(t["id"]): t
         for t in (fetch_tables_by_ids(table_ids) if table_ids else [])
-        if not ctx.database_name or t.get("database_name") == ctx.database_name
+        if _in_database(ctx, t)
     }
 
     blocks: list[str] = []

@@ -492,13 +492,12 @@ def _subject_token(http_request: Request) -> str | None:
         any_connection_uses_sso_federation,
     )
 
-    if not any_connection_uses_sso_federation():
-        return None
-
     header = http_request.headers.get("authorization") or ""
     scheme, _, token = header.partition(" ")
     token = token.strip()
-    if scheme.lower() != "bearer" or not token:
+    if scheme.lower() == "bearer" and token:
+        return token
+    if any_connection_uses_sso_federation():
         raise HTTPException(
             status_code=401,
             detail=(
@@ -506,7 +505,7 @@ def _subject_token(http_request: Request) -> str | None:
                 "user, but the request carried no SSO bearer token."
             ),
         )
-    return token
+    return None
 
 
 def _stream_slot(slot: _Slot) -> Generator[str, None, None]:

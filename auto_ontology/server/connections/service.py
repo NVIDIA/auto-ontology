@@ -8,23 +8,32 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.file_database import (
+    SharedFile,
+    is_file_database,
+)
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     create_connector,
     invalidate_connectors_cache,
 )
 from auto_ontology.connectors.vault import (
-    delete_secrets,
     is_vault_configured,
+    read_secret,
     write_secret,
 )
+from auto_ontology.server.connections.upload_files import file_save_lock
 from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
+from auto_ontology.dal.reset import finish_pending_vault_delete
 from auto_ontology.dal.connections import (
     clear_connection,
+    connection_for_removal,
     insert_connection,
     list_connections,
 )
@@ -52,6 +61,69 @@ def _database_already_connected(database_name: str) -> bool:
         str(conn.get("database") or "").strip().lower() == database_name.lower()
         for conn in list_connections()
     )
+
+
+def _catalog_connection(connection: dict[str, Any], vault_configured: bool) -> str:
+    if not is_file_database(connection.get("type")):
+        return "" if vault_configured else json.dumps(connection)
+    # Managed files have no credentials. Their reference and ingestion scope
+    # are committed together in the catalog, including on Vault deployments.
+    fields = ("type", "database", "file_path", *FILTER_KEYS)
+    return json.dumps({key: connection[key] for key in fields if key in connection})
+
+
+def _save_settings(
+    database_name: str,
+    settings: dict[str, Any],
+    *,
+    previous: dict[str, Any] | None = None,
+    shared: SharedFile | None = None,
+) -> dict[str, Any]:
+    vault = is_vault_configured()
+    credentials = (
+        partial(write_secret, database_name, settings)
+        if vault and not is_file_database(settings.get("type"))
+        else None
+    )
+    credentials_only = (
+        previous is not None
+        and not is_file_database(settings.get("type"))
+        and all(
+            settings.get(key) == previous.get(key)
+            for key in (settings.keys() | previous.keys())
+            - SECRET_FIELDS
+            - {"user", "sso_federation"}
+        )
+    )
+    return insert_connection(
+        connection=_catalog_connection(settings, vault),
+        database_name=database_name,
+        write_credentials=credentials,
+        create_only=previous is None,
+        expected_connection=previous,
+        file_digest=shared.revision_digest() if shared else None,
+        credentials_only=credentials_only,
+    )
+
+
+def _validated_file(
+    connection: dict[str, Any],
+) -> tuple[dict[str, Any], SharedFile | None]:
+    """Read the catalog using the same driver and identity as ingestion."""
+    with create_connector(build_connection_string(connection)) as connector:
+        # SQLite can open a non-database file and even run SELECT 1 on it.
+        # Reading the catalog actually exercises the file format.
+        connector.get_tables()
+        name = connector.database_name
+        kind = connector.dialect
+    if connection.get("database") and connection["database"] != name:
+        raise ValueError(f"The database file belongs to {name!r}.")
+    return {**connection, "type": kind, "database": name}, connector.shared_file
+
+
+def validate_file_connection(connection: dict[str, Any]) -> dict[str, Any]:
+    settings, _ = _validated_file(connection)
+    return settings
 
 
 def _stored_connection(database_name: str) -> dict[str, Any] | None:
@@ -92,7 +164,10 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     pattern to prevent.
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
-    return schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    if is_file_database(connection.get("type")):
+        scope.append(f"file_path={connection.get('file_path')}")
+    return scope
 
 
 def _refresh_connection_caches() -> None:
@@ -142,6 +217,9 @@ def test_connection(
     itself, and blank credentials are filled from the stored ones so the test
     exercises exactly what the update would save.
     """
+    file_database = is_file_database(connection.get("type"))
+    if file_database:
+        connection = validate_file_connection(connection)
     database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
@@ -166,6 +244,8 @@ def test_connection(
     # tables they meant to exclude would be ingested anyway.
     from_connection(connection)
 
+    if file_database:
+        return []
     connection_string = build_connection_string(connection)
     connector = create_connector(connection_string)
     try:
@@ -200,26 +280,24 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database"))
-    if not database_name:
-        raise ValueError("Database name is required")
+    with file_save_lock(connection):
+        shared = None
+        if is_file_database(connection.get("type")):
+            connection, shared = _validated_file(connection)
+        database_name = str(connection.get("database") or "")
+        if not database_name:
+            raise ValueError("Database name is required")
 
-    # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
-    # a pattern that can never be honoured.
-    from_connection(connection)
+        # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
+        # a pattern that can never be honoured.
+        from_connection(connection)
 
-    if _database_already_connected(database_name):
-        raise ValueError(f"A connection for database {database_name!r} already exists")
+        if _database_already_connected(database_name):
+            raise ValueError(
+                f"A connection for database {database_name!r} already exists"
+            )
 
-    # With Vault configured, store credentials in Vault and keep them off the
-    # catalog row; otherwise fall back to persisting the JSON on the row.
-    vault_configured = is_vault_configured()
-    if vault_configured:
-        write_secret(database_name, connection)
-    insert_connection(
-        connection=json.dumps(connection) if not vault_configured else "",
-        database_name=database_name,
-    )
+        _save_settings(database_name, connection, shared=shared)
 
     _refresh_connection_caches()
 
@@ -240,9 +318,8 @@ def update_connection(
     pointing the record at a different database or driver is a new connection,
     not an edit. Everything else, credentials included, can change.
 
-    Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
-    hostname leaves the ingested graph correct, and re-ingesting it would be a
-    long, surprising side effect of saving a form.
+    Re-ingest when the source or its scope changes, or when an earlier
+    attempt to ingest this file revision has not finished.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
@@ -269,21 +346,20 @@ def update_connection(
         },
         stored,
     )
+    with file_save_lock(updated):
+        shared = None
+        if is_file_database(updated["type"]):
+            updated, shared = _validated_file(updated)
+            from_connection(updated)
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-        # Blank out any credentials the row still carries from before Vault was
-        # configured, so there is only ever one copy of them.
-        insert_connection(connection="", database_name=database_name)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+        row = _save_settings(database_name, updated, previous=stored, shared=shared)
 
     _refresh_connection_caches()
 
-    if _ingest_scope(updated) != _ingest_scope(stored):
+    if _ingest_scope(updated) != _ingest_scope(stored) or (
+        is_file_database(updated["type"])
+        and row["file_revision"] != row["ingested_file_revision"]
+    ):
         trigger_ingest(updated)
 
     return updated
@@ -299,17 +375,13 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     """
     connection = _stored_connection(database_name)
     if connection is None:
-        raise ValueError(f"No connection found for database {database_name!r}")
+        raise LookupError(f"No connection found for database {database_name!r}")
+    if is_file_database(connection.get("type")):
+        raise ValueError("File connections do not support SSO federation.")
 
     updated = {**connection, "sso_federation": enabled}
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+    _save_settings(database_name, updated, previous=connection)
 
     # Connectors cache the credential, chat workers hold connectors, and the
     # chat endpoint caches this very flag, so all three have to be rebuilt for
@@ -319,7 +391,9 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     return {"database_name": database_name, "sso_federation": enabled}
 
 
-def delete_connection(database_name: str) -> dict[str, str] | None:
+def delete_connection(
+    database_name: str, *, authorize_file: Callable[[], None] | None = None
+) -> dict[str, str] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
     ``None`` when no connection carries that name, which the route turns into a
@@ -335,17 +409,24 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    if _stored_connection(database_name) is None:
-        return None
+    with connection_for_removal(database_name) as stored:
+        if stored is None:
+            return None
+        managed = is_file_database(stored.get("type"))
+        if managed and authorize_file is not None:
+            authorize_file()
+        delete_vault = is_vault_configured() and (
+            not managed or bool(read_secret(database_name, strict=True))
+        )
+        clear_connection(database_name=database_name, delete_vault_secret=delete_vault)
 
-    # Vault first: `list_connections` prefers a secret over the row, so failing
-    # after the row is cleared would resurrect the connection, while failing
-    # after the secret is gone cannot.
-    if is_vault_configured():
-        delete_secrets(database_name)
-
-    clear_connection(database_name=database_name)
-
+    if delete_vault:
+        try:
+            finish_pending_vault_delete(database_name)
+        except Exception:
+            # The committed removal is hidden from connection readers. Both
+            # scheduled teardown and reusing the name retry the remote deletion.
+            logger.exception("Vault credential removal pending for %s", database_name)
     _refresh_connection_caches()
 
     trigger_reset(database_name)

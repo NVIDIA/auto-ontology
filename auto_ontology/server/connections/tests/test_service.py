@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from contextlib import nullcontext
 from unittest.mock import patch
 
 from auto_ontology.server.connections import service
@@ -315,7 +316,9 @@ def test_delete_connection_clears_the_stored_record() -> None:
     and the connection came back on the next page load."""
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "connection_for_removal",
+            return_value=nullcontext(_snowflake_connection()),
         ),
         patch.object(service, "is_vault_configured", return_value=False),
         patch.object(service, "clear_connection") as clear_connection,
@@ -324,23 +327,28 @@ def test_delete_connection_clears_the_stored_record() -> None:
     ):
         result = service.delete_connection("database")
 
-    clear_connection.assert_called_once_with(database_name="database")
+    clear_connection.assert_called_once_with(
+        database_name="database", delete_vault_secret=False
+    )
     trigger_reset.assert_called_once_with("database")
     assert result == {"database_name": "database"}
 
 
-def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
-    """`list_connections` prefers a Vault secret over the row, so clearing the
-    row first would resurrect the connection if the secret delete then failed."""
+def test_delete_connection_records_removal_before_deleting_the_vault_secret() -> None:
+    """A process interruption must leave a durable cleanup instruction."""
     calls: list[str] = []
 
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "connection_for_removal",
+            return_value=nullcontext(_snowflake_connection()),
         ),
         patch.object(service, "is_vault_configured", return_value=True),
         patch.object(
-            service, "delete_secrets", side_effect=lambda *_: calls.append("vault")
+            service,
+            "finish_pending_vault_delete",
+            side_effect=lambda *_: calls.append("vault"),
         ),
         patch.object(
             service, "clear_connection", side_effect=lambda **_: calls.append("row")
@@ -350,12 +358,12 @@ def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
     ):
         service.delete_connection("database")
 
-    assert calls == ["vault", "row"]
+    assert calls == ["row", "vault"]
 
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
     with (
-        patch.object(service, "_stored_connection", return_value=None),
+        patch.object(service, "connection_for_removal", return_value=nullcontext(None)),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "trigger_reset") as trigger_reset,
     ):

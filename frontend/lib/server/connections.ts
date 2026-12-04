@@ -13,6 +13,9 @@
 import { cache } from 'react';
 
 import { connectionsApi } from '@/api/connections';
+import { userCan } from '@/auth/permissions';
+import { fileGrantHeaders } from '@/auth/proxy-backend';
+import type { ResolvedUser } from '@/auth/resolve-user';
 
 /**
  * Whether connections come from `CONNECTION_STRINGS` rather than the UI.
@@ -26,3 +29,10 @@ import { connectionsApi } from '@/api/connections';
  * two of them from disagreeing.
  */
 export const readConnectionsEnvSource = cache(() => connectionsApi.isEnvSource());
+
+/** Server-side reads reach FastAPI directly and need the same proof as the GET route. */
+export const readConfiguredConnections = async (user: ResolvedUser) => {
+	if (!userCan(user, { connection: ['read'] }))
+		return { data: [], count: 0, error: true, message: 'Forbidden' };
+	return connectionsApi.getAll(await fileGrantHeaders(user.id, 'GET', '/api/connections'));
+};

@@ -56,6 +56,10 @@ def _row(node_id: str, embedding: list[float] | None) -> dict:
 def resets(monkeypatch: pytest.MonkeyPatch) -> list[_RecordingVdb]:
     import auto_ontology.ingestion_service.ingest as mod
 
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
+    monkeypatch.setattr(mod, "can_ingest_unrevisioned", lambda name, catalog: True)
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1], [1]))
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)

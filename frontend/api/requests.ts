@@ -75,10 +75,16 @@ const normalizeQueryParams = (params: QueryParams): QueryParams => {
 };
 
 export const requests = {
-	get: <OutputType>(url: string, params: QueryParams = {}, abortController?: AbortController) => {
+	get: <OutputType>(
+		url: string,
+		params: QueryParams = {},
+		abortController?: AbortController,
+		headers?: Record<string, string>,
+	) => {
 		return api
 			.get<OutputType>(url, {
 				params: normalizeQueryParams(params),
+				headers,
 				signal: abortController?.signal,
 			})
 			.then(responseBody)
@@ -93,6 +99,24 @@ export const requests = {
 			.then(responseBody)
 			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>;
 	},
+
+	postFile: <OutputType>(
+		url: string,
+		file: File,
+		params: QueryParams,
+		signal: AbortSignal,
+		onProgress: (percent: number) => void,
+	) =>
+		api
+			.post<OutputType>(url, file, {
+				params,
+				signal,
+				headers: { 'Content-Type': 'application/octet-stream' },
+				onUploadProgress: ({ loaded }) =>
+					onProgress(Math.min(100, Math.round((100 * loaded) / file.size))),
+			})
+			.then(responseBody)
+			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>,
 
 	put: <OutputType>(url: string, data: unknown = {}, abortController?: AbortController) => {
 		return api

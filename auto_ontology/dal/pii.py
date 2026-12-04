@@ -24,6 +24,35 @@ from auto_ontology.dal.tags import (
 )
 
 
+def unprocessed_columns_for_published_file(
+    database_name: str, revision: str
+) -> list[dict]:
+    """Read classifier metadata only for the admitted file and its unprocessed columns."""
+    column, table, schema, db = (
+        s.catalog_column,
+        s.catalog_table,
+        s.catalog_schema,
+        s.catalog_database,
+    )
+    return list(
+        store().query_read(
+            select(
+                column.c.id,
+                column.c.name.label("column_name"),
+                table.c.name.label("table_name"),
+                column.c.description,
+            )
+            .select_from(column.join(table).join(schema).join(db))
+            .where(
+                db.c.name == database_name,
+                db.c.file_revision == revision,
+                db.c.ingested_file_revision == revision,
+                column.c.pii_processed.is_not(True),
+            )
+        )
+    )
+
+
 def mark_columns_pii_processed(column_ids: list[str]) -> int:
     """Mark successfully classified catalog columns as processed.
 
@@ -81,13 +110,28 @@ def pii_tagged_column_ids(column_ids: list[str]) -> set[str]:
     return tagged
 
 
+def _source_columns(database_name: str) -> Select:
+    """IDs of columns owned by one source, including an unpublished file."""
+    return (
+        select(s.catalog_column.c.id)
+        .select_from(
+            s.catalog_column.join(s.catalog_table)
+            .join(s.catalog_schema)
+            .join(s.catalog_database)
+        )
+        .where(s.catalog_database.c.name == database_name)
+        .correlate(None)
+    )
+
+
 def _pii_column_scope(
     column_ids: list[str] | None,
+    database_name: str | None,
 ) -> tuple[ColumnElement[bool], list[list[str] | None]] | None:
     """The "column is tagged ``PII``" condition, and the id chunks to apply it to.
 
     ``None`` when there is nothing to do: no ``PII`` tag exists yet, or
-    *column_ids* names no column. A ``None`` chunk means the whole catalog.
+    *column_ids* names no column. A ``None`` chunk uses the full source scope.
     """
     pii_tag = get_tag_by_name(PII_TAG_NAME)
     if pii_tag is None:
@@ -100,6 +144,8 @@ def _pii_column_scope(
         )
         .exists()
     )
+    if database_name is not None:
+        tagged = tagged & s.catalog_column.c.id.in_(_source_columns(database_name))
     if column_ids is None:
         return tagged, [None]
     ids = [column_id for column_id in column_ids if column_id]
@@ -111,7 +157,21 @@ def _pii_column_scope(
     ]
 
 
-def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
+def pii_columns_for_database(database_name: str) -> list[str]:
+    """Column IDs whose stored tabular vectors must no longer carry samples."""
+    scope = _pii_column_scope(None, database_name)
+    if scope is None:
+        return []
+    tagged, _ = scope
+    return [
+        row["id"]
+        for row in store().query_read(select(s.catalog_column.c.id).where(tagged))
+    ]
+
+
+def clear_values_of_pii_columns(
+    column_ids: list[str] | None = None, *, database_name: str | None = None
+) -> int:
     """Null the value profile of ``PII``-tagged columns that still hold one.
 
     Every field in :data:`~auto_ontology.dal.datasources.VALUE_PROFILE_COLUMNS`,
@@ -123,7 +183,7 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
 
     Returns how many columns were cleared.
     """
-    scope = _pii_column_scope(column_ids)
+    scope = _pii_column_scope(column_ids, database_name)
     if scope is None:
         return 0
     tagged, chunks = scope
@@ -148,6 +208,8 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
 
 def fetch_attributes_of_pii_columns(
     column_ids: list[str] | None = None,
+    *,
+    database_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """The ColumnAttributes owned by ``PII``-tagged columns, wherever they live.
 
@@ -157,7 +219,7 @@ def fetch_attributes_of_pii_columns(
 
     Rows carry ``attribute_id``, ``table_id`` and ``database_name``.
     """
-    scope = _pii_column_scope(column_ids)
+    scope = _pii_column_scope(column_ids, database_name)
     if scope is None:
         return []
     tagged, chunks = scope
@@ -276,7 +338,9 @@ def _sql_attributes_of_tagged_columns(tag_id: str) -> Select:
     )
 
 
-def tag_attributes_of_tagged_columns(tag_id: str) -> tuple[int, int]:
+def tag_attributes_of_tagged_columns(
+    tag_id: str, *, database_name: str | None = None
+) -> tuple[int, int]:
     """Copy *tag_id* from tagged columns onto the attributes built from them.
 
     Returns ``(column_attributes, sql_attributes)`` newly labelled.
@@ -319,7 +383,12 @@ def tag_attributes_of_tagged_columns(tag_id: str) -> tuple[int, int]:
                 _sql_attributes_of_tagged_columns,
             ),
         ):
-            found = candidates(tag_id).subquery()
+            matched = candidates(tag_id)
+            if database_name is not None:
+                matched = matched.where(
+                    s.tag_target.c.column_id.in_(_source_columns(database_name))
+                )
+            found = matched.subquery()
             rows = store().query_write(
                 insert(s.tag_target)
                 .from_select(

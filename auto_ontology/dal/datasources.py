@@ -66,6 +66,13 @@ _NODE_TABLES = {
 }
 
 
+def _published_database() -> ColumnElement[bool]:
+    db = s.catalog_database.c
+    return ~db.connection_reset_pending & (
+        db.file_revision.is_(None) | (db.file_revision == db.ingested_file_revision)
+    )
+
+
 def _catalog_join():
     """Column → Table → Schema → Database."""
     return (
@@ -114,6 +121,7 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
                 s.catalog_schema.c.database_id == s.catalog_database.c.id,
             )
         )
+        .where(_published_database())
         .group_by(
             s.catalog_database.c.id,
             s.catalog_database.c.name,
@@ -181,7 +189,11 @@ def fetch_schemas_for_database(
                 s.catalog_table, s.catalog_table.c.schema_id == s.catalog_schema.c.id
             )
         )
-        .where(s.catalog_schema.c.database_id == db_id)
+        .join(
+            s.catalog_database,
+            s.catalog_database.c.id == s.catalog_schema.c.database_id,
+        )
+        .where(s.catalog_schema.c.database_id == db_id, _published_database())
         .group_by(
             s.catalog_schema.c.id,
             s.catalog_schema.c.name,
@@ -219,7 +231,17 @@ def fetch_schemas_for_database(
 
 
 def fetch_all_schema_ids() -> list[str]:
-    return [r["id"] for r in store().query_read(select(s.catalog_schema.c.id))]
+    return [
+        r["id"]
+        for r in store().query_read(
+            select(s.catalog_schema.c.id)
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+            .where(_published_database())
+        )
+    ]
 
 
 def fetch_schema_ids_for_database(database_name: str) -> list[str]:
@@ -238,7 +260,7 @@ def fetch_schema_ids_for_database(database_name: str) -> list[str]:
                     s.catalog_schema.c.database_id == s.catalog_database.c.id,
                 )
             )
-            .where(s.catalog_database.c.name == database_name)
+            .where(s.catalog_database.c.name == database_name, _published_database())
         )
     ]
 
@@ -253,15 +275,19 @@ def fetch_schemas_by_ids(
     """
     schema_ids = relevant_schemas_ids or []
 
-    statement = select(
-        s.catalog_column.c.name.label("column_name"),
-        s.catalog_column.c.id.label("column_id"),
-        s.catalog_table.c.name.label("table_name"),
-        s.catalog_table.c.id.label("table_id"),
-        s.catalog_database.c.name.label("database_name"),
-        s.catalog_schema.c.name.label("table_schema"),
-        s.catalog_column.c.data_type,
-    ).select_from(_catalog_join())
+    statement = (
+        select(
+            s.catalog_column.c.name.label("column_name"),
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_database.c.name.label("database_name"),
+            s.catalog_schema.c.name.label("table_schema"),
+            s.catalog_column.c.data_type,
+        )
+        .select_from(_catalog_join())
+        .where(_published_database())
+    )
 
     if schema_ids:
         statement = statement.where(s.catalog_schema.c.id.in_(list(schema_ids)))
@@ -414,9 +440,9 @@ def fetch_join_edges() -> list[dict[str, Any]]:
 
 def count_columns_for_table(table_id: str) -> int:
     rows = store().query_read(
-        select(func.count(s.catalog_column.c.id).label("total")).where(
-            s.catalog_column.c.table_id == table_id
-        )
+        select(func.count(s.catalog_column.c.id).label("total"))
+        .select_from(_catalog_join())
+        .where(_published_database(), s.catalog_column.c.table_id == table_id)
     )
     return int(rows[0]["total"]) if rows else 0
 
@@ -977,6 +1003,7 @@ def fetch_tables_for_schema(
             s.catalog_table.c.name,
             s.catalog_table.c.table_type,
             s.catalog_database.c.name.label("database_name"),
+            s.catalog_database.c.file_revision,
             s.catalog_schema.c.name.label("schema_name"),
             table_description_expr().label("description"),
             s.catalog_table.c.description_certified,
@@ -991,7 +1018,7 @@ def fetch_tables_for_schema(
             _terms_count(s.catalog_table.c.id).label("terms_count"),
         )
         .select_from(_table_join())
-        .where(s.catalog_table.c.schema_id == schema_id)
+        .where(s.catalog_table.c.schema_id == schema_id, _published_database())
         .order_by(s.catalog_table.c.name)
     )
     if scoped is not None:
@@ -1003,6 +1030,8 @@ def fetch_tables_for_schema(
     # where a table's chips have to arrive from.
     tags = fetch_tags_map(TARGET_TABLE, [row["id"] for row in rows])
     for row in rows:
+        if row.get("file_revision") is None:
+            row.pop("file_revision", None)
         row["tags"] = tags.get(row["id"], [])
     return rows
 
@@ -1068,7 +1097,7 @@ def fetch_columns_for_table(
             s.catalog_database.c.name.label("database_name"),
         )
         .select_from(_table_join())
-        .where(s.catalog_table.c.id == table_id)
+        .where(s.catalog_table.c.id == table_id, _published_database())
         .limit(1)
     )
     if not header:
@@ -1084,7 +1113,8 @@ def fetch_columns_for_table(
             s.catalog_column.c.description_certified,
             s.catalog_column.c.sample_values,
         )
-        .where(s.catalog_column.c.table_id == table_id)
+        .select_from(_catalog_join())
+        .where(s.catalog_column.c.table_id == table_id, _published_database())
         # `ordinal_position` is nullable and not unique, so on its own it is not
         # a stable page order -- two columns sharing a position could swap
         # between page 1 and page 2, showing one twice and the other never. `id`
@@ -1238,6 +1268,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
                 s.catalog_database.c.name.label("database_name"),
+                s.catalog_database.c.file_revision,
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.id.label("column_id"),
                 s.catalog_column.c.name.label("column_name"),
@@ -1258,7 +1289,10 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     s.catalog_column.c.table_id == s.catalog_table.c.id,
                 )
             )
-            .where(s.catalog_table.c.id.in_(list(table_ids)))
+            .where(
+                s.catalog_table.c.id.in_(list(table_ids)),
+                _published_database(),
+            )
             .order_by(
                 s.catalog_table.c.id,
                 s.catalog_column.c.ordinal_position,
@@ -1279,6 +1313,11 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 "description": row["description"] or "",
                 "description_certified": bool(row["description_certified"]),
                 "database_name": row["database_name"] or "",
+                **(
+                    {"file_revision": row["file_revision"]}
+                    if row["file_revision"]
+                    else {}
+                ),
                 "schema_name": row["schema_name"] or "",
                 "label": "Table",
                 # The prediction graph keys its entities on this: a table
@@ -1334,6 +1373,7 @@ def fetch_table_column_names(database_name: str | None) -> list[dict[str, Any]]:
             s.catalog_column, s.catalog_column.c.table_id == s.catalog_table.c.id
         )
     )
+    query = query.where(_published_database())
     if database_name:
         query = query.where(s.catalog_database.c.name == database_name)
     rows = store().query_read(

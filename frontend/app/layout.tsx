@@ -2,6 +2,8 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { readConfiguredConnections } from '@/lib/server/connections';
+import type { ResolvedUser } from '@/auth/resolve-user';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { Geist_Mono } from 'next/font/google';
@@ -73,11 +75,11 @@ export const metadata: Metadata = {
  * show, and the browser subscribes to reads already in flight instead of
  * starting its own.
  */
-const prefetchSharedData = (userId: string): DehydratedState => {
+const prefetchSharedData = (user: ResolvedUser): DehydratedState => {
 	const queryClient = new QueryClient();
 	void queryClient.prefetchQuery(tagQueries.vocabulary());
-	void queryClient.prefetchQuery(zoneQueries.list(userId));
-	void queryClient.prefetchQuery(connectionQueries.list());
+	void queryClient.prefetchQuery(zoneQueries.list(user.id));
+	void queryClient.prefetchQuery(connectionQueries.list(() => readConfiguredConnections(user)));
 	return dehydrate(queryClient, {
 		shouldDehydrateQuery: (query) =>
 			defaultShouldDehydrateQuery(query) || query.state.status === 'pending',
@@ -120,7 +122,12 @@ export default async function RootLayout({
 							// Only the signed-in app reads the shared lists; the login
 							// and consent screens have no picker to fill and no session
 							// to read them with.
-							<HydrationBoundary state={prefetchSharedData(userId)}>
+							<HydrationBoundary
+								state={prefetchSharedData({
+									id: userId,
+									role: session?.user.role ?? null,
+								})}
+							>
 								<BreadcrumbProvider>
 									<AppTopBar version={appVersion} />
 									<div className="flex min-h-0 flex-1">

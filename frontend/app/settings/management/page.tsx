@@ -2,22 +2,21 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { connectionsApi } from '@/api/connections';
 import { requireAdmin } from '@/auth/auth-guards';
 import { SQL_QUERY_TIMEOUT_SECONDS_KEY, getAllFlags } from '@/lib/configurations';
 import { getPrisma } from '@/lib/prisma';
-import { readConnectionsEnvSource } from '@/lib/server/connections';
+import { readConfiguredConnections, readConnectionsEnvSource } from '@/lib/server/connections';
 import { readSqlQueryTimeout } from '@/lib/sqlQueryTimeout';
 import { ManagementForm } from './ManagementForm';
 
 const ManagementPage = async () => {
-	await requireAdmin();
+	const { user } = await requireAdmin();
 	// Fetch on the server so every control renders in the correct state on first
 	// paint, with no client-side flash.
 	const [flags, timeoutRow, connections, isEnvSource] = await Promise.all([
 		getAllFlags(),
 		getPrisma().configuration.findUnique({ where: { key: SQL_QUERY_TIMEOUT_SECONDS_KEY } }),
-		connectionsApi.getAll(),
+		readConfiguredConnections({ id: user.id, role: user.role ?? null }),
 		readConnectionsEnvSource(),
 	]);
 	// `connections.count` only reflects UI-managed connections (stored on the

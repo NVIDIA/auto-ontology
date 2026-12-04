@@ -34,7 +34,11 @@ def resolve_connection_strings() -> list[str]:
         return connections
 
     try:
-        return [build_connection_string(conn) for conn in list_connections()]
+        return [
+            build_connection_string(conn)
+            for conn in list_connections()
+            if not conn.get("file_ingest_pending")
+        ]
     except Exception:
         logger.exception("connections: failed to load from the store")
         return []

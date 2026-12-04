@@ -5,7 +5,7 @@
 'use client';
 
 import { OptionCard } from '@/components/connectionsPage/steps/OptionCard';
-import { Icon, IconName } from '@/common/icons';
+import { ConnectorLogo } from '../ConnectorLogo';
 import { ConnectionType, connectionDisplayName } from '@/enums/connection';
 
 export type ConnectionTypeStepProps = {
@@ -21,7 +21,7 @@ export const ConnectionTypeStep = ({ onSelect }: ConnectionTypeStepProps) => (
 		<div className="grid grid-cols-2 gap-3">
 			{CONNECTOR_TYPES.map((type) => (
 				<OptionCard key={type} onClick={() => onSelect(type)}>
-					<Icon name={IconName.Database} className="h-8 w-8 text-body" />
+					<ConnectorLogo type={type} size={44} />
 					<span className="text-sm font-semibold text-heading">
 						{connectionDisplayName[type]}
 					</span>

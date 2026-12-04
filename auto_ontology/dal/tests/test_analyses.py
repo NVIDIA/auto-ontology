@@ -13,8 +13,11 @@ no rows are ever read.
 
 from __future__ import annotations
 
+import json
+
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -106,7 +109,7 @@ def world():
     for zone_id in w.zones.values():
         store().query_write(s.zone.delete().where(s.zone.c.id == zone_id))
     store().query_write(
-        s.catalog_database.delete().where(s.catalog_database.c.id == w.database)
+        s.catalog_database.delete().where(s.catalog_database.c.name == w.prefix)
     )
     for table in (s.custom_analysis, s.pql_analysis):
         store().query_write(table.delete().where(table.c.name.like(f"{w.prefix}%")))
@@ -444,5 +447,898 @@ def test_a_vault_secret_wins_over_the_stored_connection(world, monkeypatch) -> N
     assert {"host": "stored"} not in conn.list_connections()
 
 
+def test_cleanup_protects_both_versions_after_an_incomplete_vault_update(
+    world, monkeypatch
+) -> None:
+    stored = {"type": "sqlite", "file_path": "previous.db"}
+    newer = {"type": "sqlite", "file_path": "current.db"}
+    # A record written by the pre-revision implementation, which wrote to Vault first.
+    store().query_write(
+        s.catalog_database.update()
+        .where(s.catalog_database.c.name == world.prefix)
+        .values(connection=stored, file_revision=None)
+    )
+
+    def read(name: str, *, strict: bool = False) -> dict | None:
+        return newer if name == world.prefix else None
+
+    monkeypatch.setattr(conn, "read_secret", read)
+    assert stored not in conn.list_connections()
+    protected = conn.list_connections_for_cleanup()
+    assert newer in protected and stored in protected
+
+
 def test_verify_connectivity_succeeds_against_a_live_store() -> None:
     conn.verify_connectivity()
+
+
+def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
+    from auto_ontology.dal.reset import reset_connection_data
+
+    settings = {"type": "sqlite", "file_path": "orders.db", "database": world.prefix}
+    first = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )
+    world.table("old_orders")
+    old_analysis = world.analysis(
+        "old-report", sql="select * from old_orders", tables=("old_orders",)
+    )
+    conn.clear_connection(database_name=world.prefix)
+    second = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )
+    assert second["file_revision"] != first["file_revision"]
+    assert second["id"] != first["id"]
+    assert not store().query_read(
+        select(s.custom_analysis.c.id).where(s.custom_analysis.c.id == old_analysis)
+    )
+    result = reset_connection_data(world.prefix, only_if_detached=True)
+    assert result.data_rows == result.semantic_rows == 0
+    assert conn.current_file_revision(world.prefix) == second["file_revision"]
+    assert any(
+        row.get("file_path") == "orders.db"
+        for row in conn.list_connections_for_cleanup()
+    )
+
+    # The direct ingestion reset cannot remove the settings that protect the file.
+    reset_connection_data(world.prefix, only_if_detached=False)
+    assert conn.current_file_revision(world.prefix) == second["file_revision"]
+
+    conn.clear_connection(database_name=world.prefix)
+    reset_connection_data(world.prefix, only_if_detached=True)
+    assert not store().query_read(
+        s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_manual_network_reset_commits_catalog_deletion_before_vectors(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+
+    network = {"type": "postgresql", "host": "local", "database": world.prefix}
+    conn.insert_connection(connection=json.dumps(network), database_name=world.prefix)
+    monkeypatch.setattr(
+        reset, "_delete_data_vectors", Mock(side_effect=RuntimeError("unavailable"))
+    )
+    with pytest.raises(RuntimeError, match="unavailable"):
+        reset.reset_connection_data(world.prefix, only_if_detached=False)
+    assert not store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_network_credentials_and_sso_can_change_during_ingestion(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import (
+        ConnectionWorkBusy,
+        try_connection_work_lock,
+    )
+    from auto_ontology.server.connections import service
+
+    settings = {
+        "type": "databricks",
+        "database": world.prefix,
+        "host": "local",
+        "password": "old-fixture",
+    }
+    conn.insert_connection(database_name=world.prefix, connection=json.dumps(settings))
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    ingest = Mock()
+    monkeypatch.setattr(service, "trigger_ingest", ingest)
+    with try_connection_work_lock(world.prefix) as acquired:
+        assert acquired
+        settings["password"] = "rotated-fixture"
+        service.update_connection(database_name=world.prefix, connection=settings)
+        service.set_sso_federation(database_name=world.prefix, enabled=True)
+        with pytest.raises(ConnectionWorkBusy):
+            service.update_connection(
+                database_name=world.prefix,
+                connection={**settings, "schemas": ["sales"]},
+            )
+    ingest.assert_not_called()
+    assert {**settings, "sso_federation": True} in conn.list_connections()
+
+
+def test_interrupted_vault_removal_is_completed_before_name_reuse(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+    from auto_ontology.server.connections import service
+
+    secrets = {world.prefix: {"type": "postgresql", "database": world.prefix}}
+    conn.insert_connection(database_name=world.prefix, connection="")
+    monkeypatch.setattr(conn, "read_secret", lambda name, **kw: secrets.get(name, ""))
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    monkeypatch.setattr(service, "trigger_reset", Mock())
+    world.table("previous_orders")
+    analysis = world.analysis(
+        "report", sql="select * from previous_orders", tables=("previous_orders",)
+    )
+
+    def interrupted(name: str) -> None:
+        assert name in conn.pending_connection_resets()
+        secrets.pop(name)
+        raise ConnectionError("Vault acknowledgment unavailable")
+
+    monkeypatch.setattr(reset, "delete_secrets", interrupted)
+    assert service.delete_connection(world.prefix) == {"database_name": world.prefix}
+    assert world.prefix in conn.pending_connection_resets()
+    assert not any(
+        row.get("database") == world.prefix for row in conn.list_connections()
+    )
+    retry = Mock()
+    monkeypatch.setattr(reset, "delete_secrets", retry)
+    conn.insert_connection(
+        database_name=world.prefix,
+        create_only=True,
+        connection=json.dumps(
+            {"type": "sqlite", "file_path": "orders.sqlite", "database": world.prefix}
+        ),
+    )
+    retry.assert_called_once_with(world.prefix)
+    assert not store().query_read(
+        select(s.custom_analysis.c.id).where(s.custom_analysis.c.id == analysis)
+    )
+    assert world.prefix not in conn.pending_connection_resets()
+    reset.finish_pending_vault_delete(world.prefix)
+    retry.assert_called_once_with(world.prefix)
+
+
+def test_aborted_vault_successor_is_cleaned_before_a_successful_retry(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal import reset
+
+    name = world.prefix
+    old = {"type": "postgresql", "database": name, "user": "original"}
+    new = {**old, "user": "replacement"}
+    secrets = {name: old}
+    conn.insert_connection(database_name=name, connection="")
+    monkeypatch.setattr(conn, "read_secret", lambda key, **kwargs: secrets.get(key, ""))
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(reset, "delete_secrets", lambda key: secrets.pop(key, None))
+    conn.clear_connection(database_name=name, delete_vault_secret=True)
+
+    def interrupted_write() -> None:
+        secrets[name] = new
+        raise ConnectionError("lost acknowledgment")
+
+    with pytest.raises(ConnectionError, match="lost acknowledgment"):
+        conn.insert_connection(
+            database_name=name,
+            connection="",
+            create_only=True,
+            write_credentials=interrupted_write,
+        )
+    assert new not in conn.list_connections()
+    assert name in conn.pending_connection_resets()
+    reset.reset_connection_data(name, only_if_detached=True)
+    assert name not in secrets
+    conn.insert_connection(
+        database_name=name,
+        connection="",
+        create_only=True,
+        write_credentials=lambda: secrets.update({name: new}),
+    )
+    reset.finish_pending_vault_delete(name)
+    reset.reset_connection_data(name, only_if_detached=True)
+    assert secrets[name] == new and new in conn.list_connections()
+
+
+def test_network_ingestion_is_fenced_from_a_managed_successor(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+    from auto_ontology.ingestion_service import ingest
+
+    network = {"type": "postgresql", "host": "local", "database": world.prefix}
+    conn.insert_connection(connection=json.dumps(network), database_name=world.prefix)
+    source = SimpleNamespace(
+        database_name=world.prefix, catalog_connection_name=world.prefix
+    )
+    settings = {"type": "sqlite", "file_path": "orders.db", "database": world.prefix}
+    started, release = Event(), Event()
+
+    def index(_: object) -> None:
+        started.set()
+        assert release.wait(20)
+
+    monkeypatch.setattr(ingest, "_run_ingest", index)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(ingest.run_ingest, source)
+        try:
+            assert started.wait(20)
+            conn.clear_connection(database_name=world.prefix)
+            with pytest.raises(ConnectionWorkBusy):
+                conn.insert_connection(
+                    database_name=world.prefix, connection=json.dumps(settings)
+                )
+        finally:
+            release.set()
+        assert worker.result()
+    late = Mock()
+    monkeypatch.setattr(ingest, "_run_ingest", late)
+    assert not ingest.run_ingest(source)
+    conn.insert_connection(database_name=world.prefix, connection=json.dumps(settings))
+    assert not ingest.run_ingest(source)
+    assert not ingest.run_ingest(SimpleNamespace(database_name=world.prefix))
+    late.assert_not_called()
+
+
+def test_failed_vector_reset_is_retried_without_vault_or_a_live_connection(
+    world, monkeypatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+    from auto_ontology.ingestion_service.ingest import retry_detached_resets
+
+    conn.clear_connection(database_name=world.prefix)
+    vectors = Mock(side_effect=RuntimeError("pgvector unavailable"))
+    monkeypatch.setattr(reset, "_delete_data_vectors", vectors)
+    with pytest.raises(RuntimeError, match="pgvector unavailable"):
+        reset.reset_connection_data(world.prefix, only_if_detached=True)
+    assert world.prefix in conn.pending_connection_resets()
+    vectors.side_effect = None
+    vectors.return_value = 0
+    retry_detached_resets()
+    assert world.prefix not in conn.pending_connection_resets()
+    assert not store().query_read(
+        s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_pending_reset_leaves_a_recreated_vault_only_connection_alone(
+    world, monkeypatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+
+    conn.clear_connection(database_name=world.prefix)
+    assert world.prefix in conn.pending_connection_resets()
+    conn.insert_connection(connection="", database_name=world.prefix)
+    assert world.prefix not in conn.pending_connection_resets()
+    delete_vectors = Mock()
+    monkeypatch.setattr(reset, "_delete_data_vectors", delete_vectors)
+    reset.reset_connection_data(world.prefix, only_if_detached=True)
+    delete_vectors.assert_not_called()
+    assert store().query_read(
+        s.catalog_database.select().where(s.catalog_database.c.name == world.prefix)
+    )
+
+
+def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
+    world,
+) -> None:
+    from auto_ontology.infra.connection_work import (
+        try_connection_work_lock,
+        ConnectionWorkBusy,
+    )
+    from auto_ontology.ingestion_service.ingest import retry_detached_resets
+
+    other = world.prefix + "-other"
+
+    def save(name, path):
+        return conn.insert_connection(
+            connection=json.dumps(
+                {"type": "sqlite", "database": name, "file_path": path}
+            ),
+            database_name=name,
+        )
+
+    first = save(world.prefix, "first.sqlite")
+    save(other, "other.sqlite")
+    conn.clear_connection(database_name=other)
+    with try_connection_work_lock(world.prefix):
+        with pytest.raises(ConnectionWorkBusy, match="retry the save"):
+            save(world.prefix, "second.sqlite")
+        assert conn.current_file_revision(world.prefix) == first["file_revision"]
+        conn.clear_connection(database_name=world.prefix)
+        retry_detached_resets()
+        assert world.prefix in conn.pending_connection_resets()
+        assert other not in conn.pending_connection_resets()
+    retry_detached_resets()
+    assert world.prefix not in conn.pending_connection_resets()
+
+
+def test_failed_reuse_cannot_publish_vault_credentials(world, monkeypatch) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal.reset import reset_connection_data
+
+    conn.clear_connection(database_name=world.prefix)
+    secret = {"database": world.prefix, "type": "postgresql"}
+    monkeypatch.setattr(
+        conn, "read_secret", lambda name: secret if name == world.prefix else None
+    )
+    assert secret not in conn.list_connections()
+    publish = Mock()
+    monkeypatch.setattr(
+        conn,
+        "reset_connection_data",
+        Mock(side_effect=RuntimeError("cleanup interrupted")),
+    )
+    with pytest.raises(RuntimeError, match="cleanup interrupted"):
+        conn.insert_connection(
+            connection="", database_name=world.prefix, write_credentials=publish
+        )
+    publish.assert_not_called()
+    assert world.prefix in conn.pending_connection_resets()
+    monkeypatch.setattr(conn, "reset_connection_data", reset_connection_data)
+    conn.insert_connection(
+        connection="", database_name=world.prefix, write_credentials=publish
+    )
+    publish.assert_called_once_with()
+    assert secret in conn.list_connections()
+
+
+def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
+    from types import SimpleNamespace
+    from auto_ontology.dal import datasources as ds
+    from auto_ontology.dal.datasources import fetch_tables_by_ids
+    from auto_ontology.retrieval.text_to_sql.react.catalog import _in_database
+
+    tid = world.table("sales")
+    settings = {"type": "sqlite", "database": world.prefix, "file_path": "sales.sqlite"}
+    rev = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )["file_revision"]
+    assert fetch_tables_by_ids([tid]) == []
+    assert not ds.fetch_tables_for_schema(world.schema)
+    assert not ds.fetch_schemas_for_database(world.database)
+    assert not ds.fetch_columns_for_table(tid)
+    assert ds.count_columns_for_table(tid) == 0
+    assert world.schema not in ds.fetch_all_schema_ids()
+    assert not ds.fetch_table_column_names(world.prefix)
+    conn.finish_file_ingest(world.prefix, rev)
+    assert not conn.begin_file_ingest(world.prefix, rev)
+    assert ds.fetch_tables_for_schema(world.schema)[0]["file_revision"] == rev
+    assert ds.fetch_schemas_for_database(world.database)["schemas_count"] == 1
+    assert ds.count_columns_for_table(tid) == 1
+    (table,) = fetch_tables_by_ids([tid])
+    for target in (None, world.prefix):
+        ctx = SimpleNamespace(database_name=target, connectors=[])
+        assert not _in_database(ctx, table)
+        connector = SimpleNamespace(database_name=world.prefix, file_revision="old")
+        ctx.connectors.append(connector)
+        assert not _in_database(ctx, table)
+        connector.file_revision = rev
+        assert _in_database(ctx, table)
+    conn.clear_connection(database_name=world.prefix)
+    assert fetch_tables_by_ids([tid]) == []
+    assert not ds.fetch_tables_for_schema(world.schema)
+    assert not ds.fetch_schemas_for_database(world.database)
+    assert not ds.fetch_columns_for_table(tid)
+    assert ds.count_columns_for_table(tid) == 0
+    assert world.schema not in ds.fetch_all_schema_ids()
+    assert not ds.fetch_table_column_names(world.prefix)
+
+
+def test_stale_network_update_cannot_overwrite_a_managed_replacement(
+    world: World,
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+
+    network = {"type": "postgresql", "database": world.prefix, "host": "local"}
+    conn.insert_connection(
+        connection=json.dumps(network), database_name=world.prefix, create_only=True
+    )
+    conn.clear_connection(database_name=world.prefix)
+    file_settings = {
+        "type": "sqlite",
+        "database": world.prefix,
+        "file_path": "orders.sqlite",
+    }
+    replacement = conn.insert_connection(
+        connection=json.dumps(file_settings),
+        database_name=world.prefix,
+        create_only=True,
+    )
+    publish = Mock()
+    with pytest.raises(ConnectionWorkBusy, match="changed"):
+        conn.insert_connection(
+            connection="",
+            database_name=world.prefix,
+            expected_connection=network,
+            write_credentials=publish,
+        )
+    with pytest.raises(ConnectionWorkBusy, match="already exists"):
+        conn.insert_connection(
+            connection="",
+            database_name=world.prefix,
+            create_only=True,
+            write_credentials=publish,
+        )
+    publish.assert_not_called()
+    assert conn.current_file_revision(world.prefix) == replacement["file_revision"]
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "duckdb"])
+def test_shared_file_refreshes_changed_bytes_at_the_same_path(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import Mock
+
+    import duckdb
+
+    from auto_ontology.connectors.registry import create_connector
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.server.connections import service
+
+    source = tmp_path / f"{world.prefix}.{kind}"
+    settings = {"type": kind, "file_path": source.name, "database": world.prefix}
+    url = build_connection_string(settings)
+    connect = sqlite3.connect if kind == "sqlite" else duckdb.connect
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    notify_worker = Mock()
+    monkeypatch.setattr(service, "trigger_ingest", notify_worker)
+    index = Mock()
+    monkeypatch.setattr(ingest, "_run_ingest", index)
+
+    def write(sql: str) -> None:
+        with closing(connect(str(source))) as db:
+            db.execute(sql)
+            db.commit()
+
+    def refresh() -> bool:
+        with create_connector(url) as connector:
+            connector.file_revision = conn.current_file_revision(world.prefix)
+            return ingest.run_ingest(connector)
+
+    write("CREATE TABLE orders (id INTEGER)")
+    service.create_connection(connection=settings)
+    first = conn.current_file_revision(world.prefix)
+    assert refresh()
+    assert not refresh()
+    notify_worker.reset_mock()
+    service.update_connection(database_name=world.prefix, connection=settings)
+    notify_worker.assert_not_called()
+    assert conn.file_ingestion_revisions()[world.prefix] == (first, first)
+
+    write("INSERT INTO orders VALUES (1)")
+    assert refresh()
+    second = conn.current_file_revision(world.prefix)
+    assert second != first
+    assert conn.file_ingestion_revisions()[world.prefix] == (second, second)
+    assert not refresh()
+
+    write("INSERT INTO orders VALUES (2)")
+    service.update_connection(database_name=world.prefix, connection=settings)
+    notify_worker.assert_called_once()
+    third = conn.current_file_revision(world.prefix)
+    assert third != second
+    assert conn.file_ingestion_revisions()[world.prefix] == (third, second)
+    assert refresh()
+    assert index.call_count == 3
+
+
+@pytest.mark.parametrize("failure", ["classifier", "partial", "propagation"])
+def test_enabled_pii_pass_must_finish_before_a_file_is_published(
+    world: World, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import pandas as pd
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.pii_detection.service import PiiTaggingResult
+
+    table = world.table("orders", ("contact_email",))
+    column = store().query_read(
+        select(s.catalog_column.c.id).where(s.catalog_column.c.table_id == table)
+    )[0]
+    settings = {
+        "type": "sqlite",
+        "file_path": "orders.sqlite",
+        "database": world.prefix,
+    }
+    revision = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )["file_revision"]
+    source = SimpleNamespace(database_name=world.prefix, file_revision=revision)
+    columns = pd.DataFrame(
+        [{"id": column["id"], "column_name": "contact_email", "table_name": "orders"}]
+    )
+    catalog = Mock(return_value=(pd.DataFrame([{"id": table}]), columns))
+    monkeypatch.setattr(ingest, "ingest_catalog", catalog)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: None)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(ingest, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: [])
+    monkeypatch.setattr(ingest, "batch_embed_chunks", lambda *args, **kw: [])
+    detect = Mock(
+        return_value=PiiTaggingResult(
+            scanned=1, processed=0 if failure == "partial" else 1
+        )
+    )
+    if failure == "classifier":
+        detect.side_effect = RuntimeError("classifier unavailable")
+    propagate = Mock(return_value=failure != "propagation")
+    monkeypatch.setattr(ingest, "detect_and_tag_pii", detect)
+    monkeypatch.setattr(ingest, "run_pii_propagation", propagate)
+    with pytest.raises(RuntimeError):
+        ingest.run_ingest(source)
+    propagate.assert_called_once_with(world.prefix, required_database=world.prefix)
+    assert conn.file_ingestion_revisions()[world.prefix] == (revision, None)
+    detect.side_effect = None
+    detect.return_value = PiiTaggingResult(scanned=1, processed=1)
+    propagate.return_value = True
+    assert ingest.run_ingest(source, scheduled=True)
+    assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
+    detect.reset_mock()
+    assert not ingest.run_ingest(source)
+    detect.assert_not_called()
+    assert not ingest.run_ingest(source, scheduled=True)
+    (retry_frame,) = detect.call_args.args
+    assert retry_frame["column_name"].tolist() == ["contact_email"]
+    assert set(retry_frame.columns) == {
+        "id",
+        "table_name",
+        "column_name",
+        "description",
+    }
+    assert catalog.call_count == 2
+    assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
+
+
+def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import pandas as pd
+    from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
+    from auto_ontology.ingestion_service import ingest
+
+    settings = {"type": "sqlite", "database": world.prefix, "file_path": "empty.sqlite"}
+    revision = conn.insert_connection(
+        connection=json.dumps(settings), database_name=world.prefix
+    )["file_revision"]
+    assert get_schemas_ids_and_names(database_name=world.prefix)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: None)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: False)
+    monkeypatch.setattr(
+        ingest, "ingest_catalog", lambda source: (pd.DataFrame(), pd.DataFrame())
+    )
+    vectors = Mock()
+    monkeypatch.setattr(ingest, "get_data_vdb", lambda: vectors)
+    ingest.run_ingest(
+        SimpleNamespace(database_name=world.prefix, file_revision=revision)
+    )
+    vectors.delete_by_database.assert_called_once_with(world.prefix)
+    assert not get_schemas_ids_and_names(database_name=world.prefix)
+    assert conn.current_file_revision(world.prefix) == revision
+    assert any(
+        row.get("database") == world.prefix and row["file_ingest_pending"] is False
+        for row in conn.list_connections()
+    )
+
+
+def test_only_successful_ingestion_of_the_saved_revision_clears_pending(
+    world, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from auto_ontology.ingestion_service import ingest
+
+    def save(path: str) -> str:
+        settings = {"type": "duckdb", "database": world.prefix, "file_path": path}
+        return conn.insert_connection(
+            connection=json.dumps(settings), database_name=world.prefix
+        )["file_revision"]
+
+    def pending() -> bool:
+        return next(
+            row["file_ingest_pending"]
+            for row in conn.list_connections()
+            if row.get("database") == world.prefix
+        )
+
+    first = save("one.db")
+    second = save("two.db")
+    worker = Mock(side_effect=RuntimeError("worker unavailable"))
+    monkeypatch.setattr(ingest, "_run_ingest", worker)
+    source = SimpleNamespace(database_name=world.prefix, file_revision=second)
+    ingest.run_ingest(SimpleNamespace(database_name=world.prefix, file_revision=first))
+    worker.assert_not_called()
+    with pytest.raises(RuntimeError, match="worker unavailable"):
+        ingest.run_ingest(source)
+    assert pending()
+    assert save("two.db") == second
+    worker.side_effect = None
+    ingest.run_ingest(source)
+    assert not pending()
+    assert save("two.db") == second and not pending()
+    third = save("three.db")
+    conn.finish_file_ingest(world.prefix, second)
+    assert third != second and pending()
+
+
+def test_standing_pii_rule_withholds_file_samples_before_publication(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pandas as pd
+    from auto_ontology.dal import rules, tags
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.server.rules import service as rule_service
+
+    settings = {"type": "sqlite", "database": world.prefix, "file_path": "sales.sqlite"}
+    revision = conn.insert_connection(
+        database_name=world.prefix, connection=json.dumps(settings)
+    )["file_revision"]
+    source = SimpleNamespace(database_name=world.prefix, file_revision=revision)
+    pii_name = "private" + world.database.replace("-", "")
+    table = world.table("orders", (pii_name, "title"))
+    columns = store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.table_id == table)
+        .values(sample_values='["original sample"]')
+        .returning(s.catalog_column.c.id, s.catalog_column.c.name)
+    )
+    column_frame = pd.DataFrame(
+        [
+            {
+                "id": col["id"],
+                "column_name": col["name"],
+                "table_name": "orders",
+                "sample_values": [
+                    "private sample" if col["name"] == pii_name else "public sample"
+                ],
+            }
+            for col in columns
+        ]
+    )
+    tables = pd.DataFrame([{"id": table, "table_name": "orders"}])
+    monkeypatch.setattr(
+        ingest, "ingest_catalog", lambda _: (tables, column_frame.copy())
+    )
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda _: False)
+    seen = []
+
+    def embed(rows: pd.DataFrame, params: dict, *, label: str) -> list[list[dict]]:
+        assert conn.file_ingestion_revisions()[label] == (revision, None)
+        records = rows.to_dict("records")
+        for record in records:
+            seen.append(record["text"])
+            record["metadata"]["embedding"] = [0.5]
+        return [records]
+
+    monkeypatch.setattr(ingest, "batch_embed_chunks", embed)
+    monkeypatch.setattr(
+        ingest, "get_data_vdb", lambda **kw: Mock(run=lambda batch: len(batch[0]))
+    )
+    pii = tags.get_or_create_tag(name=tags.PII_TAG_NAME)
+    first = tags.get_or_create_tag(name=world.prefix + "-initial")["id"]
+    second = tags.get_or_create_tag(name=world.prefix + "-reviewed")["id"]
+    created = []
+
+    def save(name: str, term: str, output: str, **filters: list[str]) -> None:
+        created.append(
+            rules.create_rule(
+                name=f"{world.prefix}-{name}",
+                search_term=term,
+                text_match_option="contains",
+                filters={"objects": ["Column"], **filters},
+                tags=[output],
+                created_by="test",
+            )
+        )
+
+    try:
+        # The protected rule sorts before its two prerequisites. The reverse
+        # edge exercises a seeded cycle without relying on rule name order.
+        save("a", pii_name, pii["id"], tags=[second], data=[world.database])
+        save("b", pii_name, second, tags=[first], data=[world.schema])
+        save("c", pii_name, first)
+        save("d", pii_name, first, tags=[second])
+        # Neither an invalid search scoped to another database, nor an
+        # invalid label outside the prerequisite chain, can block this file.
+        save("foreign", "", pii["id"], data=[str(uuid.uuid4())])
+        unrelated = tags.get_or_create_tag(name=world.prefix + "-unrelated")["id"]
+        save("unrelated", "", unrelated)
+        with monkeypatch.context() as failure:
+            failure.setattr(
+                rule_service,
+                "_apply_one",
+                Mock(side_effect=RuntimeError("interrupted")),
+            )
+            with pytest.raises(RuntimeError, match="interrupted"):
+                ingest.run_ingest(source)
+        assert conn.file_ingestion_revisions()[world.prefix] == (revision, None)
+        assert not seen
+        assert ingest.run_ingest(source, scheduled=True)
+        assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
+        profiles = store().query_read(
+            select(s.catalog_column.c.name, s.catalog_column.c.sample_values).where(
+                s.catalog_column.c.table_id == table
+            )
+        )
+        assert {row["name"]: row["sample_values"] for row in profiles} == {
+            pii_name: None,
+            "title": '["original sample"]',
+        }
+        assert all("private sample" not in text for text in seen)
+        assert any("public sample" in text for text in seen)
+    finally:
+        for rule_id in created:
+            rules.delete_rule(rule_id)
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "duckdb"])
+def test_manual_reset_preserves_an_active_operator_file(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import Mock
+    import duckdb
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.dal import reset
+
+    path = tmp_path / f"{world.prefix}.{kind}"
+    with closing(
+        (duckdb.connect if kind == "duckdb" else sqlite3.connect)(str(path))
+    ) as db:
+        db.execute("CREATE TABLE orders (id INTEGER)")
+        db.commit()
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        build_connection_string({"type": kind, "file_path": path.name}),
+    )
+    monkeypatch.setattr(conn, "list_connections", lambda: [])
+    data = Mock(return_value=0)
+    semantic = Mock(return_value=0)
+    monkeypatch.setattr(reset, "_delete_data_vectors", data)
+    monkeypatch.setattr(reset, "_delete_semantic_vectors", semantic)
+    table = world.table("orders")
+
+    def has_table() -> bool:
+        return bool(
+            store().query_read(
+                select(s.catalog_table.c.id).where(s.catalog_table.c.id == table)
+            )
+        )
+
+    for detached in (False, True):
+        reset.reset_connection_data(world.prefix, only_if_detached=detached)
+        assert has_table()
+    data.assert_not_called()
+    semantic.assert_not_called()
+    monkeypatch.delenv("CONNECTION_STRINGS")
+    reset.reset_connection_data(world.prefix, only_if_detached=False)
+    assert not has_table()
+    data.assert_called_once_with(world.prefix)
+    semantic.assert_called_once_with(world.prefix)
+    assert path.is_file()
+
+
+@pytest.mark.parametrize("interruption", ["embedding", "inspection"])
+def test_enabling_detection_rebuilds_a_sample_bearing_published_file_index(
+    world: World, monkeypatch: pytest.MonkeyPatch, interruption: str
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import pandas as pd
+    from auto_ontology.dal import tags
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.pii_detection.service import PiiTaggingResult
+
+    settings = {
+        "type": "sqlite",
+        "database": world.prefix,
+        "file_path": "orders.sqlite",
+    }
+    rev = conn.insert_connection(
+        database_name=world.prefix, connection=json.dumps(settings)
+    )["file_revision"]
+    table = world.table("orders", ("contact",))
+    (row,) = store().query_read(
+        select(s.catalog_column.c.id).where(s.catalog_column.c.table_id == table)
+    )
+    column = row["id"]
+    source = SimpleNamespace(database_name=world.prefix, file_revision=rev)
+    conn.finish_file_ingest(world.prefix, rev)
+    texts = {column: "contact, sample_values: private sample"}
+    vdb = Mock()
+    vdb.ids_with_content_containing.side_effect = lambda ids, marker: [
+        i for i in ids if marker in texts.get(i, "")
+    ]
+    vdb.delete_by_database.side_effect = lambda name: texts.clear()
+
+    def write(records: list[list[dict]]) -> int:
+        for record in records[0]:
+            m = record["metadata"]
+            texts[m["id"]] = m["content"]
+        return len(records[0])
+
+    vdb.run.side_effect = write
+    monkeypatch.setattr(ingest, "get_data_vdb", lambda **kw: vdb)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
+    frame = pd.DataFrame(
+        [
+            {
+                "id": column,
+                "column_name": "contact",
+                "table_name": "orders",
+                "sample_values": ["private sample"],
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        ingest,
+        "ingest_catalog",
+        lambda _: (pd.DataFrame([{"id": table, "table_name": "orders"}]), frame.copy()),
+    )
+
+    def classify(columns: pd.DataFrame) -> PiiTaggingResult:
+        assert conn.file_ingestion_revisions()[world.prefix] == (rev, None)
+        assert not texts
+        pii = tags.get_or_create_tag(name=tags.PII_TAG_NAME)
+        tags.attach_tag(tag_id=pii["id"], kind=tags.TARGET_COLUMN, item_id=column)
+        return PiiTaggingResult(scanned=1, processed=1)
+
+    monkeypatch.setattr(ingest, "detect_and_tag_pii", classify)
+
+    def embed(rows: pd.DataFrame, params: dict, *, label: str) -> list[list[dict]]:
+        records = rows.to_dict("records")
+        for record in records:
+            record["metadata"]["embedding"] = [0.5]
+        return [records]
+
+    if interruption == "inspection":
+        vdb.ids_with_content_containing.side_effect = RuntimeError("offline")
+    monkeypatch.setattr(
+        ingest, "batch_embed_chunks", Mock(side_effect=RuntimeError("offline"))
+    )
+    with pytest.raises(RuntimeError, match="offline"):
+        ingest.run_ingest(source, scheduled=True)
+    assert conn.file_ingestion_revisions()[world.prefix] == (rev, None)
+    if interruption == "embedding":
+        assert not texts
+    monkeypatch.setattr(ingest, "batch_embed_chunks", embed)
+    assert ingest.run_ingest(source, scheduled=True)
+    assert conn.file_ingestion_revisions()[world.prefix] == (rev, rev)
+    assert column in texts and all(
+        "private sample" not in value for value in texts.values()
+    )

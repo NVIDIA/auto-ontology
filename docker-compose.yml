@@ -42,9 +42,11 @@ services:
       dockerfile: Dockerfile
     image: auto-ontology:latest
     container_name: auto-ontology
+    volumes:
+      - connection_uploads:/data/connections/.uploads
     restart: unless-stopped
     ports:
-      - "3001:3001"
+      - "${INTERNAL_API_BIND_ADDRESS:-127.0.0.1}:3001:3001"
     env_file:
       - .env
     environment:
@@ -70,10 +72,12 @@ services:
       dockerfile: Dockerfile
     image: auto-ontology:latest
     container_name: auto-ontology-ingestion-service
+    volumes:
+      - connection_uploads:/data/connections/.uploads:ro
     restart: unless-stopped
     command: ["ingestion_service"]
     ports:
-      - "3002:3002"
+      - "${INTERNAL_API_BIND_ADDRESS:-127.0.0.1}:3002:3002"
     # The image healthcheck targets the backend (:3001/api/health/live); the
     # ingestion service serves its own on :3002. Liveness, not /health — that
     # one probes Postgres, and a container healthcheck gated on a dependency
@@ -173,5 +177,6 @@ services:
         condition: service_completed_successfully
 
 volumes:
+  connection_uploads:
   postgres_data:
   pgadmin_data:

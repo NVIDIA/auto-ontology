@@ -88,18 +88,22 @@ def write_secret(database_name: str, secret: dict[str, str]) -> None:
     )
 
 
-def read_secret(database_name: str) -> dict[str, str] | str:
+def read_secret(database_name: str, *, strict: bool = False) -> dict[str, str] | str:
     if not is_vault_configured():
         return ""
     mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
     try:
         client = get_client()
-        response = client.secrets.kv.v1.read_secret(
-            path=database_name,
-            mount_point=mount_point,
-        )
+        try:
+            response = client.secrets.kv.v1.read_secret(
+                path=database_name, mount_point=mount_point
+            )
+        except hvac.exceptions.InvalidPath:
+            return ""
         return json.loads(response["data"]["connection"])
     except Exception:
+        if strict:
+            raise
         logger.warning(
             "Could not read Vault secret for database %r (mount=%s); "
             "treating as no secret",
@@ -121,6 +125,8 @@ def delete_secrets(database_name: str | None = None) -> None:
     def delete(path: str) -> None:
         try:
             client.secrets.kv.v1.delete_secret(path=path, mount_point=mount_point)
+        except hvac.exceptions.InvalidPath:
+            return  # A prior attempt may already have removed the named credential.
         except Exception:
             logger.exception(
                 "Failed to delete Vault secret %r (mount=%s)", path, mount_point

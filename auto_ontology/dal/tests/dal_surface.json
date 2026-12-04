@@ -31,9 +31,18 @@
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
   "connections": {
-    "clear_connection": "(*, database_name: 'str') -> 'None'",
-    "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
+    "begin_file_ingest": "(database_name: 'str', revision: 'str', *, shared_digest: 'str | None' = None) -> 'str | None'",
+    "can_ingest_unrevisioned": "(database_name: 'str', catalog_name: 'str | None') -> 'bool'",
+    "clear_connection": "(*, database_name: 'str', delete_vault_secret: 'bool' = False) -> 'None'",
+    "connection_for_removal": "(name: 'str') -> 'Iterator[dict[str, Any] | None]'",
+    "current_file_revision": "(database_name: 'str') -> 'str | None'",
+    "file_ingestion_revisions": "() -> 'dict[str, tuple[str, str | None]]'",
+    "finish_file_ingest": "(database_name: 'str', revision: 'str') -> 'None'",
+    "insert_connection": "(*, connection: 'str', database_name: 'str', write_credentials: 'Callable[[], None] | None' = None, create_only: 'bool' = False, expected_connection: 'dict[str, Any] | None' = None, file_digest: 'str | None' = None, credentials_only: 'bool' = False) -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
+    "list_connections_for_cleanup": "() -> 'list[dict[str, Any]]'",
+    "pending_connection_resets": "() -> 'list[str]'",
+    "reopen_file_ingest": "(database_name: 'str', revision: 'str') -> 'bool'",
     "verify_connectivity": "() -> 'None'"
   },
   "custom_analyses": {
@@ -138,12 +147,14 @@
     "edit_subject": "(entity_id: 'str') -> 'EditSubject | None'"
   },
   "pii": {
-    "clear_values_of_pii_columns": "(column_ids: 'list[str] | None' = None) -> 'int'",
-    "fetch_attributes_of_pii_columns": "(column_ids: 'list[str] | None' = None) -> 'list[dict[str, Any]]'",
+    "clear_values_of_pii_columns": "(column_ids: 'list[str] | None' = None, *, database_name: 'str | None' = None) -> 'int'",
+    "fetch_attributes_of_pii_columns": "(column_ids: 'list[str] | None' = None, *, database_name: 'str | None' = None) -> 'list[dict[str, Any]]'",
     "mark_columns_pii_processed": "(column_ids: 'list[str]') -> 'int'",
+    "pii_columns_for_database": "(database_name: 'str') -> 'list[str]'",
     "pii_tagged_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
     "realign_sql_attribute_pii": "(attr_id: 'str', tag_id: 'str | None') -> 'bool'",
-    "tag_attributes_of_tagged_columns": "(tag_id: 'str') -> 'tuple[int, int]'",
+    "tag_attributes_of_tagged_columns": "(tag_id: 'str', *, database_name: 'str | None' = None) -> 'tuple[int, int]'",
+    "unprocessed_columns_for_published_file": "(database_name: 'str', revision: 'str') -> 'list[dict]'",
     "untag_attributes_of_column": "(column_id: 'str', tag_id: 'str') -> 'None'",
     "untag_attributes_of_columns_being_deleted": "(column_ids: 'list[str]') -> 'None'"
   },
@@ -164,13 +175,17 @@
     "ResetResult": "class(object)",
     "delete_all_data": "(database_name: 'str | None' = None) -> 'ResetResult'",
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
-    "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'"
+    "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'",
+    "finish_pending_vault_delete": "(database_name: 'str') -> 'None'",
+    "reset_connection_data": "(database_name: 'str', *, only_if_detached: 'bool') -> 'ResetResult'"
   },
   "rules": {
+    "column_rule_data_ids": "(database_name: 'str') -> 'set[str]'",
     "count_rules": "(*, search: 'str | None' = None) -> 'int'",
     "create_rule": "(*, name: 'str', search_term: 'str', text_match_option: 'str', filters: 'dict[str, Any]', tags: 'list[str]', created_by: 'str') -> 'str'",
     "delete_rule": "(rule_id: 'str', *, keep_tags: 'bool' = False) -> 'bool'",
     "list_rules": "(*, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "rule_has_candidates": "(matched: 'Select') -> 'bool'",
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {

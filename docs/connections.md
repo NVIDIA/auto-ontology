@@ -8,12 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 
 Auto-Ontology reads source databases from two places: connections added in the
 UI, and the `CONNECTION_STRINGS` environment variable. Use one per deployment,
-because the two code paths order them differently:
-
-- **Answering questions** uses UI-managed connections when any exist, and falls
-  back to `CONNECTION_STRINGS`.
-- **Ingestion** uses `CONNECTION_STRINGS` whenever it's set, and reads
-  UI-managed connections only when it's empty.
+because the query registry and tabular ingestion load saved Settings connections
+first, while the semantic scheduler discovers database names from
+`CONNECTION_STRINGS` first.
 
 ## Connections added in the UI
 
@@ -52,21 +49,159 @@ The URL scheme selects the connector:
 | BigQuery      | `bigquery://`               | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
-| DuckDB        | `duckdb://`                 | no            |
-| SQLite        | `sqlite://`                 | no            |
+| DuckDB        | `duckdb://`                 | yes           |
+| SQLite        | `sqlite://`                 | yes           |
 
 The registry lives in
 [`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
 
+### DuckDB and SQLite
+
+In **Settings → Connections**, create a DuckDB or SQLite connection, select
+**Upload database file** and choose a local file (up to 1 GiB). Use a standalone
+snapshot. Close the writing application or export a backup first so that any
+changes in the write-ahead log are included. After the upload completes, click
+**Test Connection**, then **Create**. The database opens read-only. Each new connector verifies uploaded bytes
+against the SHA-256 recorded at publication. Each
+connection needs a unique database name, derived from the filename.
+
+File connections store only their relative source path, source type, database identity and
+table filters in the catalog, including on deployments that use Vault. A save
+and its ingestion revision commit together. The connections API reports
+`file_ingest_pending` until a worker finishes that revision. Re-saving a pending
+configuration requests ingestion again; the regular scheduler also retries.
+Repeated notifications, restarts and scheduled passes leave an already indexed
+file revision available. For operator-managed files in the shared directory,
+saving the connection or running the scheduled ingestion detects changed file
+contents at the same path and indexes a new revision. Query workers check the
+opened source against that revision before serving it. Use a standalone SQLite
+file in the shared directory as well. Close the writer or export a backup while
+changes are still in its write-ahead log.
+A file saved in Settings becomes queryable once its revision is fully indexed. A file
+revision stays pending if an embedding batch fails or writes fewer rows than
+expected. Before publication, standing PII rules apply to the new catalog and
+tagged samples are withheld, including from tabular embeddings. The worker applies
+column rules for this database and their tag prerequisites until no new labels
+are added. Attribute tagging, value-profile clearing and vector cleanup for
+publication are scoped to columns of this database. Enabling automatic PII
+detection also requires classification to finish. Scheduled passes classify
+unprocessed columns on published files. If the tabular
+index holds samples for an unprocessed or PII-tagged column, the worker marks
+the file pending, clears its old index, and republishes after rebuilding it.
+Files with no affected index entries remain available during metadata catch-up.
+Saving while a worker is updating that database returns a retryable
+conflict and preserves the current settings.
+A Vault-backed removal first records the pending credential deletion in the
+catalog. Interrupted credential removal is retried before the name can be
+reused. Rotating credentials or changing the SSO setting on an existing
+network connection remains available during ingestion.
+Reusing a removed name finishes cleanup of its previous catalog, semantic
+data and vectors before saving the replacement. A delayed removal skips the new connection. Other replicas pick up the
+replacement even if they could never open the previous file.
+Settings records the pending removal in the catalog. If cleanup is interrupted,
+the ingestion scheduler retries on startup and on its next pass, including
+when there are no connections left. The ingestion reset endpoint preserves active
+managed file connections, including active file URLs in `CONNECTION_STRINGS`.
+A busy cleanup request returns HTTP 409 and
+releases its worker slot.
+
+A semantic reset is a separate administrator operation. The web API requires
+`semanticCompilation:manage` to reset one database or the entire semantic
+layer, including managed file sources. It preserves the database files and their
+saved connections. The internal service listeners trust their network. Compose
+publishes ports 3001 and 3002 on host loopback by default. Services in the
+Compose network continue using their service names.
+
+The frontend, API and ingestion service must share a randomly generated `AUTH_SECRET`
+of at least 32 bytes. Settings signs its authorized requests for managed files,
+including connection listing. The API signs each immediate ingestion notification
+for the saved file revision. For managed file URLs in `CONNECTION_STRINGS`,
+an on-demand notification is bound to the configured URL and database name.
+The scheduler can ingest configured files directly. Helm supplies a shared
+secret by default. For Compose or
+standalone deployments, set it in the shared environment before starting the
+services (for example, generate it with `openssl rand -hex 32`). Rotating an
+existing secret invalidates existing login sessions.
+
+The backend reserves space before receiving each upload. Retained and attached
+snapshots plus active upload reservations share a 10 GiB budget. To change it,
+set `DATABASE_UPLOADS_MAX_BYTES` on each API replica sharing the volume. The
+next upload reclaims interrupted staging directories once their writer has exited.
+The backing volume can impose a lower limit.
+
+Compose persists uploads in the `connection_uploads` volume. For Helm, set
+`connectionUploads.existingClaim` to a shared ReadWriteMany PVC writable by
+UID/GID 1000. Use a filesystem that supports hard links and coordinates
+`flock(2)` on both files and directories across all API pods. ReadWriteMany
+describes the access mode; check the storage driver and mount options for
+cross-node lock support before sharing uploads between replicas.
+Configure any ingress request-size and timeout limits for the
+files you intend to upload. For standalone deployments, mount the same volume
+at `$FILE_CONNECTIONS_DIR/.uploads` on the API (writable) and ingestion service
+(read-only). When cancelling a new connection or removing a saved one, choose
+whether to keep its uploaded files or delete them from the server. Keeping is
+the default. The next **New Connection** dialog lists unused snapshots and
+lets you select one, test it and save it again. Search by part of a filename
+or filter by database type. Use **Sort by** to order the matches by filename,
+file size or modification time in either direction. The default is newest first.
+Changing the order preserves the search, type filter and checked files. The
+summary shows a count and total size for both the matches and the checked
+files. If nothing matches, **Clear filters** restores the list and keeps the
+current sort order.
+Reopening **New Connection** restores the last search, type filter and sort order
+for your account in this browser. Each new dialog starts with all files unchecked.
+**Reset** clears the search and checked files, selects all database types and saves
+the newest-first sort order for the next time you open the dialog.
+Choose **Reuse** beside a file to open its connector configuration. The current
+filename and version identify the snapshot to test and save. Switching files
+requires a new test. If you cancel, the cleanup choice covers files uploaded
+in this dialog and the retained file currently chosen for the connection.
+
+To clean up unused snapshots, check their boxes
+individually or use **Select all** to select the matching files. Changing a
+filter clears the checkboxes of files it hides. **Deselect all** clears
+the selection. Choose **Delete selected files** to review the filenames, count
+and total size before confirming. The result distinguishes files removed by
+this request, files already gone, and files kept because a connection uses them.
+Shared-directory sources are managed by
+the operator. Identical files uploaded with the same name reuse a copy. Upload a new snapshot to refresh the data.
+
+For files already on the server, select **Shared directory path** and enter
+the relative path, for example `sales/orders.duckdb` or `customers.sqlite`.
+Mount the source directory on both services at `/data/connections`, or set
+`FILE_CONNECTIONS_DIR` in both services to use a different directory.
+When bind-mounting this parent read-only, create an empty `.uploads` directory
+inside it as the mount point for the separate upload volume.
+
+The API accepts `type` and `file_path` in the connection object. A managed
+DuckDB connection reads native database contents with external access disabled.
+Deployments using `CONNECTION_STRINGS` can continue using their existing URLs.
+A `duckdb+file:///` or `sqlite+file:///` URL configured directly in the
+environment opens a read-only file under the shared directory. As with other
+environment-provisioned sources, retrieval can open that file as soon as it is
+configured, including before its first ingest and PII processing complete.
+To require completed indexing and PII processing before first query access,
+save the file in Settings using **Shared directory path** or **Upload database file**.
+
+#### Before downgrading a deployment with managed file connections
+
+Before switching to an older release, back up the catalog, saved settings (including Vault if configured), and the shared file volume. In Settings, remove each UI-managed DuckDB or SQLite connection while running the current version. Keep the uploaded files when prompted. Removal schedules cleanup of the ingested catalog for that connection, so wait for it to finish. Remove any managed `duckdb+file:///` or `sqlite+file:///` URLs from `CONNECTION_STRINGS`. Check that unrelated connections are still listed before deploying the older version. Run the Alembic downgrade with the newer release before starting older images.
+Keep Vault configured with permission to delete the connection credential until
+all pending removals finish. If a removal is waiting for Vault, restore access
+and retry cleanup before decommissioning Vault or downgrading.
+A downgrade stops with an error if connection cleanup is pending or active
+managed file settings would lose their revision tracking. The API and ingestion startup schema checks also require
+their application's revision. Retained files alone do not block a downgrade. After upgrading again, reuse the retained snapshots, restore their settings, and ingest them again.
+
 ### BigQuery
 
 A BigQuery connection binds one project, and its datasets are the schemas.
-There is no UI form for it yet. A connection saved through
-`POST /api/connections` (`type: bigquery`) must carry a service-account JSON
-key in `credentials_json`; the account needs **BigQuery Data Viewer** and
-**BigQuery Job User** on the project. A `CONNECTION_STRINGS` URL can instead
-point at a key file, or omit credentials and run as the pod's Application
-Default Credentials:
+In **Settings → Connections**, select **BigQuery**, enter the connection name,
+billing project and fully qualified datasets, and select service-account JSON
+or Application Default Credentials. ADC uses the backend workload identity.
+The location is optional. Test the connection before saving it. The identity
+needs permission to read the selected datasets and run jobs in the billing project.
+An environment URL can use a key file or Application Default Credentials:
 
 ```text
 bigquery://my-project?location=US&credentials=<URL-safe base64 JSON key>
@@ -76,9 +211,7 @@ bigquery://my-project?schema=analytics&credentials_file=/secrets/sa.json
 To query datasets that live in another project (public datasets such as
 `bigquery-public-data`, say), give the connection a name in the path and list
 its datasets. Jobs are billed to the host project, and `dataset.table` in
-generated SQL resolves to the dataset's own project. Only a `CONNECTION_STRINGS`
-URL can do this: a connection saved through the API has no `dataset=`
-parameters and reads only its own project's datasets.
+generated SQL resolves to the dataset's own project. In Settings, enter each fully qualified dataset on a separate line.
 
 ```text
 bigquery://my-billing-project/austin?dataset=bigquery-public-data.austin_311&dataset=bigquery-public-data.austin_crime

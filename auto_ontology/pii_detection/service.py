@@ -243,7 +243,9 @@ class PiiPropagationResult:
     sql_attributes: int = 0
 
 
-def propagate_pii_to_attributes() -> PiiPropagationResult:
+def propagate_pii_to_attributes(
+    *, database_name: str | None = None
+) -> PiiPropagationResult:
     """Label the attributes built from PII columns with the shared ``PII`` tag.
 
     A ColumnAttribute is tagged when one of its columns is, and a SqlAttribute
@@ -264,7 +266,7 @@ def propagate_pii_to_attributes() -> PiiPropagationResult:
         return PiiPropagationResult()
 
     column_attributes, sql_attributes = tag_attributes_of_tagged_columns(
-        str(pii_tag["id"])
+        str(pii_tag["id"]), database_name=database_name
     )
     result = PiiPropagationResult(
         column_attributes=column_attributes, sql_attributes=sql_attributes

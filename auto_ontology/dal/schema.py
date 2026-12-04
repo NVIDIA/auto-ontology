@@ -187,6 +187,15 @@ catalog_database = Table(
     # with Vault the credentials live there and this stays null (the database
     # name is the lookup key -- there is no separate reference field).
     Column("connection", JSONB, nullable=True),
+    # For managed files, completion belongs to the exact settings used by the worker.
+    Column("file_revision", Text, nullable=True),
+    Column("ingested_file_revision", Text, nullable=True),
+    Column(
+        "connection_reset_pending",
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    ),
     Column("dialect", Text, nullable=True),
     # A database and a schema each carry a curated description, as tables and
     # columns do. Without them `patch_catalog_node` silently dropped the write

@@ -10,11 +10,17 @@ import logging
 import os
 from typing import Any, TypedDict
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
+from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.dal.connections import list_connections as _list_connections
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.server.connections import service
+from auto_ontology.server.connections.uploads import (
+    require_file_grant,
+    router as uploads_router,
+)
 from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionResponse,
@@ -22,13 +28,28 @@ from auto_ontology.server.responses import (
     SsoFederationResponse,
 )
 
+
 logger = logging.getLogger(__name__)
 
+_FILE_SAVE_CONFLICT = {
+    409: {"description": "The file is being ingested or cleaned up. Retry the save."}
+}
+
 router = APIRouter()
+router.include_router(uploads_router)
 
 
 class ConnectionBody(BaseModel):
     connection: dict[str, Any]
+
+    def authorize_file_access(self, request: Request) -> None:
+        # An update may inherit its type from the stored connection. A file path
+        # is always required to open a managed database in that case.
+        if (
+            is_file_database(self.connection.get("type"))
+            or "file_path" in self.connection
+        ):
+            require_file_grant(request)
 
 
 class ConnectionTestBody(ConnectionBody):
@@ -45,7 +66,7 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
     public_connection = {
         key: value
         for key, value in connection.items()
-        if key not in service.SECRET_FIELDS
+        if key not in service.SECRET_FIELDS and key != "_file_revision"
     }
     return {
         "database_name": str(connection.get("database") or ""),
@@ -64,20 +85,32 @@ def is_env_source() -> bool:
 
 
 @router.get("/connections", response_model=ConnectionListResponse)
-def list_connections() -> dict:
+def list_connections(request: Request) -> dict:
     """List every configured database connection, credential-free.
+
+    The frontend includes its method-bound read grant to list managed files.
+    Unsigned direct backend reads include network connections only.
 
     Credentials — passwords, private keys and the Kyuubi truststore password —
     are stripped from each connection object, so the payload is safe to render
     in the UI. ``database_name`` doubles as the connection's identity in the
     other routes here.
     """
-    rows = [_serialize_connection(conn) for conn in _list_connections()]
+    # The public frontend applies connection:read and signs this list request.
+    # Direct legacy consumers keep their credential-free network connections.
+    granted = bool(request.headers.get("x-auto-ontology-upload-grant"))
+    if granted:
+        require_file_grant(request)
+    rows = [
+        _serialize_connection(conn)
+        for conn in _list_connections()
+        if granted or not is_file_database(conn.get("type"))
+    ]
     return {"data": rows, "count": len(rows)}
 
 
 @router.post("/connections/test", response_model=ConnectionTestResponse)
-def test_connection(body: ConnectionTestBody) -> dict:
+def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
     Set ``replacing`` to the ``database_name`` of the connection an edit is
@@ -85,6 +118,7 @@ def test_connection(body: ConnectionTestBody) -> dict:
     existing, and blank credentials stay blank instead of being taken from the
     stored connection the way ``PUT /connections/{database_name}`` would.
     """
+    body.authorize_file_access(request)
     try:
         schemas = service.test_connection(body.connection, replacing=body.replacing)
     except LookupError as exc:
@@ -99,8 +133,13 @@ def test_connection(body: ConnectionTestBody) -> dict:
     return {"success": True, "schemas": schemas}
 
 
-@router.post("/connections", status_code=201, response_model=ConnectionResponse)
-def create_connection(body: ConnectionBody) -> dict:
+@router.post(
+    "/connections",
+    status_code=201,
+    response_model=ConnectionResponse,
+    responses=_FILE_SAVE_CONFLICT,
+)
+def create_connection(body: ConnectionBody, request: Request) -> dict:
     """Register a database connection and return it credential-free.
 
     The connection is validated on the way in; anything the driver rejects comes
@@ -108,8 +147,11 @@ def create_connection(body: ConnectionBody) -> dict:
     ``POST /connections/test`` first to check credentials and list the schemas
     available for the picker.
     """
+    body.authorize_file_access(request)
     try:
         row = service.create_connection(connection=body.connection)
+    except ConnectionWorkBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -121,9 +163,14 @@ def create_connection(body: ConnectionBody) -> dict:
     return {"data": _serialize_connection(row)}
 
 
-@router.put("/connections/{database_name}", response_model=ConnectionResponse)
+@router.put(
+    "/connections/{database_name}",
+    response_model=ConnectionResponse,
+    responses=_FILE_SAVE_CONFLICT,
+)
 def update_connection(
     body: ConnectionBody,
+    request: Request,
     database_name: str = Path(
         description=(
             "Catalog database name, which doubles as the connection's identity."
@@ -139,12 +186,15 @@ def update_connection(
 
     404 when no connection carries that ``database_name``.
     """
+    body.authorize_file_access(request)
     try:
         row = service.update_connection(
             database_name=database_name, connection=body.connection
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConnectionWorkBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -177,8 +227,10 @@ def set_sso_federation(
         row = service.set_sso_federation(
             database_name=database_name, enabled=body.enabled
         )
-    except ValueError as exc:
+    except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=422,
@@ -190,6 +242,7 @@ def set_sso_federation(
 
 @router.delete("/connections/{database_name}", response_model=ConnectionResponse)
 def delete_connection(
+    request: Request,
     database_name: str = Path(
         description=(
             "Catalog database name, which doubles as the connection's identity."
@@ -204,7 +257,11 @@ def delete_connection(
     the connection is gone, not that its graph is.
     """
     try:
-        row = service.delete_connection(database_name)
+        row = service.delete_connection(
+            database_name, authorize_file=lambda: require_file_grant(request)
+        )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
