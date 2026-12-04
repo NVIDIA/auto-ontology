@@ -11,7 +11,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { tagsApi } from '@/api/tags';
 import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
-import { EmptyState } from '@/common/EmptyState';
+import { EmptyState, NoResults } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { InputsSearch } from '@/common/InputsSearch';
@@ -375,7 +375,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 
 	return (
 		<InfiniteScroll
-			className={`flex-1 ${TAGS_PANEL_PADDING}`}
+			className={`flex flex-1 flex-col ${TAGS_PANEL_PADDING}`}
 			onLoadMore={loadMore}
 			isLoading={isLoadingMore}
 			hasMore={hasMore}
@@ -383,7 +383,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 			// keeps the rows already loaded and gets its own retry control.
 			error={items.length > 0 ? itemsError : null}
 		>
-			<div className="w-full space-y-5">
+			<div className="flex w-full flex-1 flex-col gap-5">
 				<div className="flex items-center gap-2">
 					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
 					{tag == null ? (
@@ -519,11 +519,11 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 				) : null}
 
 				{!itemsLoading && items.length > 0 && visibleItems.length === 0 ? (
-					<EmptyState
-						variant={EmptyStateVariant.Inline}
-						icon={IconName.Tag}
-						title="No Results"
-						className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+					<NoResults
+						className="flex-1"
+						message={
+							query.trim() ? `'${query.trim()}' Not Found` : 'Every Item Was Removed'
+						}
 					/>
 				) : null}
 			</div>
