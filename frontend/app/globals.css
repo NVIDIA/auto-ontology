@@ -684,3 +684,155 @@ body {
 	font-size: 0.75rem;
 	color: var(--result-chart-muted);
 }
+
+/*
+ * Accent themes (Settings > Themes). The default Lime accent is the :root / dark tokens
+ * above; every other theme overrides the Action/* tokens through `data-accent` on <html>,
+ * or on a theme card so it can preview its own colours. Light values are the design
+ * (Figma "Themes/*" variables). The design defines no dark values for these themes, so the
+ * dark ones are derived with the same lightness/saturation shift Lime makes from light to
+ * dark; replace them if the design adds dark values.
+ */
+[data-accent='sushi'] {
+	--color-action: #339399;
+	--color-action-dark-hover: #007880;
+	--color-action-selected: #cce4e5;
+	--color-action-light-hover: #edf6f6;
+	--color-action-fill: #277176;
+	--color-action-fill-hover: #1f595d;
+}
+:root[data-theme='dark'] [data-accent='sushi'],
+:root[data-theme='dark'][data-accent='sushi'] {
+	--color-action: #4eabb1;
+	--color-action-dark-hover: #006a71;
+	--color-action-selected: rgb(78 171 177 / 0.28);
+	--color-action-light-hover: rgb(78 171 177 / 0.12);
+	--color-action-fill: #4eabb1;
+	--color-action-fill-hover: #8eced2;
+}
+
+[data-accent='lagoon'] {
+	--color-action: #4cafb9;
+	--color-action-dark-hover: #26a2ae;
+	--color-action-selected: #d4ecef;
+	--color-action-light-hover: #f0f9f9;
+	--color-action-fill: #3c919a;
+	--color-action-fill-hover: #337b82;
+}
+:root[data-theme='dark'] [data-accent='lagoon'],
+:root[data-theme='dark'][data-accent='lagoon'] {
+	--color-action: #7ab8be;
+	--color-action-dark-hover: #2397a2;
+	--color-action-selected: rgb(122 184 190 / 0.28);
+	--color-action-light-hover: rgb(122 184 190 / 0.12);
+	--color-action-fill: #7ab8be;
+	--color-action-fill-hover: #b9dce0;
+}
+
+[data-accent='waterfall'] {
+	--color-action: #439cdc;
+	--color-action-dark-hover: #1483d3;
+	--color-action-selected: #c3dff4;
+	--color-action-light-hover: #eef6fc;
+	--color-action-fill: #2685ca;
+	--color-action-fill-hover: #2073af;
+}
+:root[data-theme='dark'] [data-accent='waterfall'],
+:root[data-theme='dark'][data-accent='waterfall'] {
+	--color-action: #7bb1d7;
+	--color-action-dark-hover: #137ac5;
+	--color-action-selected: rgb(123 177 215 / 0.28);
+	--color-action-light-hover: rgb(123 177 215 / 0.12);
+	--color-action-fill: #7bb1d7;
+	--color-action-fill-hover: #c3ddf0;
+}
+
+[data-accent='purple'] {
+	--color-action: #bb50cc;
+	--color-action-dark-hover: #aa25bf;
+	--color-action-selected: #eac8ef;
+	--color-action-light-hover: #f9f0fa;
+	--color-action-fill: #a635b8;
+	--color-action-fill-hover: #8f2e9e;
+}
+:root[data-theme='dark'] [data-accent='purple'],
+:root[data-theme='dark'][data-accent='purple'] {
+	--color-action: #c382cd;
+	--color-action-dark-hover: #9f23b2;
+	--color-action-selected: rgb(195 130 205 / 0.28);
+	--color-action-light-hover: rgb(195 130 205 / 0.12);
+	--color-action-fill: #c382cd;
+	--color-action-fill-hover: #e6c5eb;
+}
+
+[data-accent='lollipop'] {
+	--color-action: #e54489;
+	--color-action-dark-hover: #d13276;
+	--color-action-selected: #f7c3d9;
+	--color-action-light-hover: #fdeff5;
+	--color-action-fill: #db1f70;
+	--color-action-fill-hover: #bf1a61;
+}
+:root[data-theme='dark'] [data-accent='lollipop'],
+:root[data-theme='dark'][data-accent='lollipop'] {
+	--color-action: #de7ea7;
+	--color-action-dark-hover: #c72d6f;
+	--color-action-selected: rgb(222 126 167 / 0.28);
+	--color-action-light-hover: rgb(222 126 167 / 0.12);
+	--color-action-fill: #de7ea7;
+	--color-action-fill-hover: #f4c9db;
+}
+
+[data-accent='flamingo'] {
+	--color-action: #fc8095;
+	--color-action-dark-hover: #fb607b;
+	--color-action-selected: #ffd7de;
+	--color-action-light-hover: #fff4f6;
+	--color-action-fill: #fb526f;
+	--color-action-fill-hover: #fa3254;
+}
+:root[data-theme='dark'] [data-accent='flamingo'],
+:root[data-theme='dark'][data-accent='flamingo'] {
+	--color-action: #f5bac4;
+	--color-action-dark-hover: #fb516f;
+	--color-action-selected: rgb(245 186 196 / 0.28);
+	--color-action-light-hover: rgb(245 186 196 / 0.12);
+	--color-action-fill: #f5bac4;
+	--color-action-fill-hover: #ffffff;
+}
+
+[data-accent='orange'] {
+	--color-action: #f19233;
+	--color-action-dark-hover: #ee7700;
+	--color-action-selected: #fbdcbe;
+	--color-action-light-hover: #fef6ed;
+	--color-action-fill: #e57a10;
+	--color-action-fill-hover: #c66a0e;
+}
+:root[data-theme='dark'] [data-accent='orange'],
+:root[data-theme='dark'][data-accent='orange'] {
+	--color-action: #e4ab73;
+	--color-action-dark-hover: #df6f00;
+	--color-action-selected: rgb(228 171 115 / 0.28);
+	--color-action-light-hover: rgb(228 171 115 / 0.12);
+	--color-action-fill: #e4ab73;
+	--color-action-fill-hover: #f6dcc2;
+}
+
+[data-accent='yellow'] {
+	--color-action: #f6c033;
+	--color-action-dark-hover: #e9a800;
+	--color-action-selected: #fcebbe;
+	--color-action-light-hover: #fef9ed;
+	--color-action-fill: #efb00b;
+	--color-action-fill-hover: #d09909;
+}
+:root[data-theme='dark'] [data-accent='yellow'],
+:root[data-theme='dark'][data-accent='yellow'] {
+	--color-action: #e8c874;
+	--color-action-dark-hover: #da9d00;
+	--color-action-selected: rgb(232 200 116 / 0.28);
+	--color-action-light-hover: rgb(232 200 116 / 0.12);
+	--color-action-fill: #e8c874;
+	--color-action-fill-hover: #f8eac5;
+}

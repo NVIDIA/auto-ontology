@@ -110,7 +110,7 @@ function ConversationItem({
 				items={[
 					{
 						label: 'Rename',
-						icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 						onClick: () => {
 							setEditValue(conv.title);
 							setEditing(true);
@@ -122,7 +122,7 @@ function ConversationItem({
 						? [
 								{
 									label: 'Delete',
-									icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+									icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 									onClick: () => setConfirmDelete(true),
 									danger: true,
 								} satisfies PopoverMenuItem,
@@ -138,7 +138,7 @@ function ConversationItem({
 						onClick={toggle}
 						aria-label="Conversation options"
 					>
-						<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+						<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 					</Button>
 				)}
 			/>
@@ -187,7 +187,7 @@ export const ChatSidebar = ({
 					onClick={onToggle}
 					aria-label="Toggle sidebar"
 				>
-					<Icon name={IconName.Menu} className="h-5 w-5" />
+					<Icon name={IconName.Menu} className="h-6 w-6" />
 				</Button>
 			</div>
 

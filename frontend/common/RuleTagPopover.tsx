@@ -185,7 +185,7 @@ const RuleTagForm = ({
 			<div className="flex items-center gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
 				<Icon
 					name={IconName.Lightning}
-					className="h-4 w-4 shrink-0 self-center text-body"
+					className="h-6 w-6 shrink-0 self-center text-body"
 				/>
 				<h3 className="text-sm font-semibold text-heading">Create a New Rule Based Tag</h3>
 				<span className="text-xs text-secondary">
@@ -290,7 +290,7 @@ const RuleTagForm = ({
 									disabled={creating}
 									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-action-fill transition-colors hover:bg-action-light-hover disabled:cursor-default disabled:opacity-60 dark:text-action dark:hover:bg-action-light-hover"
 								>
-									<Icon name={IconName.Plus} className="h-4 w-4 shrink-0" />
+									<Icon name={IconName.Plus} className="h-6 w-6 shrink-0" />
 									{`${trimmedSearch} (Create Tag - Max. ${MAX_TAG_NAME_LENGTH})`}
 								</button>
 							) : (
@@ -321,7 +321,7 @@ const RuleTagForm = ({
 				>
 					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 					Manage Rule Based Tags
-					<Icon name={IconName.Link} className="h-3.5 w-3.5 shrink-0" />
+					<Icon name={IconName.Link} className="h-6 w-6 shrink-0" />
 				</Link>
 				<Button
 					theme={ButtonTheme.Primary}
@@ -365,7 +365,7 @@ export const RuleTagPopover = ({
 				onClick={toggle}
 				iconPosition="left"
 			>
-				<Icon name={IconName.Lightning} className="h-4 w-4" />
+				<Icon name={IconName.Lightning} className="h-6 w-6" />
 				Create a Ruled Tag
 			</Button>
 		)}

@@ -33,7 +33,7 @@ export const scopeLabel = (rule: Rule): string => {
 
 const Row = ({ icon, label, children }: { icon: IconName; label: string; children: ReactNode }) => (
 	<div className="flex items-start gap-2 text-sm">
-		<Icon name={icon} className="mt-0.5 h-4 w-4 shrink-0 text-secondary" aria-hidden />
+		<Icon name={icon} className="mt-0.5 h-6 w-6 shrink-0 text-secondary" aria-hidden />
 		<span className="font-semibold text-heading">{label}:</span>
 		<span className="min-w-0 text-body">{children}</span>
 	</div>
@@ -66,7 +66,7 @@ export const RuleInformationModal = ({
 	<Modal open={rule != null} onClose={onClose} className="w-full max-w-lg">
 		<header className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
 			<div className="flex min-w-0 items-center gap-2">
-				<Icon name={IconName.Lightning} className="h-5 w-5 shrink-0 text-body" />
+				<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0 text-body" />
 				<h2 className="min-w-0 truncate text-base font-semibold text-heading">
 					{rule?.name}
 				</h2>
@@ -79,7 +79,7 @@ export const RuleInformationModal = ({
 				onClick={onClose}
 				aria-label="Close rule information"
 			>
-				<Icon name={IconName.Close} className="h-4 w-4" />
+				<Icon name={IconName.Close} className="h-6 w-6" />
 			</Button>
 		</header>
 
@@ -89,7 +89,7 @@ export const RuleInformationModal = ({
 					<div className="flex items-center gap-2">
 						<Icon
 							name={IconName.Users}
-							className="h-4 w-4 shrink-0 text-secondary"
+							className="h-6 w-6 shrink-0 text-secondary"
 							aria-hidden
 						/>
 						<span className="font-semibold text-heading">Created By</span>
@@ -103,7 +103,7 @@ export const RuleInformationModal = ({
 						<div className="flex items-center gap-2">
 							<Icon
 								name={IconName.Pencil}
-								className="h-4 w-4 shrink-0 text-secondary"
+								className="h-6 w-6 shrink-0 text-secondary"
 								aria-hidden
 							/>
 							<span className="font-semibold text-heading">Renamed By</span>

@@ -5,6 +5,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
+import Image from 'next/image';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Database } from '@/types/datasources';
 import { zonesApi } from '@/api/zones';
@@ -13,12 +14,11 @@ import { ModalWithSteps, ConfirmModal } from '@/common/modal';
 import { ColorPicker } from '@/components/settings/ColorPicker';
 import type { ColorOption } from '@/components/settings/ColorPicker';
 import { Button } from '@/common/Button';
-import { EmptyState } from '@/common/EmptyState';
 import { Toggle } from '@/common/Toggle';
 import { Size, ButtonTheme } from '@/enums/button';
-import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
-import { SkeletonCard, SkeletonRows } from '@/common/Skeleton';
+import { SkeletonRows } from '@/common/Skeleton';
+import { ProductSpinner } from '@/common/Spinner';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
@@ -172,7 +172,7 @@ const ZoneCard = ({
 	onToggleEnabled: (zone: Zone) => void;
 }) => (
 	<div
-		className={`rounded-lg border border-zinc-200/90 bg-surface-default/90 p-4 shadow-sm ring-1 ring-zinc-950/[0.04] transition-opacity dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06] ${zone.enabled ? '' : 'opacity-60'}`}
+		className={`rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] p-4 transition-opacity ${zone.enabled ? '' : 'opacity-60'}`}
 		style={{ borderTop: `4px solid ${zone.color ?? DEFAULT_ZONE_COLOR}` }}
 	>
 		<div className="flex items-start justify-between gap-4">
@@ -201,12 +201,12 @@ const ZoneCard = ({
 						items={[
 							{
 								label: 'Edit',
-								icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+								icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 								onClick: () => onEdit(zone),
 							},
 							{
 								label: 'Delete',
-								icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+								icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 								onClick: () => onDelete(zone),
 								danger: true,
 							},
@@ -220,7 +220,7 @@ const ZoneCard = ({
 								onClick={toggle}
 								aria-label="Zone actions"
 							>
-								<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+								<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 							</Button>
 						)}
 					/>
@@ -626,74 +626,107 @@ export default function ZonesSettingsPage() {
 		}
 	};
 
+	const isEmpty = !loading && zones.length === 0;
+
 	return (
-		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
-			<div className="w-full space-y-5">
-				<div className="flex items-center gap-3">
-					<h1 className="text-base font-semibold text-heading">Zones</h1>
-					<div className="ml-auto">
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.REGULAR}
-							type="button"
-							onClick={openCreateModal}
-							iconPosition="left"
-							shadow
-						>
-							<Icon name={IconName.Plus} className="h-4 w-4" />
-							Create New Zone
-						</Button>
+		<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system">
+			{/* The header stays put while the zones scroll beneath it, like the glossary toolbar. */}
+			{!loading && !isEmpty && (
+				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-surface-system px-7 py-5 sm:px-10 dark:border-[#2e2e33]">
+					<div className="mx-auto flex w-full max-w-[900px] items-center gap-3">
+						<div className="flex items-center gap-3">
+							<Icon name={IconName.Zone} className="h-6 w-6 shrink-0 text-body" />
+							<h1 className="text-xl font-semibold text-heading">Zones</h1>
+						</div>
+						<div className="ml-auto">
+							<Button
+								theme={ButtonTheme.Primary}
+								size={Size.REGULAR}
+								type="button"
+								onClick={openCreateModal}
+								iconPosition="left"
+							>
+								<Icon name={IconName.Zone} className="h-6 w-6" />
+								Create New Zone
+							</Button>
+						</div>
 					</div>
 				</div>
+			)}
+			<div className="flex w-full flex-1 flex-col p-10">
+				<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col gap-5">
+					{error ? (
+						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+							{error}
+						</div>
+					) : null}
 
-				{error ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-						{error}
-					</div>
-				) : null}
+					{toggleError ? (
+						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+							{toggleError}
+						</div>
+					) : null}
 
-				{toggleError ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-						{toggleError}
-					</div>
-				) : null}
-
-				{loading ? (
-					<div
-						className="grid grid-cols-1 gap-4 lg:grid-cols-2"
-						role="status"
-						aria-label="Loading zones"
-					>
-						{Array.from({ length: 4 }).map((_, index) => (
-							<SkeletonCard key={index} rows={3} />
-						))}
-					</div>
-				) : zones.length > 0 ? (
-					<div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-						{zones.map((zone) => (
-							<ZoneCard
-								key={zone.id}
-								zone={zone}
-								isAdmin={isAdmin}
-								toggling={togglingZoneId === zone.id}
-								onEdit={(z) => {
-									void openEditModal(z);
-								}}
-								onDelete={handleRequestZoneDelete}
-								onToggleEnabled={(z) => {
-									void handleToggleZoneEnabled(z);
-								}}
+					{loading ? (
+						// Nothing of the page is shown until the list is known: the header and
+						// cards, or the empty state, would flash and then be swapped out.
+						<div className="flex flex-1 items-center justify-center">
+							<ProductSpinner aria-label="Loading zones" />
+						</div>
+					) : zones.length > 0 ? (
+						<div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+							{zones.map((zone) => (
+								<ZoneCard
+									key={zone.id}
+									zone={zone}
+									isAdmin={isAdmin}
+									toggling={togglingZoneId === zone.id}
+									onEdit={(z) => {
+										void openEditModal(z);
+									}}
+									onDelete={handleRequestZoneDelete}
+									onToggleEnabled={(z) => {
+										void handleToggleZoneEnabled(z);
+									}}
+								/>
+							))}
+						</div>
+					) : (
+						// Same layout and type as the glossary's NoResults: regular-weight message under the art.
+						<div
+							role="status"
+							className="flex w-full flex-1 flex-col items-center justify-center gap-4 text-center"
+						>
+							<Image
+								src="/empty-state/zones-light.svg"
+								alt=""
+								width={684}
+								height={291}
+								unoptimized
+								className="block h-auto w-full max-w-[684px] dark:hidden"
 							/>
-						))}
-					</div>
-				) : (
-					<EmptyState
-						variant={EmptyStateVariant.Inline}
-						icon={IconName.Key}
-						title="No Zones Found"
-						className="rounded-lg border border-dashed border-zinc-200 bg-surface-default/70 dark:border-zinc-700 dark:bg-zinc-900/30"
-					/>
-				)}
+							<Image
+								src="/empty-state/zones-dark.svg"
+								alt=""
+								width={684}
+								height={291}
+								unoptimized
+								className="hidden h-auto w-full max-w-[684px] dark:block"
+							/>
+							<p className="text-sm text-body">No Zones Created Yet</p>
+							<Button
+								theme={ButtonTheme.Primary}
+								size={Size.REGULAR}
+								type="button"
+								onClick={openCreateModal}
+								iconPosition="left"
+							>
+								<Icon name={IconName.Zone} className="h-6 w-6" />
+								Create New Zone
+							</Button>
+						</div>
+					)}
+				</div>
 			</div>
 			<ModalWithSteps
 				open={modalOpen}

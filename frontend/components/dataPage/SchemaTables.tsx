@@ -4,6 +4,8 @@
 
 'use client';
 
+import { Button } from '@/common/Button';
+import { ButtonTheme } from '@/enums/button';
 import {
 	createContext,
 	useCallback,
@@ -517,13 +519,9 @@ export const SchemaTables = ({
 						className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
 					>
 						<p>Couldn&apos;t load tables.</p>
-						<button
-							type="button"
-							onClick={retry}
-							className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026]"
-						>
+						<Button theme={ButtonTheme.Outline} onClick={retry}>
 							Retry
-						</button>
+						</Button>
 					</div>
 				) : visible.length === 0 ? (
 					<NoResults className="flex-1" />

@@ -357,7 +357,7 @@ export const DataTreeSelect = ({
 				}`}
 			/>
 			<span className="inline-flex shrink-0" title={catalogNodeInfo[node].title} aria-hidden>
-				<Icon name={catalogNodeInfo[node].icon} className="h-4 w-4 text-secondary" />
+				<Icon name={catalogNodeInfo[node].icon} className="h-6 w-6 text-secondary" />
 			</span>
 			<Text text={label} />
 		</div>
