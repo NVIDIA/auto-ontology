@@ -245,6 +245,26 @@ def test_a_multiline_description_keeps_every_column() -> None:
     ]
 
 
+def test_columns_in_the_description_are_not_read_as_the_table_columns() -> None:
+    description = (
+        "Historical columns:\n{name: legacy_id, data_type: int}\nNo longer present."
+    )
+    text = build_table_text(
+        table_name="orders",
+        table_description=description,
+        columns=[{"column_name": "id", "data_type": "int"}],
+        schema_name="s",
+        database_name="db",
+    )
+
+    normalized = relevant_tables._normalize_table_to_relevant_shape(
+        {"id": "table-1", "label": Labels.TABLE, "text": text}
+    )
+
+    assert normalized["description"] == description
+    assert normalized["columns"] == [{"name": "id", "data_type": "int"}]
+
+
 def test_every_column_the_table_text_writes_is_read_back() -> None:
     columns = [
         {"column_name": "order_id", "data_type": "NUMBER(38,0)", "description": "Key"},

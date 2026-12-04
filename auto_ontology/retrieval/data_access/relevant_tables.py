@@ -58,7 +58,9 @@ def _parse_table_text(text: str) -> dict:
         if desc_match:
             parsed["description"] = desc_match.group(1).strip()
 
-        columns_match = re.search(r"columns:\s*(.+)$", text, re.DOTALL)
+        # Start at the same ", columns: " boundary, so "columns:" inside the
+        # description isn't taken for the section.
+        columns_match = re.search(r"(?:^|, )columns:\s*(.+)$", text, re.DOTALL)
         if columns_match:
             columns_str = columns_match.group(1).strip()
             # A type runs to the description or the closing brace. It may hold
