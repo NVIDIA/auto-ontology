@@ -99,7 +99,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	return (
 		<div className="h-full overflow-auto p-10">
 			<div className="mx-auto max-w-[900px]">
-				<div className="mb-4 flex items-center gap-2">
+				<div className="mb-5 flex items-center gap-2">
 					<Icon name={IconName.Access} className="h-6 w-6 shrink-0 text-body" />
 					<h1 className="text-xl font-semibold text-heading">Single Sign-On (OIDC)</h1>
 					<InfoHint hint="Configure a single OpenID Connect provider. Endpoints are discovered from the issuer. The client secret is stored securely and never shown again." />

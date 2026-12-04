@@ -354,8 +354,8 @@ export const UsersManager = () => {
 	return (
 		<div className="h-full overflow-auto p-10">
 			<div className="mx-auto max-w-[900px]">
-				<div className="mb-4">
-					<div className="mb-1 flex items-center gap-2">
+				<div className="mb-5">
+					<div className="flex items-center gap-2">
 						<Icon
 							name={IconName.UserManagement}
 							className="h-6 w-6 shrink-0 text-body"

@@ -145,7 +145,7 @@ export const ManagementForm = ({
 	return (
 		<div className="h-full overflow-auto p-10">
 			<div className="mx-auto max-w-[900px]">
-				<div className="mb-12 flex items-center gap-2">
+				<div className="mb-5 flex items-center gap-2">
 					<Icon name={IconName.Settings} className="h-6 w-6 shrink-0 text-body" />
 					<h1 className="text-xl font-semibold text-heading">Configuration</h1>
 					<Tooltip

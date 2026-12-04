@@ -207,7 +207,7 @@ export const ImportExportView = () => {
 
 	return (
 		<div className="w-full">
-			<div className="mb-12 flex items-center gap-2">
+			<div className="mb-5 flex items-center gap-2">
 				<Icon name={IconName.Upload} className="h-6 w-6 shrink-0 text-body" />
 				<h1 className="text-xl font-semibold text-heading">Import / Export</h1>
 			</div>
