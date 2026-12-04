@@ -252,6 +252,7 @@ def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
                 .join(target, target.c.id == s.column__foreign_key.c.target_column_id)
             )
             .where(_database_scope(database_ids))
+            .order_by(s.catalog_column.c.id, target.c.id)
             .distinct()
         )
     ]
@@ -288,6 +289,7 @@ def _export_joins(database_ids: list[str]) -> list[dict[str, Any]]:
             .join(target_database, target_database.c.id == target_schema.c.database_id)
         )
         .where(_database_scope(database_ids))
+        .order_by(s.table__join.c.source_table_id, s.table__join.c.target_table_id)
         .distinct()
     )
     if database_ids:
@@ -403,6 +405,9 @@ def _export_semantic_fks(database_ids: list[str]) -> list[dict[str, Any]]:
                 )
             )
             .where(_database_scope(database_ids))
+            .order_by(
+                s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+            )
             .distinct()
         )
     ]
