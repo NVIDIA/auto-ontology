@@ -353,3 +353,103 @@ def test_broken_shared_alias_does_not_hide_a_healthy_database(
         assert [c.database_name for c in registry.get_connectors()] == ["payments"]
     finally:
         registry.invalidate_connectors_cache()
+
+
+def test_notified_settings_worker_opens_only_its_saved_source(
+    file_source, monkeypatch
+) -> None:
+    source = {**file_source, "database": "orders", "_file_revision": "saved"}
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections", lambda: [source]
+    )
+    factory = Mock(wraps=create_connector)
+    monkeypatch.setattr(registry, "create_connector", factory)
+    for name, revision in (("orders", None), ("orders", "old"), ("other", "saved")):
+        with registry.open_notified_connector(name, revision) as connector:
+            assert connector is None
+    factory.assert_not_called()
+    with registry.open_notified_connector("orders", "saved") as connector:
+        assert connector.file_revision == "saved"
+        assert connector.get_tables()["table_name"].tolist() == ["orders"]
+
+
+def test_operator_file_notifications_follow_the_configured_url(
+    file_source, tmp_path, monkeypatch
+) -> None:
+    import secrets
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auto_ontology.ingestion_service import router as routes
+    from auto_ontology.server.ingestion import proxy
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    client = TestClient(app)
+    monkeypatch.setenv("AUTH_SECRET", secrets.token_hex(32))
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    monkeypatch.setattr(routes, "current_file_revision", lambda name: None)
+    monkeypatch.setattr(proxy, "current_file_revision", lambda name: None)
+    url = build_connection_string(file_source)
+    monkeypatch.setenv("CONNECTION_STRINGS", url)
+    worker = Mock()
+    monkeypatch.setattr(routes, "trigger_ingest", worker)
+    headers_sent = {}
+
+    def forward(url, *, json, headers, timeout):
+        headers_sent.update(headers)
+        return client.post("/ingest", json=json, headers=headers)
+
+    monkeypatch.setattr(proxy.httpx, "post", forward)
+    factory = Mock(wraps=create_connector)
+    monkeypatch.setattr(registry, "create_connector", factory)
+    request = {"database": "orders", "type": file_source["type"]}
+    for name in ("orders", "ORDERS"):
+        assert client.post("/ingest", json={"database": name}).status_code == 403
+    worker.assert_not_called()
+    for name in ("orders", "other"):
+        with registry.open_notified_connector(name, None) as connector:
+            assert connector is None
+    factory.assert_not_called()
+
+    proxy.trigger_ingest(request)
+    worker.assert_called_once()
+    revision = worker.call_args.kwargs["file_revision"]
+    with registry.open_notified_connector("orders", revision) as connector:
+        assert connector.file_revision is None
+        assert connector.get_tables()["table_name"].tolist() == ["orders"]
+
+    root = tmp_path / "sources"
+    old = root / file_source["file_path"]
+    new = root / old.name
+    new.write_bytes(old.read_bytes())
+    new_url = build_connection_string({**file_source, "file_path": new.name})
+    monkeypatch.setenv("CONNECTION_STRINGS", new_url)
+    worker.reset_mock()
+    assert client.post("/ingest", json=request, headers=headers_sent).status_code == 403
+    worker.assert_not_called()
+    factory.reset_mock()
+    with registry.open_notified_connector("orders", revision) as connector:
+        assert connector is None
+    factory.assert_not_called()
+    proxy.trigger_ingest(request)
+    with registry.open_notified_connector(
+        "orders", worker.call_args.kwargs["file_revision"]
+    ) as connector:
+        assert connector.shared_file.path == new
+
+    # Legacy SQLite notifications work even when a managed source precedes them.
+    legacy = tmp_path / "legacy.sqlite"
+    with closing(sqlite3.connect(legacy)) as db:
+        db.execute("CREATE TABLE warehouse (id INTEGER)")
+    legacy_url = "sqlite://" + str(legacy)
+    monkeypatch.setenv("CONNECTION_STRINGS", new_url + "," + legacy_url)
+    assert (
+        client.post(
+            "/ingest", json={"database": "legacy", "type": "sqlite"}
+        ).status_code
+        == 202
+    )
+    factory.reset_mock()
+    with registry.open_notified_connector("legacy", None) as connector:
+        assert connector.get_tables()["table_name"].tolist() == ["warehouse"]
+    assert [call.args[0] for call in factory.call_args_list] == [legacy_url]

@@ -4,8 +4,7 @@
 
 """HTTP client for the ingestion service API.
 
-Lightweight on purpose: it only depends on ``httpx`` so the server can trigger
-ingest over HTTP without importing ``auto_ontology.ingestion_service.ingest``
+The server triggers ingestion over HTTP without loading the worker.
 """
 
 from __future__ import annotations
@@ -39,10 +38,12 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     url = f"{_base_url()}/ingest"
     try:
         if is_file_database(connection.get("type")):
+            from auto_ontology.connectors.registry import environment_file_revision
+
             name = str(connection.get("database") or "")
-            revision = current_file_revision(name)
+            revision = current_file_revision(name) or environment_file_revision(name)
             if not revision:
-                raise ValueError("No saved file revision for the ingestion request.")
+                raise ValueError("No configured file source for the ingestion request.")
             httpx.post(
                 url,
                 json={"database": name, "type": connection["type"]},

@@ -400,8 +400,13 @@ def test_trigger_ingest_re_applies_the_rules(
     """
     import auto_ontology.ingestion_service.ingest as mod
 
-    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: [_Connector("pagila")])
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        mod,
+        "open_notified_connector",
+        lambda name, revision: nullcontext(_Connector("pagila")),
+    )
     pii_runs: list[bool] = []
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append(True)

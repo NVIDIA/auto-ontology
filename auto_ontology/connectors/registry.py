@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
 from time import monotonic
@@ -17,7 +20,12 @@ from urllib.parse import urlparse
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
 
-from auto_ontology.connectors.file_database import SharedFile, is_file_database
+from auto_ontology.connectors.file_database import (
+    SharedFile,
+    file_connections_dir,
+    is_file_database,
+    managed_file_paths,
+)
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
@@ -357,42 +365,107 @@ def get_ingestion_connectors() -> list[SQLDatabase]:
         return _load_connectors()
 
 
+_ConnectionSpec = tuple[str, list[str] | None, TableFilter, str | None, str | None]
+
+
+def _connection_specs() -> list[_ConnectionSpec]:
+    from auto_ontology.dal.connections import list_connections
+
+    # Specs carry the connection URL, schema/table filters and optional file revision. The
+    # schema filter is honoured only during ingestion introspection
+    # (Databricks, Snowflake, Kyuubi, Trino, and BigQuery); it is inert for retrieval,
+    # which executes SQL rather than introspecting. The table filter is
+    # likewise ingestion-only, but applies to every connector.
+    try:
+        specs: list[_ConnectionSpec] = [
+            (
+                build_connection_string(conn),
+                _schema_filter(conn),
+                _table_filter(conn),
+                conn.get("_file_revision")
+                if is_file_database(conn.get("type"))
+                else None,
+                conn.get("database"),
+            )
+            for conn in list_connections()
+        ]
+    except Exception:
+        logger.exception("Failed to load connection strings from the catalog")
+        specs = []
+    if not specs:
+        # CONNECTION_STRINGS carries no connection dict, so an env-configured
+        # connection cannot express a table filter.
+        raw = os.environ.get("CONNECTION_STRINGS", "")
+        specs = [
+            (connection_string, None, TableFilter(), None, None)
+            for connection_string in parse_connection_strings(raw)
+        ]
+    return specs
+
+
+def _managed_file_url(url: str) -> bool:
+    return url.startswith(("sqlite+file:///", "duckdb+file:///"))
+
+
+def environment_file_revision(database_name: str) -> str | None:
+    """Bind an operator notification to its configured URL without opening the database."""
+    name = database_name.strip().casefold()
+    for url in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")):
+        if not _managed_file_url(url):
+            continue
+        try:
+            _, target = managed_file_paths(url, file_connections_dir())
+        except (ValueError, OSError):
+            continue
+        if target.stem.casefold() == name:
+            # Catalog sources take precedence over the environment in the registry.
+            from auto_ontology.dal.connections import list_connections
+
+            if not list_connections():
+                return _environment_revision(url)
+    return None
+
+
+def _environment_revision(url: str) -> str:
+    return "env:" + hashlib.sha256(url.encode()).hexdigest()
+
+
+@contextmanager
+def open_notified_connector(
+    database_name: str, file_revision: str | None
+) -> Iterator[SQLDatabase | None]:
+    """Open only sources admitted for this notification. The scheduler owns its own cache."""
+    name = database_name.strip().casefold()
+    for url, schemas, table_filter, saved, catalog_name in _connection_specs():
+        if _managed_file_url(url):
+            expected = saved if catalog_name is not None else _environment_revision(url)
+            if not file_revision or expected != file_revision:
+                continue
+            if catalog_name is not None and catalog_name.casefold() != name:
+                continue
+        elif file_revision is not None:
+            continue
+        try:
+            connector = create_connector(
+                url, schemas=schemas, table_filter=table_filter
+            )
+        except Exception:
+            # The factory logged the failure. Another configured source can still match.
+            continue
+        with connector:
+            if connector.database_name.strip().casefold() != name:
+                continue
+            connector.file_revision = saved
+            connector.catalog_connection_name = catalog_name
+            yield connector
+            return
+    yield None
+
+
 def _load_connectors() -> list[SQLDatabase]:
     global _connectors
     if _connectors is None:
-        from auto_ontology.dal.connections import list_connections
-
-        # Specs carry the connection URL, schema/table filters and optional file revision. The
-        # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, and BigQuery); it is inert for retrieval,
-        # which executes SQL rather than introspecting. The table filter is
-        # likewise ingestion-only, but applies to every connector.
-        try:
-            specs: list[
-                tuple[str, list[str] | None, TableFilter, str | None, str | None]
-            ] = [
-                (
-                    build_connection_string(conn),
-                    _schema_filter(conn),
-                    _table_filter(conn),
-                    conn.get("_file_revision")
-                    if is_file_database(conn.get("type"))
-                    else None,
-                    conn.get("database"),
-                )
-                for conn in list_connections()
-            ]
-        except Exception:
-            logger.exception("Failed to load connection strings from the catalog")
-            specs = []
-        if not specs:
-            # CONNECTION_STRINGS carries no connection dict, so an env-configured
-            # connection cannot express a table filter.
-            raw = os.environ.get("CONNECTION_STRINGS", "")
-            specs = [
-                (connection_string, None, TableFilter(), None, None)
-                for connection_string in parse_connection_strings(raw)
-            ]
+        specs = _connection_specs()
         if not specs:
             logger.warning(
                 "No connections configured. Add CONNECTION_STRINGS to your .env "
@@ -410,7 +483,7 @@ def _load_connectors() -> list[SQLDatabase]:
             except Exception:
                 # A removed or writer-locked source file must not take the other
                 # databases offline. create_connector already logs the failure.
-                if cs.startswith(("duckdb+file:///", "sqlite+file:///")):
+                if _managed_file_url(cs):
                     loaded.append(
                         _PendingFile(
                             cs,

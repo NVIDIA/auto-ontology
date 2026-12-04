@@ -27,10 +27,7 @@ from auto_ontology.dal.pii import unprocessed_columns_for_published_file
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.vdb import get_data_vdb
 from auto_ontology.vdb.records import to_vdb_records
-from auto_ontology.connectors.registry import (
-    get_ingestion_connectors,
-    invalidate_connectors_cache,
-)
+from auto_ontology.connectors.registry import open_notified_connector
 from auto_ontology.dal.connections import (
     begin_file_ingest,
     can_ingest_unrevisioned,
@@ -261,36 +258,14 @@ def trigger_ingest(
 
     def _run() -> None:
         try:
-            # The connection was just created, so reload the connector cache to
-            # pick it up, then ingest via the same connectors the scheduler uses
-            # (schema filter included).
-            invalidate_connectors_cache()
-            key = database_name.strip().casefold()
-            connector = next(
-                (
-                    c
-                    for c in get_ingestion_connectors()
-                    if str(getattr(c, "database_name", "")).casefold() == key
-                ),
-                None,
-            )
-            if connector is None:
-                logger.error(
-                    "Ingest skipped: no loaded connector for database %s",
-                    database_name,
-                )
-                return
-            # The name may have been reused after the HTTP request was admitted.
-            current = getattr(connector, "file_revision", None)
-            if (
-                isinstance(current, str) or file_revision is not None
-            ) and current != file_revision:
-                logger.info(
-                    "Skipping a superseded file notification for %s", database_name
-                )
-                return
-            if not run_ingest(connector):
-                return
+            with open_notified_connector(database_name, file_revision) as connector:
+                if connector is None:
+                    logger.info(
+                        "Ingest skipped: no admitted connector for %s", database_name
+                    )
+                    return
+                if not run_ingest(connector):
+                    return
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
             # connection asks for an ingest without asking for a compilation

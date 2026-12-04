@@ -30,18 +30,23 @@ def file_connections_dir() -> Path:
     )
 
 
-def managed_file_source(
-    url: str, *, staging_path: Path | None = None
-) -> tuple[Path, "SharedFile | None"]:
-    parsed = urlsplit(url)
-    relative = Path(unquote(parsed.path.removeprefix("/")))
-    root = file_connections_dir()
+def managed_file_paths(url: str, root: Path) -> tuple[Path, Path]:
+    """Resolve the configured name and target without opening any file."""
+    relative = Path(unquote(urlsplit(url).path.removeprefix("/")))
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("Use a relative path within the shared database directory.")
     requested = root / relative
     path = resolve_source_path(requested)
     if not path.is_relative_to(root):
         raise ValueError("Use a relative path within the shared database directory.")
+    return requested, path
+
+
+def managed_file_source(
+    url: str, *, staging_path: Path | None = None
+) -> tuple[Path, "SharedFile | None"]:
+    root = file_connections_dir()
+    requested, path = managed_file_paths(url, root)
     if not path.is_file():
         raise ValueError("Database file not found in the shared database directory.")
     if staging_path is not None and path == staging_path:
@@ -66,7 +71,7 @@ def managed_file_source(
     # An operator-controlled alias can change targets, even if its current
     # target is an immutable upload. Keep verifying the alias on use.
     shared = SharedFile(
-        requested, path, path.stat(), parsed.scheme == "sqlite+file", expected_digest
+        requested, path, path.stat(), url.startswith("sqlite+file:///"), expected_digest
     )
     if expected_digest:
         shared.digest()  # Verify the published bytes before either driver opens them.

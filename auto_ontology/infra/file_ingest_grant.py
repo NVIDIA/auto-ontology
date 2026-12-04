@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authorize a Settings notification for one saved database-file revision."""
+"""Authorize an ingestion notification for one configured database file."""
 
 from time import time
 

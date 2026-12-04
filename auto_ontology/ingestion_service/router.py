@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.connectors.registry import environment_file_revision
 from auto_ontology.dal.connections import current_file_revision
 from auto_ontology.infra import file_ingest_grant
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
@@ -81,7 +81,7 @@ async def liveness() -> dict[str, str]:
     response_model=StatusResponse,
     responses={
         403: {
-            "description": "Managed file notification requires its saved revision grant."
+            "description": "Managed file notifications require a grant for the configured source."
         }
     },
 )
@@ -96,10 +96,9 @@ def ingest_connection(
         )
     except ValueError as exc:
         raise HTTPException(403, "Invalid file ingestion grant.") from exc
-    saved = current_file_revision(name)
-    if saved or authorized or is_file_database(connection.get("type")):
-        if not authorized or authorized != saved:
-            raise HTTPException(403, "A grant for the saved file revision is required.")
+    expected = current_file_revision(name) or environment_file_revision(name)
+    if authorized != expected:
+        raise HTTPException(403, "A grant for the configured file source is required.")
     trigger_ingest(connection, file_revision=authorized)
     return {"status": "accepted"}
 

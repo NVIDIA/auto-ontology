@@ -102,7 +102,10 @@ releases its worker slot.
 The frontend, API and ingestion service must share a randomly generated `AUTH_SECRET`
 of at least 32 bytes. Settings signs its authorized requests for managed files,
 including connection listing. The API signs each immediate ingestion notification
-for the saved file revision. Scheduled ingestion retries pending files directly. Helm supplies one by default. For Compose or
+for the saved file revision. For managed file URLs in `CONNECTION_STRINGS`,
+an on-demand notification is bound to the configured URL and database name.
+The scheduler can ingest configured files directly. Helm supplies a shared
+secret by default. For Compose or
 standalone deployments, set it in the shared environment before starting the
 services (for example, generate it with `openssl rand -hex 32`). Rotating an
 existing secret invalidates existing login sessions.
