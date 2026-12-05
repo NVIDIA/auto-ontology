@@ -19,7 +19,8 @@ def parse_sample_values(raw: Any) -> list[Any] | None:
     ``[10, 20]`` rather than ``["10", "20"]``. A list is accepted as well as
     the stored string, since a catalog PATCH hands one over directly.
     ``None`` / JSON ``null`` entries are dropped so no consumer has to guard
-    against them.
+    against them, and so are binary values (see :func:`_is_binary`) stored
+    before ``dump_sample_values`` dropped them.
 
     Callers that need display text want ``stringify_sample_values`` instead —
     that is what the API returns and what prompts render.
@@ -38,7 +39,19 @@ def parse_sample_values(raw: Any) -> list[Any] | None:
         values = parsed
     else:
         return None
-    return [value for value in values if value is not None]
+    return [value for value in values if value is not None and not _is_binary(value)]
+
+
+def _is_binary(value: Any) -> bool:
+    """Whether *value* is binary data rather than a readable sample.
+
+    Bytes, or text holding a NUL — a DuckDB ``GEOMETRY`` column profiles as
+    its WKB. Neither is useful in a prompt, and Postgres rejects NUL in text,
+    so one such value failed the whole table's data-VDB refresh.
+    """
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return True
+    return isinstance(value, str) and "\x00" in value
 
 
 def stringify_sample_values(
@@ -74,11 +87,11 @@ def dump_sample_values(values: list[Any]) -> str | None:
     from a text column that happens to hold digits. Containers (the lists and
     dicts Postgres returns for array and JSON columns) nest as themselves.
 
-    ``None`` entries are dropped, and a list left empty by that yields ``None``
+    ``None`` entries and binary values are dropped, and a list left empty by that yields ``None``
     so the caller can skip the write: an empty list reads as "this column has
     no values", a different claim from "we did not profile it".
     """
-    kept = [value for value in values if value is not None]
+    kept = [value for value in values if value is not None and not _is_binary(value)]
     if not kept:
         return None
     try:
