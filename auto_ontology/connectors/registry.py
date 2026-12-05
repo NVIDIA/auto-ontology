@@ -77,13 +77,21 @@ def _redact(connection_string: str) -> str:
 
     An uploaded Kyuubi truststore is also collapsed: it is base64 keystore bytes
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
-    on every connector failure. A BigQuery service-account key travels in the
-    query string rather than the password slot, so it is masked separately.
+    on every connector failure. Some secrets travel in the query string rather
+    than the password slot (a BigQuery service-account key, a Snowflake private
+    key and its passphrase, a Kyuubi truststore password, and the ``password``
+    and ``sslpassword`` libpq accepts in a Postgres URL), so they are masked
+    separately.
     """
     connection_string = re.sub(
         r"(truststore_data=)[^&]+", r"\1<keystore>", connection_string
     )
-    connection_string = re.sub(r"(credentials=)[^&]+", r"\1***", connection_string)
+    connection_string = re.sub(
+        r"([?&](?:credentials|private_key|private_key_passphrase"
+        r"|truststore_password|password|sslpassword)=)[^&]+",
+        r"\1***",
+        connection_string,
+    )
     parsed = urlparse(connection_string)
     if not parsed.password:
         return connection_string
