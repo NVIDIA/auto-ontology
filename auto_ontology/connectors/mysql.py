@@ -29,7 +29,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """Convert a MySQL URI into ``mysql.connector.connect`` keyword arguments."""
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "mysql":
-        raise ValueError(f"Invalid MySQL connection string: {connection_string!r}")
+        raise ValueError(f"Invalid MySQL connection string (scheme {parsed.scheme!r})")
     if not parsed.hostname:
         raise ValueError("MySQL connection string is missing a host")
     database = unquote(parsed.path.lstrip("/"))
