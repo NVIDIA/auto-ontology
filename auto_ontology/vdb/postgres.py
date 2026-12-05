@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -71,6 +72,7 @@ class _UnusableEmbeddings(Embeddings):
 
 
 _DEFAULT_VECTOR_SIZE = 2048
+_VECTOR_DIM_RE = re.compile(r"(?:halfvec|vector)\((\d+)\)")
 
 
 def _default_vector_size() -> int:
@@ -215,6 +217,9 @@ class PostgresVDB:
         # 2. The implemtation should support be fault tolerant and support incremental ingestion, which is challenging.
         self.database_name = kwargs.get("database_name")
         if self.database_name and reset:
+            # Validate vector width before resetting so a dimension mismatch
+            # cannot wipe live catalog rows and then fail on replacement insert.
+            self.validate_vector_size(kwargs.get("expected_vector_size"))
             ids = self.delete_by_database(self.database_name)
             logger.info(
                 "PostgresVDB.delete_by_database: deleted %d rows for database %s",
@@ -263,6 +268,58 @@ class PostgresVDB:
                     (self.schema_name, self.collection_name),
                 )
                 return cur.fetchone() is not None
+
+    def _existing_vector_size(self) -> Optional[int]:
+        """Return the ``embedding`` column dimension of an existing table, or ``None``."""
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT format_type(a.atttypid, a.atttypmod)
+                    FROM pg_attribute a
+                    JOIN pg_class c ON c.oid = a.attrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = %s
+                      AND c.relname = %s
+                      AND a.attname = 'embedding'
+                      AND NOT a.attisdropped
+                    """,
+                    (self.schema_name, self.collection_name),
+                )
+                row = cur.fetchone()
+        if not row or not isinstance(row[0], str):
+            return None
+        match = _VECTOR_DIM_RE.search(row[0])
+        return int(match.group(1)) if match else None
+
+    def validate_vector_size(self, incoming_dim: Optional[int] = None) -> None:
+        """Raise ``ValueError`` if configured/incoming dimensions disagree with the table."""
+        existing = self._existing_vector_size()
+        qualified = f"{self.schema_name}.{self.collection_name}"
+        if existing is not None:
+            if self.vector_size is not None and existing != self.vector_size:
+                raise ValueError(
+                    f"Collection {qualified} has embedding dimension {existing}, "
+                    f"which does not match configured vector_size={self.vector_size} "
+                    f"(EMBED_DIMENSIONS). Drop and re-ingest the collection when "
+                    f"switching embedding models."
+                )
+            if incoming_dim is not None and existing != incoming_dim:
+                raise ValueError(
+                    f"Collection {qualified} has embedding dimension {existing}, "
+                    f"which does not match incoming embedding dimension {incoming_dim}. "
+                    f"Set EMBED_DIMENSIONS={incoming_dim} and recreate the collection."
+                )
+        elif (
+            incoming_dim is not None
+            and self.vector_size is not None
+            and incoming_dim != self.vector_size
+        ):
+            raise ValueError(
+                f"Incoming embedding dimension {incoming_dim} does not match "
+                f"configured vector_size={self.vector_size} (EMBED_DIMENSIONS) "
+                f"for {qualified}. Set EMBED_DIMENSIONS={incoming_dim}."
+            )
 
     def _ensure_schema(self) -> None:
         """Create the target schema if it doesn't exist.
@@ -420,6 +477,9 @@ class PostgresVDB:
                 "PostgresVDB.write_to_index: no rows to insert (skipped %d)", skipped
             )
             return 0
+
+        if self._store is None:
+            self.validate_vector_size(len(embeddings[0]))
 
         store = self._get_store()
         assert store is not None  # vector_size was provided
