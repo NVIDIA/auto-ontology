@@ -11,6 +11,7 @@ import random
 import threading
 import time
 import weakref
+from urllib.parse import urlsplit
 from typing import Iterator, Type, TypeVar
 
 import requests as _requests
@@ -449,32 +450,121 @@ def _system_messages_first(
     return system + rest
 
 
+# Endpoints that have refused a forced ``tool_choice``, learned at runtime by
+# ``safe_invoke_with_structured_output``. Keyed by base URL (see
+# ``_endpoint_key``); process-wide because the refusal is a property of the
+# gateway, not of one client or call.
+_TOOL_CHOICE_REFUSED_ENDPOINTS: set[str] = set()
+_TOOL_CHOICE_REFUSED_LOCK = threading.Lock()
+
+
+def _endpoint_key(llm: BaseChatModel) -> str:
+    """Identity of the endpoint serving *llm*, for per-endpoint learning.
+
+    The base URL is the identity: the same Claude model can sit behind a
+    gateway that accepts a forced tool choice and one that refuses it.
+    Clients name that URL differently (``ChatOpenAI`` exposes
+    ``openai_api_base``, ``ChatNVIDIA`` ``base_url``), and a ``.bind()``
+    wrapper hides it behind ``bound``, so all of those are checked. When no
+    URL is exposed, fall back to the model name for this call only; that
+    key is never remembered process-wide, since it would share the lesson
+    across gateways for that model.
+    """
+    current: object = llm
+    for _ in range(_MAX_BINDING_DEPTH):
+        for holder in (current, getattr(current, "_client", None)):
+            if holder is None:
+                continue
+            for attr in ("base_url", "openai_api_base", "api_base"):
+                value = getattr(holder, attr, None)
+                if isinstance(value, str) and value:
+                    return value.rstrip("/")
+        bound = getattr(current, "bound", None)
+        if bound is None or isinstance(bound, (str, bytes, int, float, bool)):
+            break
+        current = bound
+    model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "")
+    return f"model:{model}"
+
+
+def _tool_choice_refused(llm: BaseChatModel) -> bool:
+    """Whether *llm*'s endpoint is known to refuse a forced tool choice."""
+    with _TOOL_CHOICE_REFUSED_LOCK:
+        return _endpoint_key(llm) in _TOOL_CHOICE_REFUSED_ENDPOINTS
+
+
+def _remember_tool_choice_refusal(llm: BaseChatModel) -> None:
+    """Record that *llm*'s endpoint refuses a forced tool choice.
+
+    Only called once an unforced retry has succeeded, so a stray matching
+    error cannot suppress forcing for later calls. A model-only key (no
+    URL exposed) is not remembered: it cannot tell gateways apart.
+    """
+    key = _endpoint_key(llm)
+    if key.startswith("model:"):
+        return
+    with _TOOL_CHOICE_REFUSED_LOCK:
+        _TOOL_CHOICE_REFUSED_ENDPOINTS.add(key)
+
+
+def _endpoint_label(llm: BaseChatModel) -> str:
+    """Log-safe name for *llm*'s endpoint: scheme and host only.
+
+    The endpoint key is the configured base URL, which can embed
+    credentials or tokens in its user information, path, or query; none
+    of those belong in a log line.
+    """
+    key = _endpoint_key(llm)
+    if key.startswith("model:"):
+        return key
+    parts = urlsplit(key)
+    if parts.hostname:
+        port = f":{parts.port}" if parts.port else ""
+        return f"{parts.scheme}://{parts.hostname}{port}"
+    return "the configured endpoint"
+
+
+def _is_tool_choice_refusal(e: Exception) -> bool:
+    """Whether *e* names ``tool_choice`` as the problem.
+
+    Covers both spellings in the Bedrock-behind-LiteLLM conflict::
+
+        The additional field tool_choice/type conflicts with the existing field
+        toolConfig.toolChoice.tool. Remove tool_choice/type and try again.
+    """
+    text = str(e)
+    return "tool_choice" in text or "toolChoice" in text
+
+
 def _structured_output_kwargs(llm: BaseChatModel) -> dict:
     """Pick the ``with_structured_output`` method for *llm*.
 
     Anthropic/Claude models served through the OpenAI-compatible gateway (e.g.
     ``aws/anthropic/bedrock-claude-opus-4-8``) reject the default json_schema /
     ``response_format`` path ("output_config.format: Extra inputs are not
-    permitted"), but they support tool calling — so force ``function_calling``
+    permitted"), but they support tool calling — so use ``function_calling``
     for them. Everything else keeps langchain's default (json_schema for
     OpenAI), which is preferred where supported.
 
-    ``tool_choice=None`` suppresses the tool-choice langchain would otherwise set.
-    Bedrock behind LiteLLM rejects the request when one is present, because the gateway
-    both maps it into ``toolConfig.toolChoice`` and forwards the original
-    ``tool_choice.type``::
+    For Claude the tool is forced by default: returning no ``tool_choice``
+    lets langchain name the tool as the choice, so the model cannot answer
+    in prose instead of calling it (an unforced Claude sometimes does, and
+    the structured call comes back ``None``).
 
-        The additional field tool_choice/type conflicts with the existing field
-        toolConfig.toolChoice.tool. Remove tool_choice/type and try again.
-
-    Measured against the live endpoint: every explicit value ("auto", "any",
-    "required", and langchain's default of naming the tool) hits that conflict, and only
-    omitting it succeeds. The model still calls the tool without being forced to, and
-    the caller retries if it ever answers without one.
+    Some endpoints refuse any forced choice. Bedrock behind LiteLLM rejects
+    the request when one is present, because the gateway both maps it into
+    ``toolConfig.toolChoice`` and forwards the original ``tool_choice.type``
+    (see ``_is_tool_choice_refusal``). Rather than assuming every gateway
+    does that, ``safe_invoke_with_structured_output`` learns which endpoints
+    refuse: for those, ``tool_choice=None`` suppresses the choice langchain
+    would otherwise set, and a prose (``None``) answer retries with a
+    reminder to reply only by calling the tool.
     """
-    if _is_claude(llm):
+    if not _is_claude(llm):
+        return {}
+    if _tool_choice_refused(llm):
         return {"method": "function_calling", "tool_choice": None}
-    return {}
+    return {"method": "function_calling"}
 
 
 def _is_hosted_chat_nvidia(llm: object) -> bool:
@@ -666,10 +756,25 @@ def safe_invoke_with_structured_output(
     """LLM structured call with retry."""
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
-    structured_kwargs = _structured_output_kwargs(llm)
     guided_json = _is_hosted_chat_nvidia(llm)
+    # Set once the prose-answer reminder has been appended, so retries add
+    # it a single time instead of stacking copies.
+    tool_reminder_sent = False
+    # Set when this call's forced attempt was refused; the endpoint is
+    # remembered process-wide only once an unforced retry succeeds.
+    tool_choice_refused_here = False
 
-    for attempt in range(RETRY_MAX_ATTEMPTS):
+    attempt = 0
+    while attempt < RETRY_MAX_ATTEMPTS:
+        # Recomputed per attempt: learning that this endpoint refuses a
+        # forced tool choice changes the kwargs for the retry. That retry
+        # does not consume an attempt (see the refusal branch below), which
+        # is why this is a while loop with a manual counter.
+        structured_kwargs = (
+            {"method": "function_calling", "tool_choice": None}
+            if tool_choice_refused_here
+            else _structured_output_kwargs(llm)
+        )
         try:
             ordered = _system_messages_first(llm, current_messages)
             if guided_json:
@@ -690,6 +795,7 @@ def safe_invoke_with_structured_output(
             if attempt < RETRY_MAX_ATTEMPTS - 1:
                 wait = 2 ** (attempt + 1) + random.uniform(0, 1)
                 time.sleep(wait)
+                attempt += 1
                 continue
             raise
         except ValidationError as e:
@@ -717,6 +823,18 @@ def safe_invoke_with_structured_output(
                         schema_name,
                     )
                     current_messages = _ensure_non_system_message(messages.copy())
+                    if tool_reminder_sent:
+                        # The reset dropped the prose-answer reminder; the
+                        # endpoint still needs it on the remaining attempt.
+                        current_messages.append(
+                            SystemMessage(
+                                content=(
+                                    f"Reply only by calling the {schema_name} tool. "
+                                    "Do not answer in prose."
+                                )
+                            )
+                        )
+                attempt += 1
                 continue
             else:
                 logger.error(
@@ -724,6 +842,26 @@ def safe_invoke_with_structured_output(
                 )
                 raise
         except Exception as e:
+            if (
+                structured_kwargs.get("method") == "function_calling"
+                and "tool_choice" not in structured_kwargs
+                and _is_tool_choice_refusal(e)
+            ):
+                # This endpoint refuses a forced tool choice (the
+                # Bedrock-behind-LiteLLM conflict). Retry at
+                # once unforced without consuming an attempt. Checked
+                # before the retryable branch: the gateway error can also
+                # carry a retryable token, and retrying it forced would
+                # just hit the same conflict. The next pass is unforced,
+                # so this branch cannot fire twice for one endpoint.
+                tool_choice_refused_here = True
+                logger.warning(
+                    "Endpoint %s refused a forced tool_choice for %s — "
+                    "retrying unforced",
+                    _endpoint_label(llm),
+                    schema_name,
+                )
+                continue
             is_retryable = _is_retryable(e)
             if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
                 wait = 2 ** (attempt + 1) + random.uniform(0, 1)
@@ -736,6 +874,7 @@ def safe_invoke_with_structured_output(
                     wait,
                 )
                 time.sleep(wait)
+                attempt += 1
                 continue
             logger.error(
                 f"Unexpected error on attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS} for {schema_name}: "
@@ -751,13 +890,38 @@ def safe_invoke_with_structured_output(
                 attempt + 1,
                 RETRY_MAX_ATTEMPTS,
             )
+            if (
+                structured_kwargs.get("tool_choice", "forced") is None
+                and not tool_reminder_sent
+                and attempt < RETRY_MAX_ATTEMPTS - 1
+            ):
+                # Unforced endpoint (it refuses a forced choice) and the
+                # model answered in prose instead of calling the tool.
+                # Retrying the identical request tends to repeat that, so
+                # add one reminder naming the tool. _system_messages_first
+                # moves it ahead of the conversation for Claude.
+                tool_reminder_sent = True
+                current_messages.append(
+                    SystemMessage(
+                        content=(
+                            f"Reply only by calling the {schema_name} tool. "
+                            "Do not answer in prose."
+                        )
+                    )
+                )
             if attempt < RETRY_MAX_ATTEMPTS - 1:
                 wait = 2 ** (attempt + 1) + random.uniform(0, 1)
                 time.sleep(wait)
+            attempt += 1
             continue
         if isinstance(result, schema):
+            if tool_choice_refused_here:
+                _remember_tool_choice_refusal(llm)
             return result
-        return schema.model_validate(result)
+        validated = schema.model_validate(result)
+        if tool_choice_refused_here:
+            _remember_tool_choice_refusal(llm)
+        return validated
 
 
 def invoke_with_structured_output(

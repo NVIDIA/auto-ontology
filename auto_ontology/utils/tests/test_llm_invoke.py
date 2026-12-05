@@ -28,6 +28,7 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+    monkeypatch.setattr(llm_invoke, "_TOOL_CHOICE_REFUSED_ENDPOINTS", set())
 
 
 class _Model:
@@ -37,21 +38,17 @@ class _Model:
         self.model_name = model_name
 
 
-def test_claude_uses_function_calling_without_a_tool_choice() -> None:
-    """Bedrock behind LiteLLM rejects any explicit tool choice.
+def test_claude_tool_call_is_forced_by_default() -> None:
+    """No ``tool_choice`` key, so langchain names the tool as the choice.
 
-    The gateway maps tool_choice into ``toolConfig.toolChoice`` *and* forwards the
-    original ``tool_choice.type``, and Bedrock refuses the pair:
-
-        The additional field tool_choice/type conflicts with the existing field
-        toolConfig.toolChoice.tool.
-
-    Measured against the live endpoint: "auto", "any", "required" and langchain's
-    default (naming the tool) all hit it; only omitting the choice succeeds.
+    Unforced, Claude behind an OpenAI-compatible gateway sometimes answers
+    a structured-output call in prose instead of calling the tool, and the
+    call comes back ``None``. Forcing is the default; endpoints that refuse
+    a forced choice are learned at runtime (see the gateway tests below).
     """
     kwargs = _structured_output_kwargs(_Model("aws/anthropic/bedrock-claude-opus-4-8"))
 
-    assert kwargs == {"method": "function_calling", "tool_choice": None}
+    assert kwargs == {"method": "function_calling"}
 
 
 def test_claude_is_matched_on_either_vendor_or_family_name() -> None:
@@ -75,7 +72,216 @@ def test_a_client_exposing_model_instead_of_model_name_still_matches() -> None:
     class _AltModel:
         model: Any = "aws/anthropic/bedrock-claude-opus-4-8"
 
-    assert _structured_output_kwargs(_AltModel())["tool_choice"] is None
+    assert _structured_output_kwargs(_AltModel()) == {"method": "function_calling"}
+
+
+class _Answer(BaseModel):
+    answer: str
+
+
+class _FakeGatewayClaude:
+    """Claude behind a fake OpenAI-compatible gateway.
+
+    Records the kwargs of every ``with_structured_output`` call and the
+    messages of every invoke. *script* holds one outcome per invoke: an
+    exception instance is raised, anything else is returned (``None``
+    stands for a prose answer with no tool call).
+    """
+
+    def __init__(
+        self, base_url: str, script: list[Any], model_name: str = "claude-haiku-4-5"
+    ) -> None:
+        self.model_name = model_name
+        self.base_url = base_url
+        self._script = list(script)
+        self.kwargs_seen: list[dict] = []
+        self.messages_seen: list[list[BaseMessage]] = []
+
+    def with_structured_output(self, _schema: Any, **kwargs: Any) -> Any:
+        self.kwargs_seen.append(kwargs)
+        gateway = self
+
+        class _Structured:
+            def invoke(self, messages: list[BaseMessage]) -> Any:
+                gateway.messages_seen.append(messages)
+                outcome = gateway._script.pop(0)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+        return _Structured()
+
+
+_TOOL_CHOICE_CONFLICT = RuntimeError(
+    "The additional field tool_choice/type conflicts with the existing "
+    "field toolConfig.toolChoice.tool. Remove tool_choice/type and try again."
+)
+
+
+def _invoke_gateway(
+    monkeypatch: pytest.MonkeyPatch, gateway: _FakeGatewayClaude
+) -> _Answer:
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+    return llm_invoke.safe_invoke_with_structured_output(
+        gateway,  # type: ignore[arg-type]
+        [HumanMessage(content="question")],
+        _Answer,
+    )
+
+
+def test_gateway_accepting_a_forced_tool_choice_gets_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _FakeGatewayClaude("https://gateway.example/v1", [_Answer(answer="ok")])
+
+    assert _invoke_gateway(monkeypatch, gateway) == _Answer(answer="ok")
+    # Forced: no tool_choice key, so langchain names the tool as the choice.
+    assert gateway.kwargs_seen == [{"method": "function_calling"}]
+
+
+def test_refusing_gateway_is_learned_and_retried_unforced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bedrock behind LiteLLM refuses any explicit tool choice.
+
+    The gateway maps tool_choice into ``toolConfig.toolChoice`` *and*
+    forwards the original ``tool_choice.type``, and Bedrock refuses the
+    pair. That endpoint is remembered and called unforced from then on;
+    other endpoints keep getting the forced choice.
+    """
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [_TOOL_CHOICE_CONFLICT, _Answer(answer="ok")],
+    )
+
+    assert _invoke_gateway(monkeypatch, gateway) == _Answer(answer="ok")
+    assert gateway.kwargs_seen == [
+        {"method": "function_calling"},
+        {"method": "function_calling", "tool_choice": None},
+    ]
+    # Learned: the same endpoint is unforced without another refusal...
+    assert _structured_output_kwargs(gateway) == {  # type: ignore[arg-type]
+        "method": "function_calling",
+        "tool_choice": None,
+    }
+    # ...while a different gateway for the same model stays forced.
+    other = _FakeGatewayClaude("https://other-gateway.example/v1", [])
+    assert _structured_output_kwargs(other) == {  # type: ignore[arg-type]
+        "method": "function_calling"
+    }
+
+
+def test_prose_answer_on_an_unforced_gateway_retries_with_a_reminder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unforced, Claude may answer in prose (``None``); remind it once."""
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [_TOOL_CHOICE_CONFLICT, None, None, _Answer(answer="ok")],
+    )
+
+    assert _invoke_gateway(monkeypatch, gateway) == _Answer(answer="ok")
+
+    # The forced attempt, then unforced retries; the reminder is a system
+    # message ahead of the conversation, naming the tool, added once.
+    assert len(gateway.messages_seen) == 4
+    for sent in gateway.messages_seen[2:]:
+        reminders = [
+            m
+            for m in sent
+            if isinstance(m, SystemMessage) and "_Answer" in str(m.content)
+        ]
+        assert len(reminders) == 1
+        assert "Reply only by calling the _Answer tool" in str(reminders[0].content)
+        assert sent[0] is reminders[0]
+
+
+def test_reminder_survives_a_validation_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prose then a validation error: the reset must keep the reminder."""
+    from pydantic import ValidationError
+
+    try:
+        _Answer.model_validate({})
+    except ValidationError as exc:
+        validation_error = exc
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [_TOOL_CHOICE_CONFLICT, None, validation_error, _Answer(answer="ok")],
+    )
+
+    assert _invoke_gateway(monkeypatch, gateway) == _Answer(answer="ok")
+
+    final = gateway.messages_seen[-1]
+    reminders = [
+        m
+        for m in final
+        if isinstance(m, SystemMessage) and "_Answer" in str(m.content)
+    ]
+    assert len(reminders) == 1
+
+
+def test_unrelated_error_does_not_mark_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _FakeGatewayClaude("https://gateway.example/v1", [RuntimeError("boom")])
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _invoke_gateway(monkeypatch, gateway)
+
+    assert _structured_output_kwargs(gateway) == {  # type: ignore[arg-type]
+        "method": "function_calling"
+    }
+
+
+def test_refusal_is_remembered_only_after_the_unforced_retry_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A matching error alone must not suppress forcing for later calls."""
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [_TOOL_CHOICE_CONFLICT, RuntimeError("boom")],
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _invoke_gateway(monkeypatch, gateway)
+
+    assert gateway.kwargs_seen == [
+        {"method": "function_calling"},
+        {"method": "function_calling", "tool_choice": None},
+    ]
+    assert _structured_output_kwargs(gateway) == {  # type: ignore[arg-type]
+        "method": "function_calling"
+    }
+
+
+def test_model_only_refusal_is_not_shared_across_gateways(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no URL exposed, the lesson stays within the call that learned it."""
+    gateway = _FakeGatewayClaude("", [_TOOL_CHOICE_CONFLICT, _Answer(answer="ok")])
+
+    assert _invoke_gateway(monkeypatch, gateway) == _Answer(answer="ok")
+    assert _structured_output_kwargs(gateway) == {  # type: ignore[arg-type]
+        "method": "function_calling"
+    }
+
+
+def test_refusal_warning_does_not_log_url_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    gateway = _FakeGatewayClaude(
+        "https://user:secret@gateway.example/v1?token=secret",
+        [_TOOL_CHOICE_CONFLICT, _Answer(answer="ok")],
+    )
+
+    with caplog.at_level("WARNING"):
+        assert _invoke_gateway(monkeypatch, gateway) == _Answer(answer="ok")
+
+    assert "gateway.example" in caplog.text
+    assert "secret" not in caplog.text
+    assert "user" not in caplog.text
 
 
 def _interleaved() -> list[BaseMessage]:
