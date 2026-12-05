@@ -151,8 +151,11 @@ def _aggregate(
     y_col: str,
     hue_col: str | None,
     ordered: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """Aggregate the result set down to the (rows, series) a chart draws.
+
+    The third item is how many series there were before the ``MAX_SERIES``
+    cap, so the caller can say when some were dropped.
 
     Returns empty lists when there is nothing to plot — including when ``y_col``
     holds no numeric measure. Such a result is a listing, and counting its rows
@@ -160,12 +163,12 @@ def _aggregate(
     """
     work = df[[c for c in {x_col, y_col, hue_col} if c]].dropna(how="any").copy()
     if work.empty:
-        return [], []
+        return [], [], 0
 
     y_numeric = pd.to_numeric(work[y_col], errors="coerce")
     if not bool(y_numeric.notna().all()):
         logger.info("aggregate: %r holds no numeric measure — skip", y_col)
-        return [], []
+        return [], [], 0
     work[y_col] = y_numeric
 
     if hue_col:
@@ -181,6 +184,7 @@ def _aggregate(
             .unstack(fill_value=0)
         )
         pivot = pivot.reindex(x_order).fillna(0)
+        total_series = pivot.shape[1]
         # Cap series count
         if pivot.shape[1] > MAX_SERIES:
             totals = pivot.abs().sum().sort_values(ascending=False)
@@ -211,7 +215,7 @@ def _aggregate(
             }
             for i, (safe, label) in enumerate(zip(safe_keys, series_keys))
         ]
-        return data, series
+        return data, series, total_series
 
     grouped = work.groupby(x_col, dropna=False, sort=ordered)[y_col].sum()
     data = [
@@ -224,7 +228,7 @@ def _aggregate(
             "color": CHART_COLORS[0],
         }
     ]
-    return data, series
+    return data, series, 1
 
 
 def build_chart_spec(
@@ -270,7 +274,7 @@ def build_chart_spec(
         # delta only supports one series
         hue_col = None
 
-    rows, series = _aggregate(
+    rows, series, total_series = _aggregate(
         df, x_col, y_col, hue_col, ordered=plot_type in ORDERED_TYPES
     )
     if not rows or not series:
@@ -302,13 +306,10 @@ def build_chart_spec(
         # result and any caption counting its points understates the total.
         kept = "Last" if plot_type in ORDERED_TYPES else "Top"
         notes.append(f"{kept} {len(data)} of {len(rows)} rows")
-    if hue_col:
+    if total_series > len(series):
         # _aggregate keeps only the MAX_SERIES largest series; say so, for the
         # same reason as the rows note above.
-        used = list(dict.fromkeys((x_col, y_col, hue_col)))
-        total_series = df[used].dropna(how="any")[hue_col].nunique()
-        if total_series > len(series):
-            notes.append(f"Top {len(series)} of {total_series} series")
+        notes.append(f"Top {len(series)} of {total_series} series")
 
     spec: dict[str, Any] = {
         "type": plot_type,

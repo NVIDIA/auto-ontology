@@ -221,6 +221,15 @@ def test_a_hue_that_repeats_the_x_column_still_charts() -> None:
     assert "subtitle" not in spec
 
 
+def test_a_hue_that_repeats_the_y_column_counts_series_after_coercion() -> None:
+    # "1" and "1.0" are one series once the measure is made numeric.
+    df = pd.DataFrame({"x": ["a", "a", "b"], "sales": ["1", "1.0", "1"]})
+    spec = build_chart_spec(df, _plot(plot_type="bar", x="x", y="sales", hue="sales"))
+
+    assert spec is not None
+    assert "subtitle" not in spec
+
+
 def test_a_grouped_chart_within_the_series_cap_has_no_subtitle() -> None:
     df = pd.DataFrame(
         {
