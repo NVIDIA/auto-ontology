@@ -251,7 +251,9 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         host = _require(connection, "host").rstrip("/")
         if host.startswith(("https://", "http://")):
             host = host.split("://", 1)[1]
-        host = host.removeprefix("tcp:").split(",", 1)[0]
+        # ``tcp:host,1444`` carries its port after the comma; keep it.
+        host, _, comma_port = host.removeprefix("tcp:").partition(",")
+        port_from_host = comma_port.strip() if comma_port.strip().isdigit() else ""
         # Drop a pasted URL's path before looking for a colon-form port, so a
         # path never gets mistaken for one (and a colon inside it never gets
         # mistaken for a host).
@@ -259,7 +261,6 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # A colon-form port (``host:1433``, from a pasted URL) has to be pulled
         # out rather than left in place: appending the port below would
         # otherwise double it up as ``host:1433:1433``, which does not parse.
-        port_from_host = ""
         if host.count(":") == 1:
             host, _, candidate = host.partition(":")
             if candidate.isdigit():

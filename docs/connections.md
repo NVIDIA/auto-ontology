@@ -102,6 +102,7 @@ downgrading:
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
 
 After upgrading again, recreate the connections and re-ingest them.
+
 ### Microsoft Fabric
 
 The `fabric` connector reads a Fabric **Warehouse** or the read-only **SQL
@@ -187,6 +188,19 @@ schema. Fabric's default collation is case-sensitive, so `Sales` and `sales`
 can be different schemas. An entry with no exact match falls back to a
 case-insensitive match. Schema names are always returned in their original
 case.
+
+#### Rolling back to a release without Fabric
+
+The same applies to Fabric. A release without the Fabric connector cannot
+load a `fabric` connection, and one connection it cannot load leaves it with
+none at all. Before downgrading:
+
+1. Delete every Fabric connection saved in the UI or through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `fabric://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
 
 ## Vault
 

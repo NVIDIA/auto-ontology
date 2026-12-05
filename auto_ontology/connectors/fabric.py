@@ -24,7 +24,8 @@ Properties of the engine that shape this connector:
 * **Constraints are metadata only.** A Warehouse accepts primary and foreign
   keys solely as ``NOT ENFORCED``; they are still recorded in
   ``sys.key_constraints`` and ``sys.foreign_keys``, so they are read from
-  there. A Lakehouse SQL endpoint has none, and those reads come back empty.
+  there. A Lakehouse SQL endpoint usually declares none, in which case
+  those reads come back empty.
 * **T-SQL.** The pipeline emits ``LIMIT n`` in its profiling and probe
   queries, which T-SQL rejects; such statements are rewritten to ``TOP n``
   through sqlglot before they are sent.
@@ -265,9 +266,9 @@ def _sqlstate(error: BaseException) -> str | None:
 
 # ODBC's mapping of SQL Server's "Invalid object name" (error 208). It is the
 # one signal that distinguishes "this Fabric item genuinely has none of the
-# catalog view this read depends on" -- a Lakehouse SQL endpoint has no
-# sys.key_constraints-backed PK/FK metadata, or Query Insights is disabled on
-# this capacity -- from every other way a metadata read can fail. Those other
+# catalog view this read depends on" -- an endpoint that does not expose
+# the PK/FK catalog views, or Query Insights disabled on this capacity -- from
+# every other way a metadata read can fail. Those other
 # ways (a dropped connection, a login timeout, a permissions denial) say
 # nothing about whether the feature exists, so they must not be read as "this
 # item doesn't support it" and swallowed into a false-empty frame.
@@ -307,15 +308,41 @@ def _has_limit_keyword(sql: str, dialect: str) -> bool:
     return any(token.token_type == TokenType.LIMIT for token in tokens)
 
 
+# A positional ``?`` is swapped for a numbered T-SQL variable before a rewrite,
+# so its binding can be followed through rendering: sqlglot may reorder
+# arguments (``STRPOS(a, b)`` renders as ``CHARINDEX(b, a)``).
+_MARKER_PREFIX = "@__ao_param_"
+_MARKER = re.compile(re.escape(_MARKER_PREFIX) + r"(\d+)\b")
+
+
+def _mark_placeholders(sql: str, dialect: str) -> str:
+    """*sql* with its n-th ``?`` (in source order) replaced by marker n."""
+    tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
+    spans = [(t.start, t.end) for t in tokens if t.token_type == TokenType.PLACEHOLDER]
+    for index in range(len(spans) - 1, -1, -1):
+        start, end = spans[index]
+        sql = f"{sql[:start]}{_MARKER_PREFIX}{index}{sql[end + 1 :]}"
+    return sql
+
+
 def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
-    """Return the text to send for *sql*, refusing anything but one read query.
+    """The text to send for *sql*; see :func:`prepare_statement`."""
+    return prepare_statement(sql, None, dialect)[0]
+
+
+def prepare_statement(
+    sql: str, parameters: Optional[list], dialect: str = _DIALECT
+) -> tuple[str, Optional[list]]:
+    """Return the text and parameters to send for *sql*, refusing anything but one read query.
 
     A statement sqlglot cannot parse is refused rather than sent unchecked:
     without a tree there is no telling a read from a write.
 
     A query carrying ``LIMIT`` -- which T-SQL lacks, but which the profiling and
-    probe queries emit -- is re-rendered so it becomes ``TOP``. Everything else,
-    native ``TOP (?)`` included, is sent exactly as written.
+    probe queries emit -- is re-rendered so it becomes ``TOP``. Rendering can
+    reorder ``?`` placeholders, so *parameters* are returned reordered to match
+    the text actually sent. Everything else, native ``TOP (?)`` included, is
+    sent exactly as written with *parameters* unchanged.
 
     Raises:
         ReadOnlyViolation: *sql* is empty, unparseable, more than one
@@ -338,7 +365,7 @@ def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
             f"allowed, not {tree.key.upper()}"
         )
     if not _has_limit_keyword(sql, dialect):
-        return sql
+        return sql, parameters
     # Rendering for a dialect without LIMIT (T-SQL/Fabric) moves every LIMIT in
     # the tree -- subqueries and CTEs included -- to a leading ``TOP``, which
     # reorders the ``?`` placeholders only if a limit's own value holds one.
@@ -355,7 +382,21 @@ def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
                 "LIMIT (e.g. 'LIMIT 100'), or write the query with TOP (?) "
                 "and no LIMIT"
             )
-    return tree.sql(dialect=dialect)
+    if tree.find(exp.Placeholder) is None:
+        return tree.sql(dialect=dialect), parameters
+    rendered = sqlglot.parse_one(_mark_placeholders(sql, dialect), read=dialect).sql(
+        dialect=dialect
+    )
+    order = [int(index) for index in _MARKER.findall(rendered)]
+    statement = _MARKER.sub("?", rendered)
+    if parameters is None:
+        return statement, None
+    if sorted(set(order)) != list(range(len(parameters))):
+        raise ReadOnlyViolation(
+            f"Fabric connector got {len(parameters)} parameters for a query with "
+            f"{len(set(order))} '?' placeholders"
+        )
+    return statement, [parameters[index] for index in order]
 
 
 def _literal_list(values: tuple[str, ...]) -> str:
@@ -542,7 +583,7 @@ class FabricDatabase(SQLDatabase):
                 nothing was sent.
             StatementTimeout: the statement outlived *timeout_s*.
         """
-        statement = prepare_read_only(sql, self.dialect)
+        statement, parameters = prepare_statement(sql, parameters, self.dialect)
         pyodbc = _import_pyodbc()
         with self._lock:
             try:

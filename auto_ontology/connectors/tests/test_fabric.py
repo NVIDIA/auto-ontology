@@ -36,6 +36,7 @@ from auto_ontology.connectors.fabric import (
     _resolve_dialect,
     _token_struct,
     prepare_read_only,
+    prepare_statement,
 )
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 
@@ -230,6 +231,33 @@ def test_build_connection_string() -> None:
     settings = _parse_connection_string(url)
     assert (settings["client_id"], settings["secret"]) == ("client@id", "se/cret")
     assert settings["auth"] == "service_principal"
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "expected_port"),
+    [
+        (f"tcp:{HOST},1444", None, "1444"),
+        (f"tcp:{HOST},1444", "1500", "1500"),
+        (f"tcp:{HOST}", None, "1433"),
+    ],
+)
+def test_build_connection_string_keeps_a_pasted_comma_port(
+    host: str, port: str | None, expected_port: str
+) -> None:
+    """``tcp:host,port`` keeps its port, and an explicit port field still wins."""
+    connection = {
+        "type": "fabric",
+        "host": host,
+        "user": "c",
+        "password": "s",
+        "database": "db",
+    }
+    if port:
+        connection["port"] = port
+
+    assert build_connection_string(connection) == (
+        f"fabric://c:s@{HOST}:{expected_port}/db"
+    )
 
 
 def test_build_connection_string_strips_a_pasted_url() -> None:
@@ -530,6 +558,43 @@ def test_limit_rewrite_keeps_placeholders() -> None:
         prepare_read_only("SELECT a FROM t WHERE b = ? LIMIT 1")
         == "SELECT TOP 1 a FROM t WHERE b = ?"
     )
+
+
+def test_limit_rewrite_reorders_parameters_with_their_placeholders(
+    driver: FakeDriver,
+) -> None:
+    """Rendering for T-SQL can swap arguments: STRPOS(a, b) is CHARINDEX(b, a).
+
+    The bindings have to follow their placeholders, or the query runs with
+    each value bound to the other's slot.
+    """
+    assert prepare_statement("SELECT STRPOS(?, ?) AS pos LIMIT 1", ["abc", "b"]) == (
+        "SELECT TOP 1 CHARINDEX(?, ?) AS pos",
+        ["b", "abc"],
+    )
+
+    FabricDatabase(URL).execute(
+        "SELECT STRPOS(?, ?) AS pos LIMIT 1", parameters=["abc", "b"]
+    )
+
+    assert driver.executed[0][:2] == (
+        "SELECT TOP 1 CHARINDEX(?, ?) AS pos",
+        ["b", "abc"],
+    )
+
+
+def test_limit_rewrite_ignores_question_marks_in_literals() -> None:
+    assert prepare_statement(
+        "SELECT a FROM t WHERE x = '?' AND b = ? LIMIT 1", [5]
+    ) == (
+        "SELECT TOP 1 a FROM t WHERE x = '?' AND b = ?",
+        [5],
+    )
+
+
+def test_limit_rewrite_refuses_a_parameter_count_mismatch() -> None:
+    with pytest.raises(ReadOnlyViolation, match="2 parameters"):
+        prepare_statement("SELECT a FROM t WHERE b = ? LIMIT 1", [1, 2])
 
 
 def test_parameterized_limit_is_refused_rather_than_misbound(
@@ -1030,7 +1095,11 @@ def test_live_fabric_connector_end_to_end() -> None:
         tables = database.get_tables()
         assert set(tables.columns) == {"table_schema", "table_name", "table_type"}
         columns = database.get_columns()
-        assert set(columns["table_name"]) <= set(tables["table_name"])
+        # The catalog validator's contract: every listed relation, by schema
+        # and name, has columns.
+        listed = set(zip(tables["table_schema"], tables["table_name"]))
+        described = set(zip(columns["table_schema"], columns["table_name"]))
+        assert listed <= described
         assert all(isinstance(v, bool) for v in columns["is_nullable"].dropna())
 
         for frame in (
