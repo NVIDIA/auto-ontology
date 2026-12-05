@@ -28,6 +28,7 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+    llm_invoke._reset_structured_cooldown()
 
 
 class _Model:
@@ -690,3 +691,71 @@ def test_other_clients_keep_with_structured_output() -> None:
     assert result == _GuidedAnswer(name="x")
     llm.with_structured_output.assert_called_once()
     assert not llm.bind.called
+
+
+def test_structured_calls_use_the_extended_retry_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider-wide cooldown needs more than the short text-call budget."""
+    attempts: list[int] = []
+
+    class _Structured:
+        def invoke(self, _messages: list[BaseMessage]) -> _GuidedAnswer:
+            attempts.append(len(attempts) + 1)
+            if len(attempts) < 4:
+                raise RuntimeError("429 Too Many Requests")
+            return _GuidedAnswer(name="x")
+
+    class _Client:
+        model_name = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+        def with_structured_output(self, *_args: Any, **_kwargs: Any) -> _Structured:
+            return _Structured()
+
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _seconds: None)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        _Client(),  # type: ignore[arg-type]
+        [HumanMessage(content="q")],
+        _GuidedAnswer,
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert attempts == [1, 2, 3, 4]
+
+
+def test_structured_cooldown_skips_correlated_followup_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After exhaustion, the next stage must not hammer the same saturated endpoint."""
+    calls = 0
+
+    class _Structured:
+        def invoke(self, _messages: list[BaseMessage]) -> _GuidedAnswer:
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("429 Too Many Requests")
+
+    class _Client:
+        model_name = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+        def with_structured_output(self, *_args: Any, **_kwargs: Any) -> _Structured:
+            return _Structured()
+
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(RuntimeError, match="429"):
+        llm_invoke.safe_invoke_with_structured_output(
+            _Client(),  # type: ignore[arg-type]
+            [HumanMessage(content="q")],
+            _GuidedAnswer,
+        )
+
+    with pytest.raises(llm_invoke.StructuredCooldownError):
+        llm_invoke.invoke_with_structured_output(
+            _Client(),  # type: ignore[arg-type]
+            [HumanMessage(content="q")],
+            _GuidedAnswer,
+        )
+
+    assert calls == llm_invoke.STRUCTURED_RETRY_MAX_ATTEMPTS

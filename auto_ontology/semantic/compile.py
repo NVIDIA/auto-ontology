@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 import os
 import time
@@ -29,7 +30,7 @@ from auto_ontology.semantic.pipeline import (
     TableCompilationError,
     compile_semantic_layer,
 )
-from auto_ontology.utils.llm_invoke import limit_inflight
+from auto_ontology.utils.llm_invoke import limit_inflight, structured_cooldown_scope
 
 logger = logging.getLogger(__name__)
 
@@ -43,14 +44,27 @@ SEMANTIC_LLM_MAX_INFLIGHT = int(os.environ.get("SEMANTIC_LLM_MAX_INFLIGHT", "6")
 _FALLBACK_TERM_LOG_LIMIT = 20
 
 
-def _report_fallback_terms(database_name: str) -> None:
+@dataclass(frozen=True)
+class SemanticRunResult:
+    """A completed database pass and the model work it could not finish."""
+
+    tables_compiled: int
+    partial_failures: int = 0
+    failure_detail: str = ""
+
+    @property
+    def complete(self) -> bool:
+        return self.partial_failures == 0
+
+
+def _report_fallback_terms(database_name: str) -> list[str]:
     """Name stored placeholders after every stage that can create a Term."""
     try:
         fallback_terms = fetch_fallback_term_names_for_database(database_name)
     except Exception:
         # A summary, never a reason to fail the compilation it describes.
         logger.warning("Could not count placeholder Terms", exc_info=True)
-        return
+        return []
     if fallback_terms:
         displayed_terms = fallback_terms[:_FALLBACK_TERM_LOG_LIMIT]
         remaining = len(fallback_terms) - len(displayed_terms)
@@ -60,21 +74,25 @@ def _report_fallback_terms(database_name: str) -> None:
             displayed_terms,
             f" and {remaining} more" if remaining else "",
         )
+    return fallback_terms
 
 
 def run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
-) -> int:
+) -> SemanticRunResult:
     """Compile semantic taxonomy, embed all nodes into the VDB, then resolve FK edges.
 
-    Returns the number of tables processed. Raises
+    Returns the table count and any exhausted model stages. Raises
     :class:`~auto_ontology.semantic.pipeline.TableCompilationError` when any
     table failed, after the later stages have run over the tables that did
     compile.
     """
-    with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
+    with (
+        limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT),
+        structured_cooldown_scope(f"semantic:{database_name}"),
+    ):
         return _run_semantic_compilation(database_name, domain_summary=domain_summary)
 
 
@@ -82,7 +100,7 @@ def _run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
-) -> int:
+) -> SemanticRunResult:
     """Body of :func:`run_semantic_compilation`, run under the concurrency bound."""
     summary = domain_summary or load_domain_summary(database_name)
 
@@ -101,6 +119,9 @@ def _run_semantic_compilation(
     # stages are done (or skipped by a cancellation). A failed table is retried
     # on the next pass only if it has no Term; see TableCompilationError.
     table_failure: TableCompilationError | None = None
+    partial_failures = 0
+    failure_detail: list[str] = []
+    fallback_term_names: list[str] = []
     try:
         count = compile_semantic_layer(
             database_name,
@@ -135,7 +156,7 @@ def _run_semantic_compilation(
     # just written to be usable. A cancelled pass skips straight to the summary
     # rather than spending minutes on work nobody is waiting for.
     if is_cancelled():
-        _report_fallback_terms(database_name)
+        fallback_term_names = _report_fallback_terms(database_name)
         logger.info(
             "Semantic compilation cancelled (database=%r) — skipping the term "
             "family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table and "
@@ -148,7 +169,7 @@ def _run_semantic_compilation(
         )
         if table_failure is not None:
             raise table_failure
-        return count
+        return SemanticRunResult(count, partial_failures, "; ".join(failure_detail))
 
     later_stage = "term family resolution"
     try:
@@ -197,8 +218,21 @@ def _run_semantic_compilation(
             logger.info("=" * 60)
             logger.info("Suggesting SqlAttributes from query history…")
             logger.info("=" * 60)
-            attr_count = suggest_sql_attributes(database_name)
+            attr_run = suggest_sql_attributes(database_name)
+            attr_count = attr_run.written
             logger.info("New SqlAttribute nodes written: %d", attr_count)
+            if attr_run.failed_terms:
+                partial_failures += attr_run.failed_terms
+                failure_detail.append(
+                    f"{attr_run.failed_terms} SqlAttribute term(s) failed: "
+                    + ", ".join(attr_run.failed_term_names[:20])
+                )
+            elif attr_run.cancelled:
+                partial_failures += 1
+                failure_detail.append(
+                    "SqlAttribute suggestions deferred for the rest of this pass "
+                    "after the LLM endpoint entered its rate-limit cooldown"
+                )
         else:
             logger.info(
                 "Skipping SqlAttributes from query history — "
@@ -222,8 +256,16 @@ def _run_semantic_compilation(
             logger.info("=" * 60)
             logger.info("Describing ColumnAttributes…")
             logger.info("=" * 60)
-            described_count = describe_column_attributes(database_name)
+            description_run = describe_column_attributes(database_name)
+            described_count = description_run.written
             logger.info("ColumnAttributes described: %d", described_count)
+            if description_run.failed_batches:
+                partial_failures += description_run.failed_attributes
+                failure_detail.append(
+                    f"{description_run.failed_batches} description batch(es) failed "
+                    f"for {description_run.failed_attributes} attribute(s): "
+                    + ", ".join(description_run.failed_names[:20])
+                )
         else:
             logger.info(
                 "Skipping ColumnAttribute descriptions — "
@@ -244,7 +286,14 @@ def _run_semantic_compilation(
     finally:
         # unmatched-FK can create a fallback Term after the table-by-table pass.
         # Read the database at the end of the complete Term-producing sequence.
-        _report_fallback_terms(database_name)
+        fallback_term_names = _report_fallback_terms(database_name)
+
+    if fallback_term_names:
+        partial_failures += len(fallback_term_names)
+        failure_detail.append(
+            f"{len(fallback_term_names)} placeholder Term(s) require retry: "
+            + ", ".join(fallback_term_names[:20])
+        )
 
     # One line carrying every stage's result. Until now the last thing a
     # completed compilation logged was the bridge-table count, which is a stage
@@ -252,14 +301,22 @@ def _run_semantic_compilation(
     # that died after the bridge-table stage. Every stage above propagates its
     # exceptions, so reaching this means every stage completed -- but only a
     # pass with no failed table is a success.
-    verdict = (
-        "successfully"
-        if table_failure is None
-        else f"with {len(table_failure.failed_tables)} failed table(s)"
+    if table_failure is not None:
+        verdict = f"with {len(table_failure.failed_tables)} failed table(s)"
+    elif partial_failures:
+        verdict = f"partially: {partial_failures} unfinished model item(s)"
+    else:
+        verdict = "successfully"
+    log_level = (
+        logging.INFO
+        if table_failure is None and not partial_failures
+        else logging.WARNING
+        if partial_failures and table_failure is None
+        else logging.ERROR
     )
     logger.info("=" * 60)
     logger.log(
-        logging.INFO if table_failure is None else logging.ERROR,
+        log_level,
         "Semantic calculation finished %s (database=%r) — "
         "%d table(s), %d term family(ies), %d extension table(s), "
         "%d semantic FK edge(s), %d unmatched FK column(s) attached, "
@@ -277,8 +334,10 @@ def _run_semantic_compilation(
         described_count,
         time.monotonic() - started,
     )
+    if failure_detail:
+        logger.warning("Semantic partial failures: %s", "; ".join(failure_detail))
     logger.info("=" * 60)
 
     if table_failure is not None:
         raise table_failure
-    return count
+    return SemanticRunResult(count, partial_failures, "; ".join(failure_detail))

@@ -5,6 +5,7 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -47,6 +48,49 @@ class StrictLLMOutputModel(BaseModel):
 
 RETRY_MAX_ATTEMPTS = 3
 LLM_INVOKE_TIMEOUT_S = int(os.environ.get("LLM_INVOKE_TIMEOUT_S", "120"))
+STRUCTURED_RETRY_MAX_ATTEMPTS = int(
+    os.environ.get("LLM_STRUCTURED_RETRY_ATTEMPTS", "6")
+)
+STRUCTURED_RETRY_BASE_WAIT_S = float(
+    os.environ.get("LLM_STRUCTURED_RETRY_BASE_WAIT_S", "2")
+)
+STRUCTURED_RETRY_MAX_WAIT_S = float(
+    os.environ.get("LLM_STRUCTURED_RETRY_MAX_WAIT_S", "30")
+)
+STRUCTURED_RATE_LIMIT_COOLDOWN_S = float(
+    os.environ.get("LLM_STRUCTURED_RATE_LIMIT_COOLDOWN_S", "300")
+)
+_STRUCTURED_COOLDOWN_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "structured_cooldown_scope",
+    default=os.environ.get("LLM_STRUCTURED_COOLDOWN_SCOPE", "default")
+    .strip()
+    .casefold(),
+)
+_STRUCTURED_COOLDOWN_UNTIL: dict[str, float] = {}
+_STRUCTURED_COOLDOWN_LOCK = threading.Lock()
+
+
+def _structured_cooldown_remaining(scope: str | None = None) -> float:
+    scoped = scope or _STRUCTURED_COOLDOWN_SCOPE.get()
+    with _STRUCTURED_COOLDOWN_LOCK:
+        return max(0.0, _STRUCTURED_COOLDOWN_UNTIL.get(scoped, 0.0) - time.monotonic())
+
+
+def _start_structured_cooldown(scope: str | None = None) -> None:
+    scoped = scope or _STRUCTURED_COOLDOWN_SCOPE.get()
+    with _STRUCTURED_COOLDOWN_LOCK:
+        _STRUCTURED_COOLDOWN_UNTIL[scoped] = max(
+            _STRUCTURED_COOLDOWN_UNTIL.get(scoped, 0.0),
+            time.monotonic() + STRUCTURED_RATE_LIMIT_COOLDOWN_S,
+        )
+
+
+def _reset_structured_cooldown(scope: str | None = None) -> None:
+    """Testing/support hook; production calls establish the cooldown naturally."""
+    scoped = scope or _STRUCTURED_COOLDOWN_SCOPE.get()
+    with _STRUCTURED_COOLDOWN_LOCK:
+        _STRUCTURED_COOLDOWN_UNTIL.pop(scoped, None)
+
 
 # Concurrent LLM requests are unbounded here by default. A process-wide cap used
 # to live at this call site, defaulting to 6, to stop semantic compilation's
@@ -131,6 +175,22 @@ def limit_inflight(max_inflight: int) -> Iterator[None]:
                     del _ACTIVE[index]
                     break
             _refresh_inflight()
+
+
+@contextlib.contextmanager
+def structured_cooldown_scope(scope: str) -> Iterator[None]:
+    """Attribute a structured endpoint outage to one semantic pass.
+
+    The cooldown is deliberately process-wide within this scope because a
+    provider quota is shared by every worker in the process. It is not global
+    across unrelated callers, so an outage while testing one subsystem cannot
+    poison a later, independent pass.
+    """
+    token = _STRUCTURED_COOLDOWN_SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        _STRUCTURED_COOLDOWN_SCOPE.reset(token)
 
 
 def _inflight_guard() -> "contextlib.AbstractContextManager[object]":
@@ -713,6 +773,10 @@ def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
         return _safe_invoke_text(fallback, prompt)
 
 
+class StructuredCooldownError(RuntimeError):
+    """A required structured stage is temporarily paused at one endpoint."""
+
+
 def safe_invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -723,8 +787,15 @@ def safe_invoke_with_structured_output(
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
     guided_json = _is_hosted_chat_nvidia(llm)
+    attempts = max(1, STRUCTURED_RETRY_MAX_ATTEMPTS)
+    remaining = _structured_cooldown_remaining()
+    if remaining > 0:
+        raise StructuredCooldownError(
+            f"LLM structured endpoint cooling down for {remaining:.1f}s "
+            f"after repeated rate limiting"
+        )
 
-    for attempt in range(RETRY_MAX_ATTEMPTS):
+    for attempt in range(attempts):
         try:
             ordered = _system_messages_first(llm, current_messages)
             if guided_json:
@@ -751,16 +822,20 @@ def safe_invoke_with_structured_output(
                 "LLM invoke timed out after %ds on attempt %d/%d for %s",
                 LLM_INVOKE_TIMEOUT_S,
                 attempt + 1,
-                RETRY_MAX_ATTEMPTS,
+                attempts,
                 schema_name,
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if attempt < attempts - 1:
+                wait = min(
+                    STRUCTURED_RETRY_MAX_WAIT_S,
+                    STRUCTURED_RETRY_BASE_WAIT_S * 2**attempt,
+                ) + random.uniform(0, 1)
                 time.sleep(wait)
                 continue
+            _start_structured_cooldown()
             raise
         except ValidationError as e:
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
+            if attempt < attempts - 1:
                 if attempt == 0:
                     # First retry: append the error so the model can self-correct.
                     current_messages.append(
@@ -780,32 +855,36 @@ def safe_invoke_with_structured_output(
                         "Structured output still failing after error-context retry "
                         "(attempt %d/%d) for %s — resetting to fresh messages",
                         attempt + 1,
-                        RETRY_MAX_ATTEMPTS,
+                        attempts,
                         schema_name,
                     )
                     current_messages = _ensure_non_system_message(messages.copy())
                 continue
-            else:
-                logger.error(
-                    f"Validation failed after {RETRY_MAX_ATTEMPTS} attempts for {schema_name}"
-                )
-                raise
+            logger.error(
+                f"Validation failed after {attempts} attempts for {schema_name}"
+            )
+            raise
         except Exception as e:
             is_retryable = _is_retryable(e)
-            if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if is_retryable and attempt < attempts - 1:
+                wait = min(
+                    STRUCTURED_RETRY_MAX_WAIT_S,
+                    STRUCTURED_RETRY_BASE_WAIT_S * 2**attempt,
+                ) + random.uniform(0, 1)
                 logger.warning(
                     "Retryable LLM error (endpoint saturated/rate-limited) on attempt "
                     "%d/%d for %s — retrying in %.1fs",
                     attempt + 1,
-                    RETRY_MAX_ATTEMPTS,
+                    attempts,
                     schema_name,
                     wait,
                 )
                 time.sleep(wait)
                 continue
+            if is_retryable:
+                _start_structured_cooldown()
             logger.error(
-                f"Unexpected error on attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS} for {schema_name}: "
+                f"Unexpected error on attempt {attempt + 1}/{attempts} for {schema_name}: "
                 f"{type(e).__name__}: {e}",
                 exc_info=True,
             )
@@ -816,15 +895,23 @@ def safe_invoke_with_structured_output(
                 "LLM returned None for %s on attempt %d/%d — retrying.",
                 schema_name,
                 attempt + 1,
-                RETRY_MAX_ATTEMPTS,
+                attempts,
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if attempt < attempts - 1:
+                wait = min(
+                    STRUCTURED_RETRY_MAX_WAIT_S,
+                    STRUCTURED_RETRY_BASE_WAIT_S * 2**attempt,
+                ) + random.uniform(0, 1)
                 time.sleep(wait)
             continue
         if isinstance(result, schema):
             return result
         return schema.model_validate(result)
+
+    _start_structured_cooldown()
+    raise RuntimeError(
+        f"structured output exhausted {attempts} attempts for {schema_name}"
+    )
 
 
 def invoke_with_structured_output(
@@ -840,12 +927,16 @@ def invoke_with_structured_output(
     schema_name = getattr(schema, "__name__", str(schema))
     try:
         return safe_invoke_with_structured_output(llm, messages, schema)
+    except StructuredCooldownError:
+        raise
     except Exception as e:
         fallback = _reasoning_fallback_client(llm)
         if fallback is not None:
             _log_non_reasoning_fallback(e, schema_name)
             try:
                 return safe_invoke_with_structured_output(fallback, messages, schema)
+            except StructuredCooldownError:
+                raise
             except Exception as e2:
                 logger.error(
                     "Reasoning LLM also failed for %s: %s: %s",

@@ -51,7 +51,7 @@ from auto_ontology.ingestion_service.pii import run_pii_propagation_in_thread
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
-from auto_ontology.semantic.compile import run_semantic_compilation
+from auto_ontology.semantic.compile import SemanticRunResult, run_semantic_compilation
 from auto_ontology.semantic.pipeline import TableCompilationError
 
 logger = logging.getLogger(__name__)
@@ -162,8 +162,10 @@ class SemanticScheduler(IntervalScheduler):
 
         logger.info("semantic: starting (%d database(s))", len(databases))
         started = time.monotonic()
-        succeeded = failed = 0
+        succeeded = failed = partial = 0
         total_tables = 0
+        partial_failures = 0
+        partial_databases: list[str] = []
         run_id = record_run_start()
         # Starts optimistic; only ever downgraded, never upgraded back — a
         # stop/disable after a real failure must still be recorded as failed,
@@ -200,22 +202,44 @@ class SemanticScheduler(IntervalScheduler):
 
                 try:
                     database_started = time.monotonic()
-                    tables_processed = await asyncio.to_thread(
+                    result = await asyncio.to_thread(
                         run_semantic_compilation, database_name
                     )
+                    if isinstance(result, SemanticRunResult):
+                        tables_processed = result.tables_compiled
+                        if not result.complete:
+                            partial += 1
+                            partial_failures += result.partial_failures
+                            partial_databases.append(database_name)
+                            outcome = RUN_FAILED
+                    else:
+                        # Compatibility for external/test implementations that
+                        # still return the table count.
+                        tables_processed = result
                     succeeded += 1
                     total_tables += tables_processed
                     # "compiled", not "processed": the count is tables that
                     # *needed* compiling. The pass summary carries the why when
                     # it is zero; repeating it per database would be five copies
                     # of the same sentence.
-                    logger.info(
-                        "Finished semantic compilation successfully for database %s: "
-                        "%d table(s) compiled in %.1fs",
-                        database_name,
-                        tables_processed,
-                        time.monotonic() - database_started,
-                    )
+                    if isinstance(result, SemanticRunResult) and not result.complete:
+                        logger.warning(
+                            "Semantic compilation partially completed for database %s: "
+                            "%d table(s) compiled, %d unfinished model item(s) in %.1fs — %s",
+                            database_name,
+                            tables_processed,
+                            result.partial_failures,
+                            time.monotonic() - database_started,
+                            result.failure_detail,
+                        )
+                    else:
+                        logger.info(
+                            "Finished semantic compilation successfully for database %s: "
+                            "%d table(s) compiled in %.1fs",
+                            database_name,
+                            tables_processed,
+                            time.monotonic() - database_started,
+                        )
                 except Exception as exc:
                     # A table-level failure still leaves successfully compiled
                     # tables behind. Include them in the pass summary even
@@ -279,6 +303,19 @@ class SemanticScheduler(IntervalScheduler):
                     failed,
                     total_tables,
                     elapsed,
+                )
+            elif partial:
+                logger.warning(
+                    "semantic: finished partially — %d of %d database(s) succeeded, "
+                    "%d partial, %d unfinished model item(s), %d table(s) processed "
+                    "in %.1fs — partial database(s): %s",
+                    succeeded,
+                    len(databases),
+                    partial,
+                    partial_failures,
+                    total_tables,
+                    elapsed,
+                    ", ".join(partial_databases),
                 )
             else:
                 logger.info(

@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 from unittest.mock import MagicMock
+
 import pandas as pd
+import pytest
 
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
     extract_tables_and_columns,
@@ -144,3 +146,143 @@ def test_parse_query_single_succeeds_for_count_star() -> None:
     assert query_obj is not None
     assert query_obj.get_tables_ids() == ["node-customers"]
     assert query_obj.get_column_ids() == []
+
+
+def test_extract_tables_and_columns_clickhouse_global_in_subquery_alias() -> None:
+    """ClickHouse query-log aliases on GLOBAL IN subqueries are not SQL syntax."""
+    result = extract_tables_and_columns(
+        "SELECT a, count() FROM events.alerts "
+        "WHERE tenant_id GLOBAL NOT IN "
+        "(SELECT tenant_id FROM events.excluded) AS `__table2` "
+        "GROUP BY a",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(result.tables) == {"events.alerts", "events.excluded"}
+
+
+def test_extract_tables_and_columns_clickhouse_global_in_literal_alias() -> None:
+    """ClickHouse query-log aliases inside GLOBAL IN literals are not SQL syntax."""
+    result = extract_tables_and_columns(
+        "SELECT * FROM events.alerts "
+        "WHERE tenant_id GLOBAL IN (`_data_123` AS `__table2`)",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(result.tables) == {"events.alerts"}
+
+
+def test_clickhouse_bodyless_write_retains_its_target_table() -> None:
+    """Query-log writes can omit a VALUES body or send a binary FORMAT body."""
+    bodyless = extract_tables_and_columns(
+        "INSERT INTO events.rule_execution (rule_name, executed_at, inserted_at) VALUES",
+        ["clickhouse"],
+        {},
+    )
+    formatted = extract_tables_and_columns(
+        "INSERT INTO events.xdr_alerts (client_id, alert_id, rule_id) FORMAT Native",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(bodyless.tables) == {"events.rule_execution"}
+    assert set(formatted.tables) == {"events.xdr_alerts"}
+    assert bodyless.tables["events.rule_execution"].columns == set()
+    assert formatted.tables["events.xdr_alerts"].columns == set()
+
+
+def test_clickhouse_query_log_global_in_alias_is_tolerated() -> None:
+    """The logged, non-source alias on the IN right side is not table evidence."""
+    result = extract_tables_and_columns(
+        "SELECT * FROM events.alerts_raw WHERE client_id GLOBAL IN "
+        "(`_data_123_456` AS `__table2`)",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(result.tables) == {"events.alerts_raw"}
+
+
+def test_clickhouse_tuple_global_in_alias_is_tolerated() -> None:
+    """Query-log aliases follow tuple-valued GLOBAL IN literals."""
+    result = extract_tables_and_columns(
+        "SELECT * FROM events.alerts "
+        "WHERE (client_id, host_name, lowerUTF8(file_path)) "
+        "GLOBAL IN (`_data_123` AS `__table2`)",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(result.tables) == {"events.alerts"}
+
+
+def test_clickhouse_tuple_in_function_is_rewritten_for_parsing() -> None:
+    """ClickHouse's tuple-valued in function is equivalent to tuple IN."""
+    result = extract_tables_and_columns(
+        "SELECT * FROM events.alerts "
+        "WHERE in((client_id, host_name), (`_data_123` AS `__table2`))",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(result.tables) == {"events.alerts"}
+
+
+def test_clickhouse_position_argument_alias_is_not_part_of_the_predicate() -> None:
+    """The query-log alias inside position is display-only."""
+    result = extract_tables_and_columns(
+        "SELECT * FROM events.alerts WHERE arrayExists(token -> "
+        "(position(exinfo_values[indexOf(exinfo_keys, 'cmdline')] AS command, "
+        "token) > 0), _CAST([';'], 'Array(String)'))",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(result.tables) == {"events.alerts"}
+
+
+def test_clickhouse_parser_type_error_becomes_a_syntax_rejection(monkeypatch) -> None:
+    """A bare type error from the dialect must not escape as an ingest failure."""
+    import sqlglot
+
+    from auto_ontology.catalog.parsers.sqlglot_extractor import SQLSyntaxError
+
+    def parser_type_error(*_args, **_kwargs):
+        raise TypeError("sqlglot.expressions.core.In object expected; got None")
+
+    monkeypatch.setattr(sqlglot, "parse_one", parser_type_error)
+
+    with pytest.raises(SQLSyntaxError, match="object expected"):
+        extract_tables_and_columns("SELECT 1", ["clickhouse"], {})
+
+
+def test_clickhouse_tolerant_parse_skips_unsupported_predicates() -> None:
+    """Unsupported ClickHouse predicates preserve the query's source table."""
+    result = extract_tables_and_columns(
+        "SELECT * FROM events.alerts HAVING "
+        "globalNotIn(toString(cityHash64(client_id)), `_data_123`)",
+        ["clickhouse"],
+        {},
+    )
+
+    assert set(result.tables) == {"events.alerts"}
+
+
+def test_clickhouse_array_lambda_scope_warning_is_not_emitted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A JSON value in ARRAY_FIRST is not a query scope and must stay quiet."""
+    with caplog.at_level("WARNING", logger="sqlglot"):
+        result = extract_tables_and_columns(
+            "SELECT * FROM events.alerts WHERE JSON_EXTRACT_SCALAR("
+            "ARRAYFIRST(x -> JSON_EXTRACT_SCALAR(x, '$.Name') = 'RequestType', "
+            "JSONEXTRACTARRAYRAW(ASSUMENOTNULL(ext_prop))), '$.Value') = 'x'",
+            ["clickhouse"],
+            {},
+        )
+
+    assert "events.alerts" in result.tables
+    assert "ext_prop" in result.tables["events.alerts"].columns
+    assert "Cannot traverse scope" not in caplog.text

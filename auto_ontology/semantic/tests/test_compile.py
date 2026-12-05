@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from auto_ontology.semantic import compile as semantic_compile
+from auto_ontology.semantic.attribute_descriptions import DescriptionRun
+from auto_ontology.semantic.sql_attribute_suggester import SqlAttributeSuggestionRun
 
 
 @pytest.fixture(autouse=True)
@@ -50,12 +52,16 @@ def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
         ),
         patch(
             "auto_ontology.semantic.sql_attribute_suggester.suggest_sql_attributes",
-            return_value=0,
+            return_value=SqlAttributeSuggestionRun(0, 0, ()),
         ),
         patch.object(
             semantic_compile, "build_bridge_tables_sql_attributes", return_value=0
         ),
-        patch.object(semantic_compile, "describe_column_attributes", return_value=0),
+        patch.object(
+            semantic_compile,
+            "describe_column_attributes",
+            return_value=DescriptionRun(0, 0, 0, ()),
+        ),
         patch.object(
             semantic_compile,
             "fetch_fallback_term_names_for_database",
@@ -63,11 +69,12 @@ def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
         ),
         caplog.at_level("WARNING", logger="auto_ontology.semantic.compile"),
     ):
-        assert semantic_compile._run_semantic_compilation("dbx") == 1
+        assert semantic_compile._run_semantic_compilation("dbx").tables_compiled == 1
 
     assert events == ["unmatched", "report"]
     assert "1 placeholder Term(s)" in caplog.text
     assert "Order Customer Map" in caplog.text
+    assert "1 placeholder Term(s) require retry" in caplog.text
 
 
 def test_existing_semantic_vectors_are_refreshed_after_compilation() -> None:
@@ -87,12 +94,16 @@ def test_existing_semantic_vectors_are_refreshed_after_compilation() -> None:
         patch.object(semantic_compile, "attach_unmatched_fk_columns", return_value=0),
         patch(
             "auto_ontology.semantic.sql_attribute_suggester.suggest_sql_attributes",
-            return_value=0,
+            return_value=SqlAttributeSuggestionRun(0, 0, ()),
         ),
         patch.object(
             semantic_compile, "build_bridge_tables_sql_attributes", return_value=0
         ),
-        patch.object(semantic_compile, "describe_column_attributes", return_value=0),
+        patch.object(
+            semantic_compile,
+            "describe_column_attributes",
+            return_value=DescriptionRun(0, 0, 0, ()),
+        ),
         patch.object(
             semantic_compile, "fetch_fallback_term_names_for_database", return_value=[]
         ),
@@ -151,6 +162,8 @@ def _run_with_flags(
 ) -> dict[str, MagicMock]:
     """Run a compilation with only the *enabled* flags on; report stage calls."""
     stages = {name: MagicMock(return_value=0) for name in _STAGE_FLAGS}
+    stages["history"].return_value = SqlAttributeSuggestionRun(0, 0, ())
+    stages["describe"].return_value = DescriptionRun(0, 0, 0, ())
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: key in enabled)
     with (
         patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),

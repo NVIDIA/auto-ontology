@@ -27,6 +27,7 @@ from auto_ontology.catalog.model.query import Query
 from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
     ExtractionResult,
+    SQLSyntaxError,
     extract_tables_and_columns,
 )
 from auto_ontology.catalog.parsers.query_comparator import (
@@ -35,6 +36,39 @@ from auto_ontology.catalog.parsers.query_comparator import (
 )
 
 logger = logging.getLogger(__name__)
+_FAILED_QUERY_LOG_EXAMPLES = 5
+
+
+class _BoundedQueryParseLog:
+    """Count query-history failures while keeping representative examples."""
+
+    def __init__(self) -> None:
+        self.failed = 0
+        self._errors: dict[str, tuple[str, int]] = {}
+
+    def record(self, error: SQLSyntaxError, sql_text: str) -> None:
+        self.failed += 1
+        key = str(error).splitlines()[0]
+        example, count = self._errors.get(key, (sql_text, 0))
+        self._errors[key] = (example, count + 1)
+
+    def report(self) -> None:
+        if not self.failed:
+            return
+        logger.warning(
+            "Query history parse completed with %d failure(s) across %d error class(es)",
+            self.failed,
+            len(self._errors),
+        )
+        for error, (sql_text, count) in list(self._errors.items())[
+            :_FAILED_QUERY_LOG_EXAMPLES
+        ]:
+            logger.warning(
+                "Query parse failure (%d occurrence(s)): %s — SQL: %s",
+                count,
+                error,
+                " ".join(sql_text.split())[:500],
+            )
 
 
 def parse_query_slim(
@@ -352,6 +386,7 @@ def parse_queries_df(
     queries_df: pd.DataFrame,
     schemas: dict,
     sqls_tbls_df: pd.DataFrame | None = None,
+    parse_log: _BoundedQueryParseLog | None = None,
 ) -> list[dict[str, str]]:
     """Parse rows from *queries_df* and accumulate unique queries in *parsed_queries*.
 
@@ -417,9 +452,15 @@ def parse_queries_df(
             parsed_queries[query_obj.id] = query_obj
             tbl_key = frozenset(query_obj.get_tables_ids())
             table_index[tbl_key].append(query_obj.id)
-        except Exception as err:
-            logger.info("Failed parsing query")
-            logger.exception(err)
+        except SQLSyntaxError as err:
+            if parse_log is None:
+                logger.warning("Query parse skipped: %s", str(err).splitlines()[0])
+                logger.debug("Unparseable query: %s", sql_text, exc_info=True)
+            else:
+                parse_log.record(err, sql_text)
+            failed_queries.append(row)
+        except Exception:
+            logger.exception("Unexpected failure parsing query")
             failed_queries.append(row)
     return failed_queries
 
@@ -427,6 +468,7 @@ def parse_queries_df(
 def populate_queries(schemas, queries_df, num_workers, dialects):
     before = time.time()
     logger.info(f"Starting to parse {len(queries_df)} queries.")
+    parse_log = _BoundedQueryParseLog()
 
     failed_queries: list[dict[str, str]] = []
     if not queries_df.empty:
@@ -441,6 +483,7 @@ def populate_queries(schemas, queries_df, num_workers, dialects):
                 queries_df=pd.DataFrame(chunk),
                 schemas=schemas,
                 sqls_tbls_df=sqls_tbls_df,
+                parse_log=parse_log,
             )
             failed_queries += chunk_failed
 
@@ -464,4 +507,5 @@ def populate_queries(schemas, queries_df, num_workers, dialects):
 
     logger.info(f"Time took to parse and insert queries: {time.time() - before}")
     logger.info("Finished inserting the queries into the graph.")
+    parse_log.report()
     return failed_queries
