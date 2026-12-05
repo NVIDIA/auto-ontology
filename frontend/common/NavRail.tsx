@@ -45,9 +45,9 @@ const navItems: NavItem[] = [
 	},
 ];
 
-const TILE = 'relative block size-9 max-w-none shrink-0';
+const TILE = 'relative size-9 max-w-none shrink-0';
 
-const TILE_CLIP = 'block w-9 shrink-0';
+const TILE_CLIP = 'w-9 shrink-0';
 
 // Open, the label's color carries on from the icon tile. The tile's own rounded
 // right corners would leave a notch where the two meet, so these two corner
