@@ -260,11 +260,20 @@ def test_kpi_keeps_a_small_value_that_two_decimals_would_round_to_zero() -> None
     ]
 
 
-def test_kpi_still_shows_float_noise_as_zero() -> None:
-    df = pd.DataFrame({"balance": [0.1 + 0.2 - 0.3]})
-    spec = build_chart_spec(df, _plot(plot_type="kpi", title="Balance"))
+def test_kpi_never_shows_a_nonzero_value_as_zero() -> None:
+    # Below a millionth the positional form would run to a long row of zeros,
+    # so these switch to an exponent. Float noise like 0.1 + 0.2 - 0.3 stays
+    # visible as such (5.55e-17) rather than reading as a real zero.
+    df = pd.DataFrame(
+        {"tiny": [-5e-7], "noise": [0.1 + 0.2 - 0.3], "round": [1.004e-7]}
+    )
+    spec = build_chart_spec(df, _plot(plot_type="kpi", title="Tiny"))
 
-    assert spec["kpis"] == [{"label": "balance", "value": "0.00"}]
+    assert spec["kpis"] == [
+        {"label": "tiny", "value": "-5e-07"},
+        {"label": "noise", "value": "5.55e-17"},
+        {"label": "round", "value": "1e-07"},
+    ]
 
 
 def test_kpi_captions_the_grouping_column_instead_of_tiling_it() -> None:
