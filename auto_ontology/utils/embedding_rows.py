@@ -139,9 +139,18 @@ class CatalogEmbeddingRowsOp:
                 column_description = (
                     "" if pd.isna(v := column.get("description")) else str(v).strip()
                 )
-                sample_values = (
+                column_sample_values = (
                     parse_sample_values(column.get("sample_values")) or []
-                )[:5]
+                )
+                # Complete LowCardinality vocabularies are part of the
+                # ontology record. Keep them visible to the embedding that uses
+                # that record rather than silently trimming to five values.
+                capped = len(
+                    column_sample_values
+                ) > 5 and not data_type.casefold().startswith("lowcardinality(")
+                sample_values = (
+                    column_sample_values[:5] if capped else column_sample_values
+                )
                 column_text = build_column_text(
                     column_name=column_name,
                     column_description=column_description,

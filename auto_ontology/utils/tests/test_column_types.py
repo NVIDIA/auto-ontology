@@ -38,6 +38,18 @@ def test_text_columns_are_editable(data_type: str) -> None:
     assert sample_values_editable(data_type) is True
 
 
+@pytest.mark.parametrize(
+    "data_type",
+    [
+        "LowCardinality(String)",
+        "LowCardinality(Nullable(String))",
+        "Nullable(LowCardinality(String))",
+    ],
+)
+def test_clickhouse_low_cardinality_strings_are_editable(data_type: str) -> None:
+    assert sample_values_editable(data_type) is True
+
+
 @pytest.mark.parametrize("data_type", ["json", "jsonb", "VARIANT", "xml"])
 def test_semi_structured_columns_are_editable(data_type: str) -> None:
     """A JSONB or VARIANT value may be a bare string, so text fits them too."""

@@ -29,6 +29,8 @@ from typing import Any
 from sqlalchemy import and_, func, literal, select
 
 from auto_ontology.catalog.constants import Edges, Labels
+from auto_ontology.catalog.parsers.sql_profile import classify_sql
+from auto_ontology.connectors import get_connectors
 from auto_ontology.dal import schema as s
 
 # Private on purpose, and imported across modules on purpose: these are the one
@@ -66,6 +68,7 @@ from auto_ontology.semantic.constants import (
 # of the zone-resolution rule is how a viewer ends up seeing a chip on one
 # screen and not another.
 from auto_ontology.dal.zones import fetch_table_zones_map  # noqa: F401
+from auto_ontology.server.sql_utils import get_dialects
 
 logger = logging.getLogger(__name__)
 
@@ -115,34 +118,61 @@ def _shared_sql_pairs(table_filter=None):
 
 
 def _fk_column_pairs(table_filter=None):
-    """Foreign-key column pairs whose two columns live on different tables."""
+    """Declared and semantic FK column pairs on different tables.
+
+    A ``SEMANTIC_FK`` points at a ``ColumnAttribute``. Its target Column is
+    recovered through ``column__has_attribute``, where the attribute names the
+    column that owns that identity. Including both link kinds is required for
+    sources such as ClickHouse that declare no database FKs at all; otherwise
+    the graph's related-table count can include an inferred connection whose
+    edge carries no column pair to display.
+    """
     source_column = s.catalog_column.alias("fk_source_column")
-    target_column = s.catalog_column.alias("fk_target_column")
-    statement = (
-        select(
-            source_column.c.table_id.label("source"),
-            target_column.c.table_id.label("target"),
-            source_column.c.name.label("source_column"),
-            target_column.c.name.label("target_column"),
-            source_column.c.sample_values.label("source_sample_values"),
-            target_column.c.sample_values.label("target_sample_values"),
+    declared_target = s.catalog_column.alias("fk_declared_target_column")
+    semantic_target = s.catalog_column.alias("fk_semantic_target_column")
+    declared = select(
+        source_column.c.table_id.label("source"),
+        declared_target.c.table_id.label("target"),
+        source_column.c.name.label("source_column"),
+        declared_target.c.name.label("target_column"),
+        source_column.c.sample_values.label("source_sample_values"),
+        declared_target.c.sample_values.label("target_sample_values"),
+    ).select_from(
+        s.column__foreign_key.join(
+            source_column,
+            source_column.c.id == s.column__foreign_key.c.source_column_id,
+        ).join(
+            declared_target,
+            declared_target.c.id == s.column__foreign_key.c.target_column_id,
         )
-        .select_from(
-            s.column__foreign_key.join(
-                source_column,
-                source_column.c.id == s.column__foreign_key.c.source_column_id,
-            ).join(
-                target_column,
-                target_column.c.id == s.column__foreign_key.c.target_column_id,
-            )
-        )
-        .where(source_column.c.table_id != target_column.c.table_id)
-        .distinct()
     )
+    semantic = select(
+        source_column.c.table_id.label("source"),
+        semantic_target.c.table_id.label("target"),
+        source_column.c.name.label("source_column"),
+        semantic_target.c.name.label("target_column"),
+        source_column.c.sample_values.label("source_sample_values"),
+        semantic_target.c.sample_values.label("target_sample_values"),
+    ).select_from(
+        s.column__semantic_fk.join(
+            source_column,
+            source_column.c.id == s.column__semantic_fk.c.column_id,
+        )
+        .join(
+            s.column__has_attribute,
+            s.column__has_attribute.c.attribute_id
+            == s.column__semantic_fk.c.attribute_id,
+        )
+        .join(
+            semantic_target,
+            semantic_target.c.id == s.column__has_attribute.c.column_id,
+        )
+    )
+    statement = select(declared.union(semantic).subquery("fk_column_pairs"))
     if table_filter is not None:
-        statement = statement.where(
-            source_column.c.table_id.in_(table_filter),
-            target_column.c.table_id.in_(table_filter),
+        pairs = statement.subquery("fk_pairs")
+        return select(pairs).where(
+            pairs.c.source.in_(table_filter), pairs.c.target.in_(table_filter)
         )
     return statement
 
@@ -380,6 +410,7 @@ def fetch_data_exploration_edges(
                 "source": key[0],
                 "target": key[1],
                 "queries": [],
+                "query_profiles": [],
                 "via_foreign_key": False,
                 "foreign_keys": [],
                 "relationship_types": [Edges.SQL],
@@ -387,6 +418,13 @@ def fetch_data_exploration_edges(
         )
         if row["sql_full_query"] not in edge["queries"]:
             edge["queries"].append(row["sql_full_query"])
+            profile = classify_sql(row["sql_full_query"])
+            edge["query_profiles"].append(
+                {
+                    "sql": row["sql_full_query"],
+                    "profile": profile.as_dict() if profile else None,
+                }
+            )
 
     for row in fk_rows:
         a, b = row["source"], row["target"]
@@ -408,6 +446,7 @@ def fetch_data_exploration_edges(
                 "source": key[0],
                 "target": key[1],
                 "queries": [],
+                "query_profiles": [],
                 "via_foreign_key": True,
                 "foreign_keys": [],
                 "relationship_types": [Edges.FOREIGN_KEY],
@@ -421,6 +460,27 @@ def fetch_data_exploration_edges(
             edge["foreign_keys"].append(detail)
 
     return sorted(edges.values(), key=lambda edge: (edge["source"], edge["target"]))
+
+
+def _sql_dialects(database_name: str | None) -> list[str]:
+    """Dialects used to parse stored SQL for a catalog database.
+
+    A catalog database name can differ from the connector's registered
+    ``database_name`` (ClickHouse catalogs often expose logical database
+    schemas). Prefer the configured match, then every active connector, then
+    the generic parser so a readable statement still gets a structural profile.
+    """
+    configured = get_dialects(database_name) if database_name else []
+    return list(
+        dict.fromkeys(
+            [
+                *configured,
+                *(connector.dialect for connector in get_connectors()),
+                "",
+                "postgres",
+            ]
+        )
+    )
 
 
 def fetch_table_exploration_details(
@@ -451,6 +511,20 @@ def fetch_table_exploration_details(
     resolved = resolve_accessible_catalog_ids(zone_ids)
     if resolved is not None and table_id not in resolved["table_ids"]:
         return {"queries": [], "terms": [], "terms_total": 0}
+
+    database_row = store().query_read(
+        select(s.catalog_database.c.name)
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            ).join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(s.catalog_table.c.id == table_id)
+    )
+    dialects = _sql_dialects(database_row[0]["name"] if database_row else None)
 
     queries = store().query_read(
         select(s.sql_query.c.id, s.sql_query.c.sql_full_query.label("sql"))
@@ -490,7 +564,15 @@ def fetch_table_exploration_details(
 
     return {
         "queries": [
-            {"id": row["id"] or "", "sql": row["sql"] or ""}
+            {
+                "id": row["id"] or "",
+                "sql": row["sql"] or "",
+                "profile": (
+                    profile.as_dict()
+                    if (profile := classify_sql(row["sql"] or "", dialects))
+                    else None
+                ),
+            }
             for row in queries
             if row["sql"]
         ],

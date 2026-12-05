@@ -18,7 +18,9 @@ from unittest.mock import MagicMock
 import pytest
 
 import auto_ontology.semantic.compile as compile_mod
+from auto_ontology.semantic.attribute_descriptions import DescriptionRun
 from auto_ontology.semantic.pipeline import TableCompilationError
+from auto_ontology.semantic.sql_attribute_suggester import SqlAttributeSuggestionRun
 
 _STAGES = (
     "resolve_term_families",
@@ -36,9 +38,12 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     import auto_ontology.semantic.sql_attribute_suggester as suggester
 
     mocks = {name: MagicMock(return_value=0) for name in _STAGES}
+    mocks["describe_column_attributes"].return_value = DescriptionRun(0, 0, 0, ())
     for name, mock in mocks.items():
         monkeypatch.setattr(compile_mod, name, mock)
-    mocks["suggest_sql_attributes"] = MagicMock(return_value=0)
+    mocks["suggest_sql_attributes"] = MagicMock(
+        return_value=SqlAttributeSuggestionRun(0, 0, ())
+    )
     monkeypatch.setattr(
         suggester, "suggest_sql_attributes", mocks["suggest_sql_attributes"]
     )
@@ -102,7 +107,9 @@ def test_a_clean_pass_still_reports_success(
     monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *a, **k: 5)
 
     with caplog.at_level(logging.INFO, logger="auto_ontology.semantic.compile"):
-        assert compile_mod.run_semantic_compilation("wwi") == 5
+        result = compile_mod.run_semantic_compilation("wwi")
+    assert result.tables_compiled == 5
+    assert result.complete
 
     assert "Semantic calculation finished successfully" in caplog.text
 
@@ -118,3 +125,46 @@ def test_a_cancelled_pass_with_failures_still_raises(
         compile_mod.run_semantic_compilation("wwi")
 
     assert stages["resolve_semantic_fks"].call_count == 0
+
+
+def test_exhausted_description_batches_make_the_result_partial(
+    monkeypatch: pytest.MonkeyPatch,
+    stages: dict[str, MagicMock],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *a, **k: 0)
+    stages["describe_column_attributes"].return_value = DescriptionRun(
+        written=12,
+        failed_batches=2,
+        failed_attributes=25,
+        failed_names=("account_id", "owner_id"),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="auto_ontology.semantic.compile"):
+        result = compile_mod.run_semantic_compilation("wwi")
+
+    assert result.partial_failures == 25
+    assert not result.complete
+    assert (
+        "Semantic calculation finished partially: 25 unfinished model item(s)"
+        in caplog.text
+    )
+    assert "Semantic calculation finished successfully" not in caplog.text
+    assert "account_id, owner_id" in caplog.text
+
+
+def test_exhausted_sql_attribute_terms_make_the_result_partial(
+    monkeypatch: pytest.MonkeyPatch,
+    stages: dict[str, MagicMock],
+) -> None:
+    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *a, **k: 0)
+    stages["suggest_sql_attributes"].return_value = SqlAttributeSuggestionRun(
+        written=3,
+        failed_terms=2,
+        failed_term_names=("Alert", "Process Event"),
+    )
+
+    result = compile_mod.run_semantic_compilation("wwi")
+
+    assert result.partial_failures == 2
+    assert "2 SqlAttribute term(s) failed" in result.failure_detail

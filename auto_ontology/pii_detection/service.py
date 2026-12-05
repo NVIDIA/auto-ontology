@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,10 +32,14 @@ from auto_ontology.pii_detection.models import ColumnInput, PiiStatus
 logger = logging.getLogger(__name__)
 
 AUTO_TAG_THRESHOLD = 0.9
-# Same size as the DAL ``IN`` batches: classify, tag, and mark this many
-# columns before the next chunk, so a later failure still keeps earlier
-# ``pii_processed`` marks and the next ingest can continue.
-PII_COLUMN_BATCH = IN_QUERY_BATCH
+# Classify, tag, and mark this many columns before the next chunk, so a later
+# failure still keeps earlier ``pii_processed`` marks and the next ingest can
+# continue. The default matches the DAL ``IN`` batches; smaller operator-set
+# chunks make long model-backed passes checkpoint more frequently.
+PII_COLUMN_BATCH = max(
+    1,
+    min(IN_QUERY_BATCH, int(os.environ.get("PII_COLUMN_BATCH", IN_QUERY_BATCH))),
+)
 
 
 @dataclass(frozen=True, slots=True)

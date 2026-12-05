@@ -27,6 +27,8 @@ and rely solely on ``qualify()``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
+import re
 
 import sqlglot
 from sqlglot import exp
@@ -43,6 +45,81 @@ class SQLSyntaxError(ValueError):
     validation outcomes precisely instead of treating an unparseable query
     the same as a parseable query that references no known tables.
     """
+
+
+_INSERT_COLUMNS = re.compile(
+    r"^(\s*INSERT\s+INTO\s+[^\s(]+(?:\s*\.\s*[^\s(]+)?\s*\([^)]*\))\s+"
+    r"(?:(VALUES|FORMAT)\b.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+_SQLGLOT_SCOPE_WARNING = re.compile(
+    r"^Cannot traverse scope .* with type ",
+    re.IGNORECASE,
+)
+
+
+class _QuietScopeTraversalFalsePositives(logging.Filter):
+    """Hide SQLGlot's recoverable value-position scope scan notices.
+
+    SQLGlot's scope walker warns when it encounters expressions in value
+    position (JSON casts, lambdas, condition operands) that are not query
+    roots. It then continues successfully. These notices do not mean a query
+    was rejected; actual parser errors still use ERROR and are counted by the
+    catalog parser.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.WARNING:
+            return True
+        return not _SQLGLOT_SCOPE_WARNING.search(record.getMessage())
+
+
+_KNOWN_SCOPE_FALSE_POSITIVES = _QuietScopeTraversalFalsePositives()
+
+
+def _install_sqlglot_log_filter() -> None:
+    # The pure-Python and mypyc builds of SQLGlot use different logger names.
+    # Attach the same narrow filter to both supported paths.
+    for logger_name in ("sqlglot", "sqlglot.optimizer.scope"):
+        sqlglot_logger = logging.getLogger(logger_name)
+        if _KNOWN_SCOPE_FALSE_POSITIVES not in sqlglot_logger.filters:
+            sqlglot_logger.addFilter(_KNOWN_SCOPE_FALSE_POSITIVES)
+
+
+_CLICKHOUSE_INLINE_ALIAS = re.compile(
+    r"(`[^`]+`)\s+AS\s+`__table\d+`",
+    re.IGNORECASE,
+)
+
+
+_POSITION_ARGUMENT_ALIAS = re.compile(
+    r"(\bposition\s*\()\s*(.+?)\s+AS\s+(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\s*,",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _normalize_clickhouse_for_parse(sql: str) -> str:
+    """Make a bodyless ClickHouse write observable without executing it.
+
+    Query-log rows can omit values or end at a binary ``FORMAT`` payload.
+    SQLGlot tolerates those tails in warning mode, but a literal placeholder
+    lets the recovered insert retain its target table without inventing a
+    column reference. The stored query text remains unchanged.
+    """
+    _install_sqlglot_log_filter()
+    normalized = _CLICKHOUSE_INLINE_ALIAS.sub(r"\1", sql)
+    normalized = _POSITION_ARGUMENT_ALIAS.sub(r"\1\2,", normalized)
+    match = _INSERT_COLUMNS.match(normalized)
+    if match is None:
+        return normalized
+    prefix = match.group(1)
+    first_column = re.search(r"\(\s*([^,\s)]+)", prefix)
+    if first_column is None:
+        return normalized
+    column = first_column.group(1)
+    return f"{prefix} VALUES (NULL AS {column})"
 
 
 @dataclass
@@ -604,10 +681,28 @@ def extract_tables_and_columns(
     last_err: Exception | None = None
     for i, dialect in enumerate(dialects):
         try:
-            statement = sqlglot.parse_one(sql, dialect=dialect)
+            parse_sql = (
+                _normalize_clickhouse_for_parse(sql) if dialect == "clickhouse" else sql
+            )
+            # This path builds its own best-effort AST. SQLGlot's WARN mode
+            # emits parser diagnostics even when it recovers, which turned a
+            # large query log into hundreds of operational ERROR lines while
+            # returning the same recovered statement used by IGNORE mode.
+            statement = sqlglot.parse_one(
+                parse_sql,
+                dialect=dialect,
+                error_level=sqlglot.ErrorLevel.IGNORE,
+            )
             dialect_used = dialect
             break
-        except (ParseError, TokenError) as err:
+        except (ParseError, TokenError, TypeError) as err:
+            # SQLGlot's ClickHouse GLOBAL IN path can raise a bare TypeError
+            # instead of ParseError. Keep this narrow so an unrelated
+            # programming error is not mislabeled as malformed query history.
+            if isinstance(err, TypeError) and "object expected; got None" not in str(
+                err
+            ):
+                raise
             last_err = err
             is_last_dialect = i == len(dialects) - 1
             if is_last_dialect:

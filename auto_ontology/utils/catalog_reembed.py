@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 def refresh_catalog_embeddings(node_ids: list[str]) -> None:
-    """Delete stale VDB rows, re-embed, and append Table/Column rows."""
+    """Re-embed Table/Column rows and replace any prior vector with their id."""
     unique_ids = set(dict.fromkeys(node_ids))
 
     # CatalogEmbeddingRowsOp builds a column's row only under its table, so a
@@ -58,10 +58,6 @@ def refresh_catalog_embeddings(node_ids: list[str]) -> None:
     if not records:
         return
 
-    # Embedded before anything is deleted, so a failed embed leaves the old rows.
     rows = embed_rows(records, get_embed_params(), what="tabular")
-
     vdb = get_data_vdb()
-    for nid in unique_ids:
-        vdb.delete_by_id(nid)
-    write_embedded_rows(vdb, rows)
+    write_embedded_rows(vdb, rows, upsert=True)

@@ -49,6 +49,7 @@ def test_a_column_alone_is_refreshed_through_its_table() -> None:
         catalog_reembed.refresh_catalog_embeddings(["c2"])
 
     fetch.assert_called_once_with(["c2", "t1"])
-    vdb.delete_by_id.assert_called_once_with("c2")
+    vdb.delete_by_id.assert_not_called()
     (written,) = write.call_args.args[1:]
+    assert write.call_args.kwargs == {"upsert": True}
     assert [row["metadata"]["id"] for row in written] == ["c2"]

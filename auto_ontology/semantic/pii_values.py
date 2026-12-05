@@ -38,7 +38,10 @@ from auto_ontology.dal.pii import (
     clear_values_of_pii_columns,
     fetch_attributes_of_pii_columns,
 )
-from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+from auto_ontology.dal.terms import (
+    _embedding_input_from_table_attrs,
+    fetch_terms_and_attributes_for_table,
+)
 from auto_ontology.semantic.embed import (
     SAMPLE_VALUES_MARKER,
     SemanticEmbedder,
@@ -143,6 +146,7 @@ def _reembed_attributes(
 ) -> int:
     """Write fresh vectors for the *attribute_ids* of *table_id*."""
     terms, attrs = fetch_terms_and_attributes_for_table(table_id)
+    attrs = _embedding_input_from_table_attrs(attrs)
     synonyms = {term["name"]: term.get("synonyms") or [] for term in terms}
     by_term: dict[str | None, list[dict]] = defaultdict(list)
     for attr in attrs:

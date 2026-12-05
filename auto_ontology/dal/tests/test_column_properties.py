@@ -81,6 +81,7 @@ def _row(column_id: str) -> dict:
     return store().query_read(
         select(
             s.catalog_column.c.sample_values,
+            s.catalog_column.c.distinct_values,
             s.catalog_column.c.is_unique,
             s.catalog_column.c.distinct_ratio,
             s.catalog_column.c.format,
@@ -101,6 +102,37 @@ def test_store_column_sample_values_writes_json_encoded_lists(world) -> None:
 
     row = _row(world.columns["orders.status"])
     assert json.loads(row["sample_values"]) == ["open", "closed"]
+
+
+def test_merge_column_sample_values_preserves_existing_and_adds_new(world) -> None:
+    world.table("orders")
+    world.column("orders", "status")
+    orders = world.tables["orders"]
+    d.store_column_sample_values(orders, {"status": ["open", "closed"]})
+
+    d._merge_column_sample_values(orders, {"status": ["closed", "banned", "pending"]})
+
+    row = _row(world.columns["orders.status"])
+    assert json.loads(row["sample_values"]) == [
+        "open",
+        "closed",
+        "banned",
+        "pending",
+    ]
+
+
+def test_merge_column_sample_values_is_idempotent(world) -> None:
+    world.table("orders")
+    world.column("orders", "status")
+    orders = world.tables["orders"]
+
+    d._merge_column_sample_values(orders, {"status": ["open", "closed"]})
+    d._merge_column_sample_values(orders, {"status": ["closed", "open"]})
+
+    assert json.loads(_row(world.columns["orders.status"])["sample_values"]) == [
+        "open",
+        "closed",
+    ]
 
 
 def test_store_column_sample_values_is_a_noop_for_empty_input(world) -> None:
@@ -147,6 +179,19 @@ def test_store_column_distinct_ratios_writes_the_measured_share(world) -> None:
 
     assert _row(world.columns["orders.id"])["distinct_ratio"] == 1.0
     assert _row(world.columns["orders.email"])["distinct_ratio"] == 0.97
+
+
+def test_merge_column_distinct_values_preserves_existing_and_adds_new(world) -> None:
+    world.table("orders")
+    world.column("orders", "status")
+    orders = world.tables["orders"]
+    d.store_column_distinct_values(orders, {"status": ["open", "closed"]})
+
+    d._merge_column_distinct_values(orders, {"status": ["closed", "banned"]})
+
+    row = _row(world.columns["orders.status"])
+    assert row["sample_values"] is None
+    assert json.loads(row["distinct_values"]) == ["open", "closed", "banned"]
 
 
 def test_store_column_distinct_values_keeps_them_apart_from_samples(world) -> None:

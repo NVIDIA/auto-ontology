@@ -266,6 +266,35 @@ def test_bucketing_is_case_insensitive() -> None:
     assert len(out) == 2, "the column must attach despite the case difference"
 
 
+def test_low_cardinality_sample_values_are_not_capped_at_five() -> None:
+    tables = _tables(
+        {
+            "id": "t1",
+            "table_name": "alerts",
+            "table_schema": "events",
+            "description": "",
+        }
+    )
+    columns = pd.DataFrame(
+        [
+            {
+                "id": "c1",
+                "table_name": "alerts",
+                "table_schema": "events",
+                "column_name": "severity",
+                "data_type": "LowCardinality(String)",
+                "description": None,
+                "sample_values": '["low", "medium", "high", "critical", "unknown", "other"]',
+            }
+        ]
+    )
+
+    out = _op().process((tables, columns))
+
+    text = out.iloc[1]["text"]
+    assert "sample_values: low, medium, high, critical, unknown, other" in text
+
+
 def test_sample_values_are_capped_at_five() -> None:
     tables = _tables(
         {"id": "t1", "table_name": "t", "table_schema": "s", "description": ""}

@@ -25,7 +25,10 @@ from auto_ontology.dal.attributes import (
     merge_column_attribute,
 )
 from auto_ontology.dal.datasources import fetch_table_by_id, fetch_table_context
-from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+from auto_ontology.dal.terms import (
+    _embedding_input_from_table_attrs,
+    fetch_terms_and_attributes_for_table,
+)
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.deterministic import (
@@ -198,6 +201,7 @@ def _attach_to_new_term(
 def _embed_table_terms(table: dict[str, Any], embedder: SemanticEmbedder) -> None:
     try:
         terms, attrs = fetch_terms_and_attributes_for_table(table["id"])
+        attrs = _embedding_input_from_table_attrs(attrs)
         attrs_by_term: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for attr in attrs:
             if attr.get("term_name"):

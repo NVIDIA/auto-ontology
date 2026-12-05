@@ -64,6 +64,13 @@ def _type_tokens(data_type: str) -> set[str]:
     # stand for, whatever its element type is.
     if lowered.endswith("[]") or lowered.startswith(("_", "array<", "struct<", "map<")):
         return set()
+    # ClickHouse dictionary types are ordinary string values to this type
+    # editor. Peel LowCardinality and Nullable wrappers, then read the base
+    # ``String`` token.
+    while lowered.startswith(("lowcardinality(", "nullable(")) and lowered.endswith(
+        ")"
+    ):
+        lowered = lowered[lowered.find("(") + 1 : -1].strip()
     base, _, _params = lowered.partition("(")
     return set(_TYPE_TOKEN.findall(base))
 

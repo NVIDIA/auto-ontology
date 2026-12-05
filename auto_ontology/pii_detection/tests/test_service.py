@@ -341,3 +341,14 @@ def test_a_tag_failure_does_not_mark_that_batch(
         service.detect_and_tag_pii(frame, detector=PiiDetector())
 
     assert processed == [["email-1"]]
+
+
+def test_pii_batch_size_can_be_reduced_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+
+    monkeypatch.setenv("PII_COLUMN_BATCH", "25")
+    reloaded = importlib.reload(service)
+
+    assert reloaded.PII_COLUMN_BATCH == 25

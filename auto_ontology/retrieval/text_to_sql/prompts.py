@@ -76,6 +76,20 @@ _POSTGRES_DIALECT_RULES = (
 )
 
 
+_CLICKHOUSE_DIALECT_RULES = (
+    "**ClickHouse-specific (STRICT — these will error at execution)**\n"
+    "- A String-typed JSON or ``rawdata`` column is one physical column. Keys "
+    "shown in its sample values or description are JSON object fields, not "
+    "separate catalog columns. Extract them with "
+    "`JSONExtractString(col, 'Object Key', 'Field Key')`; use "
+    "`JSONExtractUInt`/`JSONExtractInt`/`JSONExtractBool` only when the value "
+    "type is established. Preserve exact key spelling, including spaces.\n"
+    "- Use `JSONHas(col, 'Object Key', 'Field Key')` for presence checks and "
+    "deliberately represent missing or empty values; do not invent a physical "
+    "column for a nested key.\n\n"
+)
+
+
 # MySQL's ``/`` never truncates to an integer: it returns a DECIMAL with
 # div_precision_increment (by default 4, and Auto Ontology's MySQL connector
 # leaves it there) more decimal places than the dividend (integer
@@ -126,6 +140,8 @@ def format_dialect_rules(dialect: str | None) -> str:
         return _POSTGRES_DIALECT_RULES
     if normalized == "mysql":
         return _MYSQL_DIALECT_RULES
+    if normalized == "clickhouse":
+        return _CLICKHOUSE_DIALECT_RULES
     return ""
 
 

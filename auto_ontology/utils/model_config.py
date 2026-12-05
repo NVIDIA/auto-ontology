@@ -2,20 +2,26 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared resolution of model-endpoint env var triplets.
+"""Shared resolution of model and model-endpoint environment variables.
+
+Chat and embedding roles can use NVIDIA NIM or Amazon Bedrock.
+``MODEL_PROVIDER`` selects the provider, while ``REASONING_PROVIDER``,
+``NON_REASONING_PROVIDER``, and ``EMBED_PROVIDER`` override that choice
+independently. Supported values are ``nvidia`` and ``bedrock``; ``auto``
+preserves the previous behavior by honoring OpenAI-compatible gateway model
+prefixes (``openai/``, ``azure/``, and ``aws/``) and otherwise selecting NVIDIA.
 
 Every triplet (``REASONING``, ``NON_REASONING``, ``EMBED``, ``RERANK``) exposes
 three fields — ``ENDPOINT`` (URL), ``API_KEY``, and ``MODEL`` — as
-``<PREFIX>_<FIELD>`` env vars. Any field left unset falls back to the
-corresponding ``DEFAULT_MODELS_<FIELD>``, so a single ``DEFAULT_MODELS_*`` triplet
-can supply the shared endpoint/key/model for all of them. Each field also falls
-back to its legacy pre-triplet env var name (``NVIDIA_API_KEY`` / ``BASE_URL`` /
-``MODEL_NAME``) for backward compatibility.
+``<PREFIX>_<FIELD>`` environment variables. Endpoint-based roles accept the
+shared ``DEFAULT_MODELS_<FIELD>`` fallback and the legacy pre-triplet names
+(``NVIDIA_API_KEY`` / ``BASE_URL`` / ``MODEL_NAME``). Native Bedrock roles do not
+inherit those NVIDIA values.
 
-When even ``DEFAULT_MODELS_<FIELD>`` is unset, a built-in default is used. There
-are two sets — one for ``sk-`` inference-api keys and one for ``nvapi-``
-integrate/build.nvidia.com keys — and the set is chosen from the API key that
-applies to the same triplet.
+When endpoint values are unset, a built-in default is selected from the
+provider. NVIDIA has separate sets for ``sk-`` inference-api keys and
+``nvapi-`` integrate/build.nvidia.com keys. Bedrock has model defaults that do
+not require an NVIDIA API key.
 """
 
 from __future__ import annotations
@@ -58,6 +64,36 @@ _DEFAULTS_BY_KEY_PREFIX: dict[str, dict[str, str]] = {
 _FALLBACK_KEY_PREFIX = "sk-"
 
 
+# Role built-in defaults for Amazon Bedrock. The default embedder emits the 2048
+# dimensions required by the existing pgvector collections. Reranking remains on
+# its endpoint because Bedrock has no equivalent model used by this pipeline.
+_BEDROCK_DEFAULTS: dict[str, str] = {
+    "REASONING_MODEL": "anthropic.claude-sonnet-5-5",
+    "NON_REASONING_MODEL": "anthropic.claude-sonnet-5-5",
+    "EMBED_MODEL": "amazon.nova-2-multimodal-embeddings-v1:0",
+}
+
+_PROVIDER_PREFIXES = frozenset({"REASONING", "NON_REASONING", "EMBED"})
+_SUPPORTED_PROVIDERS = frozenset({"nvidia", "bedrock", "auto"})
+_GATEWAY_MODEL_PREFIXES = ("openai/", "azure/", "aws/")
+_BEDROCK_MODEL_PREFIXES = (
+    "amazon.",
+    "anthropic.",
+    "cohere.",
+    "deepseek.",
+    "google.",
+    "meta.",
+    "minimax.",
+    "mistral.",
+    "moonshot",
+    "nvidia.",
+    "openai.",
+    "qwen.",
+    "writer.",
+    "xai.",
+    "zai.",
+)
+
 # Legacy (pre-triplet) env var names, still honored so existing deployments and
 # --set nvidiaApiKey / BASE_URL / MODEL_NAME configs keep working.
 _LEGACY_ENV: dict[str, str] = {
@@ -81,7 +117,9 @@ def _resolve_api_key(prefix: str) -> str:
 
 
 def _builtin_default(prefix: str, key: str) -> str:
-    """Built-in default for ``<prefix>_<field>``, chosen by the key prefix."""
+    """Built-in default for ``<prefix>_<field>``, chosen by provider and key."""
+    if model_provider(prefix) == "bedrock":
+        return _BEDROCK_DEFAULTS.get(key, "")
     api_key = _resolve_api_key(prefix)
     for key_prefix, defaults in _DEFAULTS_BY_KEY_PREFIX.items():
         if api_key.startswith(key_prefix):
@@ -89,12 +127,58 @@ def _builtin_default(prefix: str, key: str) -> str:
     return _DEFAULTS_BY_KEY_PREFIX[_FALLBACK_KEY_PREFIX].get(key, "")
 
 
+def _looks_like_bedrock_model(model: str) -> bool:
+    """Whether *model* is a direct Bedrock model or inference-profile id."""
+    lowered = model.strip().casefold()
+    return lowered.startswith(_BEDROCK_MODEL_PREFIXES)
+
+
+def model_provider(prefix: str) -> str:
+    """Resolve the provider for *prefix* from environment configuration.
+
+    ``<PREFIX>_PROVIDER`` takes precedence over ``MODEL_PROVIDER``. The default
+    ``auto`` retains existing deployments: gateway-style model prefixes continue
+    to use the OpenAI-compatible path, direct Bedrock ids select Bedrock, and
+    everything else selects NVIDIA.
+
+    Reranking remains on its resolved endpoint because Bedrock has no equivalent
+    model used by the compilation pipeline.
+    """
+    if prefix not in _PROVIDER_PREFIXES:
+        return "nvidia"
+
+    explicit = (
+        os.environ.get(f"{prefix}_PROVIDER", "").strip().casefold()
+        or os.environ.get("MODEL_PROVIDER", "").strip().casefold()
+        or "auto"
+    )
+    if explicit not in _SUPPORTED_PROVIDERS:
+        supported = ", ".join(sorted(_SUPPORTED_PROVIDERS))
+        raise ValueError(
+            f"{prefix}_PROVIDER/MODEL_PROVIDER must be one of {supported}; "
+            f"got {explicit!r}"
+        )
+    if explicit != "auto":
+        return explicit
+
+    model = os.environ.get(f"{prefix}_MODEL", "") or os.environ.get("MODEL_NAME", "")
+    if _looks_like_bedrock_model(model):
+        return "bedrock"
+    if model.startswith(_GATEWAY_MODEL_PREFIXES):
+        return "gateway"
+    return "nvidia"
+
+
 def resolve(prefix: str, field: str) -> str:
     """Resolve one triplet field.
 
-    Order of precedence: the ``<prefix>_<field>`` env var, then the shared
-    ``DEFAULT_MODELS_<field>``, then a built-in default chosen by whether the
-    triplet's API key is an ``sk-`` or ``nvapi-`` key.
+    A native Bedrock provider uses its role-specific field and provider-aware
+    built-in default, never NVIDIA's shared API-key or endpoint fallback.
+    Otherwise the order is the ``<prefix>_<field>`` env var, the shared
+    ``DEFAULT_MODELS_<field>``, then the provider-aware built-in default.
     """
     key = f"{prefix}_{field}"
-    return os.environ.get(key, "") or _default(field) or _builtin_default(prefix, key)
+    explicit = os.environ.get(key, "")
+    if model_provider(prefix) == "bedrock":
+        return explicit or _builtin_default(prefix, key)
+    return explicit or _default(field) or _builtin_default(prefix, key)
