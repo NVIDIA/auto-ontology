@@ -93,6 +93,50 @@ def test_redact_masks_a_libpq_password_in_the_query_string() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "connection_string",
+    [
+        "postgresql://user:demo&password=tail@db.example/test",
+        "postgresql://user:demo&password=tail@db.example/test?sslmode=require",
+        "postgresql://user:demo\t&password=tail@db.example/test",
+    ],
+)
+def test_redact_masks_a_password_that_looks_like_a_query_param(
+    connection_string: str,
+) -> None:
+    # A hand-written URL may carry "&" and "=" unencoded in the password. The
+    # query masking must not reach into the userinfo and cut the "@" away.
+    redacted = _redact(connection_string)
+
+    assert redacted.startswith("postgresql://user:***@db.example/test")
+    assert "demo" not in redacted
+    assert "tail" not in redacted
+
+
+@pytest.mark.parametrize(
+    "connection_string",
+    [
+        "postgresql://user&password=tail@db.example/test",
+        "postgresql://user&password=tail:demo@db.example/test",
+    ],
+)
+def test_redact_masks_a_query_like_secret_outside_the_password_slot(
+    connection_string: str,
+) -> None:
+    redacted = _redact(connection_string)
+
+    assert "tail" not in redacted
+    assert "demo" not in redacted
+
+
+def test_redact_does_not_raise_on_a_url_urlparse_rejects() -> None:
+    # It runs inside the handler that logs the real connector error, so an
+    # exception here would replace that error.
+    redacted = _redact("postgresql://user:demo&password=ta]il@db.example/test")
+
+    assert "tail" not in redacted
+
+
 def test_connector_failure_logs_the_redacted_password(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

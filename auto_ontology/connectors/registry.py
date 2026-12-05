@@ -83,21 +83,31 @@ def _redact(connection_string: str) -> str:
     and ``sslpassword`` libpq accepts in a Postgres URL), so they are masked
     separately.
     """
-    connection_string = re.sub(
-        r"(truststore_data=)[^&]+", r"\1<keystore>", connection_string
-    )
-    connection_string = re.sub(
+    try:
+        parsed = urlparse(connection_string)
+        has_password = bool(parsed.password)
+    except ValueError:
+        has_password = False
+    if not has_password:
+        return _mask_query_secrets(connection_string)
+    # Mask the password slot first and the query only after the authority. A
+    # hand-written password may hold "&" or "=" unencoded, and a query match
+    # inside it would cut the "@" away and leave part of the password behind.
+    userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
+    username = _mask_query_secrets(userinfo.split(":", 1)[0])
+    netloc = f"{username}:***@{hostinfo}"
+    head, _, rest = parsed._replace(netloc=netloc).geturl().partition(netloc)
+    return head + netloc + _mask_query_secrets(rest)
+
+
+def _mask_query_secrets(text: str) -> str:
+    text = re.sub(r"(truststore_data=)[^&]+", r"\1<keystore>", text)
+    return re.sub(
         r"([?&](?:credentials|private_key|private_key_passphrase"
         r"|truststore_password|password|sslpassword)=)[^&]+",
         r"\1***",
-        connection_string,
+        text,
     )
-    parsed = urlparse(connection_string)
-    if not parsed.password:
-        return connection_string
-    userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
-    username = userinfo.split(":", 1)[0]
-    return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
 
 
 def _schema_filter(connection: dict) -> list[str] | None:
