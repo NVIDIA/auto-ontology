@@ -195,6 +195,48 @@ def test_truncated_rows_are_disclosed_in_the_subtitle() -> None:
     assert spec["subtitle"] == "Top 60 of 70 rows"
 
 
+def test_dropped_series_are_disclosed_in_the_subtitle() -> None:
+    regions = [f"r{i}" for i in range(8)]
+    df = pd.DataFrame(
+        {
+            "year": [2024] * 8 + [2025] * 8,
+            "region": regions * 2,
+            "sales": list(range(1, 17)),
+        }
+    )
+    spec = build_chart_spec(
+        df, _plot(plot_type="bar", x="year", y="sales", hue="region")
+    )
+
+    assert spec is not None
+    assert len(spec["series"]) == 6
+    assert spec["subtitle"] == "Top 6 of 8 series"
+
+
+def test_a_hue_that_repeats_the_x_column_still_charts() -> None:
+    df = pd.DataFrame({"year": [2024, 2025], "sales": [1, 2]})
+    spec = build_chart_spec(df, _plot(plot_type="bar", x="year", y="sales", hue="Year"))
+
+    assert spec is not None
+    assert "subtitle" not in spec
+
+
+def test_a_grouped_chart_within_the_series_cap_has_no_subtitle() -> None:
+    df = pd.DataFrame(
+        {
+            "year": [2024, 2024, 2025, 2025],
+            "region": ["a", "b"] * 2,
+            "sales": [1, 2, 3, 4],
+        }
+    )
+    spec = build_chart_spec(
+        df, _plot(plot_type="bar", x="year", y="sales", hue="region")
+    )
+
+    assert spec is not None
+    assert "subtitle" not in spec
+
+
 def test_bar_truncation_keeps_the_largest_rows_in_their_original_order() -> None:
     """A categorical axis is not a ranking, so it must not be re-sorted."""
     labels = [f"c{i:02d}" for i in range(70)]

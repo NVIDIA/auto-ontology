@@ -302,6 +302,13 @@ def build_chart_spec(
         # result and any caption counting its points understates the total.
         kept = "Last" if plot_type in ORDERED_TYPES else "Top"
         notes.append(f"{kept} {len(data)} of {len(rows)} rows")
+    if hue_col:
+        # _aggregate keeps only the MAX_SERIES largest series; say so, for the
+        # same reason as the rows note above.
+        used = list(dict.fromkeys((x_col, y_col, hue_col)))
+        total_series = df[used].dropna(how="any")[hue_col].nunique()
+        if total_series > len(series):
+            notes.append(f"Top {len(series)} of {total_series} series")
 
     spec: dict[str, Any] = {
         "type": plot_type,
