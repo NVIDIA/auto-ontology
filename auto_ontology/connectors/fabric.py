@@ -346,6 +346,92 @@ def _unmark_placeholders(sql: str, dialect: str) -> tuple[str, list[int]]:
     return sql, [index for _, _, index in found]
 
 
+# Comment attached to every LIMIT in the source before parsing. sqlglot parses
+# ``LIMIT n`` and native ``TOP n`` into the same node, and only a cap that came
+# from LIMIT may be moved; this tag is how the two are told apart.
+_LIMIT_TAG = "__ao_limit"
+
+
+def _tag_limits(sql: str, dialect: str) -> str:
+    """*sql* with a :data:`_LIMIT_TAG` comment right after each LIMIT keyword."""
+    tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
+    ends = [t.end for t in tokens if t.token_type == TokenType.LIMIT]
+    for end in reversed(ends):
+        sql = f"{sql[: end + 1]} /*{_LIMIT_TAG}*/{sql[end + 1 :]}"
+    return sql
+
+
+def _from_limit(limit: exp.Expression | None) -> bool:
+    return limit is not None and _LIMIT_TAG in (limit.comments or [])
+
+
+def _untag_limits(tree: exp.Expression) -> None:
+    for limit in tree.find_all(exp.Limit):
+        if limit.comments:
+            limit.comments = [c for c in limit.comments if c != _LIMIT_TAG] or None
+
+
+def _leftmost_select(node: exp.Expression) -> exp.Select | None:
+    """The SELECT whose list names a set operation's output columns."""
+    while not isinstance(node, exp.Select):
+        if isinstance(node, exp.SetOperation):
+            node = node.this
+        elif isinstance(node, (exp.Subquery, exp.Paren)):
+            node = node.this
+        else:
+            return None
+    return node
+
+
+def _set_output_names(node: exp.SetOperation) -> list[exp.Identifier] | None:
+    """Unique names for a set operation's output columns, as a derived table needs.
+
+    Named columns keep their names, so the outer ORDER BY and the caller's
+    column names still match; an unnamed column gets ``_col<n>`` and a repeated
+    name gets ``<name>_<n>``. ``None`` means a lone ``*`` over one table, whose
+    names are the table's own and already unique.
+
+    Raises:
+        ReadOnlyViolation: the output names cannot be known, so the wrapped
+            query could fail on the server for unnamed or duplicate columns.
+    """
+    first = _leftmost_select(node)
+    refusal = ReadOnlyViolation(
+        "Fabric connector cannot apply a LIMIT to this UNION/INTERSECT/EXCEPT "
+        "without knowing its output column names; list the columns in the "
+        "first SELECT, or write SELECT TOP (n) * FROM (<set operation>) AS s"
+    )
+    if first is None:
+        raise refusal
+    stars = [
+        e
+        for e in first.expressions
+        if isinstance(e, exp.Star)
+        or (isinstance(e, exp.Column) and isinstance(e.this, exp.Star))
+    ]
+    if stars:
+        if len(first.expressions) == 1 and not first.args.get("joins"):
+            return None
+        raise refusal
+    names: list[exp.Identifier] = []
+    seen: set[str] = set()
+    for position, expression in enumerate(first.expressions, start=1):
+        # T-SQL names a column by its alias or, for a bare column reference,
+        # the column's own name; any other expression is unnamed.
+        if isinstance(expression, exp.Alias):
+            name = expression.alias
+        elif isinstance(expression, exp.Column):
+            name = expression.name
+        else:
+            name = ""
+        name = name or f"_col{position}"
+        if name.lower() in seen:
+            name = f"{name}_{position}"
+        seen.add(name.lower())
+        names.append(exp.to_identifier(name, quoted=True))
+    return names
+
+
 def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
     """Make a trailing LIMIT cap the whole set operation, not its last arm.
 
@@ -353,28 +439,36 @@ def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
     ORDER BY before it) on the last arm, which would render as a TOP on that arm
     alone. T-SQL has no per-arm cap without parentheses, so such a cap always
     meant the whole result: wrap the set operation in an outer query that
-    orders and caps it.
+    orders and caps it. A native ``TOP`` on the last arm is that arm's own and
+    stays put. Nested set operations are handled innermost first, so each
+    keeps its own cap.
     """
-    for node in list(tree.find_all(exp.SetOperation)):
+    # find_all is breadth-first, so reversed it visits children before parents.
+    wrapped = 0
+    for node in reversed(list(tree.find_all(exp.SetOperation))):
         arm = node.expression
-        if not isinstance(arm, exp.Select) or arm.args.get("limit") is None:
+        if not isinstance(arm, exp.Select) or not _from_limit(arm.args.get("limit")):
             continue
+        names = _set_output_names(node)
         limit = arm.args["limit"].pop()
         order = arm.args.get("order")
         if order is not None:
             order.pop()
-        outer = exp.select("*").from_(
-            exp.Subquery(
-                this=node.copy(),
-                alias=exp.TableAlias(this=exp.to_identifier("_ao_set")),
-            )
-        )
+            # The outer query sees only the derived table's columns.
+            for column in order.find_all(exp.Column):
+                column.set("table", None)
+        wrapped += 1
+        alias = exp.TableAlias(this=exp.to_identifier(f"_ao_set{wrapped}"))
+        if names is not None:
+            alias.set("columns", names)
+        outer = exp.select("*").from_(exp.Subquery(this=node.copy(), alias=alias))
         if order is not None:
             outer.set("order", order)
         outer.set("limit", limit)
         if node is tree:
-            return outer
-        node.replace(outer)
+            tree = outer
+        else:
+            node.replace(outer)
     return tree
 
 
@@ -435,12 +529,16 @@ def prepare_statement(
                 "LIMIT (e.g. 'LIMIT 100'), or write the query with TOP (?) "
                 "and no LIMIT"
             )
-    if tree.find(exp.Placeholder) is None:
-        return _cap_set_operations(tree).sql(dialect=dialect), parameters
-    marked = sqlglot.parse_one(_mark_placeholders(sql, dialect), read=dialect)
-    statement, order = _unmark_placeholders(
-        _cap_set_operations(marked).sql(dialect=dialect), dialect
+    has_placeholders = tree.find(exp.Placeholder) is not None
+    text = _mark_placeholders(sql, dialect) if has_placeholders else sql
+    rewritten = _cap_set_operations(
+        sqlglot.parse_one(_tag_limits(text, dialect), read=dialect)
     )
+    _untag_limits(rewritten)
+    rendered = rewritten.sql(dialect=dialect)
+    if not has_placeholders:
+        return rendered, parameters
+    statement, order = _unmark_placeholders(rendered, dialect)
     if parameters is None:
         return statement, None
     if sorted(set(order)) != list(range(len(parameters))):

@@ -173,13 +173,7 @@ The service principal needs:
   lakehouse shared with it directly; and
 - **read access through the SQL endpoint** (`ReadData`, "Read all data using
   SQL"), which the Viewer role includes, plus `SELECT` on any objects
-  restricted by T-SQL permissions; and
-- **`VIEW DEFINITION`**, to ingest view definitions. The Viewer role grants
-  only `CONNECT` and `ReadData`, and T-SQL returns a NULL
-  `sys.sql_modules.definition` without `VIEW DEFINITION`, so under Viewer
-  alone views are ingested without their SQL text. Grant it in the warehouse
-  or SQL analytics endpoint with `GRANT VIEW DEFINITION TO [<app name>]`, or
-  on a schema with `GRANT VIEW DEFINITION ON SCHEMA::<schema> TO [<app name>]`.
+  restricted by T-SQL permissions.
 
 A Fabric administrator must also allow service principals to use Fabric APIs
 in the tenant settings. Write access is never needed.

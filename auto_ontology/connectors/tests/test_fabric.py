@@ -604,17 +604,18 @@ def test_limit_rewrite_leaves_marker_shaped_literals_alone() -> None:
     [
         (
             "SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 5",
-            "SELECT TOP 5 * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) AS _ao_set",
+            "SELECT TOP 5 * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) "
+            "AS _ao_set1([a])",
         ),
         (
             "SELECT a FROM t UNION SELECT a FROM u ORDER BY a LIMIT 5",
-            "SELECT TOP 5 * FROM (SELECT a FROM t UNION SELECT a FROM u) AS _ao_set "
-            "ORDER BY a",
+            "SELECT TOP 5 * FROM (SELECT a FROM t UNION SELECT a FROM u) "
+            "AS _ao_set1([a]) ORDER BY a",
         ),
         (
             "WITH c AS (SELECT a FROM t EXCEPT SELECT a FROM u LIMIT 3) SELECT * FROM c",
             "WITH c AS (SELECT TOP 3 * FROM (SELECT a FROM t EXCEPT SELECT a FROM u) "
-            "AS _ao_set) SELECT * FROM c",
+            "AS _ao_set1([a])) SELECT * FROM c",
         ),
         (
             "(SELECT a FROM t LIMIT 2) UNION ALL SELECT a FROM u",
@@ -629,13 +630,72 @@ def test_limit_on_a_set_operation_caps_the_whole_result(
     assert prepare_read_only(sql) == expected
 
 
+def test_nested_set_operations_each_keep_their_own_cap() -> None:
+    assert prepare_read_only(
+        "SELECT a FROM (SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 2) AS x "
+        "UNION ALL SELECT a FROM v LIMIT 5"
+    ) == (
+        "SELECT TOP 5 * FROM (SELECT a FROM (SELECT TOP 2 * FROM "
+        "(SELECT a FROM t UNION ALL SELECT a FROM u) AS _ao_set1([a])) AS x "
+        "UNION ALL SELECT a FROM v) AS _ao_set2([a])"
+    )
+
+
+def test_native_top_on_a_union_arm_stays_on_that_arm() -> None:
+    """Only a cap written as LIMIT moves; TOP is the arm's own."""
+    assert prepare_read_only(
+        "SELECT a FROM t UNION ALL SELECT TOP 2 a FROM u "
+        "WHERE a IN (SELECT a FROM v LIMIT 10)"
+    ) == (
+        "SELECT a FROM t UNION ALL SELECT TOP 2 a FROM u "
+        "WHERE a IN (SELECT TOP 10 a FROM v)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            "SELECT 1 UNION ALL SELECT 2 LIMIT 1",
+            "SELECT TOP 1 * FROM (SELECT 1 UNION ALL SELECT 2) AS _ao_set1([_col1])",
+        ),
+        (
+            "SELECT t.a, u.a FROM t JOIN u ON t.id = u.id "
+            "UNION ALL SELECT x, y FROM w ORDER BY t.a LIMIT 3",
+            "SELECT TOP 3 * FROM (SELECT t.a, u.a FROM t JOIN u ON t.id = u.id "
+            "UNION ALL SELECT x, y FROM w) AS _ao_set1([a], [a_2]) ORDER BY a",
+        ),
+        (
+            "SELECT 1 AS n, a, a + 1 UNION ALL SELECT 2, b, c FROM u LIMIT 1",
+            "SELECT TOP 1 * FROM (SELECT 1 AS n, a, a + 1 UNION ALL SELECT 2, b, c "
+            "FROM u) AS _ao_set1([n], [a], [_col3])",
+        ),
+        (
+            "SELECT * FROM t UNION ALL SELECT * FROM u LIMIT 5",
+            "SELECT TOP 5 * FROM (SELECT * FROM t UNION ALL SELECT * FROM u) "
+            "AS _ao_set1",
+        ),
+    ],
+)
+def test_set_operation_cap_names_every_output_column(sql: str, expected: str) -> None:
+    """A derived table needs unique column names, or the server rejects it."""
+    assert prepare_read_only(sql) == expected
+
+
+def test_set_operation_cap_refuses_unknowable_column_names() -> None:
+    with pytest.raises(ReadOnlyViolation, match="output column names"):
+        prepare_read_only(
+            "SELECT * FROM t JOIN u ON t.id = u.id UNION ALL SELECT * FROM w LIMIT 5"
+        )
+
+
 def test_set_operation_cap_keeps_parameters_in_order() -> None:
     assert prepare_statement(
         "SELECT a FROM t WHERE b = ? UNION ALL SELECT a FROM u WHERE c = ? LIMIT 5",
         [1, 2],
     ) == (
         "SELECT TOP 5 * FROM (SELECT a FROM t WHERE b = ? UNION ALL "
-        "SELECT a FROM u WHERE c = ?) AS _ao_set",
+        "SELECT a FROM u WHERE c = ?) AS _ao_set1([a])",
         [1, 2],
     )
 
