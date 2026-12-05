@@ -70,6 +70,20 @@ class _UnusableEmbeddings(Embeddings):
         return self.embed_documents([text])[0]
 
 
+_DEFAULT_VECTOR_SIZE = 2048
+
+
+def _default_vector_size() -> int:
+    """Return the default embedding dimension from ``EMBED_DIMENSIONS`` (default 2048)."""
+    raw = os.environ.get("EMBED_DIMENSIONS", "").strip()
+    if not raw:
+        return _DEFAULT_VECTOR_SIZE
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"EMBED_DIMENSIONS must be positive, got {raw!r}")
+    return value
+
+
 def _flatten(records: Iterable) -> Iterable[dict]:
     """Yield record dicts from a possibly-nested list of records."""
     for item in records:
@@ -192,7 +206,9 @@ class PostgresVDB:
 
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
+        self.vector_size: Optional[int] = (
+            kwargs["vector_size"] if "vector_size" in kwargs else _default_vector_size()
+        )
         # Resetting the database embeddings prior to ingestion
         # In order to support without recreate:
         # 1. The ingestion should return which tables/columns were added/updated/deleted

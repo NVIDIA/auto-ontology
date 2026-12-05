@@ -43,3 +43,36 @@ def test_each_collection_has_its_own_store(built: list[str]) -> None:
 
     assert nodes is not paths
     assert len(built) == 2
+
+
+def test_postgres_vdb_vector_size_uses_embed_dimensions_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    monkeypatch.setenv("EMBED_DIMENSIONS", "1024")
+    store = PostgresVDB(connection_string="postgresql://u:p@localhost:5432/db")
+    assert store.vector_size == 1024
+
+    explicit = PostgresVDB(
+        connection_string="postgresql://u:p@localhost:5432/db", vector_size=768
+    )
+    assert explicit.vector_size == 768
+
+    monkeypatch.setenv("EMBED_DIMENSIONS", "   ")
+    blank_store = PostgresVDB(connection_string="postgresql://u:p@localhost:5432/db")
+    assert blank_store.vector_size == 2048
+
+    monkeypatch.delenv("EMBED_DIMENSIONS")
+    default_store = PostgresVDB(connection_string="postgresql://u:p@localhost:5432/db")
+    assert default_store.vector_size == 2048
+
+
+def test_postgres_vdb_rejects_non_positive_embed_dimensions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    monkeypatch.setenv("EMBED_DIMENSIONS", "0")
+    with pytest.raises(ValueError, match="EMBED_DIMENSIONS must be positive"):
+        PostgresVDB(connection_string="postgresql://u:p@localhost:5432/db")
