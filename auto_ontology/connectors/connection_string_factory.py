@@ -21,6 +21,7 @@ DEFAULT_HEAVYDB_PORT = "6274"
 DEFAULT_KYUUBI_PORT = "10000"
 DEFAULT_TRINO_PORT = "8080"
 DEFAULT_CLICKHOUSE_PORT = "8123"
+DEFAULT_FABRIC_PORT = "1433"
 DEFAULT_HEAVYDB_PROTOCOL = "binary"
 
 
@@ -239,6 +240,59 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             params.append(f"http_scheme={_enc(http_scheme)}")
 
         url = f"clickhouse://{credentials}{host}:{port}/{_enc(database)}"
+        if params:
+            url += f"?{'&'.join(params)}"
+        return url
+
+    if conn_type == "fabric":
+        # The portal's "SQL connection string" is a bare host, but a pasted
+        # ``tcp:host,1433`` or a full URL -- scheme, path, and port all
+        # included -- is common enough to accept.
+        host = _require(connection, "host").rstrip("/")
+        if host.startswith(("https://", "http://")):
+            host = host.split("://", 1)[1]
+        # ``tcp:host,1444`` carries its port after the comma; keep it.
+        host, _, comma_port = host.removeprefix("tcp:").partition(",")
+        port_from_host = comma_port.strip() if comma_port.strip().isdigit() else ""
+        # Drop a pasted URL's path before looking for a colon-form port, so a
+        # path never gets mistaken for one (and a colon inside it never gets
+        # mistaken for a host).
+        host = host.split("/", 1)[0]
+        # A colon-form port (``host:1433``, from a pasted URL) has to be pulled
+        # out rather than left in place: appending the port below would
+        # otherwise double it up as ``host:1433:1433``, which does not parse.
+        if host.count(":") == 1:
+            host, _, candidate = host.partition(":")
+            if candidate.isdigit():
+                port_from_host = candidate
+            else:
+                # Not a port after all; put it back rather than losing it.
+                host = f"{host}:{candidate}"
+        client_id = _require(connection, "user")
+        secret = _require(connection, "password")
+        database = _require(connection, "database")
+        port = (
+            str(connection.get("port") or "").strip()
+            or port_from_host
+            or DEFAULT_FABRIC_PORT
+        )
+
+        params = []
+        tenant_id = str(connection.get("tenant_id") or "").strip()
+        # A real bool from the form; string forms from a hand-edited connection.
+        token_auth = connection.get("token_auth")
+        if not isinstance(token_auth, bool):
+            token_auth = str(token_auth or "").strip().lower() in ("1", "true", "yes")
+        if token_auth:
+            if not tenant_id:
+                raise ValueError("Connection is missing required field: 'tenant_id'")
+            params.append("auth=token")
+        if tenant_id:
+            params.append(f"tenant_id={_enc(tenant_id)}")
+
+        url = (
+            f"fabric://{_enc(client_id)}:{_enc(secret)}@{host}:{port}/{_enc(database)}"
+        )
         if params:
             url += f"?{'&'.join(params)}"
         return url

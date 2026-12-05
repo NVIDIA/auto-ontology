@@ -52,6 +52,7 @@ The URL scheme selects the connector:
 | BigQuery      | `bigquery://`               | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
+| Microsoft Fabric | `fabric://`              | yes           |
 | DuckDB        | `duckdb://`                 | no            |
 | SQLite        | `sqlite://`                 | no            |
 
@@ -99,6 +100,105 @@ downgrading:
    `DELETE /api/connections/{database_name}`. This also removes the catalog
    ingested from it.
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
+
+### Microsoft Fabric
+
+The `fabric` connector reads a Fabric **Warehouse** or the read-only **SQL
+analytics endpoint** of a **Lakehouse**, one warehouse or lakehouse per
+connection. It only runs `SELECT` / `WITH` queries.
+
+#### Install
+
+The connector is optional and needs two things the default install does not
+include:
+
+- the `fabric` Python extra (`pyodbc`, `azure-identity`): `uv sync --extra fabric`;
+- Microsoft's **ODBC Driver 18 for SQL Server**, a system package
+  (`msodbcsql18`, from Microsoft's apt/yum repository, installed with
+  `ACCEPT_EULA=Y`). The driver is proprietary; see Microsoft's
+  [install guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
+
+The backend image installs both only when built with the `WITH_FABRIC=true`
+build arg; by default it contains neither. With a plain `docker build`, pass
+it directly: `docker build --build-arg WITH_FABRIC=true .`. With Docker
+Compose, set `WITH_FABRIC=true` in `.env` before `docker compose up -d
+--build` — `docker-compose.yml` forwards it as a build arg to every service
+that builds the backend image.
+
+#### Connection string
+
+Use the host from the warehouse's or lakehouse's *SQL connection string*
+setting:
+
+```text
+fabric://<client_id>:<client_secret>@<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>[?tenant_id=<tenant_id>&auth=token]
+```
+
+URL-encode the client secret. The connection always uses TLS
+(`Encrypt=yes`) on port 1433 unless another port is given. Optional query
+parameters: `driver` (ODBC driver name, default `ODBC Driver 18 for SQL
+Server`) and `login_timeout` (seconds). In the UI, pick **Microsoft Fabric**
+and fill in the same fields; a schema can be named or picked from a list.
+
+#### Authentication
+
+Fabric accepts Microsoft Entra ID identities only, never SQL logins. Both
+modes use a service principal (client ID and secret):
+
+- **Driver sign-in** (default, `auth=service_principal`): the ODBC driver signs
+  in itself with `Authentication=ActiveDirectoryServicePrincipal`. `tenant_id`
+  is not needed.
+- **In-process token** (`auth=token`; the *Fetch Entra Token in Process* box in
+  the UI): the connector obtains the access token through `azure-identity` and
+  hands it to the driver. Requires `tenant_id`.
+
+**Use `auth=token` for service principals.** It is the more robust of the two,
+although driver sign-in stays the default. With driver sign-in, the ODBC
+driver runs the Entra sign-in itself, inside the connect call. That depends
+on how the driver was built and what it can reach from the container. In one
+container image it hung past its login timeout. With the same credentials,
+`auth=token` connected in under a second. The token path gets its token over
+plain HTTPS through `azure-identity`, which also caches and renews it. The
+driver then only receives a ready token
+(`SQL_COPT_SS_ACCESS_TOKEN`), so a sign-in failure surfaces as a clear
+`azure-identity` error rather than a stalled connection.
+
+#### Permissions
+
+The service principal needs:
+
+- the **Viewer** role (or higher) on the Fabric workspace, or the warehouse or
+  lakehouse shared with it directly; and
+- **read access through the SQL endpoint** (`ReadData`, "Read all data using
+  SQL"), which the Viewer role includes, plus `SELECT` on any objects
+  restricted by T-SQL permissions.
+
+A Fabric administrator must also allow service principals to use Fabric APIs
+in the tenant settings. Write access is never needed.
+
+Query history comes from Query Insights, which needs **Contributor** or
+higher. Under Viewer, ingestion logs one warning and continues without query
+history. A login, authentication, or connection failure still fails the
+ingest.
+
+A schema allowlist entry that exactly matches a schema name selects only that
+schema. Fabric's default collation is case-sensitive, so `Sales` and `sales`
+can be different schemas. An entry with no exact match falls back to a
+case-insensitive match. Schema names are always returned in their original
+case.
+
+#### Rolling back to a release without Fabric
+
+The same applies to Fabric. A release without the Fabric connector cannot
+load a `fabric` connection, and one connection it cannot load leaves it with
+none at all. Before downgrading:
+
+1. Delete every Fabric connection saved in the UI or through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `fabric://` entries from `CONNECTION_STRINGS`.
 
 After upgrading again, recreate the connections and re-ingest them.
 
