@@ -208,7 +208,7 @@ const TreeSkeletonRow = ({ depth }: { depth: number }) => {
 					alt=""
 					width={22}
 					height={22}
-					className="block size-[22px] shrink-0 dark:hidden"
+					className="size-[22px] shrink-0 dark:hidden"
 				/>
 				<img
 					src="/side-panel/skeleton-dot-dark.svg"

@@ -19,7 +19,7 @@ export const HeaderIcon = ({ name }: { name: HeaderIconName }) => (
 			alt=""
 			width={24}
 			height={24}
-			className="block size-6 shrink-0 dark:hidden"
+			className="size-6 shrink-0 dark:hidden"
 		/>
 		<img
 			src={`/header/${name}-dark.svg`}
