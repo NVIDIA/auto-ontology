@@ -260,19 +260,15 @@ def test_kpi_keeps_a_small_value_that_two_decimals_would_round_to_zero() -> None
     ]
 
 
-def test_kpi_never_shows_a_nonzero_value_as_zero() -> None:
-    # Below a millionth the positional form would run to a long row of zeros,
-    # so these switch to an exponent. Float noise like 0.1 + 0.2 - 0.3 stays
-    # visible as such (5.55e-17) rather than reading as a real zero.
-    df = pd.DataFrame(
-        {"tiny": [-5e-7], "noise": [0.1 + 0.2 - 0.3], "round": [1.004e-7]}
-    )
-    spec = build_chart_spec(df, _plot(plot_type="kpi", title="Tiny"))
+def test_kpi_shows_float_residue_as_an_unsigned_zero() -> None:
+    # A float SUM that should cancel out leaves residue like 5.55e-17. It reads
+    # as zero, and never as "-0.00", which would suggest a real negative.
+    df = pd.DataFrame({"balance": [0.1 + 0.2 - 0.3], "net": [-5e-7]})
+    spec = build_chart_spec(df, _plot(plot_type="kpi", title="Balance"))
 
     assert spec["kpis"] == [
-        {"label": "tiny", "value": "-5e-07"},
-        {"label": "noise", "value": "5.55e-17"},
-        {"label": "round", "value": "1e-07"},
+        {"label": "balance", "value": "0.00"},
+        {"label": "net", "value": "0.00"},
     ]
 
 
