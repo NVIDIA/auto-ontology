@@ -87,7 +87,10 @@ def _redact(connection_string: str) -> str:
         parsed = urlparse(connection_string)
         has_password = bool(parsed.password)
     except ValueError:
-        has_password = False
+        # Without a parse there is no telling where a password ends, so log
+        # only the scheme.
+        scheme = re.match(r"[A-Za-z][A-Za-z0-9+.-]*(?=://)", connection_string)
+        return f"{scheme.group(0)}://<unparseable>" if scheme else "<unparseable>"
     if not has_password:
         return _mask_query_secrets(connection_string)
     # Mask the password slot first and the query only after the authority. A

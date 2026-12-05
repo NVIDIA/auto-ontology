@@ -129,12 +129,20 @@ def test_redact_masks_a_query_like_secret_outside_the_password_slot(
     assert "demo" not in redacted
 
 
-def test_redact_does_not_raise_on_a_url_urlparse_rejects() -> None:
+@pytest.mark.parametrize(
+    "connection_string",
+    [
+        "postgresql://user:demo&password=ta]il@db.example/test",
+        "postgresql://user:demo@[bad/db",
+    ],
+)
+def test_redact_does_not_raise_on_a_url_urlparse_rejects(
+    connection_string: str,
+) -> None:
     # It runs inside the handler that logs the real connector error, so an
-    # exception here would replace that error.
-    redacted = _redact("postgresql://user:demo&password=ta]il@db.example/test")
-
-    assert "tail" not in redacted
+    # exception here would replace that error. Nothing past the scheme can be
+    # located reliably, so none of it is logged.
+    assert _redact(connection_string) == "postgresql://<unparseable>"
 
 
 def test_connector_failure_logs_the_redacted_password(
