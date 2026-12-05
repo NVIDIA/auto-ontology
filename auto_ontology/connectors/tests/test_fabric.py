@@ -592,6 +592,54 @@ def test_limit_rewrite_ignores_question_marks_in_literals() -> None:
     )
 
 
+def test_limit_rewrite_leaves_marker_shaped_literals_alone() -> None:
+    assert prepare_statement("SELECT ? AS v, '@__ao_param_0' AS note LIMIT 1", [7]) == (
+        "SELECT TOP 1 ? AS v, '@__ao_param_0' AS note",
+        [7],
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            "SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 5",
+            "SELECT TOP 5 * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) AS _ao_set",
+        ),
+        (
+            "SELECT a FROM t UNION SELECT a FROM u ORDER BY a LIMIT 5",
+            "SELECT TOP 5 * FROM (SELECT a FROM t UNION SELECT a FROM u) AS _ao_set "
+            "ORDER BY a",
+        ),
+        (
+            "WITH c AS (SELECT a FROM t EXCEPT SELECT a FROM u LIMIT 3) SELECT * FROM c",
+            "WITH c AS (SELECT TOP 3 * FROM (SELECT a FROM t EXCEPT SELECT a FROM u) "
+            "AS _ao_set) SELECT * FROM c",
+        ),
+        (
+            "(SELECT a FROM t LIMIT 2) UNION ALL SELECT a FROM u",
+            "(SELECT TOP 2 a FROM t) UNION ALL SELECT a FROM u",
+        ),
+    ],
+)
+def test_limit_on_a_set_operation_caps_the_whole_result(
+    sql: str, expected: str
+) -> None:
+    """A trailing LIMIT caps the combined rows, not just the last arm's."""
+    assert prepare_read_only(sql) == expected
+
+
+def test_set_operation_cap_keeps_parameters_in_order() -> None:
+    assert prepare_statement(
+        "SELECT a FROM t WHERE b = ? UNION ALL SELECT a FROM u WHERE c = ? LIMIT 5",
+        [1, 2],
+    ) == (
+        "SELECT TOP 5 * FROM (SELECT a FROM t WHERE b = ? UNION ALL "
+        "SELECT a FROM u WHERE c = ?) AS _ao_set",
+        [1, 2],
+    )
+
+
 def test_limit_rewrite_refuses_a_parameter_count_mismatch() -> None:
     with pytest.raises(ReadOnlyViolation, match="2 parameters"):
         prepare_statement("SELECT a FROM t WHERE b = ? LIMIT 1", [1, 2])
@@ -1083,7 +1131,14 @@ def test_live_fabric_connector_end_to_end() -> None:
     url = os.environ.get("AUTO_ONTOLOGY_FABRIC_TEST_URL")
     if not url:
         pytest.skip("Set AUTO_ONTOLOGY_FABRIC_TEST_URL to run the live Fabric test")
-    pytest.importorskip("pyodbc")
+    # Asked for explicitly, so a missing driver is a failure, not a skip.
+    try:
+        import pyodbc  # noqa: F401
+    except ImportError as exc:
+        pytest.fail(
+            f"AUTO_ONTOLOGY_FABRIC_TEST_URL is set but pyodbc cannot load ({exc}); "
+            "run `uv sync --extra fabric` and install ODBC Driver 18 for SQL Server"
+        )
 
     database = create_connector(url)
     try:

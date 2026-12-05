@@ -312,7 +312,7 @@ def _has_limit_keyword(sql: str, dialect: str) -> bool:
 # so its binding can be followed through rendering: sqlglot may reorder
 # arguments (``STRPOS(a, b)`` renders as ``CHARINDEX(b, a)``).
 _MARKER_PREFIX = "@__ao_param_"
-_MARKER = re.compile(re.escape(_MARKER_PREFIX) + r"(\d+)\b")
+_MARKER_NAME = re.compile(re.escape(_MARKER_PREFIX[1:]) + r"(\d+)")
 
 
 def _mark_placeholders(sql: str, dialect: str) -> str:
@@ -323,6 +323,59 @@ def _mark_placeholders(sql: str, dialect: str) -> str:
         start, end = spans[index]
         sql = f"{sql[:start]}{_MARKER_PREFIX}{index}{sql[end + 1 :]}"
     return sql
+
+
+def _unmark_placeholders(sql: str, dialect: str) -> tuple[str, list[int]]:
+    """*sql* with each marker turned back into ``?``, and their source indices.
+
+    Markers are found by token, so marker-shaped text inside a string literal
+    is left as it is.
+    """
+    tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
+    found: list[tuple[int, int, int]] = []
+    for at, nxt in zip(tokens, tokens[1:]):
+        match = _MARKER_NAME.fullmatch(nxt.text)
+        if (
+            at.token_type == TokenType.PARAMETER
+            and nxt.start == at.end + 1
+            and match is not None
+        ):
+            found.append((at.start, nxt.end, int(match.group(1))))
+    for start, end, _ in reversed(found):
+        sql = f"{sql[:start]}?{sql[end + 1 :]}"
+    return sql, [index for _, _, index in found]
+
+
+def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
+    """Make a trailing LIMIT cap the whole set operation, not its last arm.
+
+    The T-SQL parser hangs ``... UNION ALL SELECT a FROM u LIMIT 5`` (and any
+    ORDER BY before it) on the last arm, which would render as a TOP on that arm
+    alone. T-SQL has no per-arm cap without parentheses, so such a cap always
+    meant the whole result: wrap the set operation in an outer query that
+    orders and caps it.
+    """
+    for node in list(tree.find_all(exp.SetOperation)):
+        arm = node.expression
+        if not isinstance(arm, exp.Select) or arm.args.get("limit") is None:
+            continue
+        limit = arm.args["limit"].pop()
+        order = arm.args.get("order")
+        if order is not None:
+            order.pop()
+        outer = exp.select("*").from_(
+            exp.Subquery(
+                this=node.copy(),
+                alias=exp.TableAlias(this=exp.to_identifier("_ao_set")),
+            )
+        )
+        if order is not None:
+            outer.set("order", order)
+        outer.set("limit", limit)
+        if node is tree:
+            return outer
+        node.replace(outer)
+    return tree
 
 
 def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
@@ -383,12 +436,11 @@ def prepare_statement(
                 "and no LIMIT"
             )
     if tree.find(exp.Placeholder) is None:
-        return tree.sql(dialect=dialect), parameters
-    rendered = sqlglot.parse_one(_mark_placeholders(sql, dialect), read=dialect).sql(
-        dialect=dialect
+        return _cap_set_operations(tree).sql(dialect=dialect), parameters
+    marked = sqlglot.parse_one(_mark_placeholders(sql, dialect), read=dialect)
+    statement, order = _unmark_placeholders(
+        _cap_set_operations(marked).sql(dialect=dialect), dialect
     )
-    order = [int(index) for index in _MARKER.findall(rendered)]
-    statement = _MARKER.sub("?", rendered)
     if parameters is None:
         return statement, None
     if sorted(set(order)) != list(range(len(parameters))):
