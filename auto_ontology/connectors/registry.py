@@ -69,6 +69,9 @@ def parse_connection_strings(raw: str) -> list[str]:
     ]
 
 
+_UNPARSEABLE = "<unparseable>"
+
+
 def _redact(connection_string: str) -> str:
     """Mask the password/token in a connection string before logging it.
 
@@ -83,6 +86,9 @@ def _redact(connection_string: str) -> str:
     and ``sslpassword`` libpq accepts in a Postgres URL), so they are masked
     separately.
     """
+    # urlparse, and the connectors that use it, drop these, so "&\tcredentials="
+    # is still the credentials parameter.
+    connection_string = re.sub(r"[\t\r\n]", "", connection_string)
     try:
         parsed = urlparse(connection_string)
         has_password = bool(parsed.password)
@@ -90,7 +96,7 @@ def _redact(connection_string: str) -> str:
         # Without a parse there is no telling where a password ends, so log
         # only the scheme.
         scheme = re.match(r"[A-Za-z][A-Za-z0-9+.-]*(?=://)", connection_string)
-        return f"{scheme.group(0)}://<unparseable>" if scheme else "<unparseable>"
+        return f"{scheme.group(0)}://{_UNPARSEABLE}" if scheme else _UNPARSEABLE
     if not has_password:
         return _mask_query_secrets(connection_string)
     # Mask the password slot first and the query only after the authority. A
@@ -208,9 +214,13 @@ def create_connector(
         return connector
 
     except Exception:
-        logger.exception(
+        redacted = _redact(connection_string)
+        # urlparse quotes the netloc it rejects, password included, in its
+        # error, so that case is logged without the traceback.
+        logger.error(
             "Failed to initialize connector for connection string: %s",
-            _redact(connection_string),
+            redacted,
+            exc_info=not redacted.endswith(_UNPARSEABLE),
         )
         raise
 
