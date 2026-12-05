@@ -69,6 +69,9 @@ def parse_connection_strings(raw: str) -> list[str]:
     ]
 
 
+_UNPARSEABLE = "<unparseable>"
+
+
 def _redact(connection_string: str) -> str:
     """Mask the password/token in a connection string before logging it.
 
@@ -77,19 +80,43 @@ def _redact(connection_string: str) -> str:
 
     An uploaded Kyuubi truststore is also collapsed: it is base64 keystore bytes
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
-    on every connector failure. A BigQuery service-account key travels in the
-    query string rather than the password slot, so it is masked separately.
+    on every connector failure. Some secrets travel in the query string rather
+    than the password slot (a BigQuery service-account key, a Snowflake private
+    key and its passphrase, a Kyuubi truststore password, and the ``password``
+    and ``sslpassword`` libpq accepts in a Postgres URL), so they are masked
+    separately.
     """
-    connection_string = re.sub(
-        r"(truststore_data=)[^&]+", r"\1<keystore>", connection_string
-    )
-    connection_string = re.sub(r"(credentials=)[^&]+", r"\1***", connection_string)
-    parsed = urlparse(connection_string)
-    if not parsed.password:
-        return connection_string
+    # urlparse, and the connectors that use it, drop these, so "&\tcredentials="
+    # is still the credentials parameter.
+    connection_string = re.sub(r"[\t\r\n]", "", connection_string)
+    try:
+        parsed = urlparse(connection_string)
+        has_password = bool(parsed.password)
+    except ValueError:
+        # Without a parse there is no telling where a password ends, so log
+        # only the scheme.
+        scheme = re.match(r"[A-Za-z][A-Za-z0-9+.-]*(?=://)", connection_string)
+        return f"{scheme.group(0)}://{_UNPARSEABLE}" if scheme else _UNPARSEABLE
+    if not has_password:
+        return _mask_query_secrets(connection_string)
+    # Mask the password slot first and the query only after the authority. A
+    # hand-written password may hold "&" or "=" unencoded, and a query match
+    # inside it would cut the "@" away and leave part of the password behind.
     userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
-    username = userinfo.split(":", 1)[0]
-    return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
+    username = _mask_query_secrets(userinfo.split(":", 1)[0])
+    netloc = f"{username}:***@{hostinfo}"
+    head, _, rest = parsed._replace(netloc=netloc).geturl().partition(netloc)
+    return head + netloc + _mask_query_secrets(rest)
+
+
+def _mask_query_secrets(text: str) -> str:
+    text = re.sub(r"(truststore_data=)[^&]+", r"\1<keystore>", text)
+    return re.sub(
+        r"([?&](?:credentials|private_key|private_key_passphrase"
+        r"|truststore_password|password|sslpassword)=)[^&]+",
+        r"\1***",
+        text,
+    )
 
 
 def _schema_filter(connection: dict) -> list[str] | None:
@@ -187,9 +214,13 @@ def create_connector(
         return connector
 
     except Exception:
-        logger.exception(
+        redacted = _redact(connection_string)
+        # urlparse quotes the netloc it rejects, password included, in its
+        # error, so that case is logged without the traceback.
+        logger.error(
             "Failed to initialize connector for connection string: %s",
-            _redact(connection_string),
+            redacted,
+            exc_info=not redacted.endswith(_UNPARSEABLE),
         )
         raise
 
