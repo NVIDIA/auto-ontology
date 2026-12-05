@@ -846,14 +846,47 @@ def test_import_model_skips_flush_when_embed_false(
     assert mock_apply.call_args.kwargs["embed_buffer"] is None
 
 
+@patch(
+    "auto_ontology.server.model_interchange.embed.model_provider", return_value="nvidia"
+)
 @patch("auto_ontology.server.model_interchange.embed.resolve", return_value="")
 def test_flush_import_embeddings_skips_without_api_key(
     _mock_resolve: MagicMock,
+    _mock_provider: MagicMock,
 ) -> None:
     buffer = ImportEmbedBuffer(data_rows=[{"text": "x"}])
     result = flush_import_embeddings(buffer)
     assert result["skipped"] is True
     assert result["data_rows"] == 0
+
+
+@patch(
+    "auto_ontology.server.model_interchange.embed.model_provider",
+    return_value="bedrock",
+)
+@patch("auto_ontology.server.model_interchange.embed.resolve", return_value="")
+@patch(
+    "auto_ontology.server.model_interchange.embed.get_embed_params", return_value=None
+)
+@patch("auto_ontology.server.model_interchange.embed.get_data_vdb", return_value=None)
+@patch("auto_ontology.server.model_interchange.embed.embed_rows", return_value=[])
+@patch(
+    "auto_ontology.server.model_interchange.embed.write_embedded_rows", return_value=0
+)
+def test_flush_import_embeddings_uses_bedrock_without_an_api_key(
+    _mock_write: MagicMock,
+    mock_embed: MagicMock,
+    _mock_vdb: MagicMock,
+    _mock_params: MagicMock,
+    _mock_resolve: MagicMock,
+    _mock_provider: MagicMock,
+) -> None:
+    buffer = ImportEmbedBuffer(data_rows=[{"text": "x"}])
+
+    result = flush_import_embeddings(buffer)
+
+    assert result["skipped"] is False
+    mock_embed.assert_called_once()
 
 
 def test_build_catalog_embed_rows_match_tabular_shape() -> None:

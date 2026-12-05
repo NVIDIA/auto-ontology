@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from auto_ontology.utils.embedding import EmbedParams, batch_embed
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import model_provider, resolve
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.vdb import get_semantic_vdb
 from auto_ontology.vdb.postgres import PostgresVDB
@@ -108,7 +108,8 @@ def build_semantic_embedder(
 ) -> SemanticEmbedder | None:
     """Construct an embedder bound to the semantic VDB, or None when disabled."""
     api_key = resolve("EMBED", "API_KEY")
-    if not api_key:
+    provider = model_provider("EMBED")
+    if provider != "bedrock" and not api_key:
         logger.warning(
             "EMBED_API_KEY / DEFAULT_MODELS_API_KEY not set — "
             "semantic VDB embedding disabled"

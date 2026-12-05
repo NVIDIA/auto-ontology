@@ -450,10 +450,28 @@ To use self-hosted NIM or any OpenAI-compatible endpoint, set
 `<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave
 unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
 `DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
-to the legacy `NVIDIA_API_KEY`. Use models
-that support structured output, and keep the embedding model the same for
-ingestion and queries. [`.env.example`](./.env.example) documents every
-variable.
+to the legacy `NVIDIA_API_KEY`. Use models that support structured output, and
+keep the embedding model the same for ingestion and queries.
+[`.env.example`](./.env.example) documents every variable.
+
+Both chat roles and embeddings can instead use native Amazon Bedrock models.
+Set `MODEL_PROVIDER=bedrock`, provide standard AWS credentials through the
+boto3 credential chain, and set each role's model to a Bedrock model or
+inference-profile id. The built-in Bedrock defaults use
+`anthropic.claude-sonnet-5-5` for chat and
+`amazon.nova-2-multimodal-embeddings-v1:0` for embeddings, with the latter
+configured for the existing 2048-dimensional pgvector collections.
+`BEDROCK_REGION`, `BEDROCK_PROFILE`, and `BEDROCK_EMBED_DIMENSIONS` override
+the corresponding settings; in Compose, mount the AWS config and credentials
+files and set `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` if you use a
+profile. Use `REASONING_PROVIDER`, `NON_REASONING_PROVIDER`, or
+`EMBED_PROVIDER` to mix providers per role.
+
+The default `MODEL_PROVIDER=auto` keeps existing deployments unchanged:
+OpenAI-compatible model prefixes (`openai/`, `azure/`, `aws/`) keep using the
+gateway; direct Bedrock ids use Bedrock; everything else uses NVIDIA.
+Reranking keeps its endpoint configuration because Bedrock has no equivalent
+model used by the compilation pipeline.
 
 ### Predictions
 

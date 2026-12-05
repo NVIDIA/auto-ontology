@@ -66,6 +66,7 @@ def endpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[[Handler], list[httpx.Request]]:
     """Route the module's client through *handler*; returns the requests seen."""
+    monkeypatch.setattr(embedding, "_EMBED_PROVIDER", "nvidia")
 
     def _install(handler: Handler) -> list[httpx.Request]:
         seen: list[httpx.Request] = []
@@ -164,6 +165,100 @@ def test_no_key_sends_no_authorization_header(endpoint) -> None:
 
 def test_the_key_stays_out_of_repr() -> None:
     assert "sk-test" not in repr(_params())
+
+
+def test_bedrock_run_and_query_embeddings_are_kept_in_input_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Client:
+        def __init__(self) -> None:
+            self.documents: list[list[str]] = []
+            self.queries: list[str] = []
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            self.documents.append(texts)
+            return [[1.0, 2.0], [3.0, 4.0]]
+
+        def embed_query(self, text: str) -> list[float]:
+            self.queries.append(text)
+            return [5.0, 6.0]
+
+    client = _Client()
+    monkeypatch.setattr(embedding, "_EMBED_PROVIDER", "bedrock")
+    monkeypatch.setattr(embedding, "_bedrock_client", lambda _params: client)
+
+    passages = embed_texts(["a", "", "b"], _params(), "passage")
+    queries = embed_texts(["question"], _params(), "query")
+
+    assert passages == [[1.0, 2.0], None, [3.0, 4.0]]
+    assert queries == [[5.0, 6.0]]
+    assert client.documents == [["a", "b"]]
+    assert client.queries == ["question"]
+
+
+def test_bedrock_adapter_uses_native_credentials_and_2048_dimensions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: dict[str, Any] = {}
+
+    class _BedrockEmbeddings:
+        def __init__(self, **kwargs: Any) -> None:
+            built.update(kwargs)
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "langchain_aws",
+        type(
+            "_AwsModule",
+            (),
+            {"BedrockEmbeddings": _BedrockEmbeddings},
+        )(),
+    )
+    monkeypatch.setenv("BEDROCK_PROFILE", "analysis")
+    monkeypatch.setenv("BEDROCK_REGION", "eu-north-1")
+    monkeypatch.delenv("BEDROCK_EMBED_DIMENSIONS", raising=False)
+
+    embedding._BedrockEmbeddings(
+        _params(model_name="amazon.nova-2-multimodal-embeddings-v1:0")
+    )
+
+    assert built == {
+        "model_id": "amazon.nova-2-multimodal-embeddings-v1:0",
+        "dimensions": 2048,
+        "credentials_profile_name": "analysis",
+        "region_name": "eu-north-1",
+    }
+
+
+def test_bedrock_adapter_rejects_a_vector_dimension_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Inner:
+        def embed_documents(self, _texts: list[str]) -> list[list[float]]:
+            return [[1.0, 2.0]]
+
+    adapter = object.__new__(embedding._BedrockEmbeddings)
+    adapter._client = _Inner()
+    adapter._dimensions = 2048
+
+    with pytest.raises(RuntimeError, match="2048"):
+        adapter.embed_documents(["text"])
+
+
+@pytest.mark.parametrize("configured", ["0", "not-a-number"])
+def test_bedrock_adapter_rejects_an_invalid_dimension(
+    monkeypatch: pytest.MonkeyPatch,
+    configured: str,
+) -> None:
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "langchain_aws",
+        type("_AwsModule", (), {"BedrockEmbeddings": object})(),
+    )
+    monkeypatch.setenv("BEDROCK_EMBED_DIMENSIONS", configured)
+
+    with pytest.raises(ValueError, match="BEDROCK_EMBED_DIMENSIONS"):
+        embedding._BedrockEmbeddings(_params())
 
 
 def test_batches_and_reassembles_in_input_order(endpoint) -> None:

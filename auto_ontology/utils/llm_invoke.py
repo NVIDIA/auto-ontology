@@ -20,7 +20,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import model_provider, resolve
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +270,44 @@ _API_KEY = resolve("REASONING", "API_KEY")
 _NON_REASONING_BASE_URL = resolve("NON_REASONING", "ENDPOINT")
 _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
+_REASONING_PROVIDER = model_provider("REASONING")
+_NON_REASONING_PROVIDER = model_provider("NON_REASONING")
+
+
+def _build_bedrock_client(
+    *,
+    model: str,
+    temperature: float,
+    max_tokens: int,
+) -> BaseChatModel:
+    """Build a native Amazon Bedrock Converse client.
+
+    Credentials and region follow boto3's standard chain. ``BEDROCK_PROFILE``
+    and ``BEDROCK_REGION`` provide application-specific overrides so a Compose
+    deployment can mount the same AWS profile used outside its containers.
+    """
+    try:
+        from langchain_aws import ChatBedrockConverse
+    except ImportError as exc:
+        raise RuntimeError(
+            "Amazon Bedrock was selected, but langchain-aws is not installed. "
+            "Install the project dependencies before starting Auto Ontology."
+        ) from exc
+
+    client_kwargs: dict[str, object] = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "max_retries": 0,
+        "timeout": LLM_INVOKE_TIMEOUT_S,
+    }
+    profile = os.environ.get("BEDROCK_PROFILE", "").strip()
+    region = os.environ.get("BEDROCK_REGION", "").strip()
+    if profile:
+        client_kwargs["credentials_profile_name"] = profile
+    if region:
+        client_kwargs["region_name"] = region
+    return ChatBedrockConverse(**client_kwargs)
 
 
 def _build_client(
@@ -277,16 +315,28 @@ def _build_client(
     model: str,
     api_key: str,
     base_url: str,
+    provider: str,
     temperature: float,
     max_tokens: int,
 ) -> BaseChatModel:
-    """Build a chat client for the given model/endpoint.
+    """Build a chat client for the selected provider, model, and endpoint.
 
-    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
-    ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    Native Amazon Bedrock uses LangChain's ``ChatBedrockConverse`` and AWS
+    credentials. An explicit ``gateway`` provider, or the default ``auto`` mode
+    for ``openai/``, ``azure/``, and ``aws/`` model names, uses an
+    OpenAI-compatible endpoint. NVIDIA uses ``ChatNVIDIA``.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
+    if provider == "bedrock":
+        return _build_bedrock_client(
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+    gateway = provider == "gateway" or (
+        provider == "auto" and model.startswith(("openai/", "azure/", "aws/"))
+    )
+    if gateway:
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
@@ -296,7 +346,6 @@ def _build_client(
             # temperature omitted: gpt-5.x/o-series reject any explicit value and
             # only allow the server default (1). Unset => langchain sends no
             # temperature field, so the provider default applies.
-            # temperature=temperature,
             max_tokens=max_tokens,
             timeout=LLM_INVOKE_TIMEOUT_S,
             max_retries=0,
@@ -328,13 +377,14 @@ def get_llm_client(
     model : str | None
         Override the default ``REASONING_MODEL`` env var for this client.
     """
-    if not _API_KEY:
+    if _REASONING_PROVIDER != "bedrock" and not _API_KEY:
         raise EnvironmentError("REASONING_API_KEY is not set")
 
     return _build_client(
         model=model or _MODEL_NAME,
         api_key=_API_KEY,
         base_url=_BASE_URL,
+        provider=_REASONING_PROVIDER,
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -357,13 +407,14 @@ def get_non_reasoning_llm_client(
     model : str | None
         Override the default ``NON_REASONING_MODEL`` env var for this client.
     """
-    if not _NON_REASONING_API_KEY:
+    if _NON_REASONING_PROVIDER != "bedrock" and not _NON_REASONING_API_KEY:
         raise EnvironmentError("NON_REASONING_API_KEY is not set")
 
     client = _build_client(
         model=model or _NON_REASONING_MODEL_NAME,
         api_key=_NON_REASONING_API_KEY,
         base_url=_NON_REASONING_BASE_URL,
+        provider=_NON_REASONING_PROVIDER,
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -478,7 +529,12 @@ def _ensure_non_system_message(messages: list[BaseMessage]) -> list[BaseMessage]
 
 def _is_claude(llm: BaseChatModel) -> bool:
     """True when *llm* serves an Anthropic/Claude model, matched by name."""
-    model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "")
+    model = str(
+        getattr(llm, "model_name", "")
+        or getattr(llm, "model_id", "")
+        or getattr(llm, "model", "")
+        or ""
+    )
     lowered = model.lower()
     return "anthropic" in lowered or "claude" in lowered
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
 import httpx
 from openai import APIStatusError, Omit, OpenAI
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import model_provider, resolve
 from auto_ontology.vdb.records import write_embedded_rows
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ _TEXT_PREFIXED_MODELS = ("nemotron-3.5-embed-1b-nvfp4",)
 _EMBED_ENDPOINT = resolve("EMBED", "ENDPOINT")
 _EMBED_MODEL = resolve("EMBED", "MODEL")
 _EMBED_API_KEY = resolve("EMBED", "API_KEY")
+_EMBED_PROVIDER = model_provider("EMBED")
 
 # Per-request retries inside the client, for 408/409/429/5xx and dropped
 # connections. They back off for seconds; the chunk-level retry below is the
@@ -116,6 +118,7 @@ _NO_AUTH = {"Authorization": Omit()}
 
 _clients: dict[tuple[str, str], OpenAI] = {}
 _clients_lock = threading.Lock()
+_bedrock_clients: dict[tuple[str, str, int, str, str], Any] = {}
 
 
 def _base_url(endpoint: str) -> str:
@@ -149,6 +152,85 @@ def _client(params: EmbedParams) -> OpenAI:
         return client
 
 
+class _BedrockEmbeddings:
+    """Adapt LangChain Bedrock embeddings to the endpoint-based params API."""
+
+    def __init__(self, params: EmbedParams) -> None:
+        try:
+            from langchain_aws import BedrockEmbeddings
+        except ImportError as exc:
+            raise RuntimeError(
+                "Amazon Bedrock embeddings were selected, but langchain-aws is "
+                "not installed. Install the project dependencies before starting "
+                "Auto Ontology."
+            ) from exc
+
+        try:
+            dimensions = int(os.environ.get("BEDROCK_EMBED_DIMENSIONS", "2048"))
+        except ValueError as exc:
+            raise ValueError("BEDROCK_EMBED_DIMENSIONS must be an integer") from exc
+        if dimensions <= 0:
+            raise ValueError("BEDROCK_EMBED_DIMENSIONS must be a positive integer")
+        kwargs: dict[str, Any] = {
+            "model_id": params.model_name,
+            "dimensions": dimensions,
+        }
+        profile = os.environ.get("BEDROCK_PROFILE", "").strip()
+        region = os.environ.get("BEDROCK_REGION", "").strip()
+        if profile:
+            kwargs["credentials_profile_name"] = profile
+        if region:
+            kwargs["region_name"] = region
+        self._dimensions = dimensions
+        self._client = BedrockEmbeddings(**kwargs)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        vectors = self._client.embed_documents(texts)
+        if len(vectors) != len(texts):
+            raise RuntimeError(
+                f"Bedrock returned {len(vectors)} vector(s) for {len(texts)} input(s)."
+            )
+        dimensions = {len(vector) for vector in vectors}
+        if dimensions != {self._dimensions}:
+            actual = ", ".join(str(dimension) for dimension in sorted(dimensions))
+            raise RuntimeError(
+                f"Bedrock returned {actual or 'no'} embedding dimensions, but "
+                f"BEDROCK_EMBED_DIMENSIONS is {self._dimensions}. Rebuild the "
+                "pgvector collections before changing embedding models."
+            )
+        return vectors
+
+    def embed_query(self, text: str) -> list[float]:
+        vector = self._client.embed_query(text)
+        if len(vector) != self._dimensions:
+            raise RuntimeError(
+                f"Bedrock returned {len(vector)} embedding dimensions, but "
+                f"BEDROCK_EMBED_DIMENSIONS is {self._dimensions}. Rebuild the "
+                "pgvector collections before changing embedding models."
+            )
+        return vector
+
+
+def _bedrock_client(params: EmbedParams) -> _BedrockEmbeddings:
+    """One Bedrock adapter per region/profile/model/dimension combination."""
+    try:
+        dimensions = int(os.environ.get("BEDROCK_EMBED_DIMENSIONS", "2048"))
+    except ValueError as exc:
+        raise ValueError("BEDROCK_EMBED_DIMENSIONS must be an integer") from exc
+    key = (
+        os.environ.get("BEDROCK_REGION", ""),
+        os.environ.get("BEDROCK_PROFILE", ""),
+        dimensions,
+        params.model_name,
+        os.environ.get("AWS_ACCESS_KEY_ID", ""),
+    )
+    with _clients_lock:
+        client = _bedrock_clients.get(key)
+        if client is None:
+            client = _bedrock_clients[key] = _BedrockEmbeddings(params)
+        return client
+
+
 def _text_prefix(model_name: str, input_type: InputType) -> str:
     if any(model in model_name for model in _TEXT_PREFIXED_MODELS):
         return f"{input_type}: "
@@ -176,6 +258,22 @@ def embed_texts(
     to_send = [i for i, text in enumerate(stripped) if text]
     vectors: list[list[float] | None] = [None] * len(texts)
     if not to_send:
+        return vectors
+
+    if _EMBED_PROVIDER == "bedrock":
+        bedrock = _bedrock_client(params)
+        bedrock_vectors = (
+            [bedrock.embed_query(stripped[i]) for i in to_send]
+            if input_type == "query"
+            else bedrock.embed_documents([stripped[i] for i in to_send])
+        )
+        if len(bedrock_vectors) != len(to_send):
+            raise RuntimeError(
+                f"Bedrock returned {len(bedrock_vectors)} vector(s) for "
+                f"{len(to_send)} input(s)."
+            )
+        for index, vector in zip(to_send, bedrock_vectors):
+            vectors[index] = list(vector)
         return vectors
 
     client = _client(params)

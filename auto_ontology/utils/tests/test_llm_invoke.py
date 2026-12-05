@@ -28,6 +28,8 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+    monkeypatch.setattr(llm_invoke, "_REASONING_PROVIDER", "nvidia")
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_PROVIDER", "nvidia")
     llm_invoke._reset_structured_cooldown()
 
 
@@ -275,6 +277,103 @@ class _Binding:
 
     def __init__(self, bound: object) -> None:
         self.bound = bound
+
+
+def test_bedrock_client_uses_native_credentials_region_and_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: dict[str, object] = {}
+
+    class _Bedrock:
+        def __init__(self, **kwargs: object) -> None:
+            built.update(kwargs)
+
+    monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: "placeholder")
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "langchain_aws",
+        type("_AwsModule", (), {"ChatBedrockConverse": _Bedrock})(),
+    )
+    monkeypatch.setenv("BEDROCK_PROFILE", "analysis")
+    monkeypatch.setenv("BEDROCK_REGION", "eu-north-1")
+
+    llm_invoke._build_bedrock_client(
+        model="anthropic.claude-sonnet-5-5",
+        temperature=0.0,
+        max_tokens=4096,
+    )
+
+    assert built == {
+        "model": "anthropic.claude-sonnet-5-5",
+        "temperature": 0.0,
+        "max_tokens": 4096,
+        "max_retries": 0,
+        "timeout": llm_invoke.LLM_INVOKE_TIMEOUT_S,
+        "credentials_profile_name": "analysis",
+        "region_name": "eu-north-1",
+    }
+
+
+def test_bedrock_builder_uses_the_standard_aws_credential_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: dict[str, object] = {}
+
+    class _Bedrock:
+        def __init__(self, **kwargs: object) -> None:
+            built.update(kwargs)
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "langchain_aws",
+        type("_AwsModule", (), {"ChatBedrockConverse": _Bedrock})(),
+    )
+    monkeypatch.delenv("BEDROCK_PROFILE", raising=False)
+    monkeypatch.delenv("BEDROCK_REGION", raising=False)
+
+    llm_invoke._build_bedrock_client(
+        model="anthropic.claude-sonnet-5-5",
+        temperature=0.0,
+        max_tokens=4096,
+    )
+
+    assert "credentials_profile_name" not in built
+    assert "region_name" not in built
+
+
+def test_bedrock_role_does_not_require_an_nvidia_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel = object()
+    monkeypatch.setattr(llm_invoke, "_REASONING_PROVIDER", "bedrock")
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+    monkeypatch.setattr(llm_invoke, "_MODEL_NAME", "anthropic.claude-sonnet-5-5")
+    monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: sentinel)
+
+    assert llm_invoke.get_llm_client() is sentinel
+
+
+def test_nvidia_role_still_requires_an_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm_invoke, "_REASONING_PROVIDER", "nvidia")
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+
+    with pytest.raises(EnvironmentError, match="REASONING_API_KEY"):
+        llm_invoke.get_llm_client()
+
+
+def test_explicit_gateway_provider_keeps_gateway_models_working() -> None:
+    client = llm_invoke._build_client(
+        model="aws/anthropic/bedrock-claude-opus-5-5",
+        api_key="gateway-key",
+        base_url="https://gateway.example/v1",
+        provider="gateway",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert type(client).__name__ == "ChatOpenAI"
 
 
 def test_non_reasoning_client_is_marked(monkeypatch: Any) -> None:

@@ -42,6 +42,18 @@ pgadminPassword: admin
 defaultModelsApiKey: ""
 defaultModelsEndpoint: ""
 defaultModelsModel: ""
+# Model provider: leave empty for automatic compatibility with existing
+# deployments, or set nvidia/bedrock for native clients. Role-specific
+# overrides take precedence.
+modelProvider: ""
+reasoningProvider: ""
+nonReasoningProvider: ""
+embedProvider: ""
+# Native Bedrock settings. Credentials otherwise follow boto3's standard chain,
+# including mounted web-identity or IRSA credentials.
+bedrockRegion: ""
+bedrockProfile: ""
+bedrockEmbedDimensions: "2048"
 # Legacy value names (pre-triplet). Still honored so existing
 # --set nvidiaApiKey / baseUrl / modelName configs keep working.
 nvidiaApiKey: ""

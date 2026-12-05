@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from auto_ontology.semantic.embed import (
     _build_rows,
     _format_sample_values,
+    build_semantic_embedder,
     embed_semantic_database,
 )
 
@@ -107,3 +108,21 @@ def test_an_undocumented_column_embeds_its_name_and_samples() -> None:
     assert _attr_text(sample_values='["a"]') == (
         "ColumnAttribute: Total of Term Order.  Sample values: a."
     )
+
+
+def test_bedrock_semantic_embedding_does_not_require_an_nvidia_key(
+    monkeypatch,
+) -> None:
+    embedder = MagicMock()
+    monkeypatch.setattr("auto_ontology.semantic.embed.resolve", lambda *_: "")
+    monkeypatch.setattr(
+        "auto_ontology.semantic.embed.model_provider", lambda _: "bedrock"
+    )
+    monkeypatch.setattr(
+        "auto_ontology.semantic.embed.SemanticEmbedder", lambda **_: embedder
+    )
+    monkeypatch.setattr(
+        "auto_ontology.semantic.embed.get_semantic_vdb", lambda **_: MagicMock()
+    )
+
+    assert build_semantic_embedder("events", reset=False) is embedder
