@@ -73,6 +73,7 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[_RecordingVdb]:
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
+    monkeypatch.setattr(mod, "embed_chunk_size", lambda params: 1024)
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1], [1]))
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: False)
 

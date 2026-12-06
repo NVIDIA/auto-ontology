@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import batch_embed_chunks
+from auto_ontology.utils.embedding import batch_embed_chunks, embed_chunk_size
 from auto_ontology.utils.embedding_rows import (
     CatalogEmbeddingRowsOp,
 )
@@ -84,13 +84,49 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
 
 
 #: How long an unpublished refresh may sit before a later run treats it as
-#: abandoned. Far beyond the slowest embed, so a live run is never swept.
-_STALE_PENDING_S = 24 * 3600
+#: abandoned. Far beyond the slowest embed (minutes), so a live run is not swept.
+_STALE_PENDING_S = 6 * 3600
+
+#: The same, for the sweep at service start. Shorter, because a restart is the
+#: usual way a run dies mid-embed and its rows should not wait hours. Not zero:
+#: during a rolling update the old pod may still be embedding.
+_STARTUP_STALE_PENDING_S = 3600
 
 #: The share of expected rows a refresh may lack and still publish. Small enough
-#: that a refused chunk -- the failure this guards against -- is never inside it,
-#: and zero for a catalog under 100 rows, where every row matters.
+#: that a stray row is tolerated, and zero for a catalog under 100 rows, where
+#: every row matters. Capped below one embed chunk (see ``_tolerated_shortfall``)
+#: so that a whole refused chunk always fails the refresh.
 _TOLERATED_SHORTFALL = 0.01
+
+
+def _tolerated_shortfall(expected_rows: int, embed_params: Any) -> int:
+    """How many expected rows a refresh may lack and still publish.
+
+    One percent of the catalog, but always fewer than a chunk: on a catalog over
+    ~100k rows one percent exceeds a chunk, and a chunk the endpoint refused
+    would otherwise be published around.
+    """
+    share = int(expected_rows * _TOLERATED_SHORTFALL)
+    return min(share, embed_chunk_size(embed_params) - 1)
+
+
+def sweep_stale_pending(older_than_s: float = _STARTUP_STALE_PENDING_S) -> int:
+    """Delete unpublished rows a dead run left behind; never raises.
+
+    Called when the service starts, so a pod restart mid-embed is cleaned up
+    then and not by whichever ingest happens to run next. A failure here must
+    not stop the service coming up, so it is logged and swallowed.
+    """
+    vdb = None
+    try:
+        vdb = get_data_vdb()
+        return vdb.purge_stale_pending(older_than_s)
+    except Exception:
+        logger.exception("Could not sweep stale pending rows; continuing")
+        return 0
+    finally:
+        if vdb is not None:
+            vdb.close()
 
 
 def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -> int:
@@ -132,7 +168,9 @@ def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -
         missing = expected - written
         if missing:
             examples = ", ".join(sorted(str(key[0]) for key in missing)[:5])
-            if written and len(missing) <= int(len(expected) * _TOLERATED_SHORTFALL):
+            if written and len(missing) <= _tolerated_shortfall(
+                len(expected), embed_params
+            ):
                 # A row the endpoint will never embed (over its token limit, say)
                 # must not freeze the whole catalog at its last good version.
                 logger.warning(

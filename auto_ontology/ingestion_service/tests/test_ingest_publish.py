@@ -68,6 +68,7 @@ class _FakeVDB:
 def vdb(monkeypatch: pytest.MonkeyPatch) -> _FakeVDB:
     fake = _FakeVDB()
     monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: fake)
+    monkeypatch.setattr(mod, "embed_chunk_size", lambda params: 1024)
     return fake
 
 
@@ -211,3 +212,43 @@ def test_same_named_rows_in_two_schemas_are_two_rows(
 
     with pytest.raises(RuntimeError, match="1 of 2"):
         mod._embed_and_publish([no_id("a", False), no_id("b", False)], {}, "db")
+
+
+def test_the_tolerance_never_covers_a_whole_chunk(
+    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a big catalog 1% exceeds a chunk; a refused chunk must still fail."""
+    monkeypatch.setattr(mod, "embed_chunk_size", lambda params: 50)
+    expected = _many(10_000)  # 1% would be 100, more than one 50-row chunk
+
+    _chunks(monkeypatch, _embedded(*[str(i) for i in range(10_000 - 50)]))
+    with pytest.raises(RuntimeError, match="50 of 10000"):
+        mod._embed_and_publish(expected, {}, "db")
+    assert vdb.published is None
+
+    # Short of a whole chunk is still tolerated.
+    _chunks(monkeypatch, _embedded(*[str(i) for i in range(10_000 - 49)]))
+    assert mod._embed_and_publish(expected, {}, "db") == 10_000 - 49
+
+
+def test_the_startup_sweep_removes_stale_rows(
+    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ages: list[float] = []
+    vdb.purge_stale_pending = lambda older_than_s: ages.append(older_than_s) or 3  # type: ignore[method-assign]
+
+    assert mod.sweep_stale_pending() == 3
+
+    assert ages == [mod._STARTUP_STALE_PENDING_S]
+    assert vdb.closed
+
+
+def test_a_failing_startup_sweep_does_not_stop_the_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(**kwargs: Any) -> Any:
+        raise RuntimeError("postgres is down")
+
+    monkeypatch.setattr(mod, "get_data_vdb", broken)
+
+    assert mod.sweep_stale_pending() == 0

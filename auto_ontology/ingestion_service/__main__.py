@@ -25,6 +25,7 @@ Usage::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -39,6 +40,7 @@ load_env()
 from auto_ontology.dal.schema_version import require_current_schema  # noqa: E402
 from auto_ontology.infra.feature_flags import is_flag_enabled  # noqa: E402
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
+from auto_ontology.ingestion_service.ingest import sweep_stale_pending  # noqa: E402
 from auto_ontology.ingestion_service.router import router  # noqa: E402
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler  # noqa: E402
 from auto_ontology.version import get_app_version  # noqa: E402
@@ -54,6 +56,10 @@ async def lifespan(app: FastAPI):
     # nobody is watching a request come back 500, so the failure surfaces as an
     # empty catalog hours later.
     require_current_schema()
+
+    # A run killed mid-embed (this pod restarting is the usual way) leaves its
+    # unpublished rows behind. Sweep them now rather than waiting for an ingest.
+    await asyncio.to_thread(sweep_stale_pending)
 
     # uvicorn owns SIGINT/SIGTERM; each scheduler exposes a stop() that unwinds
     # its in-flight wait promptly on shutdown. Schedulers are stored on
