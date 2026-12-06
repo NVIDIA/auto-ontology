@@ -203,6 +203,19 @@ def test_only_columns_that_could_store_something_are_probed() -> None:
     assert _probes(connector) == ["O_STATUS", "O_CLERK"]
 
 
+def test_a_column_null_in_every_sampled_row_is_still_probed() -> None:
+    """The first rows say nothing of the rest. Skipped, the column would lose
+    the values it stored when an earlier sample did show some."""
+    sample = _orders()
+    sample["O_STATUS"] = None
+    connector = _warehouse(sample, {"O_STATUS": ["O", "F"], "O_CLERK": ["c"]})
+
+    values = _probed_lookup_values(sample, _ORDER_TYPES, connector, '"S"."ORDERS"')
+
+    assert _probes(connector) == ["O_STATUS", "O_CLERK"]
+    assert values["O_STATUS"] == ["O", "F"]
+
+
 def test_probed_values_are_filtered_like_sampled_ones() -> None:
     connector = _warehouse(
         _orders(),
@@ -262,6 +275,27 @@ def test_profiling_stores_the_probed_values_of_a_large_table(
     stored_lookup_values.assert_called_once_with(
         "t-orders", {"O_STATUS": ["O", "F", "P"]}
     )
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_profiling_without_sample_capture_runs_no_distinct_probe(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    stored_lookup_values: MagicMock,
+) -> None:
+    """Uniqueness alone still reads the sample; it must not bring a full scan
+    of every text column with it."""
+    table = {"id": "t-orders", "name": "ORDERS", "schema_name": "S"}
+    columns = [{"name": n, "data_type": t} for n, t in _ORDER_TYPES.items()]
+    connector = _warehouse(_orders(), {"O_STATUS": ["O", "F"], "O_CLERK": ["c"]})
+
+    calculate_columns_profiling(table, columns, connector, capture_sample_values=False)
+
+    assert _probes(connector) == []
+    stored_lookup_values.assert_called_once_with("t-orders", {})
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")

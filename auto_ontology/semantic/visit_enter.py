@@ -455,16 +455,20 @@ def _probed_lookup_values(
     a value missing from it would look like a value the column does not hold.
 
     *df* is the row sample, used only to skip columns not worth a query: one
-    whose sampled values are all blank, non-text or prose would store nothing
-    whatever the probe returned. Probing stops once the warehouse has stopped
-    answering, leaving the columns already read.
+    whose sampled values are all non-text or prose would store nothing
+    whatever the probe returned. A column the sample shows nothing of, NULL in
+    every row read, is probed all the same: the first rows say nothing about
+    the rest, and skipping it would delete the values it stored before.
+    Probing stops once the warehouse has stopped answering, leaving the
+    columns already read.
     """
     values: dict[str, list[str]] = {}
     for column in df.columns:
         name = str(column)
         if not _is_text_sample_type(type_by_column.get(name)):
             continue
-        if not _indexable(df[column].dropna().tolist()):
+        sampled = df[column].dropna().tolist()
+        if sampled and not _indexable(sampled):
             continue
         if _sampling_breaker.is_open(connector):
             break
@@ -752,7 +756,9 @@ def calculate_columns_profiling(
     its text columns that were sampled, for searching rather than display:
     from the sample when it holds the whole table, otherwise from one
     ``SELECT DISTINCT`` per text column (see ``_collect_lookup_values``). PII
-    columns are not in the sample, so they store none.
+    columns are not in the sample, so they store none. Those probes are
+    DISTINCT probes like the other, and run under the same two switches:
+    ``probe_distinct_values`` and ``capture_sample_values``.
 
     ``probe_distinct_values`` gates the ``SELECT DISTINCT`` steps. The bounded
     ``SELECT * ... LIMIT 1000`` runs whenever one of the three switches above is
@@ -845,7 +851,8 @@ def calculate_columns_profiling(
             type_by_column,
             connector,
             qualified,
-            probe_distinct_values=probe_distinct_values,
+            # As for sample values: no DISTINCT probe runs with capture off.
+            probe_distinct_values=probe_distinct_values and capture_sample_values,
         ),
     )
 
