@@ -1110,6 +1110,16 @@ export const TermsView = () => {
 						editable: true,
 						suggestable: true,
 					},
+					...(attr.review_status === 'incompatible'
+						? [
+								{
+									type: ComposerSectionKind.TEXT_CARD as const,
+									id: 'review-status',
+									title: 'Source schema changed',
+									body: 'This definition is unavailable to the query agent. Check the SQL against the current schema, then certify it again.',
+								},
+							]
+						: []),
 					{
 						type: ComposerSectionKind.SQL_BLOCK,
 						id: 'sql',

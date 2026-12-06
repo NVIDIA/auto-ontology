@@ -164,6 +164,8 @@ class ToolContext:
     shown_analyses: dict[str, dict[str, str]] = field(default_factory=dict)
     cost_status: Callable[[], str | None] | None = None
     can_run_queries: Callable[[], bool] | None = None
+    incompatible_reviewed_sql: Callable[[str, str], list[str]] | None = None
+    reviewed_sql_checks: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     ask_user: Callable[[str], str] | None = None
     answered_questions: set[str] = field(default_factory=set)
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
