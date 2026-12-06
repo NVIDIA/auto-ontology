@@ -231,6 +231,45 @@ def test_search_skips_a_pii_column_even_with_values_left_over(world: World) -> N
     ] == ["R_NAME"]
 
 
+def test_search_skips_a_column_flagged_not_useful(world: World) -> None:
+    cv.store_column_values(world.nation, {"N_NAME": ["FRANCE"]})
+    cv.store_column_values(world.region, {"R_NAME": ["FRANCE"]})
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.n_name)
+        .values(is_not_useful=True)
+    )
+
+    tables = [world.nation, world.region]
+    assert _matches(cv.find_column_values_in_text(tables, "sales in France")) == [
+        ("REGION", "R_NAME", "FRANCE")
+    ]
+    assert [
+        r["column_name"]
+        for r in cv.find_column_values_resembling_text(tables, "France", 0.5)
+    ] == ["R_NAME"]
+    assert [
+        r["column_name"]
+        for r in cv.find_column_values_with_words(tables, ["france"], [])
+    ] == ["R_NAME"]
+
+
+def test_pii_cleanup_takes_its_columns_in_id_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chunk after chunk the rows are locked in one order, the order a refresh
+    locks them in, so the two cannot each hold what the other waits for."""
+    from auto_ontology.dal import pii
+
+    monkeypatch.setattr(pii, "get_tag_by_name", lambda _name: {"id": "tag"})
+    monkeypatch.setattr(pii, "IN_QUERY_BATCH", 2)
+
+    scope = pii._pii_column_scope(["c", "a", "", "d", "b", "a"])
+
+    assert scope is not None
+    assert scope[1] == [["a", "b"], ["c", "d"]]
+
+
 def test_tagging_a_column_pii_deletes_its_lookup_values(world: World) -> None:
     from auto_ontology.dal.pii import clear_values_of_pii_columns
 

@@ -175,7 +175,12 @@ def _pii_tagged() -> Any:
 
 
 def _matches(table_ids: list[str], *conditions: Any) -> Any:
-    """Stored values of *table_ids*' untagged columns that meet *conditions*."""
+    """Stored values of *table_ids*' searchable columns that meet *conditions*.
+
+    Not the PII-tagged columns, and not the ones flagged ``is_not_useful``:
+    such a column is left out of the table shown to the model, and a value
+    naming it would invite the very filter the flag is there to prevent.
+    """
     return (
         select(
             s.catalog_table.c.id.label("table_id"),
@@ -196,6 +201,7 @@ def _matches(table_ids: list[str], *conditions: Any) -> Any:
             and_(
                 s.catalog_column.c.table_id.in_(table_ids),
                 not_(_pii_tagged()),
+                not_(s.catalog_column.c.is_not_useful),
                 *conditions,
             )
         )

@@ -112,7 +112,9 @@ def _pii_column_scope(
     )
     if column_ids is None:
         return tagged, [None]
-    ids = [column_id for column_id in column_ids if column_id]
+    # In id order, so that chunk after chunk the rows are reached in the one
+    # order every transaction locks them in (see ``clear_values_of_pii_columns``).
+    ids = sorted({column_id for column_id in column_ids if column_id})
     if not ids:
         return None
     return tagged, [
