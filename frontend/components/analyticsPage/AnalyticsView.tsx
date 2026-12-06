@@ -157,7 +157,7 @@ export const AnalyticsView = () => {
 	return (
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
-				<Icon name={IconName.ChartLine} className="h-5 w-5 text-body" />
+				<Icon name={IconName.ChartLine} className="h-6 w-6 text-body" />
 				<h1 className="text-xl font-semibold text-heading">Analytics</h1>
 				<div className="ml-auto">
 					<Button
@@ -168,7 +168,7 @@ export const AnalyticsView = () => {
 						disabled={total === 0 || downloading}
 						shadow
 					>
-						{downloading ? 'Preparing download…' : 'Download'}
+						{downloading ? 'Preparing Download…' : 'Download'}
 					</Button>
 				</div>
 			</header>

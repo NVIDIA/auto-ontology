@@ -82,7 +82,7 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 						<span className="flex min-w-0 items-center gap-2">
 							<Icon
 								name={IconName.Database}
-								className="h-4 w-4 shrink-0 text-secondary"
+								className="h-6 w-6 shrink-0 text-secondary"
 							/>
 							<span className="truncate">{summary}</span>
 							{selected !== null && (
@@ -94,7 +94,7 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 						</span>
 						<Icon
 							name={IconName.ChevronRight}
-							className="h-4 w-4 shrink-0 rotate-90 text-secondary"
+							className="h-6 w-6 shrink-0 rotate-90 text-secondary"
 						/>
 					</SelectButton>
 				</div>
@@ -138,7 +138,7 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 								<span className="inline-flex shrink-0" aria-hidden>
 									<Icon
 										name={IconName.Database}
-										className="h-4 w-4 text-secondary"
+										className="h-6 w-6 text-secondary"
 									/>
 								</span>
 								All databases

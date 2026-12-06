@@ -147,7 +147,16 @@ const HOVER_LABEL_BACKGROUND_DARK = '#222226';
 const prefersDarkMode = () =>
 	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
 
-const EDGE_BRAND_COLOR = '#76b900';
+const DEFAULT_BRAND_COLOR = '#76b900';
+
+// The accent's main colour, so edges follow the chosen theme (Settings > Themes).
+const brandColor = () => {
+	if (typeof document === 'undefined') return DEFAULT_BRAND_COLOR;
+	const value = getComputedStyle(document.documentElement)
+		.getPropertyValue('--color-action')
+		.trim();
+	return /^#[0-9a-f]{6}$/i.test(value) ? value : DEFAULT_BRAND_COLOR;
+};
 
 const hexToRgb = (hex: string) => {
 	const value = hex.replace('#', '');
@@ -356,8 +365,8 @@ const getEdgeColors = (isDark: boolean) => {
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
 	const dimmedOpacity = isDark ? EDGE_DIMMED_OPACITY_DARK : EDGE_DIMMED_OPACITY_LIGHT;
 	return {
-		base: withAlpha(EDGE_BRAND_COLOR, alpha),
-		dimmed: mixTowardColor(EDGE_BRAND_COLOR, canvasBackground, dimmedOpacity),
+		base: withAlpha(brandColor(), alpha),
+		dimmed: mixTowardColor(brandColor(), canvasBackground, dimmedOpacity),
 	};
 };
 

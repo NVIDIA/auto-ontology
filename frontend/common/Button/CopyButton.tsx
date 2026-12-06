@@ -73,7 +73,7 @@ export const CopyButton = ({ text, className = '', ...props }: CopyButtonProps) 
 		>
 			<Icon
 				name={copied ? IconName.Check : IconName.Copy}
-				className={`h-4 w-4 ${copied ? 'text-action' : ''}`}
+				className={`h-6 w-6 ${copied ? 'text-action' : ''}`}
 			/>
 		</button>
 	);

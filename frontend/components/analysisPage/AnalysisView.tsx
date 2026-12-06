@@ -361,7 +361,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	return (
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
-				<Icon name={IconName.ChartBar} className="h-5 w-5 text-body" />
+				<Icon name={IconName.ChartBar} className="h-6 w-6 text-body" />
 				<h1 className="text-xl font-semibold text-heading">
 					{isPql ? 'PQL Analyses' : 'Custom Analyses'}
 				</h1>
@@ -391,7 +391,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 						iconPosition="left"
 						shadow
 					>
-						<Icon name={IconName.Plus} className="h-4 w-4" />
+						<Icon name={IconName.Plus} className="h-6 w-6" />
 						Create New {MODE_LABEL[mode]} Analysis
 					</Button>
 				</div>
@@ -477,7 +477,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 									<div className="flex min-w-0 flex-1 items-center gap-2">
 										<Icon
 											name={IconName.ChartBar}
-											className="h-4 w-4 shrink-0 text-body"
+											className="h-6 w-6 shrink-0 text-body"
 										/>
 										<Text
 											as="h2"
@@ -494,7 +494,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 												icon: (
 													<Icon
 														name={IconName.Pencil}
-														className="h-3.5 w-3.5"
+														className="h-6 w-6"
 													/>
 												),
 												onClick: () => openEditModal(a),
@@ -504,7 +504,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 												icon: (
 													<Icon
 														name={IconName.Trash}
-														className="h-3.5 w-3.5"
+														className="h-6 w-6"
 													/>
 												),
 												onClick: () => openDeleteModal(a),
@@ -522,7 +522,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 											>
 												<Icon
 													name={IconName.DotsVertical}
-													className="h-4 w-4"
+													className="h-6 w-6"
 												/>
 											</Button>
 										)}

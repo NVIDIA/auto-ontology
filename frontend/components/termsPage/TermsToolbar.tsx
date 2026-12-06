@@ -31,7 +31,7 @@ const SORT_OPTIONS = [
 
 /** "AO-IL Menu Items": a 32px row with 16px left padding, hovering to the action's light tint. */
 const ROW =
-	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-[#4c5054] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]';
+	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-[#4c5054] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]';
 
 const FILTER_GROUPS = [
 	{ key: 'ownerIds', label: 'Owners', options: 'owners' },
@@ -180,8 +180,8 @@ const FilterMenu = ({
 									<span
 										className={`inline-flex items-center gap-1 rounded-lg border py-px pr-1 pl-2 text-xs leading-[18px] transition-colors ${
 											isOpen
-												? 'border-transparent bg-[var(--color-action-fill-hover)] text-white dark:text-[#202026]'
-												: 'border-[#76b900] text-[#76b900] group-hover:border-transparent group-hover:bg-[var(--color-action-fill-hover)] group-hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:group-hover:text-[#202026]'
+												? 'border-transparent bg-[var(--color-action-fill-hover)] text-on-action'
+												: 'border-action text-action group-hover:border-transparent group-hover:bg-[var(--color-action-fill-hover)] group-hover:text-on-action'
 										}`}
 									>
 										{selected.length === 0 ? 'All' : 'Filtered'}

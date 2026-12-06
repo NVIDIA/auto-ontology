@@ -7,7 +7,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
-import { TABLE_THEAD_CLASSNAME } from '@/common/Table';
+import { ProductSpinner } from '@/common/Spinner';
+import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import type { TableColumn } from '@/types/table';
 import { Button } from '@/common/Button';
 import { EmptyState } from '@/common/EmptyState';
 import { Size, ButtonTheme } from '@/enums/button';
@@ -82,29 +84,39 @@ const PromptEditor = ({
 	);
 };
 
-const AcronymRow = ({
-	acronym,
-	onEdit,
-	onDelete,
-}: {
-	acronym: Acronym;
-	onEdit: (a: Acronym) => void;
-	onDelete: (a: Acronym) => void;
-}) => (
-	<tr className="border-b border-zinc-100 transition-colors last:border-b-0 hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50">
-		<td className="px-3 py-2 font-semibold text-heading">{acronym.name}</td>
-		<td className="px-3 py-2 wrap-anywhere text-heading">{acronym.description}</td>
-		<td className="relative px-2 py-2 text-right">
+const acronymColumns = (
+	onEdit: (a: Acronym) => void,
+	onDelete: (a: Acronym) => void,
+): TableColumn<Acronym>[] => [
+	{
+		key: 'name',
+		header: 'Name',
+		width: 'w-56',
+		className: 'font-semibold',
+		cell: (acronym) => acronym.name,
+	},
+	{
+		key: 'description',
+		header: 'Description',
+		className: 'wrap-anywhere',
+		cell: (acronym) => acronym.description,
+	},
+	{
+		key: 'actions',
+		header: '',
+		width: 'w-14',
+		className: 'text-right',
+		cell: (acronym) => (
 			<PopoverMenu
 				items={[
 					{
 						label: 'Edit',
-						icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 						onClick: () => onEdit(acronym),
 					},
 					{
 						label: 'Delete',
-						icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 						onClick: () => onDelete(acronym),
 						danger: true,
 					},
@@ -117,15 +129,15 @@ const AcronymRow = ({
 						type="button"
 						onClick={toggle}
 					>
-						<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+						<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 					</Button>
 				)}
 			/>
-		</td>
-	</tr>
-);
+		),
+	},
+];
 
-const AcronymsSection = () => {
+const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 	const [acronyms, setAcronyms] = useState<Acronym[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [modalOpen, setModalOpen] = useState(false);
@@ -172,12 +184,14 @@ const AcronymsSection = () => {
 				if (!cancelled) setAcronyms([]);
 			})
 			.finally(() => {
-				if (!cancelled) setLoading(false);
+				if (cancelled) return;
+				setLoading(false);
+				onLoaded();
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, []);
+	}, [onLoaded]);
 
 	useEffect(() => {
 		if (!needsNameCheck) return;
@@ -243,7 +257,7 @@ const AcronymsSection = () => {
 	const hasAcronyms = acronyms.length > 0;
 
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
+		<div className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] p-5">
 			<div className="flex items-center justify-between">
 				<div className="flex items-center gap-2">
 					<h2 className="text-sm font-semibold text-heading">Glossary</h2>
@@ -259,7 +273,7 @@ const AcronymsSection = () => {
 						onClick={openAddModal}
 						iconPosition="left"
 					>
-						<Icon name={IconName.ChatBubble} className="h-3.5 w-3.5" />
+						<Icon name={IconName.ChatBubble} className="h-6 w-6" />
 						Add
 					</Button>
 				)}
@@ -270,33 +284,20 @@ const AcronymsSection = () => {
 					<SkeletonTable columns={3} rows={5} />
 				</div>
 			) : hasAcronyms ? (
-				<div className="mt-4 overflow-visible rounded-md border border-zinc-200/90 dark:border-zinc-700">
-					<table className="w-full min-w-[28rem] text-left text-sm">
-						<thead>
-							<tr className={TABLE_THEAD_CLASSNAME}>
-								<th className="px-3 py-2">Name</th>
-								<th className="px-3 py-2">Description</th>
-								<th className="w-10" />
-							</tr>
-						</thead>
-						<tbody>
-							{acronyms.map((a) => (
-								<AcronymRow
-									key={a.id}
-									acronym={a}
-									onEdit={openEditModal}
-									onDelete={setConfirmDelete}
-								/>
-							))}
-						</tbody>
-					</table>
-				</div>
+				<Table
+					className="mt-4"
+					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+					columns={acronymColumns(openEditModal, setConfirmDelete)}
+					rows={acronyms}
+					rowKey={(a) => a.id}
+				/>
 			) : (
 				<EmptyState
 					variant={EmptyStateVariant.Inline}
 					title="No Glossary Definitions Created Yet"
 					action={{
 						label: 'Add Definition',
+						shadow: false,
 						icon: IconName.ChatBubble,
 						onClick: openAddModal,
 					}}
@@ -390,7 +391,7 @@ const SettingsSection = ({
 	};
 
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-surface-default/[0.06]">
+		<div className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
 			<div className="flex items-center justify-between border-b border-zinc-200/90 px-5 py-3.5 dark:border-zinc-700/90">
 				<div className="flex items-center gap-2">
 					<h2 className="text-sm font-semibold text-heading">{title}</h2>
@@ -403,7 +404,7 @@ const SettingsSection = ({
 					onClick={handleButtonClick}
 					iconPosition="left"
 				>
-					<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+					<Icon name={IconName.Pencil} className="h-6 w-6" />
 					{hasPrompts ? 'Edit' : 'Add'}
 				</Button>
 			</div>
@@ -450,6 +451,10 @@ export default function SemanticInputSettingsPage() {
 	const [prompts, setPrompts] = useState<Prompt[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	// Each section reads its own list, so the page is shown once both have arrived.
+	const [acronymsLoaded, setAcronymsLoaded] = useState(false);
+	const markAcronymsLoaded = useCallback(() => setAcronymsLoaded(true), []);
+	const ready = !loading && acronymsLoaded;
 
 	// First load. `loading` starts true and `error` starts null, so nothing is
 	// set up front.
@@ -509,8 +514,23 @@ export default function SemanticInputSettingsPage() {
 				</div>
 			) : null}
 
-			<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
-				<div className="w-full space-y-5">
+			<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+				{/* Nothing of the page is shown until both lists are known, so the
+				    title and empty sections do not flash before the data replaces
+				    them. The sections stay mounted, hidden, because they do the loading. */}
+				{!ready && (
+					<div className="flex flex-1 items-center justify-center">
+						<ProductSpinner aria-label="Loading semantic input" />
+					</div>
+				)}
+				<div className={`mx-auto w-full max-w-[900px] space-y-5 ${ready ? '' : 'hidden'}`}>
+					<div className="flex items-center gap-3">
+						<Icon
+							name={IconName.SemanticFabric}
+							className="h-6 w-6 shrink-0 text-body"
+						/>
+						<h1 className="text-xl font-semibold text-heading">Semantic Input</h1>
+					</div>
 					<SettingsSection
 						title="Custom Prompts"
 						subtitle="Default prompt prefixes automatically applied to all user prompts in this account"
@@ -520,7 +540,7 @@ export default function SemanticInputSettingsPage() {
 						onUpdate={handleUpdate}
 						onDelete={handleDelete}
 					/>
-					<AcronymsSection />
+					<AcronymsSection onLoaded={markAcronymsLoaded} />
 				</div>
 			</main>
 		</>

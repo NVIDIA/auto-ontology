@@ -104,7 +104,7 @@ type FilterRowProps = {
 const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
 	<div className="flex items-center justify-between gap-2 px-4 py-1">
 		<span className="flex min-w-0 items-center gap-1.5">
-			<Icon name={icon} className="h-4 w-4 shrink-0 text-secondary" />
+			<Icon name={icon} className="h-6 w-6 shrink-0 text-secondary" />
 			<span className="truncate text-sm text-body">{title}</span>
 			{changed && (
 				<span
@@ -167,7 +167,7 @@ const ObjectsFilter = ({
 					<span className="truncate">{selectionSummary(selected)}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-4 w-4 shrink-0 rotate-90 text-secondary"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}
@@ -200,7 +200,7 @@ const ObjectsFilter = ({
 								/>
 								<Icon
 									name={SEARCH_TYPE_ICON[type]}
-									className="h-4 w-4 shrink-0 text-secondary"
+									className="h-6 w-6 shrink-0 text-secondary"
 								/>
 								<span className="truncate">{SEARCH_TYPE_TAB_LABEL[type]}</span>
 							</label>
@@ -318,7 +318,7 @@ const TagsFilter = ({
 					<span className="truncate">{summary}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-4 w-4 shrink-0 rotate-90 text-secondary"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}
@@ -398,7 +398,7 @@ export const DiscoveryFiltersPanel = ({
 			<div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
 				<span className="flex items-center gap-1.5">
 					<span className="text-base font-semibold text-heading">Filters</span>
-					<Icon name={IconName.Filter} className="h-4 w-4 text-body" />
+					<Icon name={IconName.Filter} className="h-6 w-6 text-body" />
 				</span>
 				{changedCount > 0 && (
 					<Button
