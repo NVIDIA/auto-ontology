@@ -184,6 +184,9 @@ A `duckdb+file:///` or `sqlite+file:///` URL configured directly in the
 environment opens a read-only file under the shared directory. As with other
 environment-provisioned sources, retrieval can open that file as soon as it is
 configured, including before its first ingest and PII processing complete.
+A saved Settings revision takes precedence over an environment source of the same
+name. If the registry cannot verify revisions, managed file queries wait until
+the catalog is available again.
 To require completed indexing and PII processing before first query access,
 save the file in Settings using **Shared directory path** or **Upload database file**.
 

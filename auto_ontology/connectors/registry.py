@@ -306,11 +306,15 @@ def _shared_source_changed(connector: SQLDatabase) -> bool:
 
 
 def _published_source(
-    connector: SQLDatabase, revisions: dict[str, tuple[str, str | None]]
+    connector: SQLDatabase,
+    revisions: dict[str, tuple[str, str | None]],
+    saved_names: set[str],
 ) -> bool:
     revision = getattr(connector, "file_revision", None)
     if not isinstance(revision, str):
-        return True
+        # The catalog owns this name even when loading its settings failed and
+        # the connection cache contains an operator-configured fallback.
+        return connector.database_name.casefold() not in saved_names
     if revisions.get(connector.database_name) != (revision, revision):
         return False
     source = connector.shared_file
@@ -353,13 +357,15 @@ def get_connectors() -> list[SQLDatabase]:
                 c
                 for c in connectors
                 if not isinstance(getattr(c, "file_revision", None), str)
+                and not isinstance(getattr(c, "shared_file", None), SharedFile)
             ]
         if cached != {saved for saved, _ in revisions.values()} or any(
             _shared_source_changed(c) for c in connectors
         ):
             invalidate_connectors_cache()
             connectors = _load_connectors()
-        return [c for c in connectors if _published_source(c, revisions)]
+        saved_names = {name.casefold() for name in revisions}
+        return [c for c in connectors if _published_source(c, revisions, saved_names)]
 
 
 def get_ingestion_connectors() -> list[SQLDatabase]:

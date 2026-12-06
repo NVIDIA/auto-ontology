@@ -92,6 +92,9 @@ def test_unavailable_file_does_not_hide_other_connections(
         "auto_ontology.dal.connections.list_connections",
         lambda: [{**file_source, "file_path": "removed.db"}, file_source],
     )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.file_ingestion_revisions", lambda: {}
+    )
     try:
         assert [c.database_name for c in registry.get_connectors()] == ["orders"]
     finally:
@@ -107,6 +110,9 @@ def test_managed_file_retries_without_reopening_healthy_connectors(
     missing = {**file_source, "file_path": "back.db"}
     monkeypatch.setattr(
         "auto_ontology.dal.connections.list_connections", lambda: [missing, file_source]
+    )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.file_ingestion_revisions", lambda: {}
     )
     try:
         (healthy,) = registry.get_connectors()
@@ -210,6 +216,48 @@ def test_query_workers_admit_only_the_ready_file_revision(
         assert second.file_revision == v2
         revisions["orders"] = (v2, v2)
         assert registry.get_connectors() == [second]
+    finally:
+        registry.invalidate_connectors_cache()
+
+
+def test_environment_file_cannot_replace_a_settings_revision(
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal import connections
+
+    url = build_connection_string(file_source)
+    with create_connector(url) as source:
+        saved = f"saved:{source.shared_file.digest()}"
+    settings = {**file_source, "database": "orders", "_file_revision": saved}
+    catalog = Mock(side_effect=RuntimeError("catalog unavailable"))
+    revisions = Mock(return_value={"orders": (saved, None)})
+    operator = Path("operator") / f"ORDERS.{file_source['type']}"
+    root = tmp_path / "sources"
+    (root / operator).parent.mkdir()
+    (root / operator).write_bytes((root / file_source["file_path"]).read_bytes())
+    operator_url = build_connection_string({**file_source, "file_path": str(operator)})
+    monkeypatch.setenv("CONNECTION_STRINGS", operator_url)
+    monkeypatch.setattr(connections, "list_connections", catalog)
+    monkeypatch.setattr(connections, "file_ingestion_revisions", revisions)
+    monkeypatch.setattr(registry, "_connectors", None)
+    try:
+        assert registry.get_connectors() == []
+        revisions.return_value = {"orders": (saved, saved)}
+        assert registry.get_connectors() == []
+        revisions.side_effect = RuntimeError("revisions unavailable")
+        assert registry.get_connectors() == []
+
+        revisions.side_effect = None
+        catalog.side_effect = None
+        catalog.return_value = [settings]
+        (published,) = registry.get_connectors()
+        assert published.file_revision == saved
+
+        catalog.return_value = []
+        revisions.return_value = {}
+        (operator_file,) = registry.get_connectors()
+        assert operator_file.database_name == "ORDERS"
+        assert operator_file.file_revision is None
     finally:
         registry.invalidate_connectors_cache()
 
