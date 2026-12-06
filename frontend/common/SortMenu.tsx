@@ -20,14 +20,14 @@ type SortMenuProps<K extends string> = {
 
 /** "AO-IL Menu Items": a fixed 32px row, checked or not, with 20px text, 16px left padding, hover in the action's light tint. */
 const ITEM =
-	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]';
+	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]';
 
 const TRIGGER_BARE =
-	'h-6 w-6 rounded text-[#2b3036] hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]';
+	'h-6 w-6 rounded text-[#2b3036] hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]';
 
 /** The toolbar button: a 36px square with the design's border, hovering to the action tint. */
 export const TOOLBAR_BUTTON =
-	'h-9 w-9 rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] hover:border-action hover:bg-action-light-hover hover:text-action dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3]';
+	'h-9 w-9 rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] hover:border-action-selected hover:bg-action-light-hover hover:text-action-text dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3]';
 
 /** "AO-IL Menu Items" used as a heading: secondary text, not clickable. */
 const HEADING = 'py-1.5 pl-4 text-sm text-[#5a5e64] dark:text-[#b8b8c1]';

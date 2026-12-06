@@ -4,6 +4,8 @@
 
 'use client';
 
+import { UserAvatar } from '@/common/UserAvatar';
+import { TextInput } from '@/common/Input';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -31,6 +33,7 @@ import type { Tag, TagItem } from '@/types/tags';
 
 import { tagItemPath } from './tag-item-path';
 import { TAGS_PANEL_PADDING, TAGS_PATH } from './tags-path';
+import { initials } from '@/lib/initials';
 
 const TYPE_LABELS: Record<TagItemType, string> = {
 	[TagItemType.Term]: 'Term',
@@ -85,12 +88,9 @@ const TaggedByCell = ({ item }: { item: TagItem }) => {
 
 	return (
 		<span className="flex min-w-0 items-center gap-2" title={label}>
-			<span
-				aria-hidden="true"
-				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${known ? 'bg-action text-light' : 'bg-zinc-200 text-secondary dark:bg-zinc-700 dark:text-secondary'}`}
-			>
-				{label.charAt(0).toUpperCase()}
-			</span>
+			<UserAvatar size="sm" image={item.tagged_by_user?.image} muted={!known}>
+				{initials(label)}
+			</UserAvatar>
 			<span className="min-w-0 truncate text-body">{label}</span>
 		</span>
 	);
@@ -319,8 +319,11 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 				{
 					key: 'actions',
 					header: <span className="sr-only">Actions</span>,
-					width: 'w-16',
+					width: 'w-px',
 					nowrap: true,
+					// Hugs its button: tighter side padding than the other columns.
+					headerClassName: 'px-2!',
+					className: 'px-2!',
 					cell: (item) => (
 						<span
 							role="presentation"
@@ -394,7 +397,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 					) : (
 						<>
 							{editing ? (
-								<input
+								<TextInput
 									type="text"
 									aria-label="Tag name"
 									value={draftName}
@@ -403,7 +406,6 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 										setDraftName(e.target.value);
 										setSaveError(null);
 									}}
-									className="min-w-0 max-w-md flex-1 rounded-lg border border-zinc-200 bg-surface-default px-3 py-1 text-xl font-semibold text-heading outline-none focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 								/>
 							) : (
 								<h1 className="min-w-0 truncate text-xl leading-8 font-semibold text-heading">
@@ -453,7 +455,9 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 								type="button"
 								onClick={handleSave}
 								disabled={!canSave}
+								iconPosition="left"
 							>
+								<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
 								Save
 							</Button>
 						</>

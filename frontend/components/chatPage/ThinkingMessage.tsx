@@ -44,7 +44,7 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 			<div className="w-full max-w-[80%] rounded-2xl bg-zinc-100 px-4 py-3 dark:bg-zinc-800">
 				<div className="mb-2 flex items-center gap-2">
 					<div className="flex h-6 w-6 items-center justify-center rounded-md bg-action-light-hover">
-						<Icon name={IconName.NvidiaLogo} className="h-6 w-6 text-action" />
+						<Icon name={IconName.NvidiaLogo} className="h-6 w-6 text-action-text" />
 					</div>
 					<span className="text-xs font-semibold text-body">Auto Ontology Agent</span>
 				</div>
@@ -58,7 +58,7 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 							>
 								<Icon
 									name={IconName.Check}
-									className="mt-0.5 h-6 w-6 shrink-0 text-action"
+									className="mt-0.5 h-6 w-6 shrink-0 text-action-text"
 								/>
 								<span>
 									<span>{step.label}</span>

@@ -24,7 +24,7 @@ export const SettingsPanelLayout = ({
 		collapseAriaLabel="Collapse settings menu"
 		panel={<SettingsNav connectionsEnvManaged={connectionsEnvManaged} />}
 		collapsedPanel={<SettingsNav collapsed connectionsEnvManaged={connectionsEnvManaged} />}
-		expandedWidthClass="w-[172px]"
+		expandedWidthClass="w-[200px]"
 		collapsedWidthClass="w-[33px]"
 	>
 		{/* The design system's System background behind every settings page. */}

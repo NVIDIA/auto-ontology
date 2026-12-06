@@ -192,7 +192,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 					// "AO-IL Tags" with "Close X small": an unclickable chip, removed by its X.
 					<span
 						key={`${tag}-${idx}`}
-						className="inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] pl-2 text-sm text-action transition-colors hover:bg-action-fill hover:text-on-action"
+						className="inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] pl-2 text-sm text-action-text transition-colors hover:bg-action-button hover:text-on-button"
 					>
 						<Text text={tag} />
 						<button

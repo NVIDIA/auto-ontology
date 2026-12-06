@@ -39,6 +39,11 @@ const THEMES_NAV_ITEM: NavItem = {
 	href: '/settings/themes',
 	icon: IconName.Theme,
 };
+const PROFILE_NAV_ITEM: NavItem = {
+	label: 'My Profile',
+	href: '/settings/profile',
+	icon: IconName.UserRole,
+};
 const USERS_NAV_ITEM: NavItem = {
 	label: 'Users',
 	href: '/settings/users',
@@ -59,12 +64,17 @@ const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 	href: '/settings/import-export',
 	icon: IconName.Upload,
 };
+const FILE_MANAGEMENT_NAV_ITEM: NavItem = {
+	label: 'File Management',
+	href: '/settings/file-management',
+	icon: IconName.File,
+};
 
 const rowClassName = (selected: boolean) =>
 	`flex items-center gap-1 rounded-lg py-1.5 pl-1 pr-2 text-sm no-underline transition-colors ${
 		selected
-			? 'bg-action-selected text-action'
-			: 'text-body hover:bg-action-light-hover hover:text-action'
+			? 'bg-action-selected text-action-text'
+			: 'text-body hover:bg-action-light-hover hover:text-action-text'
 	}`;
 
 export type SettingsNavProps = {
@@ -97,7 +107,14 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 		},
 		{
 			title: 'Management',
-			items: [USERS_NAV_ITEM, GROUPS_NAV_ITEM, SSO_NAV_ITEM, IMPORT_EXPORT_NAV_ITEM],
+			items: [
+				PROFILE_NAV_ITEM,
+				USERS_NAV_ITEM,
+				GROUPS_NAV_ITEM,
+				SSO_NAV_ITEM,
+				IMPORT_EXPORT_NAV_ITEM,
+				FILE_MANAGEMENT_NAV_ITEM,
+			],
 		},
 	];
 
@@ -112,7 +129,9 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 			>
 				{sections.map((section, index) => (
 					<div key={section.title} className="flex w-full flex-col items-center gap-3">
-						{index > 0 && <div className="h-px w-full bg-zinc-200 dark:bg-zinc-800" />}
+						{index > 0 && (
+							<div className="h-px w-full bg-[var(--color-menu-divider)]" />
+						)}
 						{section.items.map((item) => (
 							<Link
 								key={item.href}
@@ -122,8 +141,8 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 								aria-current={isSelected(item) ? 'page' : undefined}
 								className={`flex h-6 w-6 items-center justify-center rounded ${
 									isSelected(item)
-										? 'bg-action-selected text-action'
-										: 'text-body hover:bg-action-light-hover hover:text-action'
+										? 'bg-action-selected text-action-text'
+										: 'text-body hover:bg-action-light-hover hover:text-action-text'
 								}`}
 							>
 								<Icon name={item.icon} className="h-6 w-6" aria-hidden />

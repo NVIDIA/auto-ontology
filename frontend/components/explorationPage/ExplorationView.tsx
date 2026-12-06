@@ -2182,7 +2182,7 @@ export const ExplorationView = () => {
 												}
 												className={`h-6 w-6 shrink-0 ${
 													node.layer === ExplorationLayer.Semantic
-														? 'text-action'
+														? 'text-action-text'
 														: 'text-obj-table'
 												}`}
 											/>

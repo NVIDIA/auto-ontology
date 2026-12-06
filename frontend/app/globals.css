@@ -64,6 +64,14 @@
 	--color-action-light-hover: #f1f8e5;
 	--color-action-fill: #4f8a00;
 	--color-action-fill-hover: #356900;
+	/* Action as text or an icon on a light surface: the themes darken it for legibility; the default Lime keeps the design's color. */
+	--color-action-text: var(--color-action);
+	/* Text on the action color itself (avatar initials): the themes with a light main switch to dark text. */
+	--color-on-main: var(--color-on-action);
+	/* Buttons and pills that fill with the action color on hover: fill, hover fill, and the text on them. */
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #ffffff;
 
 	/* Status/* and Status BG/* (status color at 20%) */
 	--color-error: #ea0027;
@@ -214,11 +222,12 @@
 
 	--color-action: #8ad21a;
 	--color-action-dark-hover: #639800;
-	--color-action-selected: rgb(138 210 26 / 0.28);
-	--color-action-light-hover: rgb(138 210 26 / 0.12);
+	--color-action-selected: rgb(118 185 0 / 0.28);
+	--color-action-light-hover: rgb(118 185 0 / 0.12);
 	--color-action-fill: #8ad21a;
 	--color-action-fill-hover: #b9f35a;
 	--color-on-action: #121214;
+	--color-on-button: #202026;
 
 	--color-error-text: #ff8f8f;
 	--color-warning-text: #ffd233;
@@ -401,7 +410,7 @@
 
 .nv-pagination-page-list .nv-tabs-trigger[data-state='active'] {
 	background-color: var(--color-action-selected);
-	color: var(--color-action);
+	color: var(--color-action-text);
 }
 
 .nv-pagination-item-range-text {
@@ -694,6 +703,11 @@ body {
  * dark; replace them if the design adds dark values.
  */
 [data-accent='sushi'] {
+	--color-action-text: #266c71;
+	--color-on-main: #171b20;
+	--color-action-button: #339399;
+	--color-action-button-hover: #007880;
+	--color-on-button: #ffffff;
 	--color-action: #339399;
 	--color-action-dark-hover: #007880;
 	--color-action-selected: #cce4e5;
@@ -703,51 +717,81 @@ body {
 }
 :root[data-theme='dark'] [data-accent='sushi'],
 :root[data-theme='dark'][data-accent='sushi'] {
-	--color-action: #4eabb1;
+	--color-action: #61b4ba;
 	--color-action-dark-hover: #006a71;
-	--color-action-selected: rgb(78 171 177 / 0.28);
-	--color-action-light-hover: rgb(78 171 177 / 0.12);
-	--color-action-fill: #4eabb1;
-	--color-action-fill-hover: #8eced2;
+	--color-action-selected: rgb(51 147 153 / 0.28);
+	--color-action-light-hover: rgb(51 147 153 / 0.12);
+	--color-action-fill: #61b4ba;
+	--color-action-fill-hover: #a2d6da;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
 }
 
 [data-accent='lagoon'] {
+	--color-action-text: #2f7178;
+	--color-on-main: #171b20;
+	--color-action-button: #4cafb9;
+	--color-action-button-hover: #26a2ae;
+	--color-on-button: #171b20;
 	--color-action: #4cafb9;
 	--color-action-dark-hover: #26a2ae;
 	--color-action-selected: #d4ecef;
 	--color-action-light-hover: #f0f9f9;
-	--color-action-fill: #3c919a;
-	--color-action-fill-hover: #337b82;
+	--color-action-fill: #358088;
+	--color-action-fill-hover: #2a646b;
 }
 :root[data-theme='dark'] [data-accent='lagoon'],
 :root[data-theme='dark'][data-accent='lagoon'] {
-	--color-action: #7ab8be;
+	--color-action: #83bdc2;
 	--color-action-dark-hover: #2397a2;
-	--color-action-selected: rgb(122 184 190 / 0.28);
-	--color-action-light-hover: rgb(122 184 190 / 0.12);
-	--color-action-fill: #7ab8be;
-	--color-action-fill-hover: #b9dce0;
+	--color-action-selected: rgb(76 175 185 / 0.28);
+	--color-action-light-hover: rgb(76 175 185 / 0.12);
+	--color-action-fill: #83bdc2;
+	--color-action-fill-hover: #c2e1e4;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
 }
 
 [data-accent='waterfall'] {
+	--color-action-text: #236494;
+	--color-on-main: #171b20;
+	--color-action-button: #439cdc;
+	--color-action-button-hover: #1483d3;
+	--color-on-button: #171b20;
 	--color-action: #439cdc;
 	--color-action-dark-hover: #1483d3;
 	--color-action-selected: #c3dff4;
 	--color-action-light-hover: #eef6fc;
-	--color-action-fill: #2685ca;
-	--color-action-fill-hover: #2073af;
+	--color-action-fill: #2b7bb6;
+	--color-action-fill-hover: #236595;
 }
 :root[data-theme='dark'] [data-accent='waterfall'],
 :root[data-theme='dark'][data-accent='waterfall'] {
-	--color-action: #7bb1d7;
+	--color-action: #7fb3d8;
 	--color-action-dark-hover: #137ac5;
-	--color-action-selected: rgb(123 177 215 / 0.28);
-	--color-action-light-hover: rgb(123 177 215 / 0.12);
-	--color-action-fill: #7bb1d7;
-	--color-action-fill-hover: #c3ddf0;
+	--color-action-selected: rgb(67 156 220 / 0.28);
+	--color-action-light-hover: rgb(67 156 220 / 0.12);
+	--color-action-fill: #7fb3d8;
+	--color-action-fill-hover: #c7dff1;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
 }
 
 [data-accent='purple'] {
+	--color-action-text: #8f2e9f;
+	--color-on-main: #171b20;
+	--color-action-button: #bb50cc;
+	--color-action-button-hover: #aa25bf;
+	--color-on-button: #ffffff;
 	--color-action: #bb50cc;
 	--color-action-dark-hover: #aa25bf;
 	--color-action-selected: #eac8ef;
@@ -757,17 +801,55 @@ body {
 }
 :root[data-theme='dark'] [data-accent='purple'],
 :root[data-theme='dark'][data-accent='purple'] {
-	--color-action: #c382cd;
+	--color-action: #c98fd2;
 	--color-action-dark-hover: #9f23b2;
-	--color-action-selected: rgb(195 130 205 / 0.28);
-	--color-action-light-hover: rgb(195 130 205 / 0.12);
-	--color-action-fill: #c382cd;
-	--color-action-fill-hover: #e6c5eb;
+	--color-action-selected: rgb(187 80 204 / 0.28);
+	--color-action-light-hover: rgb(187 80 204 / 0.12);
+	--color-action-fill: #c98fd2;
+	--color-action-fill-hover: #ebd3ef;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='grass'] {
+	--color-action-text: #386c50;
+	--color-on-main: #171b20;
+	--color-action-button: #59a97e;
+	--color-action-button-hover: #2f945e;
+	--color-on-button: #171b20;
+	--color-action: #59a97e;
+	--color-action-dark-hover: #2f945e;
+	--color-action-selected: #cae4d6;
+	--color-action-light-hover: #f0f7f4;
+	--color-action-fill: #448361;
+	--color-action-fill-hover: #36684d;
+}
+:root[data-theme='dark'] [data-accent='grass'],
+:root[data-theme='dark'][data-accent='grass'] {
+	--color-action: #8dbaa2;
+	--color-action-dark-hover: #2b8957;
+	--color-action-selected: rgb(89 169 126 / 0.28);
+	--color-action-light-hover: rgb(89 169 126 / 0.12);
+	--color-action-fill: #8dbaa2;
+	--color-action-fill-hover: #c8e0d3;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
 }
 
 [data-accent='lollipop'] {
+	--color-action-text: #a4275c;
+	--color-on-main: #171b20;
+	--color-action-button: #e54489;
+	--color-action-button-hover: #de156b;
+	--color-on-button: #ffffff;
 	--color-action: #e54489;
-	--color-action-dark-hover: #d13276;
+	--color-action-dark-hover: #de156b;
 	--color-action-selected: #f7c3d9;
 	--color-action-light-hover: #fdeff5;
 	--color-action-fill: #db1f70;
@@ -775,64 +857,147 @@ body {
 }
 :root[data-theme='dark'] [data-accent='lollipop'],
 :root[data-theme='dark'][data-accent='lollipop'] {
-	--color-action: #de7ea7;
-	--color-action-dark-hover: #c72d6f;
-	--color-action-selected: rgb(222 126 167 / 0.28);
-	--color-action-light-hover: rgb(222 126 167 / 0.12);
-	--color-action-fill: #de7ea7;
-	--color-action-fill-hover: #f4c9db;
+	--color-action: #e18aaf;
+	--color-action-dark-hover: #d01464;
+	--color-action-selected: rgb(229 68 137 / 0.28);
+	--color-action-light-hover: rgb(229 68 137 / 0.12);
+	--color-action-fill: #e18aaf;
+	--color-action-fill-hover: #f6d6e4;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
 }
 
 [data-accent='flamingo'] {
+	--color-action-text: #ba2c44;
+	--color-on-main: #171b20;
+	--color-action-button: #fc8095;
+	--color-action-button-hover: #fb607b;
+	--color-on-button: #171b20;
 	--color-action: #fc8095;
 	--color-action-dark-hover: #fb607b;
 	--color-action-selected: #ffd7de;
 	--color-action-light-hover: #fff4f6;
-	--color-action-fill: #fb526f;
-	--color-action-fill-hover: #fa3254;
+	--color-action-fill: #d24059;
+	--color-action-fill-hover: #bd2c45;
 }
 :root[data-theme='dark'] [data-accent='flamingo'],
 :root[data-theme='dark'][data-accent='flamingo'] {
 	--color-action: #f5bac4;
 	--color-action-dark-hover: #fb516f;
-	--color-action-selected: rgb(245 186 196 / 0.28);
-	--color-action-light-hover: rgb(245 186 196 / 0.12);
+	--color-action-selected: rgb(252 128 149 / 0.28);
+	--color-action-light-hover: rgb(252 128 149 / 0.12);
 	--color-action-fill: #f5bac4;
 	--color-action-fill-hover: #ffffff;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
 }
 
 [data-accent='orange'] {
+	--color-action-text: #8e5721;
+	--color-on-main: #171b20;
+	--color-action-button: #f19233;
+	--color-action-button-hover: #ee7700;
+	--color-on-button: #171b20;
 	--color-action: #f19233;
 	--color-action-dark-hover: #ee7700;
 	--color-action-selected: #fbdcbe;
 	--color-action-light-hover: #fef6ed;
-	--color-action-fill: #e57a10;
-	--color-action-fill-hover: #c66a0e;
+	--color-action-fill: #a76727;
+	--color-action-fill-hover: #86531f;
 }
 :root[data-theme='dark'] [data-accent='orange'],
 :root[data-theme='dark'][data-accent='orange'] {
 	--color-action: #e4ab73;
 	--color-action-dark-hover: #df6f00;
-	--color-action-selected: rgb(228 171 115 / 0.28);
-	--color-action-light-hover: rgb(228 171 115 / 0.12);
+	--color-action-selected: rgb(241 146 51 / 0.28);
+	--color-action-light-hover: rgb(241 146 51 / 0.12);
 	--color-action-fill: #e4ab73;
 	--color-action-fill-hover: #f6dcc2;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
 }
 
 [data-accent='yellow'] {
+	--color-action-text: #83671f;
+	--color-on-main: #171b20;
+	--color-action-button: #f6c033;
+	--color-action-button-hover: #e9a800;
+	--color-on-button: #171b20;
 	--color-action: #f6c033;
 	--color-action-dark-hover: #e9a800;
 	--color-action-selected: #fcebbe;
 	--color-action-light-hover: #fef9ed;
-	--color-action-fill: #efb00b;
-	--color-action-fill-hover: #d09909;
+	--color-action-fill: #917222;
+	--color-action-fill-hover: #70581a;
 }
 :root[data-theme='dark'] [data-accent='yellow'],
 :root[data-theme='dark'][data-accent='yellow'] {
 	--color-action: #e8c874;
 	--color-action-dark-hover: #da9d00;
-	--color-action-selected: rgb(232 200 116 / 0.28);
-	--color-action-light-hover: rgb(232 200 116 / 0.12);
+	--color-action-selected: rgb(246 192 51 / 0.28);
+	--color-action-light-hover: rgb(246 192 51 / 0.12);
 	--color-action-fill: #e8c874;
 	--color-action-fill-hover: #f8eac5;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+/*
+ * Once You Go Black: a neutral accent taken from the dark palette, as common dark UIs use, so
+ * actions read as near-black in light mode and near-white in dark mode. Not in the design
+ * yet; these values are chosen from the existing text and grey tokens.
+ */
+[data-accent='black'] {
+	--color-action: #2b3036;
+	--color-action-dark-hover: #171b20;
+	--color-action-selected: #dcdee0;
+	--color-action-light-hover: #f1f2f3;
+	--color-action-fill: #2b3036;
+	--color-action-fill-hover: #171b20;
+}
+:root[data-theme='dark'] [data-accent='black'],
+:root[data-theme='dark'][data-accent='black'] {
+	--color-action: #b8b8c1;
+	--color-action-dark-hover: #9a9aa5;
+	--color-action-selected: rgb(184 184 193 / 0.2);
+	--color-action-light-hover: rgb(184 184 193 / 0.1);
+	--color-action-fill: #b8b8c1;
+	--color-action-fill-hover: #d3d4d6;
+	/* A white knob on this light grey track barely shows, so it goes dark. */
+	--color-toggle-knob: #121214;
+}
+
+/* Browser autofill paints inputs blue; keep the field's own surface instead. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+	-webkit-text-fill-color: var(--color-heading);
+	box-shadow: 0 0 0 1000px var(--color-surface-default) inset;
+	transition: background-color 9999s ease-out 0s;
+}
+
+/* The field being edited in a settings row: the text-edit ground and a dotted
+   line, a shade deeper on hover. */
+.settings-edit-field :is(input, button[aria-haspopup]):not(:disabled) {
+	border: 1px dashed var(--color-text-edit);
+	background-color: var(--color-surface-text-edit);
+}
+.settings-edit-field :is(input, button[aria-haspopup]):not(:disabled):hover {
+	background-color: color-mix(
+		in srgb,
+		var(--color-text-edit) 30%,
+		var(--color-surface-text-edit)
+	);
 }

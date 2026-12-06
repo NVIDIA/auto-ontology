@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput, Textarea } from '@/common/Input';
 import {
 	PaginationArrowButton,
 	PaginationItemRangeText,
@@ -150,9 +151,6 @@ const withCounts = (held: Map<string, number>, rows: TermCount[] | undefined) =>
 	for (const { term_id: termId, count } of rows ?? []) merged.set(termId, count);
 	return merged;
 };
-
-const FIELD_INPUT_CLASSNAME =
-	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
 
@@ -1701,23 +1699,21 @@ export const TermsView = () => {
 				>
 					<div>
 						<label className={FIELD_LABEL_CLASSNAME}>Attribute Name</label>
-						<input
+						<TextInput
 							type="text"
 							value={sqlAttrName}
 							onChange={(e) => setSqlAttrName(e.target.value)}
 							placeholder="Attribute Name"
-							className={FIELD_INPUT_CLASSNAME}
 						/>
 					</div>
 
 					<div>
 						<label className={FIELD_LABEL_CLASSNAME}>Description (Optional)</label>
-						<textarea
+						<Textarea
 							value={sqlAttrDescription}
 							onChange={(e) => setSqlAttrDescription(e.target.value)}
 							placeholder="Add Description"
 							rows={3}
-							className={`resize-y ${FIELD_INPUT_CLASSNAME}`}
 						/>
 					</div>
 
@@ -1752,7 +1748,7 @@ export const TermsView = () => {
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
-				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-6 pt-6 dark:border-[#2e2e33] dark:bg-[#0b0b0d]">
+				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-10 pt-6 dark:border-[#2e2e33] dark:bg-[#0b0b0d]">
 					<TermsToolbar
 						searchQuery={searchQuery}
 						onSearchChange={setSearchQuery}
@@ -1795,7 +1791,7 @@ export const TermsView = () => {
 				<InfiniteScroll
 					className={`min-h-0 flex-1 bg-[#f5f7f9] dark:bg-[#0b0b0d] ${
 						// The table view has the Settings pages' 40px all round.
-						viewMode === TermsViewMode.Table ? 'p-10' : 'px-6 py-6'
+						viewMode === TermsViewMode.Table ? 'p-10' : 'px-10 py-6'
 					} ${showNoResults ? 'flex flex-col' : ''}`}
 					onLoadMore={loadMoreTerms}
 					isLoading={loadingMoreTerms}

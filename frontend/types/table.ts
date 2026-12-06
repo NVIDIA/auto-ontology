@@ -2,6 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { IconName } from '@/common/icons';
 import type { ReactNode } from 'react';
 
 export type TableColumn<T> = {
@@ -89,4 +90,6 @@ export type TableProps<T> = {
 	rowClickIsPointerShortcut?: boolean;
 	/** Empty-state title shown instead of the table when `rows` is empty. Defaults to `—`. */
 	emptyMessage?: ReactNode;
+	/** Icon drawn above the empty message. */
+	emptyIcon?: IconName;
 };

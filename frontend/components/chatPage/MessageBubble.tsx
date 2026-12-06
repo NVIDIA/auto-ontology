@@ -70,7 +70,7 @@ const QueryResultsSection = ({
 				<div className="flex items-center justify-between border-b border-zinc-700 px-3 py-1.5">
 					{/* Dark in both themes, so the light-theme text tokens do not apply here. */}
 					<span className="text-xs font-semibold text-disabled">Raw</span>
-					<CopyButton text={sqlResponse} />
+					<CopyButton className="text-disabled!" text={sqlResponse} />
 				</div>
 				<pre className="overflow-x-auto p-3 text-xs text-light">
 					<code>{sqlResponse}</code>
@@ -115,7 +115,7 @@ export const MessageBubble = ({ message }: MessageBubbleProps) => {
 		<div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
 			<div
 				className={`max-w-[80%] rounded-2xl px-4 py-3 ${wideAssistant ? 'w-full' : ''} ${
-					isUser ? 'bg-action text-light' : 'bg-zinc-100 text-heading dark:bg-zinc-800'
+					isUser ? 'bg-action text-on-main' : 'bg-zinc-100 text-heading dark:bg-zinc-800'
 				}`}
 			>
 				{showText && <FormattedContent content={message.content} className="text-sm" />}
