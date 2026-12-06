@@ -2,24 +2,30 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Connector resolution for an explicitly targeted, already-admitted chat ask."""
+"""Query a newly published Settings snapshot from a worker with a federated source."""
 
+import hashlib
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from unittest.mock import Mock
 
+import duckdb
 import pytest
 
 from auto_ontology.connectors import databricks_oauth, registry
-from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.dal import connections
 
 
+@pytest.mark.parametrize("kind", ["duckdb", "sqlite"])
 @pytest.mark.parametrize("subject_token", [None, "test-subject"])
-def test_independent_target_does_not_resolve_unrelated_federation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, subject_token: str | None
+def test_worker_discovers_published_upload_beside_federated_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    subject_token: str | None,
+    kind: str,
 ) -> None:
-    settings = {
+    sales = {
         "type": "databricks",
         "database": "sales",
         "host": "example.invalid",
@@ -27,28 +33,55 @@ def test_independent_target_does_not_resolve_unrelated_federation(
         "password": "test-credential",
         "sso_federation": True,
     }
-    path = tmp_path / "Inventory.sqlite"
-    db = sqlite3.connect(path)
-    try:
+    file = tmp_path / f"Inventory.{kind}"
+    driver = duckdb.connect if kind == "duckdb" else sqlite3.connect
+    with closing(driver(str(file))) as db:
         db.execute("CREATE TABLE products (id INTEGER)")
         db.execute("INSERT INTO products VALUES (1)")
         db.commit()
-    finally:
-        db.close()
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    upload = Path(".uploads") / digest / file.name
+    (tmp_path / upload).parent.mkdir(parents=True)
+    file.rename(tmp_path / upload)
+
+    catalog = [sales]
+    revisions: dict[str, tuple[str, str | None]] = {}
     exchange = Mock(return_value="test-exchanged")
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(
+        connections, "file_ingestion_revisions", lambda: dict(revisions)
+    )
+    monkeypatch.setattr(connections, "list_connections", lambda: list(catalog))
     monkeypatch.setattr(databricks_oauth, "exchange_subject_token", exchange)
-    monkeypatch.setattr(connections, "list_connections", lambda: [settings])
-    with (
-        registry.create_connector(build_connection_string(settings)) as sales,
-        registry.create_connector(f"sqlite:///{path}") as inventory,
-    ):
-        monkeypatch.setattr(registry, "get_connectors", lambda: [sales, inventory])
-        selected = registry.get_connectors_for_subject_token(
+    try:
+        # A worker already serving Databricks predates the creation of this file.
+        (warmed,) = registry.get_connectors()
+        assert warmed.database_name == "sales"
+        catalog.append(
+            {
+                "type": kind,
+                "database": file.stem,
+                "file_path": str(upload),
+                "_file_revision": "saved",
+            }
+        )
+        revisions[file.stem] = ("saved", None)
+        assert (
+            registry.get_connectors_for_subject_token(
+                subject_token, target_db="inventory"
+            )
+            == []
+        )
+
+        revisions[file.stem] = ("saved", "saved")
+        (published,) = registry.get_connectors_for_subject_token(
             subject_token, target_db="inventory"
         )
-        assert selected == [inventory]
-        assert list(selected[0].execute("SELECT id FROM products")["id"]) == [1]
+        assert published.file_revision == "saved"
+        assert list(published.execute("SELECT id FROM products")["id"]) == [1]
         exchange.assert_not_called()
+
         for target in ("SALES", None):
             with pytest.raises(databricks_oauth.DatabricksOAuthError):
                 registry.get_connectors_for_subject_token(None, target_db=target)
@@ -56,7 +89,18 @@ def test_independent_target_does_not_resolve_unrelated_federation(
             "test-subject", target_db="Sales"
         )
         with authorized:
-            assert authorized is not sales
+            assert authorized is not warmed
             assert authorized.database_name == "sales"
             assert authorized._connect_kwargs["access_token"] == "test-exchanged"
         exchange.assert_called_once()
+
+        catalog.pop()
+        revisions.clear()
+        assert (
+            registry.get_connectors_for_subject_token(
+                subject_token, target_db="inventory"
+            )
+            == []
+        )
+    finally:
+        registry.invalidate_connectors_cache()

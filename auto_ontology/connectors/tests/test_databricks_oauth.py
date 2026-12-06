@@ -253,7 +253,7 @@ def test_set_sso_federation_unknown_database_raises(monkeypatch: MonkeyPatch) ->
 
     monkeypatch.setattr(service, "list_connections", lambda: [])
 
-    with pytest.raises(LookupError, match="No connection found"):
+    with pytest.raises(ValueError, match="No connection found"):
         service.set_sso_federation(database_name="nope", enabled=True)
 
 
