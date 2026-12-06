@@ -25,7 +25,43 @@ if TYPE_CHECKING:
 
     from auto_ontology.vdb.postgres import PostgresVDB
 
-__all__ = ["to_vdb_records", "write_embedded_rows"]
+__all__ = ["expected_row_keys", "record_keys", "to_vdb_records", "write_embedded_rows"]
+
+
+def _key(metadata: dict[str, Any]) -> tuple[str, str]:
+    """What names a row across runs: its node id, else its label and name."""
+    identity = metadata.get("id") or f"{metadata.get('label')}/{metadata.get('name')}"
+    return str(identity), str(metadata.get("label"))
+
+
+def expected_row_keys(rows: "Iterable[dict[str, Any]] | pd.DataFrame") -> set[Any]:
+    """Keys of the *rows* a complete refresh must write.
+
+    Exactly the rows :func:`to_vdb_records` keeps once they carry an embedding:
+    those with some text. A row with none can never be written, so it is not
+    something a refresh can be short of.
+    """
+    if hasattr(rows, "to_dict"):
+        rows = rows.to_dict(orient="records")
+    keys: set[Any] = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        metadata = dict(row.get("metadata") or {})
+        if _text(row, metadata):
+            keys.add(_key(metadata))
+    return keys
+
+
+def record_keys(records: "Iterable[Any]") -> set[Any]:
+    """Keys of the records :func:`to_vdb_records` produced, as it nests them."""
+    keys: set[Any] = set()
+    for item in records:
+        if isinstance(item, list):
+            keys |= record_keys(item)
+        elif isinstance(item, dict):
+            keys.add(_key(item.get("metadata") or {}))
+    return keys
 
 
 def _text(row: dict[str, Any], metadata: dict[str, Any]) -> str:

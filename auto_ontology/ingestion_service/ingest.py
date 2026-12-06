@@ -20,7 +20,8 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.vdb import get_data_vdb
-from auto_ontology.vdb.records import to_vdb_records
+from auto_ontology.vdb.postgres import new_pending_name
+from auto_ontology.vdb.records import expected_row_keys, record_keys, to_vdb_records
 from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
@@ -82,6 +83,73 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
+#: How long an unpublished refresh may sit before a later run treats it as
+#: abandoned. Far beyond the slowest embed, so a live run is never swept.
+_STALE_PENDING_S = 24 * 3600
+
+
+def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -> int:
+    """Embed *embed_rows* and swap them in for the database's live rows.
+
+    Chunks are written as they arrive, but under a reserved pending name that no
+    search can see, so the live catalog stays whole until the very end. Only
+    when every row that could be written was is the pending set renamed into
+    place, in one transaction. Any shortfall -- a chunk the endpoint refused, an
+    exception mid-way -- discards the pending rows and raises, and retrieval
+    keeps the previous run's catalog.
+
+    "Every row" is checked by identity, not by count: the keys expected from the
+    frame against the keys written. Returns the number of rows published, or
+    ``0`` when there was nothing to write (the live rows are then untouched).
+    """
+    expected = expected_row_keys(embed_rows)
+    vdb = None
+    pending = new_pending_name()
+    written: set[Any] = set()
+    rows_written = 0
+    try:
+        for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
+            records = to_vdb_records(chunk)
+            if not records:
+                # Every row in the chunk came back without an embedding. Already
+                # logged as a warning by the embed step; nothing to write.
+                continue
+            if vdb is None:
+                # Opened on the first chunk with something to write, so a run
+                # that produces nothing never touches the store.
+                vdb = get_data_vdb()
+                vdb.purge_stale_pending(_STALE_PENDING_S)
+            rows_written += vdb.run(records, database_name=pending)
+            written |= record_keys(records)
+
+        if not expected:
+            return 0
+        missing = expected - written
+        if missing:
+            raise RuntimeError(
+                f"Ingest of {database_name} is incomplete: {len(missing)} of "
+                f"{len(expected)} row(s) were not embedded. The previous catalog "
+                "was kept."
+            )
+        assert vdb is not None  # expected rows, all written: a chunk opened it
+        return vdb.publish_pending(pending, database_name, rows_written)
+    except BaseException:
+        if vdb is not None:
+            try:
+                vdb.discard_pending(pending)
+            except Exception:
+                logger.exception(
+                    "Could not discard pending rows %s for database %s; the next "
+                    "ingest will sweep them once they are stale",
+                    pending,
+                    database_name,
+                )
+        raise
+    finally:
+        if vdb is not None:
+            vdb.close()
+
+
 def run_ingest(connector: SQLDatabase) -> None:
     """Extract, embed, and persist a connector's tabular catalog.
 
@@ -98,7 +166,9 @@ def run_ingest(connector: SQLDatabase) -> None:
     seconds for everything else — so its chunks are written to pgvector as they
     arrive rather than buffered into one DataFrame. That keeps peak memory to a
     chunk, overlaps the write with the next chunk's embed, and means a failure
-    three minutes in has already persisted most of the catalog.
+    three minutes in has already persisted most of the catalog — which is why
+    those chunks go in under a pending name and are published only once the set
+    is complete (see :func:`_embed_and_publish`).
     """
     if connector is None:
         raise ValueError("Connector is not set")
@@ -124,22 +194,7 @@ def run_ingest(connector: SQLDatabase) -> None:
         (tables_df, columns_df)
     )
 
-    data_vdb = None
-    rows_written = 0
-    for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
-        records = to_vdb_records(chunk)
-        if not records:
-            # Every row in the chunk came back without an embedding. Already
-            # logged as a warning by the embed step; nothing to write.
-            continue
-        if data_vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write. Resetting up front would delete the live catalog and then
-            # spend minutes embedding, so a failed embed — a bad key, a dead
-            # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
-        rows_written += data_vdb.run(records)
+    rows_written = _embed_and_publish(embed_rows, embed_params, database_name)
 
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)

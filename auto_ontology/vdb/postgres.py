@@ -38,6 +38,44 @@ _CONTENT_COLUMN = "content"
 _ROW_ID_NAMESPACE = uuid.UUID("6f1d3c52-8e0a-4b7e-9a51-2c4f0d7b9e13")
 
 
+#: Prefix of the reserved ``database_name`` a refresh's rows carry until they are
+#: published. Readers filter on a real database name, so rows under this one are
+#: invisible to them; publishing is a rename, not a copy. The name is
+#: ``~pending~<epoch>~<token>`` -- the epoch lets a later run sweep what a killed
+#: run left behind, and it stays inside the column's ``VARCHAR(100)``.
+_PENDING_PREFIX = "~pending~"
+
+
+def new_pending_name() -> str:
+    """A fresh reserved ``database_name`` for one refresh's unpublished rows."""
+    return f"{_PENDING_PREFIX}{int(time.time())}~{uuid.uuid4().hex[:12]}"
+
+
+def _hide_pending(where: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*where*, narrowed so a search never returns an unpublished refresh's rows.
+
+    A filter that names a database already excludes them -- no real database is
+    called ``~pending~...`` -- so it passes through. One that does not (a search
+    across every database) would otherwise see them. A row with no database at
+    all is kept: ``NOT LIKE`` alone would drop it, since it is NULL, not false.
+    """
+    if where and _DATABASE_METADATA_COLUMN in where:
+        return where
+    visible: dict[str, Any] = {
+        "$or": [
+            {_DATABASE_METADATA_COLUMN: {"$exists": False}},
+            {
+                "$not": {
+                    _DATABASE_METADATA_COLUMN: {"$like": f"{_PENDING_PREFIX}%"},
+                }
+            },
+        ]
+    }
+    if not where:
+        return visible
+    return {"$and": [{key: value} for key, value in where.items()] + [visible]}
+
+
 def _row_id(metadata: dict[str, Any]) -> str | None:
     """The row id for a record, or ``None`` to let the store pick one.
 
@@ -370,9 +408,13 @@ class PostgresVDB:
         batch_size: int = 500,
         *,
         upsert: bool = False,
+        database_name: str | None = None,
         **kwargs: Any,
     ) -> int:
         """Bulk-insert records, returning the number of rows written.
+
+        *database_name*, when given, replaces each row's ``database_name`` -- how
+        a refresh writes under a pending name (see :func:`new_pending_name`).
 
         With *upsert*, each row's id is derived from its metadata ``id``, so
         writing a record again replaces its vector rather than adding a copy
@@ -396,6 +438,8 @@ class PostgresVDB:
                 "document_type": record.get("document_type"),
                 **{k: v for k, v in metadata.items() if k != "embedding"},
             }
+            if database_name is not None:
+                doc_metadata[_DATABASE_METADATA_COLUMN] = database_name
             documents.append(Document(page_content=text, metadata=doc_metadata))
             embeddings.append([float(v) for v in embedding])
 
@@ -633,7 +677,7 @@ class PostgresVDB:
             try:
                 hits = store.similarity_search_with_score_by_vector(
                     embedding=query,
-                    filter=kwargs.get("where", None),
+                    filter=_hide_pending(kwargs.get("where")),
                     k=top_k,
                 )
                 results.append(
@@ -658,10 +702,133 @@ class PostgresVDB:
         )
         return results
 
-    def run(self, records: list, *, upsert: bool = False) -> int:
+    def run(
+        self,
+        records: list,
+        *,
+        upsert: bool = False,
+        database_name: str | None = None,
+    ) -> int:
         """Create the collection if needed, then write records to it."""
         self.create_index()
-        return self.write_to_index(records, upsert=upsert)
+        return self.write_to_index(records, upsert=upsert, database_name=database_name)
+
+    # ------------------------------------------------------------------
+    # Pending refreshes
+    # ------------------------------------------------------------------
+
+    def publish_pending(
+        self, pending_name: str, database_name: str, expected_rows: int
+    ) -> int:
+        """Replace *database_name*'s rows with the rows written under *pending_name*.
+
+        One transaction: the live rows are deleted and the pending ones renamed
+        into place, so a reader sees the old catalog or the new one, never a mix
+        and never neither. Nothing is copied -- the rows keep their vectors and
+        their place in the index.
+
+        Raises, and changes nothing, when the pending rows are not exactly
+        *expected_rows*. Those are this refresh's own rows -- the name is unique
+        to it -- so a shortfall means something removed them (a reset mid-run),
+        and publishing would install a partial catalog. Concurrent publishes for
+        one database queue on an advisory lock; the last one wins whole.
+        """
+        if not pending_name.startswith(_PENDING_PREFIX):
+            raise ValueError(f"not a pending name: {pending_name!r}")
+        if not self._table_exists():
+            raise RuntimeError(f"collection {self.collection_name} does not exist")
+
+        table = sql.Identifier(self.schema_name, self.collection_name)
+        column = sql.Identifier(_DATABASE_METADATA_COLUMN)
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    (f"{self.collection_name}:{database_name}",),
+                )
+                cur.execute(
+                    sql.SQL("SELECT count(*) FROM {t} WHERE {c} = %s").format(
+                        t=table, c=column
+                    ),
+                    (pending_name,),
+                )
+                staged = cur.fetchone()[0]
+                if staged != expected_rows:
+                    conn.rollback()
+                    raise RuntimeError(
+                        f"refresh of {database_name} has {staged} staged row(s), "
+                        f"expected {expected_rows}; the live catalog was kept"
+                    )
+                cur.execute(
+                    sql.SQL("DELETE FROM {t} WHERE {c} = %s").format(t=table, c=column),
+                    (database_name,),
+                )
+                replaced = cur.rowcount
+                cur.execute(
+                    sql.SQL("UPDATE {t} SET {c} = %s WHERE {c} = %s").format(
+                        t=table, c=column
+                    ),
+                    (database_name, pending_name),
+                )
+        logger.info(
+            "PostgresVDB.publish_pending: %s now has %d row(s), replacing %d",
+            database_name,
+            staged,
+            replaced,
+        )
+        return staged
+
+    def discard_pending(self, pending_name: str) -> int:
+        """Delete the rows written under *pending_name*; returns how many."""
+        if not pending_name.startswith(_PENDING_PREFIX):
+            raise ValueError(f"not a pending name: {pending_name!r}")
+        if not self._table_exists():
+            return 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL("DELETE FROM {t} WHERE {c} = %s").format(
+                        t=sql.Identifier(self.schema_name, self.collection_name),
+                        c=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    ),
+                    (pending_name,),
+                )
+                return cur.rowcount
+
+    def purge_stale_pending(self, older_than_s: float) -> int:
+        """Delete pending rows whose refresh began more than *older_than_s* ago.
+
+        A run killed mid-embed (OOM, pod restart) never reaches its own discard,
+        so its rows would otherwise stay until a reset. The epoch in the name is
+        what says how old they are.
+        """
+        if not self._table_exists():
+            return 0
+        cutoff = int(time.time() - older_than_s)
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                # CASE, not AND: the cast must not run on rows that are not
+                # pending, and Postgres does not promise AND short-circuits.
+                cur.execute(
+                    sql.SQL(
+                        """
+                        DELETE FROM {t}
+                        WHERE CASE WHEN {c} ~ '^~pending~[0-9]+~'
+                                   THEN split_part({c}, '~', 3)::bigint < %s
+                                   ELSE false END
+                        """
+                    ).format(
+                        t=sql.Identifier(self.schema_name, self.collection_name),
+                        c=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    ),
+                    (cutoff,),
+                )
+                purged = cur.rowcount
+        if purged:
+            logger.warning(
+                "PostgresVDB.purge_stale_pending: removed %d abandoned row(s)", purged
+            )
+        return purged
 
     #: Seconds to wait for the pool to dispose before giving up on it.
     #:
