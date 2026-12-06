@@ -116,8 +116,19 @@ access before trying again. When a removal schedules Vault erasure, Settings
 shows a notice and the response reports `credential_cleanup_pending: true`. The status stays pending
 until the final cleanup releases the name, including when Vault confirmed the
 first erase and a later attempt failed. Keep Vault deletion access enabled
-until cleanup finishes. If the deletion response is lost, select **Check removal
-status**. The check reports whether the name is active. If the name is in use,
+until cleanup finishes.
+
+After a successful removal, Settings closes the dialog. While the name remains
+unused, sign in with permission to manage connections and open
+`/api/connections/{database_name}/removal-status` on the Settings host,
+substituting the URL-encoded connection name. This read-only GET returns
+`data.credential_cleanup_pending`. Check again while it is `true`. A value
+of `false` means the catalog has no outstanding Vault deletion for that name.
+HTTP 409 means the name is active. Review the current connection before taking
+any action.
+
+If the deletion response is lost, select **Check removal status** in the open
+dialog. The check reports whether the name is active. If the name is in use,
 review the current connection before removing it. If it is free, the check
 keeps the file. To delete it, select the displayed version again and confirm
 **Delete retained file**.
@@ -236,7 +247,10 @@ save the file in Settings using **Shared directory path** or **Upload database f
    rotations, removals and name reuse, through both Settings and API clients.
    Stop old writers from updating the connection secrets in Vault and let
    in-flight settings requests, ingestion jobs and cleanup requests finish. A legacy cleanup queued by name can erase a replacement's
-   catalog and semantic data if that name is reused too soon.
+   catalog and semantic data if that name is reused too soon. It can also erase
+   a pending removal record before Vault cleanup finishes. If a legacy reset
+   ran during the overlap, check Vault directly while the name is still unused.
+   An absent catalog record alone cannot confirm erasure in that case.
 2. Apply the release migration and roll out the API, its query workers and
    ingestion. Keep the pause until all old replicas and their in-flight work
    have drained. Old readers can still use a Vault credential while its erasure
