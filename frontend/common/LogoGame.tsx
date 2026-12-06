@@ -335,7 +335,8 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 			role="dialog"
 			aria-modal="true"
 			aria-label="Tower Blocks"
-			className="fixed inset-0 z-[10000] bg-surface-popup"
+			tabIndex={-1}
+			className="fixed inset-0 z-[10000] bg-surface-popup outline-none"
 		>
 			{/* A canvas has no keyboard role of its own: Space and Enter drive the game from the window. */}
 			<canvas
@@ -346,6 +347,7 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 			{/* The X sits at the top-right of the play area, not the screen corner. */}
 			<div className="pointer-events-none absolute top-1/2 left-1/2 h-[min(520px,100%)] w-[min(400px,100%)] -translate-x-1/2 -translate-y-1/2">
 				<button
+					ref={closeRef}
 					type="button"
 					onClick={onClose}
 					aria-label="Close game"
