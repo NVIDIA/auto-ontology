@@ -68,9 +68,20 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 	const paletteRef = useRef<string[]>([]);
 	const game = useRef<ReturnType<typeof newGame> | null>(null);
 	const dropRef = useRef<() => void>(() => {});
+	const dialogRef = useRef<HTMLDivElement>(null);
+	const closeRef = useRef<HTMLButtonElement>(null);
 
 	const restart = useCallback(() => {
 		game.current = newGame(paletteRef.current);
+	}, []);
+
+	useEffect(() => {
+		// Take focus into the dialog, and hand it back to the logo on close.
+		const opener = document.activeElement;
+		dialogRef.current?.focus();
+		return () => {
+			if (opener instanceof HTMLElement) opener.focus();
+		};
 	}, []);
 
 	useEffect(() => {
@@ -81,6 +92,14 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 				onClose();
 				return;
 			}
+			// The only control is the close button: keep Tab inside the dialog.
+			if (event.key === 'Tab') {
+				event.preventDefault();
+				closeRef.current?.focus();
+				return;
+			}
+			// Let the close button keep its own Enter and Space activation.
+			if (event.target === closeRef.current) return;
 			if (event.key === ' ' || event.key === 'Enter' || event.key === 'ArrowDown') {
 				event.preventDefault();
 				// A held key would otherwise restart and drop in one go.
@@ -312,6 +331,7 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 
 	return createPortal(
 		<div
+			ref={dialogRef}
 			role="dialog"
 			aria-modal="true"
 			aria-label="Tower Blocks"
