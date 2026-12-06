@@ -4,19 +4,22 @@
 
 import type { ConfettiParticle } from '@/types/confetti';
 
-const DURATION_MS = 6000;
+const DEFAULT_DURATION_MS = 7000;
 const FADE_MS = 500;
-const PARTICLE_COUNT = 220;
+const DEFAULT_PARTICLE_COUNT = 500;
 const COLORS = ['#76b900', '#8ad21a', '#f9c846', '#ff6b6b', '#4dabf7', '#b197fc', '#ffffff'];
 
 let active = false;
 
 /**
- * Covers the whole screen with a layer of confetti for six seconds, then
+ * Covers the whole screen with a layer of confetti (seven seconds by default), then
  * removes itself. Ignores clicks, so the page underneath stays usable, and does
  * nothing under `prefers-reduced-motion` or while a burst is already playing.
  */
-export const launchConfetti = (): void => {
+export const launchConfetti = ({
+	durationMs = DEFAULT_DURATION_MS,
+	particleCount = DEFAULT_PARTICLE_COUNT,
+}: { durationMs?: number; particleCount?: number } = {}): void => {
 	if (typeof window === 'undefined' || active) return;
 	if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 	active = true;
@@ -39,18 +42,24 @@ export const launchConfetti = (): void => {
 	}
 	ctx.scale(dpr, dpr);
 
-	const particles: ConfettiParticle[] = Array.from({ length: PARTICLE_COUNT }, () => ({
+	// Every piece has to be off the bottom before the burst ends: the slowest one
+	// starts at the latest delay and still covers the screen in what is left.
+	const seconds = durationMs / 1000;
+	const maxDelay = seconds * 0.3;
+	const minFallSpeed = (height + 60) / (seconds - maxDelay - FADE_MS / 1000);
+
+	const particles: ConfettiParticle[] = Array.from({ length: particleCount }, () => ({
 		x: Math.random() * width,
 		y: -20 - Math.random() * 40,
 		vx: (Math.random() - 0.5) * 120,
-		vy: 120 + Math.random() * 220,
+		vy: Math.max(120, minFallSpeed) + Math.random() * 220,
 		size: 6 + Math.random() * 6,
 		color: COLORS[Math.floor(Math.random() * COLORS.length)],
 		rotation: Math.random() * Math.PI * 2,
 		spin: (Math.random() - 0.5) * 10,
 		wobble: Math.random() * Math.PI * 2,
 		wobbleSpeed: 3 + Math.random() * 5,
-		delay: Math.random() * 2.5,
+		delay: Math.random() * maxDelay,
 	}));
 
 	const start = performance.now();
@@ -61,14 +70,14 @@ export const launchConfetti = (): void => {
 		const dt = Math.min((now - last) / 1000, 0.05);
 		last = now;
 
-		if (elapsed >= DURATION_MS) {
+		if (elapsed >= durationMs) {
 			canvas.remove();
 			active = false;
 			return;
 		}
 
 		ctx.clearRect(0, 0, width, height);
-		ctx.globalAlpha = elapsed > DURATION_MS - FADE_MS ? (DURATION_MS - elapsed) / FADE_MS : 1;
+		ctx.globalAlpha = elapsed > durationMs - FADE_MS ? (durationMs - elapsed) / FADE_MS : 1;
 
 		for (const p of particles) {
 			if (elapsed / 1000 < p.delay) continue;
