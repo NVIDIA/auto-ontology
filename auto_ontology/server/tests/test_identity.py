@@ -42,3 +42,40 @@ def test_missing_required_identity_is_rejected() -> None:
 
 def test_stateless_request_without_identity_remains_supported() -> None:
     assert resolve_internal_user(_request({}), required=False) is None
+
+
+@pytest.mark.parametrize(
+    ("subject", "audience", "allowed"),
+    [
+        ("reader", "POST /api/chat/completions", True),
+        ("other", "POST /api/chat/completions", False),
+        ("reader", "GET /api/connections", False),
+    ],
+)
+def test_chat_grant_is_bound_to_user_and_route(
+    monkeypatch: pytest.MonkeyPatch, subject: str, audience: str, allowed: bool
+) -> None:
+    from time import time
+
+    import jwt
+    from auto_ontology.infra.auth_settings import signing_key
+    from auto_ontology.server.chat.router import _has_file_access
+
+    monkeypatch.setenv("AUTH_SECRET", "fixture-secret-32-bytes-long-for-test")
+    token = jwt.encode(
+        {
+            "iss": "auto-ontology-frontend",
+            "sub": subject,
+            "aud": audience,
+            "iat": int(time()),
+            "exp": int(time()) + 60,
+        },
+        signing_key(b"auto-ontology:connection-uploads:v1"),
+        algorithm="HS256",
+    )
+    assert (
+        _has_file_access(_request({"x-auto-ontology-upload-grant": token}), "reader")
+        is allowed
+    )
+    assert not _has_file_access(_request({}), "reader")
+    assert not _has_file_access(_request({"x-auto-ontology-upload-grant": token}), None)

@@ -4,8 +4,10 @@
 
 """Tests for the prewarmed chat worker's request loop."""
 
+from pathlib import Path
 from typing import Any
 
+import pytest
 from pytest import MonkeyPatch, raises
 
 from auto_ontology.server.chat import worker as worker_module
@@ -34,6 +36,7 @@ def _run_loop(
     *,
     evidence: str | None = None,
     target_db: str | None = None,
+    file_access: bool = False,
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -85,7 +88,12 @@ def _run_loop(
     )
 
     in_q = _FakeQueue(
-        [(worker_module._MSG_ASK, ("q", None, target_db, None, [], evidence))]
+        [
+            (
+                worker_module._MSG_ASK,
+                ("q", None, target_db, None, [], evidence, file_access),
+            )
+        ]
     )
     worker_module._worker_loop(in_q, _FakeQueue())
     return captured
@@ -344,3 +352,37 @@ def test_worker_checks_tokenless_authority_before_streaming(
     )
     assert _run_loop(monkeypatch, [["cached-connector"]], target_db="sales") == {}
     resolve.assert_called_once_with(None, target_db="sales")
+
+
+@pytest.mark.parametrize("kind", ["duckdb", "sqlite"])
+def test_snapshot_requires_a_chat_grant_at_worker_selection(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    kind: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import sqlite3
+    import duckdb
+    from contextlib import closing
+    from auto_ontology.connectors.registry import create_connector
+
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    filename = f"inventory.{kind}"
+    driver = duckdb.connect if kind == "duckdb" else sqlite3.connect
+    with closing(driver(str(tmp_path / filename))) as database:
+        database.execute("CREATE TABLE inventory (quantity INTEGER)")
+        database.commit()
+    with create_connector(f"{kind}+file:///{filename}") as snapshot:
+        monkeypatch.setattr(
+            "auto_ontology.connectors.registry.get_connectors_for_subject_token",
+            lambda *args, **kwargs: [snapshot],
+        )
+        for target in ("inventory", None):
+            caplog.clear()
+            assert _run_loop(monkeypatch, [[]], target_db=target) == {}
+            assert (
+                "Query managed database files through the authenticated chat API"
+                in caplog.text
+            )
+            payload = _run_loop(monkeypatch, [[]], target_db=target, file_access=True)
+            assert payload["connectors"] == [snapshot]

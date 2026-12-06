@@ -12,7 +12,10 @@ created and last renamed one.
 
 from __future__ import annotations
 
+import jwt
 from fastapi import HTTPException, Request
+
+from auto_ontology.infra.auth_settings import signing_key
 
 INTERNAL_USER_HEADER = "x-auto-ontology-user-id"
 
@@ -36,7 +39,32 @@ def resolve_internal_user(request: Request, *, required: bool) -> str | None:
     return None
 
 
+def require_file_grant(request: Request) -> str:
+    """Verify the frontend checked permission for this exact method and route."""
+    try:
+        key = signing_key(b"auto-ontology:connection-uploads:v1")
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    try:
+        claims = jwt.decode(
+            request.headers.get("x-auto-ontology-upload-grant", ""),
+            key,
+            algorithms=["HS256"],
+            issuer="auto-ontology-frontend",
+            audience=f"{request.method} {request.url.path.rstrip('/')}",
+            options={"require": ["exp", "iat", "sub", "aud", "iss"]},
+        )
+        return claims["sub"]
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(
+            403,
+            "The connection permission grant is missing or invalid. Verify the "
+            "shared authentication secret on the frontend and API.",
+        ) from exc
+
+
 __all__ = [
+    "require_file_grant",
     "INTERNAL_USER_HEADER",
     "resolve_internal_user",
 ]

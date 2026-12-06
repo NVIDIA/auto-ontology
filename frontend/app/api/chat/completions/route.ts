@@ -15,6 +15,7 @@
 
 import { after } from 'next/server';
 import { withPermission } from '@/auth/with-auth';
+import { fileGrantHeaders } from '@/auth/proxy-backend';
 import { userCan } from '@/auth/permissions';
 import { resolveSubjectToken } from '@/auth/sso-token';
 import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
@@ -66,6 +67,7 @@ export const POST = withPermission({ chat: ['use'] })(async (req, { user }) => {
 		Accept: 'text/event-stream',
 		[SOURCE_HEADER]: req.headers.get(SOURCE_HEADER) ?? 'api',
 		...buildInternalIdentityHeaders(user.id),
+		...(await fileGrantHeaders(user.id, 'POST', '/api/chat/completions')),
 	};
 
 	const subjectToken = await resolveSubjectToken(req.headers, user.id);

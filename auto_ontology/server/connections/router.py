@@ -18,10 +18,8 @@ from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.env import configured_connection_strings
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.server.connections import service
-from auto_ontology.server.connections.uploads import (
-    require_file_grant,
-    router as uploads_router,
-)
+from auto_ontology.server.connections.uploads import router as uploads_router
+from auto_ontology.server.identity import require_file_grant
 from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionRemovalResponse,

@@ -143,6 +143,7 @@ def _worker_loop(
             subject_token,
             conversation_history,
             evidence,
+            file_access,
         ) = payload
         try:
             # Recheck per-user authority against the connectors for this ask,
@@ -150,6 +151,14 @@ def _worker_loop(
             ask_connectors = get_connectors_for_subject_token(
                 subject_token, target_db=target_db
             )
+
+            if not file_access and any(
+                getattr(connector, "shared_file", None) is not None
+                for connector in ask_connectors
+            ):
+                raise PermissionError(
+                    "Query managed database files through the authenticated chat API."
+                )
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,
@@ -234,6 +243,7 @@ class PrewarmedWorker:
         subject_token: str | None = None,
         conversation_history: list[dict[str, str | None]] | None = None,
         evidence: str | None = None,
+        file_access: bool = False,
     ) -> None:
         """Ask *question*, optionally forcing the prediction/SQL branch.
 
@@ -261,6 +271,7 @@ class PrewarmedWorker:
                     subject_token,
                     conversation_history or [],
                     evidence,
+                    file_access,
                 ),
             )
         )

@@ -12,13 +12,12 @@ from pathlib import Path
 from typing import Literal
 
 import anyio
-import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from auto_ontology.connectors.file_database import file_connections_dir
-from auto_ontology.infra.auth_settings import signing_key
+from auto_ontology.server.identity import require_file_grant
 from auto_ontology.server.connections import upload_files
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.sqlite import SQLiteDatabase
@@ -26,29 +25,6 @@ from auto_ontology.connectors.duckdb import DuckDBDatabase
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 1024**3
-
-
-def require_file_grant(request: Request) -> None:
-    """Verify the frontend checked permission for this exact method and route."""
-    try:
-        key = signing_key(b"auto-ontology:connection-uploads:v1")
-    except ValueError as exc:
-        raise HTTPException(503, str(exc)) from exc
-    try:
-        jwt.decode(
-            request.headers.get("x-auto-ontology-upload-grant", ""),
-            key,
-            algorithms=["HS256"],
-            issuer="auto-ontology-frontend",
-            audience=f"{request.method} {request.url.path.rstrip('/')}",
-            options={"require": ["exp", "iat", "sub", "aud", "iss"]},
-        )
-    except jwt.InvalidTokenError as exc:
-        raise HTTPException(
-            403,
-            "The connection permission grant is missing or invalid. Verify the "
-            "shared authentication secret on the frontend and API.",
-        ) from exc
 
 
 router = APIRouter(dependencies=[Depends(require_file_grant)])

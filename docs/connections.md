@@ -130,7 +130,11 @@ Compose deployment, use host port mappings `127.0.0.1:3001:3001` and
 
 The frontend, API and ingestion service must share a randomly generated `AUTH_SECRET`
 of at least 32 bytes. Settings signs its authorized requests for managed files,
-including connection listing. The API signs each immediate ingestion notification
+including connection listing. The public chat API also signs each authorized
+ask. A query whose selected connectors include a managed snapshot requires
+that chat grant, for both targeted and untargeted questions. A private caller
+can still query an explicitly selected network source under its existing rules.
+The API signs each immediate ingestion notification
 for the saved file revision. For managed file URLs in `CONNECTION_STRINGS`,
 an on-demand notification is bound to the configured URL and database name.
 The scheduler can ingest configured files directly. Helm supplies a shared
@@ -224,8 +228,9 @@ save the file in Settings using **Shared directory path** or **Upload database f
    releasing the name. A busy worker may have declined the legacy cleanup;
    that API leaves no retry record. Finish any outstanding cleanup while the
    name is still unused. Review an existing replacement before taking any
-   cleanup action. Resume removals and start the managed-file workflow once
-   these checks are complete.
+   cleanup action. Deploy the updated frontend before starting managed-file
+   chat so it can sign each request. Resume removals and start the managed-file
+   workflow once these checks are complete.
 
 #### Before downgrading a deployment with managed file connections
 

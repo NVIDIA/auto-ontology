@@ -102,7 +102,7 @@ from auto_ontology.server.chat.conversation_dal import (
     prepare_conversation,
 )
 from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
-from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.identity import require_file_grant, resolve_internal_user
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
 from auto_ontology.server.responses import ChatCancelResponse
 
@@ -508,6 +508,18 @@ def _subject_token(http_request: Request) -> str | None:
     return None
 
 
+def _has_file_access(request: Request, user_id: str | None) -> bool:
+    """A signed chat grant authorizes the worker to use a managed snapshot."""
+    if not user_id or not request.headers.get("x-auto-ontology-upload-grant"):
+        return False
+    try:
+        return require_file_grant(request) == user_id
+    except HTTPException:
+        # Keep the established network-only chat path available. The worker
+        # checks its final selection because a file can appear after admission.
+        return False
+
+
 def _stream_slot(slot: _Slot) -> Generator[str, None, None]:
     """Replay ``slot.buffer`` from the start, then tail it live.
 
@@ -588,6 +600,7 @@ async def chat_completions(
     )
 
     subject_token = _subject_token(http_request)
+    file_access = _has_file_access(http_request, user_id)
 
     pool = get_pool()
     worker = await asyncio.to_thread(pool.acquire)
@@ -667,6 +680,7 @@ async def chat_completions(
         subject_token=subject_token,
         conversation_history=conversation_history,
         evidence=request.evidence,
+        file_access=file_access,
     )
     threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))
