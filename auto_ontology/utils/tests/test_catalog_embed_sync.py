@@ -1,0 +1,216 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Re-ingest embeds only the rows whose text changed."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pandas as pd
+import pytest
+
+import auto_ontology.utils.catalog_embed_sync as mod
+from auto_ontology.utils.catalog_embed_sync import diff_rows
+from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
+
+MODEL = "embed-v1"
+
+
+def _row(node_id: str, text: str) -> dict[str, Any]:
+    return {"text": text, "metadata": {"id": node_id}}
+
+
+def test_unchanged_rows_are_skipped() -> None:
+    diff = diff_rows([_row("a", "t")], {"a": [("t", MODEL)]}, MODEL)
+
+    assert diff.to_embed == []
+    assert diff.unchanged == 1
+
+
+def test_new_row_is_embedded_without_a_replacement() -> None:
+    diff = diff_rows([_row("a", "t")], {}, MODEL)
+
+    assert [r["metadata"]["id"] for r in diff.to_embed] == ["a"]
+    assert diff.replaced == set()
+
+
+def test_changed_text_is_embedded_and_replaces_the_old_row() -> None:
+    diff = diff_rows([_row("a", "new")], {"a": [("old", MODEL)]}, MODEL)
+
+    assert [r["metadata"]["id"] for r in diff.to_embed] == ["a"]
+    assert diff.replaced == {"a"}
+
+
+def test_rows_gone_from_the_catalog_are_removed() -> None:
+    stored = {"a": [("t", MODEL)], "b": [("x", MODEL)]}
+
+    diff = diff_rows([_row("a", "t")], stored, MODEL)
+
+    assert diff.removed == {"b"}
+    assert diff.to_embed == []
+
+
+def test_duplicate_stored_rows_are_replaced_by_one() -> None:
+    diff = diff_rows([_row("a", "t")], {"a": [("t", MODEL), ("t", MODEL)]}, MODEL)
+
+    assert diff.replaced == {"a"}
+
+
+def test_other_embedding_model_forces_a_re_embed() -> None:
+    diff = diff_rows([_row("a", "t")], {"a": [("t", "embed-v0")]}, MODEL)
+
+    assert diff.replaced == {"a"}
+
+
+def test_unstamped_rows_count_as_current() -> None:
+    diff = diff_rows([_row("a", "t")], {"a": [("t", None)]}, MODEL)
+
+    assert diff.unchanged == 1
+
+
+class _Vdb:
+    def __init__(self, stored: dict[str, list[tuple[str, str | None]]]) -> None:
+        self.stored = stored
+        self.deleted: list[list[str]] = []
+        self.written: list[str] = []
+
+    def fetch_rows_for_diff(self, database: str, labels: list[str]) -> Any:
+        return self.stored
+
+    def delete_by_ids(self, ids: list[str]) -> int:
+        self.deleted.append(list(ids))
+        return len(ids)
+
+    def run(self, records: list) -> int:
+        ids = [r["metadata"]["id"] for batch in records for r in batch]
+        self.written.extend(ids)
+        return len(ids)
+
+
+def _frames() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Two tables with one column each, as the stored catalog reports them."""
+    tables = pd.DataFrame(
+        [
+            {"id": "t1", "table_name": "a", "table_schema": "s", "description": ""},
+            {"id": "t2", "table_name": "b", "table_schema": "s", "description": ""},
+        ]
+    )
+    columns = pd.DataFrame(
+        [
+            {
+                "id": cid,
+                "table_name": table,
+                "table_schema": "s",
+                "column_name": name,
+                "data_type": "int",
+                "description": "",
+                "sample_values": "",
+            }
+            for cid, table, name in (("c1", "a", "x"), ("c2", "b", "y"))
+        ]
+    )
+    return tables, columns
+
+
+@pytest.fixture
+def catalog(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
+    """The catalog above, plus a store that already holds it."""
+    frames = _frames()
+    monkeypatch.setattr(mod, "fetch_tables_and_columns_by_database", lambda db: frames)
+    rows = CatalogEmbeddingRowsOp(database_name="db").process(frames)
+    return {r["metadata"]["id"]: [(r["text"], MODEL)] for r in rows.to_dict("records")}
+
+
+def _params() -> Any:
+    return SimpleNamespace(model_name=MODEL)
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, vdb: _Vdb) -> None:
+    monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+
+
+def _embed_everything(monkeypatch: pytest.MonkeyPatch) -> None:
+    def embed(rows: Any, params: Any, label: str = "") -> Any:
+        rows = list(rows)
+        if rows:
+            yield pd.DataFrame(
+                [{**r, "metadata": {**r["metadata"], "embedding": [0.1]}} for r in rows]
+            )
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", embed)
+
+
+def test_nothing_is_embedded_when_the_catalog_is_unchanged(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+
+    assert vdb.written == []
+    assert all(ids == [] for ids in vdb.deleted)
+
+
+def test_a_changed_column_re_embeds_it_and_its_table_only(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog["c1"] = [("a column that used to read differently", MODEL)]
+    catalog["t1"] = [("a table that listed the old column", MODEL)]
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 2
+
+    assert sorted(vdb.written) == ["c1", "t1"]
+    assert sorted(vdb.deleted[0]) == ["c1", "t1"]
+
+
+def test_dropped_nodes_are_deleted(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog["gone"] = [("x", MODEL)]
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    mod.sync_catalog_embeddings("db", _params())
+
+    assert vdb.deleted[-1] == ["gone"]
+
+
+def test_a_failed_embed_leaves_the_old_rows(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog["c1"] = [("old", MODEL)]
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    # Every row comes back without an embedding.
+    monkeypatch.setattr(
+        mod,
+        "batch_embed_chunks",
+        lambda rows, params, label="": iter([pd.DataFrame(list(rows))]),
+    )
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+
+    assert vdb.written == []
+    assert all(ids == [] for ids in vdb.deleted)
+
+
+def test_an_empty_catalog_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (pd.DataFrame(), pd.DataFrame()),
+    )
+    monkeypatch.setattr(
+        mod, "get_data_vdb", lambda **kw: pytest.fail("must not touch the VDB")
+    )
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0

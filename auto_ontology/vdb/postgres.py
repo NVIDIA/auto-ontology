@@ -537,6 +537,77 @@ class PostgresVDB:
         )
         return deleted
 
+    def fetch_rows_for_diff(
+        self, database_name: str, labels: list[str]
+    ) -> dict[str, list[tuple[str, str | None]]]:
+        """``{metadata id: [(content, embed_model), ...]}`` for a database's rows.
+
+        One entry per stored row, so an id with more than one row -- left by an
+        interrupted run -- shows as a list longer than one and can be told apart
+        from a clean row. ``embed_model`` is ``None`` for rows written before the
+        marker existed. Empty when the collection table does not exist yet.
+        """
+        if not self._table_exists():
+            return {}
+
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        SELECT langchain_metadata ->> 'id',
+                               {content},
+                               langchain_metadata ->> 'embed_model'
+                        FROM {table}
+                        WHERE {database} = %s AND {label} = ANY(%s)
+                        """
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name),
+                        content=sql.Identifier(_CONTENT_COLUMN),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        label=sql.Identifier(_LABEL_METADATA_COLUMN),
+                    ),
+                    (database_name, list(labels)),
+                )
+                rows: dict[str, list[tuple[str, str | None]]] = {}
+                for node_id, content, embed_model in cur.fetchall():
+                    if node_id is not None:
+                        rows.setdefault(node_id, []).append((content, embed_model))
+                return rows
+
+    def delete_by_ids(self, node_ids: list[str], batch_size: int = 1000) -> int:
+        """Delete every row whose metadata ``id`` is among *node_ids*.
+
+        The bulk form of :meth:`delete_by_id`, for the same reason it goes
+        through ``langchain_metadata ->> 'id'``. Returns the rows deleted.
+        """
+        if not node_ids or not self._table_exists():
+            return 0
+
+        deleted = 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(node_ids), batch_size):
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            DELETE FROM {table}
+                            WHERE langchain_metadata ->> 'id' = ANY(%s)
+                            """
+                        ).format(
+                            table=sql.Identifier(self.schema_name, self.collection_name)
+                        ),
+                        (list(node_ids[start : start + batch_size]),),
+                    )
+                    deleted += cur.rowcount
+        logger.info(
+            "PostgresVDB.delete_by_ids: deleted %d rows from %s for %d id(s)",
+            deleted,
+            self.collection_name,
+            len(node_ids),
+        )
+        return deleted
+
     def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
         """Delete one transcript's rows in *database_name*; returns how many.
 
