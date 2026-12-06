@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from auto_ontology.utils.llm_invoke import safe_invoke_text
 
@@ -107,14 +108,24 @@ If everything is clearly defined for SQL generation, output:
   COMPLETE"""
 
 
+def _unmarked(line: str) -> str:
+    """*line* without its indent or a leading bullet.
+
+    The prompts show the verdict lines indented, models also bullet them, and
+    the caller strips only the response as a whole.
+    """
+    return re.sub(r"^[-*•]\s*", "", line.strip())
+
+
 def _parse_gaps(
     response: str, current_gaps: list[tuple[str, str]]
 ) -> list[tuple[str, str]]:
-    if response.upper().startswith("COMPLETE"):
+    if _unmarked(response).upper().startswith("COMPLETE"):
         return []
     gaps: list[tuple[str, str]] = []
     seen: set[str] = set()
     for line in response.splitlines():
+        line = _unmarked(line)
         if line.upper().startswith("INCOMPLETE:"):
             body = line[len("INCOMPLETE:") :].strip()
             if "|" in body:
