@@ -360,7 +360,7 @@ def test_chat_resolves_databricks_credentials_from_current_settings(
 
 
 @pytest.mark.parametrize("subject_token", [None, "test-subject"])
-def test_unavailable_databricks_settings_only_allow_an_explicit_independent_source(
+def test_unavailable_settings_preserve_caller_specific_query_authority(
     tmp_path: Path, monkeypatch: MonkeyPatch, subject_token: str | None
 ) -> None:
     from auto_ontology.connectors import registry
@@ -402,6 +402,13 @@ def test_unavailable_databricks_settings_only_allow_an_explicit_independent_sour
                     subject_token, target_db=target
                 )
 
+        if subject_token is not None:
+            # The merge-base per-user lookup stopped on a settings read failure.
+            with pytest.raises(DatabricksOAuthError, match="settings"):
+                registry.get_connectors_for_subject_token(
+                    subject_token, target_db="Inventory"
+                )
+            return
         available = registry.get_connectors_for_subject_token(
             subject_token, target_db="Inventory"
         )

@@ -261,9 +261,15 @@ def get_connectors_for_subject_token(
     try:
         connections = list_connections()
     except Exception as exc:
-        # Without settings, only an explicitly named independent source is
-        # unambiguous. The target filter above already narrowed the cache.
-        if not target or not cached or target in databricks_names:
+        # Per-user resolution must verify settings for the caller. An already
+        # admitted tokenless ask can still select an unambiguous independent
+        # source from the shared cache, as a prewarmed worker could.
+        if (
+            subject_token is not None
+            or not target
+            or not cached
+            or target in databricks_names
+        ):
             raise DatabricksOAuthError(
                 "Could not verify Databricks connection settings"
             ) from exc

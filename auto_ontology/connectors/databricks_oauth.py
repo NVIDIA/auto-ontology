@@ -84,8 +84,8 @@ def any_connection_uses_sso_federation() -> bool:
     Drives the chat endpoint's fail-closed check: when nothing is federated the
     request proceeds without a token, exactly as before this feature existed.
     On a lookup failure the router admits the ask for worker-side resolution.
-    When the worker cannot verify Databricks settings, it can still serve an
-    explicitly selected independent database.
+    If settings cannot be verified, a tokenless worker request can still use
+    an explicitly selected independent database. Per-user resolution stops.
 
     The result is cached for :data:`_SSO_FEDERATION_TTL_S` seconds to avoid a
     catalog + Vault round-trip on every chat completion request.
