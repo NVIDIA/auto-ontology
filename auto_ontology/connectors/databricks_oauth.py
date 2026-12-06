@@ -103,7 +103,9 @@ def any_connection_uses_sso_federation() -> bool:
         result = any(uses_sso_federation(conn) for conn in list_connections())
     except Exception:
         logger.exception("Failed to check connections for SSO federation")
-        result = False
+        # Preserve the existing admission fallback for this request only. The
+        # next request must check again as soon as the catalog recovers.
+        return False
 
     with _sso_federation_lock:
         _sso_federation_result = result

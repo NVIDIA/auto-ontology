@@ -170,8 +170,10 @@ def test_any_connection_uses_sso_federation(monkeypatch: MonkeyPatch) -> None:
     assert databricks_oauth.any_connection_uses_sso_federation() is True
 
 
-def test_any_connection_fails_soft_when_lookup_errors(monkeypatch: MonkeyPatch) -> None:
-    """A storage blip degrades to the stored PAT rather than breaking chat."""
+def test_federation_lookup_retries_immediately_after_storage_recovers(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A temporary read failure must not cache a decision about the deployment."""
     import auto_ontology.dal.connections as dal
 
     def boom() -> None:
@@ -179,6 +181,12 @@ def test_any_connection_fails_soft_when_lookup_errors(monkeypatch: MonkeyPatch) 
 
     monkeypatch.setattr(dal, "list_connections", boom)
     assert databricks_oauth.any_connection_uses_sso_federation() is False
+    monkeypatch.setattr(
+        dal,
+        "list_connections",
+        lambda: [{"type": "databricks", "sso_federation": True}],
+    )
+    assert databricks_oauth.any_connection_uses_sso_federation() is True
 
 
 def test_exchange_requests_all_apis_scope(monkeypatch: MonkeyPatch) -> None:
