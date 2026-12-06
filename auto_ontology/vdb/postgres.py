@@ -507,11 +507,10 @@ class PostgresVDB:
             _DATABASE_METADATA_COLUMN: database_name,
         }
 
-        # A refresh of this database may be embedding right now, its rows staged
-        # under a pending name. Deleting the database has to take them too, or
-        # the refresh would publish and bring the deleted catalog back; with them
-        # gone, its publish finds fewer rows than it wrote and fails instead.
-        self._delete_pending_for(database_name)
+        # A refresh of this database may be running right now. Cancel it first:
+        # its attempt is superseded, so it cannot publish and bring the deleted
+        # catalog back, and the rows it has staged are removed.
+        self._cancel_refreshes(database_name)
 
         existing = store.get(
             where=filter,
@@ -524,10 +523,44 @@ class PostgresVDB:
         store.delete(filter=filter)
         return ids
 
-    def _delete_pending_for(self, database_name: str) -> int:
-        """Delete every unpublished refresh's rows for *database_name*."""
+    def _lock_key(self, database_name: str) -> str:
+        """The advisory-lock key shared by everything that decides what is live.
+
+        Attempt numbering, publishing and cancelling a refresh all take it, so
+        none of them can interleave with another for the same database.
+        """
+        return f"{self.collection_name}:{database_name}"
+
+    def _attempts_table_exists(self, cur: psycopg.Cursor) -> bool:
+        cur.execute(
+            "SELECT to_regclass(%s) IS NOT NULL",
+            (f"{self.schema_name}.{_ATTEMPTS_TABLE}",),
+        )
+        return bool(cur.fetchone()[0])
+
+    def _cancel_refreshes(self, database_name: str) -> int:
+        """Supersede every running refresh of *database_name* and drop its rows.
+
+        Removing the staged rows alone is not enough: a refresh that has its
+        attempt number but has not written a chunk yet has none to remove, and
+        would stage and publish after the delete. Bumping the counter makes it
+        superseded, so its publish fails. The lock is the one publishing holds,
+        so a publish is either finished before this, or sees the new number.
+        """
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    (self._lock_key(database_name),),
+                )
+                if self._attempts_table_exists(cur):
+                    cur.execute(
+                        sql.SQL(
+                            "UPDATE {t} SET latest = latest + 1"
+                            " WHERE collection = %s AND database_name = %s"
+                        ).format(t=self._attempts_table()),
+                        (self.collection_name, database_name),
+                    )
                 cur.execute(
                     sql.SQL("DELETE FROM {t} WHERE {c} LIKE %s").format(
                         t=sql.Identifier(self.schema_name, self.collection_name),
@@ -543,6 +576,19 @@ class PostgresVDB:
         Returns the number of rows deleted (``0`` when the collection table
         doesn't exist yet).
         """
+        # Every running refresh in the collection is superseded first, so none can
+        # publish a catalog that was just reset. Before the table check: a refresh
+        # can hold a number before the first row it writes creates the table.
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                if self._attempts_table_exists(cur):
+                    cur.execute(
+                        sql.SQL(
+                            "UPDATE {t} SET latest = latest + 1 WHERE collection = %s"
+                        ).format(t=self._attempts_table()),
+                        (self.collection_name,),
+                    )
+
         if not self._table_exists():
             logger.info(
                 "PostgresVDB.delete_all: collection %s not found, nothing to delete",
@@ -768,6 +814,13 @@ class PostgresVDB:
         self._ensure_schema()
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
+                # The lock publishing holds. Without it a publish could pass its
+                # "am I the latest" check, a newer attempt could then take the
+                # next number, and the older publish would still commit.
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    (self._lock_key(database_name),),
+                )
                 # Serialises the lazy CREATE TABLE; two concurrent IF NOT EXISTS
                 # can still collide on the catalog entry otherwise.
                 cur.execute(
@@ -832,7 +885,7 @@ class PostgresVDB:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT pg_advisory_xact_lock(hashtext(%s))",
-                    (f"{self.collection_name}:{database_name}",),
+                    (self._lock_key(database_name),),
                 )
                 cur.execute(
                     sql.SQL(

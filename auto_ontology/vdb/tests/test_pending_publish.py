@@ -278,3 +278,78 @@ def test_attempts_are_numbered_per_database(vdb: PostgresVDB) -> None:
     pending = new_pending_name("b")
     vdb.run([[_record("3", "b")]], database_name=pending)
     assert vdb.publish_pending(pending, "b", 1, 1) == 1
+
+
+def test_a_delete_before_the_first_chunk_still_cancels_the_refresh(
+    vdb: PostgresVDB,
+) -> None:
+    """The refresh has its number but staged nothing, so the delete finds no rows.
+
+    Without superseding its attempt it would stage afterwards and publish, and the
+    deleted database would come back.
+    """
+    vdb.run([[_record("1", "a")]])
+    attempt = vdb.begin_attempt("a")
+
+    vdb.delete_by_database("a")
+
+    pending = new_pending_name("a")
+    vdb.run([[_record("2", "a")]], database_name=pending)
+    with pytest.raises(RuntimeError, match="superseded"):
+        vdb.publish_pending(pending, "a", 1, attempt)
+    assert _ids(vdb, {"database_name": "a"}) == []
+
+
+def test_a_full_reset_cancels_refreshes_of_every_database(vdb: PostgresVDB) -> None:
+    first = vdb.begin_attempt("a")
+    second = vdb.begin_attempt("b")
+
+    vdb.delete_all()
+
+    for database, attempt in (("a", first), ("b", second)):
+        pending = new_pending_name(database)
+        vdb.run([[_record("1", database)]], database_name=pending)
+        with pytest.raises(RuntimeError, match="superseded"):
+            vdb.publish_pending(pending, database, 1, attempt)
+
+
+def _wait_until_blocked_on_advisory_lock(dsn: str, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    with psycopg.connect(dsn, autocommit=True) as watcher:
+        while time.monotonic() < deadline:
+            blocked = watcher.execute(
+                "SELECT count(*) FROM pg_stat_activity"
+                " WHERE datname = current_database()"
+                "   AND wait_event_type = 'Lock' AND wait_event = 'advisory'"
+            ).fetchone()[0]
+            if blocked:
+                return
+            time.sleep(0.05)
+    pytest.fail("nothing ever waited on the advisory lock")
+
+
+def test_numbering_a_refresh_waits_for_a_publish_in_progress(
+    vdb: PostgresVDB,
+) -> None:
+    """A publish holds the per-database lock from its check to its commit.
+
+    If numbering did not take the same lock, a newer attempt could start in
+    between and the older publish would still commit as if it were the latest.
+    """
+    outcome: list[int] = []
+    holder = psycopg.connect(vdb.connection_string)
+    try:
+        holder.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))", (vdb._lock_key("a"),)
+        )  # what publish_pending holds; released when this transaction ends
+        worker = threading.Thread(target=lambda: outcome.append(vdb.begin_attempt("a")))
+        worker.start()
+        _wait_until_blocked_on_advisory_lock(vdb.connection_string)
+        assert outcome == []  # still waiting, not numbered past the publish
+        holder.commit()
+        worker.join(timeout=20)
+    finally:
+        holder.close()
+
+    assert not worker.is_alive()
+    assert outcome == [1]
