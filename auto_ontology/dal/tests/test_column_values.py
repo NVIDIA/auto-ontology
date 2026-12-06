@@ -245,6 +245,109 @@ def test_tagging_a_column_pii_deletes_its_lookup_values(world: World) -> None:
     assert clear_values_of_pii_columns([world.n_name]) == 0
 
 
+def test_values_of_a_column_tagged_pii_since_the_read_are_not_stored(
+    world: World,
+) -> None:
+    """A refresh reads the tags, then the warehouse, then writes. A column
+    tagged in between arrives here with values, and must store none."""
+    cv.store_column_values(world.nation, {"N_NAME": ["FRANCE"], "N_COMMENT": ["x"]})
+    _tag_pii(world.n_name)
+
+    written = cv.store_column_values(
+        world.nation, {"N_NAME": ["FRANCE", "GERMANY"], "N_COMMENT": ["y"]}
+    )
+
+    assert written == 1
+    assert world.values(world.n_name) == []
+    assert world.values(world.n_comment) == ["y"]
+
+
+def test_the_cleanup_after_a_tag_waits_for_a_write_in_progress(world: World) -> None:
+    """The write began before the tag and commits after the cleanup started.
+    Unordered, the cleanup finds nothing to delete and the values stay."""
+    import threading
+
+    from auto_ontology.dal.pii import clear_values_of_pii_columns
+    from auto_ontology.dal.session import write_transaction
+
+    written = threading.Event()
+    commit = threading.Event()
+    errors: list[BaseException] = []
+
+    def refresh() -> None:
+        try:
+            with write_transaction():
+                cv.store_column_values(world.nation, {"N_NAME": ["FRANCE"]})
+                written.set()
+                commit.wait(timeout=30)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+            written.set()
+
+    def cleanup() -> None:
+        try:
+            clear_values_of_pii_columns([world.n_name])
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    writer = threading.Thread(target=refresh)
+    writer.start()
+    assert written.wait(timeout=30)
+    _tag_pii(world.n_name)
+    cleaner = threading.Thread(target=cleanup)
+    cleaner.start()
+    cleaner.join(timeout=1)
+    waited = cleaner.is_alive()
+    commit.set()
+    writer.join(timeout=30)
+    cleaner.join(timeout=30)
+
+    assert not errors
+    assert waited
+    assert world.values(world.n_name) == []
+
+
+def test_two_refreshes_of_a_table_do_not_keep_both_sets(world: World) -> None:
+    import threading
+
+    from auto_ontology.dal.session import write_transaction
+
+    written = threading.Event()
+    commit = threading.Event()
+    errors: list[BaseException] = []
+
+    def first() -> None:
+        try:
+            with write_transaction():
+                cv.store_column_values(world.nation, {"N_NAME": ["FRANCE"]})
+                written.set()
+                commit.wait(timeout=30)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+            written.set()
+
+    def second() -> None:
+        try:
+            cv.store_column_values(world.nation, {"N_NAME": ["GERMANY"]})
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    one = threading.Thread(target=first)
+    one.start()
+    assert written.wait(timeout=30)
+    two = threading.Thread(target=second)
+    two.start()
+    two.join(timeout=1)
+    waited = two.is_alive()
+    commit.set()
+    one.join(timeout=30)
+    two.join(timeout=30)
+
+    assert not errors
+    assert waited
+    assert world.values(world.n_name) == ["GERMANY"]
+
+
 def test_clearing_a_columns_values_deletes_its_lookup_values(world: World) -> None:
     from auto_ontology.dal.datasources import clear_column_values
 

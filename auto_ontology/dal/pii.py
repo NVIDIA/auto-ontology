@@ -132,7 +132,12 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
     idempotent and the first run is the backfill.
 
     The columns' stored lookup values (``catalog_column_value``) are deleted in
-    the same pass, since they are the same values kept in full.
+    the same pass, since they are the same values kept in full. The tagged
+    columns' rows are locked first: a refresh that read the warehouse before
+    the tag holds the same locks while it writes
+    (:func:`~auto_ontology.dal.column_values.store_column_values`), so this
+    waits for it and deletes what it wrote, instead of finishing first and
+    leaving those values stored.
 
     Returns how many columns were cleared of either.
     """
@@ -147,9 +152,16 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
     cleared: set[str] = set()
     with write_transaction():
         for chunk in chunks:
-            conditions = [tagged, holding]
+            in_scope = [tagged]
             if chunk is not None:
-                conditions.append(s.catalog_column.c.id.in_(chunk))
+                in_scope.append(s.catalog_column.c.id.in_(chunk))
+            store().query_read(
+                select(s.catalog_column.c.id)
+                .where(*in_scope)
+                .order_by(s.catalog_column.c.id)
+                .with_for_update(key_share=True)
+            )
+            conditions = [*in_scope, holding]
             rows = store().query_write(
                 s.catalog_column.update()
                 .where(*conditions)

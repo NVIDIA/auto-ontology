@@ -12,6 +12,11 @@ These are column values, so the PII rules hold here as they do for
 ``catalog_column.sample_values``: profiling never reads a PII-tagged column,
 tagging one deletes its rows, and every search below skips tagged columns as
 well, so a row left over from before the tag is never returned.
+
+A refresh reads the warehouse long before it writes here, and a column can be
+tagged in between. So the write and the cleanup that follows a tag take the
+same row locks on ``catalog_column`` (see :func:`store_column_values`), which
+orders them: whichever runs second sees what the first committed.
 """
 
 from __future__ import annotations
@@ -44,21 +49,47 @@ def store_column_values(table_id: str, values: dict[str, list[str]]) -> int:
     named: a value deleted at the source must stop matching, and a table that
     outgrew full profiling is passed ``{}`` so that its stale list goes too.
     A name with no catalog column is skipped.
+
+    So is a column tagged ``PII``, whatever the caller passed: the caller read
+    the tags before it read the warehouse, and the column may have been tagged
+    since. Its values are deleted and none are written.
+
+    The table's column rows are locked first and held to the commit. Two
+    refreshes of one table therefore run one after the other, and the later one
+    replaces the earlier instead of both sets being kept. The cleanup after a
+    tag (:func:`~auto_ontology.dal.pii.clear_values_of_pii_columns`) takes the
+    same locks, so it either finishes before the tags are read here, and the
+    column is skipped, or waits for this commit and deletes what was written.
     """
     with write_transaction():
-        column_ids = {
-            row["name"]: row["id"]
+        # Locked in id order, as the cleanup does, so the two cannot deadlock.
+        # NO KEY UPDATE is the lock an UPDATE of the profile fields takes; it
+        # does not hold up inserts that only reference the column.
+        locked = store().query_read(
+            select(s.catalog_column.c.id, s.catalog_column.c.name)
+            .where(s.catalog_column.c.table_id == table_id)
+            .order_by(s.catalog_column.c.id)
+            .with_for_update(key_share=True)
+        )
+        if not locked:
+            return 0
+        all_ids = [row["id"] for row in locked]
+        # Read after the locks are held, in its own statement, so it sees every
+        # tag committed up to now and not the ones the lock query started with.
+        tagged = {
+            row["id"]
             for row in store().query_read(
-                select(s.catalog_column.c.id, s.catalog_column.c.name).where(
-                    s.catalog_column.c.table_id == table_id
+                select(s.catalog_column.c.id).where(
+                    s.catalog_column.c.id.in_(all_ids), _pii_tagged()
                 )
             )
         }
-        if not column_ids:
-            return 0
+        column_ids = {
+            row["name"]: row["id"] for row in locked if row["id"] not in tagged
+        }
         store().query_write(
             delete(s.catalog_column_value).where(
-                s.catalog_column_value.c.column_id.in_(list(column_ids.values()))
+                s.catalog_column_value.c.column_id.in_(all_ids)
             )
         )
         rows = [
