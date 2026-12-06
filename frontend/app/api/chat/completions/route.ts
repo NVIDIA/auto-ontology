@@ -67,11 +67,14 @@ export const POST = withPermission({ chat: ['use'] })(async (req, { user }) => {
 		Accept: 'text/event-stream',
 		[SOURCE_HEADER]: req.headers.get(SOURCE_HEADER) ?? 'api',
 		...buildInternalIdentityHeaders(user.id),
-		...(await fileGrantHeaders(user.id, 'POST', '/api/chat/completions')),
 	};
 
 	const subjectToken = await resolveSubjectToken(req.headers, user.id);
 	if (subjectToken) upstreamHeaders.Authorization = `Bearer ${subjectToken}`;
+	Object.assign(
+		upstreamHeaders,
+		await fileGrantHeaders(user.id, 'POST', '/api/chat/completions'),
+	);
 
 	let upstream: Response;
 	try {

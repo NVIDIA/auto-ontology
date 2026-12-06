@@ -134,6 +134,11 @@ including connection listing. The public chat API also signs each authorized
 ask. A query whose selected connectors include a managed snapshot requires
 that chat grant, for both targeted and untargeted questions. A private caller
 can still query an explicitly selected network source under its existing rules.
+Use authenticated TLS for the frontend-to-API connection when it crosses
+hosts or an untrusted network. Set `PYTHON_API_URL` to an HTTPS endpoint
+with a certificate the frontend trusts, or enforce mutual TLS between the
+workloads using your service mesh. The default Compose and Helm service URLs
+use HTTP and require a trusted private network.
 The API signs each immediate ingestion notification
 for the saved file revision. For managed file URLs in `CONNECTION_STRINGS`,
 an on-demand notification is bound to the configured URL and database name.
