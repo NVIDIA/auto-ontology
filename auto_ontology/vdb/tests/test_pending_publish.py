@@ -11,6 +11,7 @@ no database is reachable, like the other store tests.
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from typing import Any, Iterator
@@ -29,8 +30,10 @@ def vdb() -> Iterator[PostgresVDB]:
     try:
         dsn = get_postgres_connection_string()
         psycopg.connect(dsn, connect_timeout=3).close()
-    except Exception as exc:  # noqa: BLE001 -- no database, nothing to assert
-        pytest.skip(f"postgres not reachable: {exc}")
+    except (KeyError, psycopg.OperationalError) as exc:
+        # Unset POSTGRES_* variables, or no server there: nothing to assert.
+        # Anything else is a real setup failure and should fail the test.
+        pytest.skip(f"postgres not reachable: {exc!r}")
 
     store = PostgresVDB(
         connection_string=dsn,
@@ -154,3 +157,53 @@ def test_content_lookup_ignores_pending_rows(vdb: PostgresVDB) -> None:
     vdb.run([[_record("1", "a")]], database_name=new_pending_name("a"))
 
     assert vdb.ids_with_content_containing(["1"], "text 1") == ["1"]
+
+
+def test_a_negated_database_filter_still_hides_pending_rows(vdb: PostgresVDB) -> None:
+    """``$ne`` and ``$nin`` match the reserved name unless it is excluded."""
+    vdb.run([[_record("1", "a"), _record("2", "b")]])
+    vdb.run([[_record("3", "a")]], database_name=new_pending_name("a"))
+
+    assert _ids(vdb, {"database_name": {"$ne": "a"}}) == ["2"]
+    assert _ids(vdb, {"database_name": {"$nin": ["b"]}}) == ["1"]
+
+
+def test_staged_rows_removed_mid_publish_leave_the_live_ones(
+    vdb: PostgresVDB,
+) -> None:
+    """The sweep and a delete take no advisory lock, so they can win the race.
+
+    A second connection holds the staged rows locked; publish counts them, then
+    blocks on the rename. When the other connection commits its delete the rename
+    matches nothing. It must roll back, not commit an empty catalog.
+    """
+    pending = new_pending_name("a")
+    vdb.run([[_record("1", "a")]])
+    vdb.run([[_record("2", "a")]], database_name=pending)
+
+    outcome: list[BaseException | int] = []
+
+    def _publish() -> None:
+        try:
+            outcome.append(vdb.publish_pending(pending, "a", expected_rows=1))
+        except BaseException as exc:  # noqa: BLE001 -- handed back to the test
+            outcome.append(exc)
+
+    other = psycopg.connect(vdb.connection_string)
+    try:
+        other.execute(
+            f'DELETE FROM vdb."{vdb.collection_name}" WHERE database_name = %s',
+            (pending,),
+        )  # uncommitted: row locks held, still visible to the publish's count
+        worker = threading.Thread(target=_publish)
+        worker.start()
+        time.sleep(1.0)  # publish is now blocked on the staged rows
+        other.commit()
+        worker.join(timeout=20)
+    finally:
+        other.close()
+
+    assert not worker.is_alive()
+    assert len(outcome) == 1 and isinstance(outcome[0], RuntimeError)
+    assert "renamed 0" in str(outcome[0])
+    assert _ids(vdb, {"database_name": "a"}) == ["1"]

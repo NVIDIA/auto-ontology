@@ -67,13 +67,12 @@ def new_pending_name(database_name: str) -> str:
 def _hide_pending(where: dict[str, Any] | None) -> dict[str, Any] | None:
     """*where*, narrowed so a search never returns an unpublished refresh's rows.
 
-    A filter that names a database already excludes them -- no real database is
-    called ``~pending~...`` -- so it passes through. One that does not (a search
-    across every database) would otherwise see them. A row with no database at
-    all is kept: ``NOT LIKE`` alone would drop it, since it is NULL, not false.
+    Applied to every filter, including one that names a database: an equality
+    match excludes pending rows by itself, but ``{"$ne": ...}`` or ``{"$nin":
+    ...}`` would match them, and the extra clause changes nothing for a real
+    database name. A row with no database at all is kept: ``NOT LIKE`` alone
+    would drop it, since it is NULL, not false.
     """
-    if where and _DATABASE_METADATA_COLUMN in where:
-        return where
     visible: dict[str, Any] = {
         "$or": [
             {_DATABASE_METADATA_COLUMN: {"$exists": False}},
@@ -804,6 +803,18 @@ class PostgresVDB:
                     ),
                     (database_name, pending_name),
                 )
+                renamed = cur.rowcount
+                if renamed != expected_rows:
+                    # The sweep and a database delete do not take the advisory
+                    # lock, so they can remove the staged rows between the count
+                    # above and this rename. Committing then would leave the
+                    # database with no rows at all.
+                    conn.rollback()
+                    raise RuntimeError(
+                        f"refresh of {database_name} renamed {renamed} staged "
+                        f"row(s), expected {expected_rows}; the live catalog "
+                        "was kept"
+                    )
         logger.info(
             "PostgresVDB.publish_pending: %s now has %d row(s), replacing %d",
             database_name,
