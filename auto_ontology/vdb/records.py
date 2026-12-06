@@ -28,10 +28,18 @@ if TYPE_CHECKING:
 __all__ = ["expected_row_keys", "record_keys", "to_vdb_records", "write_embedded_rows"]
 
 
-def _key(metadata: dict[str, Any]) -> tuple[str, str]:
-    """What names a row across runs: its node id, else its label and name."""
+def _key(metadata: dict[str, Any]) -> tuple[str, str, str]:
+    """What names a row across runs: its node id, else its label and name.
+
+    The schema is part of the key so that same-named tables in different schemas,
+    which carry no id, are two rows and not one.
+    """
     identity = metadata.get("id") or f"{metadata.get('label')}/{metadata.get('name')}"
-    return str(identity), str(metadata.get("label"))
+    return (
+        str(identity),
+        str(metadata.get("label")),
+        str(metadata.get("schema_name")),
+    )
 
 
 def expected_row_keys(rows: "Iterable[dict[str, Any]] | pd.DataFrame") -> set[Any]:

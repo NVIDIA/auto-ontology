@@ -158,3 +158,56 @@ def test_nothing_to_write_leaves_the_store_alone(
     assert mod._embed_and_publish([], {}, "db") == 0
 
     assert vdb.run_calls == [] and vdb.published is None and vdb.purged == 0
+
+
+def _many(count: int) -> list[dict[str, Any]]:
+    return [_row(str(i)) for i in range(count)]
+
+
+def test_one_unembeddable_row_in_a_large_catalog_does_not_freeze_it(
+    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _chunks(monkeypatch, _embedded(*[str(i) for i in range(199)]))
+
+    written = mod._embed_and_publish(_many(200), {}, "db")
+
+    assert written == 199
+    assert vdb.published is not None
+    assert "without 1 of 200" in caplog.text
+
+
+def test_a_refused_chunk_in_a_large_catalog_still_fails(
+    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tolerance is for stray rows, not for a whole chunk the endpoint refused."""
+    _chunks(monkeypatch, _embedded(*[str(i) for i in range(150)]))
+
+    with pytest.raises(RuntimeError, match="50 of 200"):
+        mod._embed_and_publish(_many(200), {}, "db")
+
+    assert vdb.published is None
+
+
+def test_the_failure_names_the_missing_rows(
+    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _chunks(monkeypatch, _embedded("1"))
+
+    with pytest.raises(RuntimeError, match="e.g. 2, 3"):
+        mod._embed_and_publish([_row("1"), _row("2"), _row("3")], {}, "db")
+
+
+def test_same_named_rows_in_two_schemas_are_two_rows(
+    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_id(schema: str, embedded: bool) -> dict[str, Any]:
+        row = _row("x")
+        row["metadata"].update(id=None, name="orders", schema_name=schema)
+        if embedded:
+            row["metadata"]["embedding"] = [0.1]
+        return row
+
+    _chunks(monkeypatch, [no_id("a", True)])
+
+    with pytest.raises(RuntimeError, match="1 of 2"):
+        mod._embed_and_publish([no_id("a", False), no_id("b", False)], {}, "db")

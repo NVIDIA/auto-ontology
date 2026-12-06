@@ -65,7 +65,7 @@ def _ids(vdb: PostgresVDB, where: dict[str, Any] | None = None) -> list[str]:
 
 
 def test_pending_rows_are_hidden_from_every_kind_of_search(vdb: PostgresVDB) -> None:
-    pending = new_pending_name()
+    pending = new_pending_name("a")
     vdb.run([[_record("1", "a"), _record("2", None)]])
     vdb.run([[_record("3", "a")]], database_name=pending)
 
@@ -78,7 +78,7 @@ def test_pending_rows_are_hidden_from_every_kind_of_search(vdb: PostgresVDB) -> 
 
 
 def test_publish_swaps_pending_in_for_the_live_rows(vdb: PostgresVDB) -> None:
-    pending = new_pending_name()
+    pending = new_pending_name("a")
     vdb.run([[_record("1", "a"), _record("2", "b")]])
     vdb.run([[_record("3", "a"), _record("4", "a")]], database_name=pending)
 
@@ -93,7 +93,7 @@ def test_publish_swaps_pending_in_for_the_live_rows(vdb: PostgresVDB) -> None:
 
 def test_a_row_count_mismatch_publishes_nothing(vdb: PostgresVDB) -> None:
     """Something removed this run's rows (a reset mid-run): keep the live ones."""
-    pending = new_pending_name()
+    pending = new_pending_name("a")
     vdb.run([[_record("1", "a")]])
     vdb.run([[_record("2", "a")]], database_name=pending)
 
@@ -105,7 +105,7 @@ def test_a_row_count_mismatch_publishes_nothing(vdb: PostgresVDB) -> None:
 
 
 def test_concurrent_refreshes_stay_separate(vdb: PostgresVDB) -> None:
-    first, second = new_pending_name(), new_pending_name()
+    first, second = new_pending_name("a"), new_pending_name("a")
     vdb.run([[_record("1", "a")]], database_name=first)
     vdb.run([[_record("2", "a"), _record("3", "a")]], database_name=second)
 
@@ -118,7 +118,7 @@ def test_concurrent_refreshes_stay_separate(vdb: PostgresVDB) -> None:
 
 def test_purge_removes_only_stale_pending_rows(vdb: PostgresVDB) -> None:
     stale = f"~pending~{int(time.time()) - 7200}~deadbeef0000"
-    fresh = new_pending_name()
+    fresh = new_pending_name("a")
     vdb.run([[_record("1", "a")]])
     vdb.run([[_record("2", "a")]], database_name=stale)
     vdb.run([[_record("3", "a")]], database_name=fresh)
@@ -128,3 +128,29 @@ def test_purge_removes_only_stale_pending_rows(vdb: PostgresVDB) -> None:
     assert vdb.discard_pending(stale) == 0
     assert vdb.discard_pending(fresh) == 1
     assert _ids(vdb, {"database_name": "a"}) == ["1"]
+
+
+def test_deleting_a_database_takes_its_in_flight_refresh_with_it(
+    vdb: PostgresVDB,
+) -> None:
+    """Otherwise the refresh would publish and bring the deleted catalog back."""
+    mine, other = new_pending_name("a"), new_pending_name("b")
+    vdb.run([[_record("1", "a")]])
+    vdb.run([[_record("2", "a")]], database_name=mine)
+    vdb.run([[_record("3", "b")]], database_name=other)
+
+    vdb.delete_by_database("a")
+
+    assert _ids(vdb, {"database_name": "a"}) == []
+    with pytest.raises(RuntimeError, match="expected 1"):
+        vdb.publish_pending(mine, "a", expected_rows=1)
+    # Another database's refresh is untouched.
+    assert vdb.publish_pending(other, "b", expected_rows=1) == 1
+    assert _ids(vdb, {"database_name": "b"}) == ["3"]
+
+
+def test_content_lookup_ignores_pending_rows(vdb: PostgresVDB) -> None:
+    vdb.run([[_record("1", "a")]])
+    vdb.run([[_record("1", "a")]], database_name=new_pending_name("a"))
+
+    assert vdb.ids_with_content_containing(["1"], "text 1") == ["1"]

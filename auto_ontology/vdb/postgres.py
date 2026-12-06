@@ -13,6 +13,7 @@ column so it can be used as a delete/search filter.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import threading
@@ -41,14 +42,26 @@ _ROW_ID_NAMESPACE = uuid.UUID("6f1d3c52-8e0a-4b7e-9a51-2c4f0d7b9e13")
 #: Prefix of the reserved ``database_name`` a refresh's rows carry until they are
 #: published. Readers filter on a real database name, so rows under this one are
 #: invisible to them; publishing is a rename, not a copy. The name is
-#: ``~pending~<epoch>~<token>`` -- the epoch lets a later run sweep what a killed
-#: run left behind, and it stays inside the column's ``VARCHAR(100)``.
+#: ``~pending~<epoch>~<database tag>~<token>``: the epoch lets a later run sweep
+#: what a killed run left behind, the tag lets a delete of that database find its
+#: in-flight rows, and the whole stays inside the column's ``VARCHAR(100)``.
 _PENDING_PREFIX = "~pending~"
 
 
-def new_pending_name() -> str:
+def _database_tag(database_name: str) -> str:
+    """A short, ``LIKE``-safe tag naming *database_name* inside a pending name."""
+    return hashlib.sha256(database_name.encode()).hexdigest()[:10]
+
+
+def _pending_pattern(database_name: str) -> str:
+    """The ``LIKE`` pattern matching every pending name made for *database_name*."""
+    return f"{_PENDING_PREFIX}%~{_database_tag(database_name)}~%"
+
+
+def new_pending_name(database_name: str) -> str:
     """A fresh reserved ``database_name`` for one refresh's unpublished rows."""
-    return f"{_PENDING_PREFIX}{int(time.time())}~{uuid.uuid4().hex[:12]}"
+    tag = _database_tag(database_name)
+    return f"{_PENDING_PREFIX}{int(time.time())}~{tag}~{uuid.uuid4().hex[:12]}"
 
 
 def _hide_pending(where: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -491,6 +504,12 @@ class PostgresVDB:
             _DATABASE_METADATA_COLUMN: database_name,
         }
 
+        # A refresh of this database may be embedding right now, its rows staged
+        # under a pending name. Deleting the database has to take them too, or
+        # the refresh would publish and bring the deleted catalog back; with them
+        # gone, its publish finds fewer rows than it wrote and fails instead.
+        self._delete_pending_for(database_name)
+
         existing = store.get(
             where=filter,
             include=[],
@@ -501,6 +520,19 @@ class PostgresVDB:
 
         store.delete(filter=filter)
         return ids
+
+    def _delete_pending_for(self, database_name: str) -> int:
+        """Delete every unpublished refresh's rows for *database_name*."""
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL("DELETE FROM {t} WHERE {c} LIKE %s").format(
+                        t=sql.Identifier(self.schema_name, self.collection_name),
+                        c=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    ),
+                    (_pending_pattern(database_name),),
+                )
+                return cur.rowcount
 
     def delete_all(self) -> int:
         """Delete every row in the collection.
@@ -637,12 +669,14 @@ class PostgresVDB:
                         FROM {table}
                         WHERE langchain_metadata ->> 'id' = ANY(%s)
                           AND strpos({content}, %s) > 0
+                          AND ({database} IS NULL OR {database} NOT LIKE %s)
                         """
                     ).format(
                         table=sql.Identifier(self.schema_name, self.collection_name),
                         content=sql.Identifier(_CONTENT_COLUMN),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
                     ),
-                    (list(node_ids), fragment),
+                    (list(node_ids), fragment, f"{_PENDING_PREFIX}%"),
                 )
                 return [row[0] for row in cur.fetchall()]
 
@@ -813,7 +847,8 @@ class PostgresVDB:
                     sql.SQL(
                         """
                         DELETE FROM {t}
-                        WHERE CASE WHEN {c} ~ '^~pending~[0-9]+~'
+                        WHERE {c} LIKE '~pending~%%'
+                          AND CASE WHEN {c} ~ '^~pending~[0-9]+~'
                                    THEN split_part({c}, '~', 3)::bigint < %s
                                    ELSE false END
                         """

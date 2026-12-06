@@ -38,7 +38,8 @@ def vdb():
                 f"CREATE TABLE vdb.{name} ("
                 "  langchain_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"
                 "  content text,"
-                "  langchain_metadata jsonb)"
+                "  langchain_metadata jsonb,"
+                "  database_name varchar(100))"
             )
             cur.executemany(
                 f"INSERT INTO vdb.{name} (content, langchain_metadata) VALUES (%s, %s)",

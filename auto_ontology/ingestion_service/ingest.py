@@ -87,6 +87,11 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
 #: abandoned. Far beyond the slowest embed, so a live run is never swept.
 _STALE_PENDING_S = 24 * 3600
 
+#: The share of expected rows a refresh may lack and still publish. Small enough
+#: that a refused chunk -- the failure this guards against -- is never inside it,
+#: and zero for a catalog under 100 rows, where every row matters.
+_TOLERATED_SHORTFALL = 0.01
+
 
 def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -> int:
     """Embed *embed_rows* and swap them in for the database's live rows.
@@ -104,7 +109,7 @@ def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -
     """
     expected = expected_row_keys(embed_rows)
     vdb = None
-    pending = new_pending_name()
+    pending = new_pending_name(database_name)
     written: set[Any] = set()
     rows_written = 0
     try:
@@ -126,11 +131,24 @@ def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -
             return 0
         missing = expected - written
         if missing:
-            raise RuntimeError(
-                f"Ingest of {database_name} is incomplete: {len(missing)} of "
-                f"{len(expected)} row(s) were not embedded. The previous catalog "
-                "was kept."
-            )
+            examples = ", ".join(sorted(str(key[0]) for key in missing)[:5])
+            if written and len(missing) <= int(len(expected) * _TOLERATED_SHORTFALL):
+                # A row the endpoint will never embed (over its token limit, say)
+                # must not freeze the whole catalog at its last good version.
+                logger.warning(
+                    "Ingest of %s is publishing without %d of %d row(s) that "
+                    "were not embedded, e.g. %s",
+                    database_name,
+                    len(missing),
+                    len(expected),
+                    examples,
+                )
+            else:
+                raise RuntimeError(
+                    f"Ingest of {database_name} is incomplete: {len(missing)} of "
+                    f"{len(expected)} row(s) were not embedded, e.g. {examples}. "
+                    "The previous catalog was kept."
+                )
         assert vdb is not None  # expected rows, all written: a chunk opened it
         return vdb.publish_pending(pending, database_name, rows_written)
     except BaseException:
