@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import batch_embed_chunks, embed_chunk_size
+from auto_ontology.utils.embedding import batch_embed_chunks
 from auto_ontology.utils.embedding_rows import (
     CatalogEmbeddingRowsOp,
 )
@@ -92,23 +92,6 @@ _STALE_PENDING_S = 6 * 3600
 #: during a rolling update the old pod may still be embedding.
 _STARTUP_STALE_PENDING_S = 3600
 
-#: The share of expected rows a refresh may lack and still publish. Small enough
-#: that a stray row is tolerated, and zero for a catalog under 100 rows, where
-#: every row matters. Capped below one embed chunk (see ``_tolerated_shortfall``)
-#: so that a whole refused chunk always fails the refresh.
-_TOLERATED_SHORTFALL = 0.01
-
-
-def _tolerated_shortfall(expected_rows: int, embed_params: Any) -> int:
-    """How many expected rows a refresh may lack and still publish.
-
-    One percent of the catalog, but always fewer than a chunk: on a catalog over
-    ~100k rows one percent exceeds a chunk, and a chunk the endpoint refused
-    would otherwise be published around.
-    """
-    share = int(expected_rows * _TOLERATED_SHORTFALL)
-    return min(share, embed_chunk_size(embed_params) - 1)
-
 
 def sweep_stale_pending(older_than_s: float = _STARTUP_STALE_PENDING_S) -> int:
     """Delete unpublished rows a dead run left behind; never raises.
@@ -167,26 +150,15 @@ def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -
             return 0
         missing = expected - written
         if missing:
+            # No tolerance: readers see a complete old catalog or a complete new
+            # one (#788). A row that can never be embedded therefore holds the
+            # catalog at its last good version, which is why the error names rows.
             examples = ", ".join(sorted(str(key[0]) for key in missing)[:5])
-            if written and len(missing) <= _tolerated_shortfall(
-                len(expected), embed_params
-            ):
-                # A row the endpoint will never embed (over its token limit, say)
-                # must not freeze the whole catalog at its last good version.
-                logger.warning(
-                    "Ingest of %s is publishing without %d of %d row(s) that "
-                    "were not embedded, e.g. %s",
-                    database_name,
-                    len(missing),
-                    len(expected),
-                    examples,
-                )
-            else:
-                raise RuntimeError(
-                    f"Ingest of {database_name} is incomplete: {len(missing)} of "
-                    f"{len(expected)} row(s) were not embedded, e.g. {examples}. "
-                    "The previous catalog was kept."
-                )
+            raise RuntimeError(
+                f"Ingest of {database_name} is incomplete: {len(missing)} of "
+                f"{len(expected)} row(s) were not embedded, e.g. {examples}. "
+                "The previous catalog was kept."
+            )
         assert vdb is not None  # expected rows, all written: a chunk opened it
         return vdb.publish_pending(pending, database_name, rows_written)
     except BaseException:

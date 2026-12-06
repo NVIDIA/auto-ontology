@@ -68,7 +68,6 @@ class _FakeVDB:
 def vdb(monkeypatch: pytest.MonkeyPatch) -> _FakeVDB:
     fake = _FakeVDB()
     monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: fake)
-    monkeypatch.setattr(mod, "embed_chunk_size", lambda params: 1024)
     return fake
 
 
@@ -165,28 +164,17 @@ def _many(count: int) -> list[dict[str, Any]]:
     return [_row(str(i)) for i in range(count)]
 
 
-def test_one_unembeddable_row_in_a_large_catalog_does_not_freeze_it(
-    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    _chunks(monkeypatch, _embedded(*[str(i) for i in range(199)]))
-
-    written = mod._embed_and_publish(_many(200), {}, "db")
-
-    assert written == 199
-    assert vdb.published is not None
-    assert "without 1 of 200" in caplog.text
-
-
-def test_a_refused_chunk_in_a_large_catalog_still_fails(
+def test_one_missing_row_in_a_large_catalog_fails_the_refresh(
     vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tolerance is for stray rows, not for a whole chunk the endpoint refused."""
-    _chunks(monkeypatch, _embedded(*[str(i) for i in range(150)]))
+    """No tolerance (#788): readers see a complete old index or a complete new one."""
+    _chunks(monkeypatch, _embedded(*[str(i) for i in range(9_999)]))
 
-    with pytest.raises(RuntimeError, match="50 of 200"):
-        mod._embed_and_publish(_many(200), {}, "db")
+    with pytest.raises(RuntimeError, match="1 of 10000"):
+        mod._embed_and_publish(_many(10_000), {}, "db")
 
     assert vdb.published is None
+    assert len(vdb.discarded) == 1
 
 
 def test_the_failure_names_the_missing_rows(
@@ -212,23 +200,6 @@ def test_same_named_rows_in_two_schemas_are_two_rows(
 
     with pytest.raises(RuntimeError, match="1 of 2"):
         mod._embed_and_publish([no_id("a", False), no_id("b", False)], {}, "db")
-
-
-def test_the_tolerance_never_covers_a_whole_chunk(
-    vdb: _FakeVDB, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """On a big catalog 1% exceeds a chunk; a refused chunk must still fail."""
-    monkeypatch.setattr(mod, "embed_chunk_size", lambda params: 50)
-    expected = _many(10_000)  # 1% would be 100, more than one 50-row chunk
-
-    _chunks(monkeypatch, _embedded(*[str(i) for i in range(10_000 - 50)]))
-    with pytest.raises(RuntimeError, match="50 of 10000"):
-        mod._embed_and_publish(expected, {}, "db")
-    assert vdb.published is None
-
-    # Short of a whole chunk is still tolerated.
-    _chunks(monkeypatch, _embedded(*[str(i) for i in range(10_000 - 49)]))
-    assert mod._embed_and_publish(expected, {}, "db") == 10_000 - 49
 
 
 def test_the_startup_sweep_removes_stale_rows(
