@@ -221,6 +221,29 @@ def test_a_refused_tool_choice_is_learned_and_the_call_retried_without_it(
     assert "https://gw/v1" in llm_invoke._TOOL_CHOICE_REFUSED
 
 
+def test_a_tool_choice_refused_on_the_last_attempt_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ending the loop there would return None, and the caller's fallback to
+    the reasoning model runs on an error, not on None."""
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(llm_invoke, "_TOOL_CHOICE_REFUSED", set())
+    refusal = RuntimeError(
+        "Error code: 400 - The additional field tool_choice/type conflicts "
+        "with the existing field toolConfig.toolChoice.tool."
+    )
+    gateway = _Gateway([None] * (llm_invoke.RETRY_MAX_ATTEMPTS - 1) + [refusal])
+
+    with pytest.raises(RuntimeError, match="tool_choice"):
+        llm_invoke.safe_invoke_with_structured_output(
+            gateway,  # type: ignore[arg-type]
+            [HumanMessage(content="question")],
+            _SystemCheckModel,
+        )
+
+    assert "https://gw/v1" in llm_invoke._TOOL_CHOICE_REFUSED
+
+
 def test_an_unforced_prose_reply_is_retried_with_a_reminder_to_call_the_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -796,3 +819,23 @@ def test_an_unlisted_gateway_stays_on_chatnvidia(
         llm = _client_for("https://unlisted.example.com/v1", model="claude-haiku-4-5")
 
     assert isinstance(llm, ChatNVIDIA)
+
+
+@pytest.mark.parametrize(
+    ("model", "sent"),
+    [
+        ("claude-haiku-4-5", 0.0),
+        ("gpt-5.1", None),
+        ("o3-mini", None),
+        ("openai/gpt-4o", None),
+    ],
+)
+def test_a_gateway_model_keeps_its_temperature_unless_it_rejects_one(
+    monkeypatch: pytest.MonkeyPatch, model: str, sent: float | None
+) -> None:
+    """Routed to ChatOpenAI for its structured output, not to change sampling."""
+    monkeypatch.setenv("OPENAI_COMPATIBLE_HOSTS", "gw.example.com")
+
+    llm = _client_for("https://gw.example.com/v1", model=model)
+
+    assert llm.temperature == sent

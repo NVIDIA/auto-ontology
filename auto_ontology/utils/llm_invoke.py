@@ -8,6 +8,7 @@ import contextlib
 import logging
 import os
 import random
+import re
 import threading
 import time
 import weakref
@@ -229,6 +230,25 @@ def _is_openai_compatible_host(base_url: str) -> bool:
     return (urlparse(base_url).hostname or "").lower() in _openai_compatible_hosts()
 
 
+# Bare model names that accept only the provider's default temperature: the
+# gpt-5 family and the o-series reject any explicit value.
+_FIXED_TEMPERATURE_MODEL = re.compile(r"^(gpt-5|o\d)", re.IGNORECASE)
+
+
+def _accepts_temperature(model: str) -> bool:
+    """Whether an explicit ``temperature`` can be sent to *model* via ChatOpenAI.
+
+    A provider-prefixed name (``openai/``, ``azure/``, ``aws/``) never gets one,
+    as before: those routes serve the models that reject it. A bare name on a
+    listed gateway does, unless it names one of those models itself. Such a
+    model was sent its temperature when it went through ``ChatNVIDIA``, and
+    routing it to ``ChatOpenAI`` must not change what it is asked for.
+    """
+    if model.startswith(("openai/", "azure/", "aws/")):
+        return False
+    return not _FIXED_TEMPERATURE_MODEL.match(model)
+
+
 def _build_client(
     *,
     model: str,
@@ -249,17 +269,18 @@ def _build_client(
     ):
         from langchain_openai import ChatOpenAI
 
+        # gpt-5.x/o-series reject any explicit temperature and only allow the
+        # server default (1). Left unset, langchain sends no temperature field
+        # and the provider default applies.
+        sampling = {"temperature": temperature} if _accepts_temperature(model) else {}
         return ChatOpenAI(
             model=model,
             api_key=api_key,
             base_url=base_url,
-            # temperature omitted: gpt-5.x/o-series reject any explicit value and
-            # only allow the server default (1). Unset => langchain sends no
-            # temperature field, so the provider default applies.
-            # temperature=temperature,
             max_tokens=max_tokens,
             timeout=LLM_INVOKE_TIMEOUT_S,
             max_retries=0,
+            **sampling,
         )
 
     from langchain_nvidia_ai_endpoints import ChatNVIDIA
@@ -790,7 +811,11 @@ def safe_invoke_with_structured_output(
                     schema_name,
                     str(e)[:160],
                 )
-                continue
+                # On the last attempt there is no call left to make without it.
+                # Falling through raises, so the caller's fallback still runs;
+                # a bare `continue` would end the loop and return None.
+                if attempt < RETRY_MAX_ATTEMPTS - 1:
+                    continue
             is_retryable = _is_retryable(e)
             if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
                 wait = 2 ** (attempt + 1) + random.uniform(0, 1)
