@@ -493,7 +493,9 @@ def reset_connection_data(database_name: str, *, only_if_detached: bool) -> Rese
             return ResetResult(database_name, 0, 0)
 
         if row["connection_reset_pending"]:
-            if settings == PENDING_VAULT_DELETE:
+            if settings in (PENDING_VAULT_DELETE, VAULT_DELETE_CONFIRMED):
+                # An older API may have written to Vault before its catalog
+                # upsert was refused. Erase again before releasing the name.
                 _delete_named_vault_secret(database_name)
             # A failed vector operation rolls back the row deletion, keeping
             # the Settings marker for the scheduler to retry.

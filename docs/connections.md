@@ -116,8 +116,10 @@ access before trying again. When immediate erasure fails, the response reports
 `credential_cleanup_pending: true` and Settings displays a notice. Keep Vault
 deletion access enabled for the background retry. The name can be reused after
 credential removal succeeds. If the deletion response is lost, select **Check removal
-status**. Settings reads the outcome and continues the selected file cleanup. If
-the name is in use, review the current connection before removing it.
+status**. The check reports whether the name is active. If the name is in use,
+review the current connection before removing it. If it is free, the check
+keeps the file. To delete it, select the displayed version again and confirm
+**Delete retained file**.
 Rotating credentials or changing the SSO setting
 on an existing network connection remains available during ingestion.
 Reusing a removed name finishes cleanup of its previous catalog, semantic
@@ -229,9 +231,10 @@ save the file in Settings using **Shared directory path** or **Upload database f
 #### Rolling upgrades with existing connections
 
 1. Before the first API or ingestion replica changes version, pause connection
-   removals and reuse of removed names for **all** database types, through both
-   Settings and API clients. Let in-flight removals, ingestion jobs and cleanup
-   requests finish. A legacy cleanup queued by name can erase a replacement's
+   changes for **all** database types, including creates, edits, credential
+   rotations, removals and name reuse, through both Settings and API clients.
+   Stop old writers from updating the connection secrets in Vault and let
+   in-flight settings requests, ingestion jobs and cleanup requests finish. A legacy cleanup queued by name can erase a replacement's
    catalog and semantic data if that name is reused too soon.
 2. Apply the release migration and roll out the API, its query workers and
    ingestion. Keep the pause until all old replicas and their in-flight work
@@ -240,8 +243,10 @@ save the file in Settings using **Shared directory path** or **Upload database f
    cleanup endpoint returns 404 and the catalog keeps the retry record.
    The database rejects a legacy upsert that would overwrite a pending removal,
    including a Vault-backed upsert with empty catalog settings. A legacy API
-   can write to Vault before its catalog operation is refused. Keep the removal
-   and name-reuse pause for the whole rollout.
+   can write to Vault before its catalog operation is refused. Cleanup repeats
+   the named Vault deletion before retiring the catalog record. Keep Vault
+   deletion available and all old writers quiesced through the whole rollout because
+   a writer that runs after final cleanup can recreate the credential.
 3. Confirm the upgraded services are ready and pending removals have finished
    before reusing names. If a legacy API removed a connection during the
    overlap, check its credential, catalog, semantic data and vectors before

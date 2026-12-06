@@ -5,7 +5,7 @@
 'use client';
 
 import { UploadCleanupChoice } from './UploadedDatabaseFiles';
-import { describeCleanup, isUploadedPath } from '@/lib/database-uploads';
+import { describeCleanup, isUploadedPath, uploadVersion } from '@/lib/database-uploads';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
@@ -28,6 +28,8 @@ import {
 } from '@/lib/queries/connections';
 import type { Connection } from '@/types/connection';
 
+type RemovalStage = 'confirm' | 'status' | 'cleanup' | 'review-file';
+
 export const ConnectionsView = () => {
 	const queryClient = useQueryClient();
 
@@ -49,8 +51,7 @@ export const ConnectionsView = () => {
 	const [editingConnection, setEditingConnection] = useState<Connection | null>(null);
 	const [deletingConnection, setDeletingConnection] = useState<Connection | null>(null);
 	const [removeUpload, setRemoveUpload] = useState(false);
-	const [connectionRemoved, setConnectionRemoved] = useState(false);
-	const [checkRemoval, setCheckRemoval] = useState(false);
+	const [removalStage, setRemovalStage] = useState<RemovalStage>('confirm');
 	const [cleanupMessage, setCleanupMessage] = useState('');
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -113,8 +114,7 @@ export const ConnectionsView = () => {
 		setCleanupMessage('');
 		setDeleteError(null);
 		setRemoveUpload(false);
-		setConnectionRemoved(false);
-		setCheckRemoval(false);
+		setRemovalStage('confirm');
 		setDeletingConnection(
 			connections.find((row) => row.database_name === databaseName) ?? null,
 		);
@@ -132,16 +132,41 @@ export const ConnectionsView = () => {
 			? settings.file_path
 			: null;
 
-	const removeLabel = removeUpload ? 'Remove connection and file' : 'Remove';
-	const retryLabel = removeUpload ? 'Retry cleanup' : 'Close';
+	const name = deletingConnection?.database_name ?? '';
+	const prompt = {
+		confirm: {
+			title: 'Remove Connection',
+			message: `Remove ${name}? The connection is removed immediately and its ingested data is cleaned up in the background. This action cannot be undone.`,
+			confirm: removeUpload ? 'Remove connection and file' : 'Remove',
+			cancel: 'Cancel',
+		},
+		status: {
+			title: 'Check removal status',
+			message: `Check whether the name ${name} is still in use.`,
+			confirm: 'Check removal status',
+			cancel: 'Close',
+		},
+		cleanup: {
+			title: 'Connection removed',
+			message: 'The connection has been removed.',
+			confirm: removeUpload ? 'Retry cleanup' : 'Close',
+			cancel: 'Close',
+		},
+		'review-file': {
+			title: 'Review retained file',
+			message: `No active connection uses the name ${name}. The status check could not confirm who removed the connection. Review the retained file (version ${uploadPath && uploadVersion(uploadPath)}) before deleting it.`,
+			confirm: 'Delete retained file',
+			cancel: 'Keep file',
+		},
+	}[removalStage];
 
 	const handleDeleteConfirm = async () => {
 		if (!deletingConnection || deleting) return;
 		setDeleting(true);
 		setDeleteError(null);
 		try {
-			const name = deletingConnection.database_name;
-			if (!connectionRemoved) {
+			if (removalStage === 'confirm' || removalStage === 'status') {
+				const checkRemoval = removalStage === 'status';
 				const version = deletingConnection.removal_version;
 				if (!version) {
 					setDeletingConnection(null);
@@ -164,19 +189,26 @@ export const ConnectionsView = () => {
 						);
 						return;
 					}
-					setCheckRemoval(true);
+					setRemovalStage('status');
 					setDeleteError(res.message ?? 'Failed to delete connection.');
 					return;
 				}
-				if (res.data.credential_cleanup_pending) {
-					setCleanupMessage(
-						`Removed ${name}. Vault credential cleanup is pending. Keep Vault deletion access enabled while cleanup retries.`,
-					);
+				const vaultNotice = res.data.credential_cleanup_pending
+					? ' Vault credential cleanup is pending. Keep Vault deletion access enabled while cleanup retries.'
+					: '';
+				if (checkRemoval) {
+					setCleanupMessage(`No active connection uses the name ${name}.${vaultNotice}`);
+					if (removeUpload && uploadPath) {
+						setRemoveUpload(false);
+						setRemovalStage('review-file');
+					} else {
+						setDeletingConnection(null);
+					}
+					return;
 				}
-				setConnectionRemoved(true);
-				if (!checkRemoval) {
-					await patchConnections((prev) => prev.filter((c) => c.database_name !== name));
-				}
+				if (vaultNotice) setCleanupMessage(`Removed ${name}.${vaultNotice}`);
+				setRemovalStage('cleanup');
+				await patchConnections((prev) => prev.filter((c) => c.database_name !== name));
 			}
 			if (removeUpload && uploadPath) {
 				const res = await connectionsApi.cleanupUploads([uploadPath]);
@@ -281,16 +313,12 @@ export const ConnectionsView = () => {
 
 				<ConfirmModal
 					open={deletingConnection !== null}
-					title={connectionRemoved ? 'Connection removed' : 'Remove Connection'}
+					title={prompt.title}
 					message={
 						deletingConnection ? (
 							<>
-								{connectionRemoved
-									? 'The connection has been removed.'
-									: checkRemoval
-										? `Check whether ${deletingConnection.database_name} was removed before continuing.`
-										: `Remove ${deletingConnection.database_name}? The connection is removed immediately and its ingested data is cleaned up in the background. This action cannot be undone.`}
-								{uploadPath && (
+								{prompt.message}
+								{uploadPath && removalStage !== 'status' && (
 									<UploadCleanupChoice
 										paths={[uploadPath]}
 										remove={removeUpload}
@@ -301,14 +329,9 @@ export const ConnectionsView = () => {
 							</>
 						) : null
 					}
-					cancelLabel={connectionRemoved || checkRemoval ? 'Close' : 'Cancel'}
-					confirmLabel={
-						connectionRemoved
-							? retryLabel
-							: checkRemoval
-								? 'Check removal status'
-								: removeLabel
-					}
+					cancelLabel={prompt.cancel}
+					confirmLabel={prompt.confirm}
+					confirmDisabled={removalStage === 'review-file' && !removeUpload}
 					onConfirm={handleDeleteConfirm}
 					onCancel={handleDeleteClose}
 					confirming={deleting}

@@ -609,6 +609,35 @@ def test_cleanup_preserves_an_existing_conflicting_legacy_record(world: World) -
     )
 
 
+def test_final_cleanup_rechecks_an_acknowledged_vault_removal(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.dal import reset
+
+    name = world.prefix
+    secret = {name: "original fixture"}
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(reset, "delete_secrets", lambda key: secret.pop(key, None))
+    conn.clear_connection(database_name=name, delete_vault_secret=True)
+    reset.finish_pending_vault_delete(name)
+    assert name not in secret
+    secret[name] = "legacy fixture"
+
+    def unavailable(key: str) -> None:
+        raise ConnectionError("Vault unavailable")
+
+    with monkeypatch.context() as down:
+        down.setattr(reset, "delete_secrets", unavailable)
+        with pytest.raises(ConnectionError):
+            reset.reset_connection_data(name, only_if_detached=True)
+    assert name in conn.pending_connection_resets()
+    assert name in secret
+    reset.reset_connection_data(name, only_if_detached=True)
+    assert name not in secret
+    assert conn.connection_removal_state(name) == "absent"
+
+
 def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
     from auto_ontology.dal.reset import reset_connection_data
 
