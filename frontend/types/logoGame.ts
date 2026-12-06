@@ -2,9 +2,13 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { RefObject } from 'react';
+
 export type LogoGameProps = {
 	/** Called when the player presses Esc or the close button. */
 	onClose: () => void;
+	/** The element that opened the game; it gets focus back on close. */
+	returnFocusRef?: RefObject<HTMLElement | null>;
 };
 
 /** A block in the tower: centre on the floor plane, footprint, and the level it sits on. */

@@ -19,6 +19,7 @@ const LOGO_CLICK_WINDOW_MS = 1500;
 
 export const AppTopBar = ({ version }: { version?: string }) => {
 	const { items, rightSlot } = useBreadcrumbs();
+	const logoRef = useRef<HTMLButtonElement>(null);
 	const logoClicks = useRef({ count: 0, last: 0 });
 	const [gameOpen, setGameOpen] = useState(false);
 
@@ -39,6 +40,7 @@ export const AppTopBar = ({ version }: { version?: string }) => {
 		<header className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#e9eaea] bg-surface-default pl-3 pr-5 dark:border-[#3a3a43] dark:bg-[#202026]">
 			<div className="flex min-w-0 items-center gap-3">
 				<button
+					ref={logoRef}
 					type="button"
 					onClick={handleLogoClick}
 					aria-label="NVIDIA"
@@ -55,7 +57,9 @@ export const AppTopBar = ({ version }: { version?: string }) => {
 				<GlobalSearch />
 				<UserMenu version={version} />
 			</div>
-			{gameOpen ? <LogoGame onClose={() => setGameOpen(false)} /> : null}
+			{gameOpen ? (
+				<LogoGame onClose={() => setGameOpen(false)} returnFocusRef={logoRef} />
+			) : null}
 		</header>
 	);
 };

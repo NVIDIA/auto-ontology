@@ -63,7 +63,7 @@ const levelColor = (palette: string[], level: number) => {
  * off, so the tower narrows until a drop misses. It is a layer on top of the
  * whole app, drawn in the theme's action colors, and Esc closes it.
  */
-export const LogoGame = ({ onClose }: LogoGameProps) => {
+export const LogoGame = ({ onClose, returnFocusRef }: LogoGameProps) => {
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const paletteRef = useRef<string[]>([]);
 	const game = useRef<ReturnType<typeof newGame> | null>(null);
@@ -76,13 +76,14 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 	}, []);
 
 	useEffect(() => {
-		// Take focus into the dialog, and hand it back to the logo on close.
-		const opener = document.activeElement;
+		// Take focus into the dialog, and hand it back on close. Some browsers
+		// (Safari) don't focus a button on click, so the opener is passed in.
+		const opener = returnFocusRef?.current ?? document.activeElement;
 		dialogRef.current?.focus();
 		return () => {
 			if (opener instanceof HTMLElement) opener.focus();
 		};
-	}, []);
+	}, [returnFocusRef]);
 
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
@@ -99,7 +100,7 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 				return;
 			}
 			// Let the close button keep its own Enter and Space activation.
-			if (event.target === closeRef.current) return;
+			if (event.target === closeRef.current && event.key !== 'ArrowDown') return;
 			if (event.key === ' ' || event.key === 'Enter' || event.key === 'ArrowDown') {
 				event.preventDefault();
 				// A held key would otherwise restart and drop in one go.
