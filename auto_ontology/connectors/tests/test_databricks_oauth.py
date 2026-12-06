@@ -360,7 +360,7 @@ def test_chat_resolves_databricks_credentials_from_current_settings(
 
 
 @pytest.mark.parametrize("subject_token", [None, "test-subject"])
-def test_unavailable_databricks_settings_leave_independent_sources_available(
+def test_unavailable_databricks_settings_only_allow_an_explicit_independent_source(
     tmp_path: Path, monkeypatch: MonkeyPatch, subject_token: str | None
 ) -> None:
     from auto_ontology.connectors import registry
@@ -368,9 +368,6 @@ def test_unavailable_databricks_settings_leave_independent_sources_available(
         build_connection_string,
     )
     from auto_ontology.dal import connections
-    from auto_ontology.retrieval.text_to_sql.connector_routing import (
-        resolve_target_database_name,
-    )
 
     warmed = registry.create_connector(
         build_connection_string(
@@ -399,14 +396,17 @@ def test_unavailable_databricks_settings_leave_independent_sources_available(
             db.close()
             cached.append(registry.create_connector(f"sqlite:///{path}"))
 
-        available = registry.get_connectors_for_subject_token(subject_token)
+        for target in (None, "orders", "missing"):
+            with pytest.raises(DatabricksOAuthError, match="settings"):
+                registry.get_connectors_for_subject_token(
+                    subject_token, target_db=target
+                )
+
+        available = registry.get_connectors_for_subject_token(
+            subject_token, target_db="Inventory"
+        )
         assert [connector.database_name for connector in available] == ["inventory"]
         assert list(available[0].execute("SELECT count FROM inventory")["count"]) == [7]
-        with pytest.raises(ValueError, match="does not match"):
-            resolve_target_database_name("orders", available)
-        cached.pop().close()
-        with pytest.raises(DatabricksOAuthError, match="settings"):
-            registry.get_connectors_for_subject_token(subject_token)
     finally:
         for connector in cached:
             connector.close()

@@ -261,20 +261,17 @@ def get_connectors_for_subject_token(
     try:
         connections = list_connections()
     except Exception as exc:
-        # Routing accepts case-insensitive names. Omit aliases of the unavailable
-        # Databricks sources as well, so a targeted ask cannot switch databases.
-        independent = [
-            c for c in cached if c.database_name.casefold() not in databricks_names
-        ]
-        if not independent:
+        # Without settings, only an explicitly named independent source is
+        # unambiguous. The target filter above already narrowed the cache.
+        if not target or not cached or target in databricks_names:
             raise DatabricksOAuthError(
                 "Could not verify Databricks connection settings"
             ) from exc
         logger.warning(
-            "Databricks settings unavailable; using independent connectors",
+            "Databricks settings unavailable; using the requested independent connector",
             exc_info=True,
         )
-        return independent
+        return cached
 
     loaded: list[SQLDatabase] = []
     federated_names: set[str] = set()
