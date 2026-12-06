@@ -26,20 +26,26 @@ import { initials } from '@/lib/initials';
 export const RuleAuthor = ({
 	author,
 	size = 'sm',
+	nameFirst = false,
 }: {
 	author?: TagAuthor | null;
 	/** `md` is the 24px avatar the rule cards draw; `sm` is the compact one. */
 	size?: 'sm' | 'md';
+	/** The rule cards put the name before the avatar and set it at 12px, as the design does. */
+	nameFirst?: boolean;
 }) => {
 	const name = author?.name || author?.email || '';
 	const label = name || AUTO_GENERATED_LABEL;
 
 	return (
 		<span className="flex min-w-0 items-center gap-2">
+			{nameFirst ? (
+				<span className="min-w-0 truncate text-xs leading-[18px] text-body">{label}</span>
+			) : null}
 			<UserAvatar size={size} image={author?.image} muted={name === ''}>
 				{initials(label)}
 			</UserAvatar>
-			<span className="min-w-0 truncate text-xs text-body">{label}</span>
+			{nameFirst ? null : <span className="min-w-0 truncate text-xs text-body">{label}</span>}
 		</span>
 	);
 };

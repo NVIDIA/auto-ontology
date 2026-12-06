@@ -42,6 +42,7 @@ export const EditUserModal = ({
 		<ModalCreateNewItem
 			open
 			onClose={onClose}
+			error={error}
 			icon={IconName.User}
 			title="Edit User"
 			submitLabel={submitting ? 'Saving…' : 'Save'}
@@ -77,7 +78,6 @@ export const EditUserModal = ({
 			</label>
 
 			{roleLockedReason ? <p className="text-xs text-secondary">{roleLockedReason}</p> : null}
-			{error ? <p className="text-xs text-error-text">{error}</p> : null}
 		</ModalCreateNewItem>
 	);
 };

@@ -91,6 +91,8 @@ import ChevronUpSvg from './svg/chevron-up.svg';
 import SemanticFabricSvg from './svg/semantic-fabric.svg';
 import UserManagementSvg from './svg/user-management.svg';
 import AccessSvg from './svg/access.svg';
+import ClientIdSvg from './svg/client-id.svg';
+import UrlSvg from './svg/url.svg';
 import CheckboxUncheckedSvg from './svg/checkbox-unchecked.svg';
 import CheckboxCheckedSvg from './svg/checkbox-checked.svg';
 import CheckboxIndeterminateSvg from './svg/checkbox-indeterminate.svg';
@@ -210,6 +212,8 @@ export enum IconName {
 	SemanticFabric = 'semantic-fabric',
 	UserManagement = 'user-management',
 	Access = 'access',
+	ClientId = 'client-id',
+	Url = 'url',
 	/** The design system's "AO-IL Checkbox" states. */
 	CheckboxUnchecked = 'checkbox-unchecked',
 	CheckboxChecked = 'checkbox-checked',
@@ -321,6 +325,8 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.SemanticFabric]: SemanticFabricSvg,
 	[IconName.UserManagement]: UserManagementSvg,
 	[IconName.Access]: AccessSvg,
+	[IconName.ClientId]: ClientIdSvg,
+	[IconName.Url]: UrlSvg,
 	[IconName.CheckboxUnchecked]: CheckboxUncheckedSvg,
 	[IconName.CheckboxChecked]: CheckboxCheckedSvg,
 	[IconName.CheckboxIndeterminate]: CheckboxIndeterminateSvg,

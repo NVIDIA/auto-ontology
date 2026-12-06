@@ -314,7 +314,7 @@ export const UsersManager = () => {
 				invitation.url ? (
 					<div className="group flex min-w-0 items-center justify-between gap-1">
 						<code
-							className="min-w-0 flex-1 truncate font-mono text-xs text-body"
+							className="min-w-0 flex-1 truncate font-mono text-xs"
 							title={invitation.url}
 						>
 							{shortLink(invitation.url)}

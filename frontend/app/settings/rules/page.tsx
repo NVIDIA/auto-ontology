@@ -417,17 +417,6 @@ export default function RulesSettingsPage() {
 											</div>
 											<div className="h-px w-full bg-[var(--color-menu-divider)]" />
 											<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs leading-[18px]">
-												<div className="flex min-w-0 items-center gap-2 text-secondary">
-													<Icon
-														name={IconName.Users}
-														className="h-6 w-6 shrink-0"
-													/>
-													<span>Created By</span>
-													<RuleAuthor
-														author={rule.created_by_user}
-														size="md"
-													/>
-												</div>
 												<div className="flex items-center gap-2">
 													<span className="text-secondary">
 														Last Modified
@@ -436,6 +425,11 @@ export default function RulesSettingsPage() {
 														{formatDate(rule.modified)}
 													</span>
 												</div>
+												<RuleAuthor
+													author={rule.created_by_user}
+													size="md"
+													nameFirst
+												/>
 											</div>
 										</li>
 									))}
@@ -454,6 +448,7 @@ export default function RulesSettingsPage() {
 			<ModalCreateNewItem
 				open={renaming !== null}
 				onClose={closeRename}
+				error={renameError}
 				icon={IconName.Lightning}
 				title="Rename Rule"
 				submitLabel={renamingSaving ? 'Saving…' : 'Save'}
@@ -482,13 +477,6 @@ export default function RulesSettingsPage() {
 						Renaming does not change what the rule matches or the tags it applies.
 					</p>
 				</div>
-
-				{renameError ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
-						{renameError}
-					</div>
-				) : null}
-
 				{/* Footer rule, as the tag dialog has: the negative margins cancel the
 				    body's padding so it spans the modal. */}
 			</ModalCreateNewItem>

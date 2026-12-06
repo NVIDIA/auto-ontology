@@ -384,6 +384,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			<ModalCreateNewItem
 				open={draft != null}
 				onClose={closeDraft}
+				error={submitError}
 				icon={IconName.Users}
 				title={draft?.id == null ? 'Create Group' : 'Edit Group'}
 				submitLabel={draft?.id == null ? 'Create' : 'Save'}
@@ -479,14 +480,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 								</ul>
 							)}
 						</div>
-						{submitError ? (
-							<div
-								className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg"
-								role="alert"
-							>
-								{submitError}
-							</div>
-						) : null}
 					</>
 				) : null}
 			</ModalCreateNewItem>

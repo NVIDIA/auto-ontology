@@ -46,7 +46,9 @@ export const UserAvatar = ({ children, image, size = 'md', muted = false }: User
 		<span
 			aria-hidden="true"
 			className={`flex ${SIZE_CLASS[size]} shrink-0 items-center justify-center rounded-full font-semibold ${
-				muted ? 'bg-[var(--color-menu-divider)] text-secondary' : 'bg-action text-on-main'
+				muted
+					? 'bg-[var(--color-menu-divider)] text-secondary [tr:hover_&]:bg-action-selected [tr:hover_&]:text-action-text'
+					: 'bg-action text-on-main'
 			}`}
 		>
 			{children}

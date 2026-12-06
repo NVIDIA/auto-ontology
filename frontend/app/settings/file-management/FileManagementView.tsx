@@ -61,7 +61,7 @@ const UploaderCell = ({ name, image }: { name: string; image?: string | null }) 
 		<UserAvatar size="sm" image={image}>
 			{initials(name)}
 		</UserAvatar>
-		<span className="text-body">{name}</span>
+		<span>{name}</span>
 	</span>
 );
 

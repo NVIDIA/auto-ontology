@@ -81,7 +81,10 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 		setClientSecret('');
 		setEditMode(false);
 		setSubmitting(false);
-		setProviders(await authApi.listProviders());
+		// The public list omits the client ID, so carry the one just saved.
+		setProviders(
+			(await authApi.listProviders()).map((saved) => ({ ...saved, client_id: clientId })),
+		);
 	};
 
 	const handleDelete = async (id: string) => {
@@ -112,7 +115,10 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 
 	const provider = providers[0];
 	const editing = editMode;
-	const dirty = issuer !== (provider?.issuer ?? '') || clientId !== '' || clientSecret !== '';
+	const dirty =
+		issuer !== (provider?.issuer ?? '') ||
+		clientId !== (provider?.client_id ?? '') ||
+		clientSecret !== '';
 
 	return (
 		<div className="h-full overflow-auto p-10">
@@ -183,7 +189,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 									iconPosition="left"
 									onClick={() => {
 										setIssuer(provider?.issuer ?? '');
-										setClientId('');
+										setClientId(provider?.client_id ?? '');
 										setClientSecret('');
 										setEditMode(true);
 									}}
@@ -199,13 +205,15 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 						<div className="flex flex-col gap-3">
 							<SettingsRow
 								title="Issuer URL"
-								icon={IconName.Link}
+								icon={IconName.Url}
 								description={provider?.issuer ?? NOT_DEFINED}
 							/>
 							<SettingsRow
 								title="Client ID"
-								icon={IconName.Key}
-								description={provider ? '••••••••' : NOT_DEFINED}
+								icon={IconName.ClientId}
+								description={
+									provider ? (provider.client_id ?? '••••••••') : NOT_DEFINED
+								}
 							/>
 							<SettingsRow
 								title="Client Secret"
@@ -222,7 +230,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 							<SettingsRow
 								title="Issuer URL"
 								htmlFor="issuer"
-								icon={IconName.Link}
+								icon={IconName.Url}
 								editable
 							>
 								<TextInput
@@ -237,7 +245,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 							<SettingsRow
 								title="Client ID"
 								htmlFor="clientId"
-								icon={IconName.Key}
+								icon={IconName.ClientId}
 								editable
 							>
 								<TextInput

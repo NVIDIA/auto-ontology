@@ -47,24 +47,20 @@ import type { User } from '@/types/auth';
 import type { Tag, TagAuthor } from '@/types/tags';
 
 import { TagDetailView } from './TagDetailView';
-import { FOCUS_PARAM, TAGS_PANEL_CLASSNAME, TAGS_PANEL_PADDING, tagPath } from './tags-path';
+import {
+	FOCUS_PARAM,
+	MAX_TAG_PAGE_SIZE,
+	MIN_TAG_PAGE_SIZE,
+	TAG_PAGE_CHROME,
+	TAG_ROW_HEIGHT,
+	TAGS_PANEL_CLASSNAME,
+	TAGS_PANEL_PADDING,
+	tagPath,
+} from './tags-path';
 import { initials } from '@/lib/initials';
 
 /** As long as the Rules list waits: long enough to type a word into the box. */
 const SEARCH_DEBOUNCE_MS = 1000;
-// The page holds as many rows as fit, so the list never scrolls. Heights in px:
-// a body row is the Table's h-9 plus its 1px divider; the rest is what surrounds
-// the rows — the panel's padding, the title, the toolbar, the pagination bar, the
-// gaps between them, the card's borders and its header — plus a little slack.
-const TAG_ROW_HEIGHT = 37;
-// Nothing is counted under the pagination bar: it sits at the bottom of the
-// column, and the panel's own 40px padding (counted in the 80 below) is the
-// space under it.
-const TAG_BOTTOM_SPACE = 0;
-const TAG_PAGE_CHROME = 80 + 28 + 36 + 40 + 3 * 20 + 2 + 33 + 8 + TAG_BOTTOM_SPACE;
-const MIN_TAG_PAGE_SIZE = 5;
-const MAX_TAG_PAGE_SIZE = 50;
-
 const SORT_OPTIONS: SortMenuOption<TagSortField>[] = [
 	{ key: 'name', label: 'Name' },
 	{ key: 'created', label: 'Created Date' },
@@ -93,7 +89,7 @@ const modifiedLabel = (tag: Tag): string =>
  * — because the table aligns cells to their top edge. Without it the dates
  * would sit a few pixels above the avatar beside them.
  */
-const CELL_LINE = 'text-body';
+const CELL_LINE = '';
 
 /** The tag drawn as the chip it is everywhere else in the app, as in the legacy list. */
 const TAG_PILL =
@@ -118,7 +114,7 @@ const TagAuthorCell = ({ author }: { author: TagAuthor | null | undefined }) => 
 			<UserAvatar size="sm" image={author?.image} muted={name === ''}>
 				{initials(label)}
 			</UserAvatar>
-			<span className="text-body">{label}</span>
+			<span>{label}</span>
 		</span>
 	);
 };
@@ -354,7 +350,6 @@ const TagsList = () => {
 					</span>
 				</Link>
 			),
-			className: 'text-heading',
 		},
 		{
 			key: 'created_by',
@@ -617,6 +612,7 @@ const TagsList = () => {
 				submitLabel={renaming == null ? 'Create' : 'Save'}
 				canSubmit={canSubmit}
 				onSubmit={handleSubmit}
+				error={submitError}
 			>
 				<div>
 					<label
@@ -644,12 +640,6 @@ const TagsList = () => {
 						placeholder="Type Tag Name"
 					/>
 				</div>
-
-				{submitError ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
-						{submitError}
-					</div>
-				) : null}
 
 				{/* Footer rule. Negative margins cancel the modal body's padding so it
 				    spans the full width, as the dialog's header rule does. */}

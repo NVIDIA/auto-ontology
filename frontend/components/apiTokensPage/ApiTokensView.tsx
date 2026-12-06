@@ -260,6 +260,7 @@ export const ApiTokensView = () => {
 			<ModalCreateNewItem
 				open={createOpen}
 				onClose={() => setCreateOpen(false)}
+				error={createError}
 				icon={IconName.Key}
 				title="New API Token"
 				submitLabel={creating ? 'Creating…' : 'Create Token'}
@@ -288,8 +289,6 @@ export const ApiTokensView = () => {
 						onChange={setExpiryIndex}
 					/>
 				</label>
-
-				{createError ? <p className="text-xs text-error-text">{createError}</p> : null}
 			</ModalCreateNewItem>
 
 			<ConfirmModal

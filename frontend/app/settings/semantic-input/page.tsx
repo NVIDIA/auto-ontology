@@ -256,6 +256,7 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 				submitLabel="Save"
 				onSubmit={handleSubmit}
 				canSubmit={Boolean(canSubmit)}
+				error={nameExists ? 'An acronym with this name already exists' : null}
 			>
 				<div>
 					<label className="mb-1.5 block text-sm font-semibold text-heading">Name</label>
@@ -266,11 +267,6 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 						placeholder="Name"
 						error={nameExists}
 					/>
-					{nameExists && (
-						<p className="mt-1 text-xs text-error-text">
-							An acronym with this name already exists
-						</p>
-					)}
 					{checkingName && name.trim() && (
 						<p className="mt-1 text-xs text-secondary">Checking name…</p>
 					)}

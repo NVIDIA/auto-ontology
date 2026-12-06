@@ -24,7 +24,7 @@ const TYPE_ICON: Record<ExpansionEntityKind, IconName> = {
 	column: IconName.Column,
 	term: IconName.Terms,
 	table: IconName.Table,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 	sqlAttribute: IconName.ChartLine,
 	sql: IconName.CodeBracket,
 	customAnalysis: IconName.ChartBar,
@@ -98,7 +98,7 @@ const PATH_NODE_ICON: Record<string, IconName> = {
 	term: IconName.Terms,
 	table: IconName.Table,
 	column: IconName.Column,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 };
 
 const PATH_NODE_ICON_COLOR: Record<string, string> = {

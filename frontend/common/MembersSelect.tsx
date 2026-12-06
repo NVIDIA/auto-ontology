@@ -7,13 +7,21 @@
 import { useState } from 'react';
 import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
-import { TextInput } from '@/common/Input';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
 import { Tag } from '@/common/Tag';
 import { ButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
 import type { Owner } from '@/types/owners';
+
+const ROW_CLASS_NAME =
+	'flex w-full cursor-pointer items-center justify-between gap-1 py-1 pr-2 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text';
+
+const Divider = () => (
+	<div role="separator" className="py-1.5">
+		<div className="h-px w-full bg-[var(--color-menu-divider)]" />
+	</div>
+);
 
 /**
  * Picks any number of users and groups: the chosen ones as removable tags, and
@@ -35,9 +43,37 @@ export const MembersSelect = ({
 		.map((memberId) => options.find((option) => option.id === memberId))
 		.filter((option): option is Owner => option != null);
 	const needle = query.trim().toLowerCase();
-	const available = options.filter(
-		(option) => !value.includes(option.id) && option.name.toLowerCase().includes(needle),
-	);
+	const matches = options.filter((option) => option.name.toLowerCase().includes(needle));
+	const sections = [
+		{
+			kind: 'user',
+			title: 'Users',
+			allLabel: 'All Users',
+			rows: matches.filter((o) => o.kind === 'user'),
+		},
+		{
+			kind: 'group',
+			title: 'Groups',
+			allLabel: 'All Groups',
+			rows: matches.filter((o) => o.kind === 'group'),
+		},
+	].filter((section) => section.rows.length > 0);
+
+	const toggle = (memberId: string) =>
+		onChange(
+			value.includes(memberId)
+				? value.filter((current) => current !== memberId)
+				: [...value, memberId],
+		);
+	// "All Users" / "All Groups" picks every listed one, or clears them when all are already picked.
+	const toggleAll = (rows: Owner[]) => {
+		const ids = rows.map((row) => row.id);
+		onChange(
+			ids.every((memberId) => value.includes(memberId))
+				? value.filter((memberId) => !ids.includes(memberId))
+				: [...value, ...ids.filter((memberId) => !value.includes(memberId))],
+		);
+	};
 
 	return (
 		<div id={id} className="flex flex-wrap items-center gap-2">
@@ -51,7 +87,7 @@ export const MembersSelect = ({
 			<Popover
 				align={PopoverAlign.Left}
 				placement="auto"
-				panelClassName="w-72 p-2"
+				panelClassName="w-80 p-0"
 				onOpenChange={(open) => {
 					if (!open) setQuery('');
 				}}
@@ -69,33 +105,91 @@ export const MembersSelect = ({
 				)}
 			>
 				{() => (
-					<div className="flex flex-col gap-2">
-						<TextInput
-							value={query}
-							onChange={(event) => setQuery(event.target.value)}
-							placeholder="Search Users And Groups"
-							aria-label="Search users and groups"
-							autoComplete="off"
-						/>
-						<ul className="max-h-56 overflow-y-auto" role="listbox">
-							{available.length === 0 ? (
-								<li className="px-3 py-2 text-sm text-disabled">No matches</li>
+					<div className="flex flex-col">
+						<div className="flex items-center gap-2 border-b border-[var(--color-menu-divider)] py-1 pr-2 pl-4">
+							<input
+								value={query}
+								onChange={(event) => setQuery(event.target.value)}
+								placeholder="Search"
+								aria-label="Search users and groups"
+								autoComplete="off"
+								className="min-w-0 flex-1 bg-transparent text-sm leading-5 text-body outline-none placeholder:text-secondary"
+							/>
+							<Icon
+								name={IconName.Search}
+								className="h-6 w-6 shrink-0 text-body"
+								aria-hidden
+							/>
+						</div>
+						<div
+							className="max-h-80 overflow-y-auto pb-1.5"
+							role="listbox"
+							aria-multiselectable
+						>
+							{sections.length === 0 ? (
+								<p className="px-4 py-2 text-sm text-disabled">No matches</p>
 							) : (
-								available.map((option) => (
-									<li key={option.id}>
+								sections.map((section, index) => (
+									<div key={section.kind}>
+										{index > 0 ? <Divider /> : null}
+										<p className="px-4 py-1.5 text-sm leading-5 text-secondary">
+											{section.title}
+										</p>
+										<Divider />
 										<button
 											type="button"
-											role="option"
-											aria-selected={false}
-											onClick={() => onChange([...value, option.id])}
-											className="flex w-full cursor-pointer items-center py-1 pr-2 pl-3 text-left text-sm text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
+											onClick={() => toggleAll(section.rows)}
+											className={ROW_CLASS_NAME}
 										>
-											<OwnerLabel owner={option} inheritColor />
+											<span className="inline-flex min-w-0 items-center gap-1">
+												<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action-selected text-action-text">
+													<Icon
+														name={
+															section.kind === 'user'
+																? IconName.User
+																: IconName.Users
+														}
+														className="h-6 w-6"
+														aria-hidden
+													/>
+												</span>
+												<span className="truncate">{section.allLabel}</span>
+											</span>
+											{section.rows.every((row) => value.includes(row.id)) ? (
+												<Icon
+													name={IconName.Check}
+													className="h-6 w-6 shrink-0"
+													aria-hidden
+												/>
+											) : null}
 										</button>
-									</li>
+										<Divider />
+										{section.rows.map((option) => {
+											const selected = value.includes(option.id);
+											return (
+												<button
+													key={option.id}
+													type="button"
+													role="option"
+													aria-selected={selected}
+													onClick={() => toggle(option.id)}
+													className={ROW_CLASS_NAME}
+												>
+													<OwnerLabel owner={option} inheritColor />
+													{selected ? (
+														<Icon
+															name={IconName.Check}
+															className="h-6 w-6 shrink-0"
+															aria-hidden
+														/>
+													) : null}
+												</button>
+											);
+										})}
+									</div>
 								))
 							)}
-						</ul>
+						</div>
 					</div>
 				)}
 			</Popover>

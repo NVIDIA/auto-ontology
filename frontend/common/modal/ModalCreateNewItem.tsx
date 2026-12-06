@@ -33,6 +33,8 @@ export type ModalCreateNewItemProps = {
 	className?: string;
 	/** Optional secondary button rendered left of the submit button, e.g. "Validate SQL". */
 	secondaryAction?: ModalSecondaryAction;
+	/** Told in the footer, left of the buttons, as the file upload pop-up tells a failed upload. */
+	error?: string | null;
 };
 
 /**
@@ -51,6 +53,7 @@ export const ModalCreateNewItem = ({
 	children,
 	className = 'w-[760px] max-w-full',
 	secondaryAction,
+	error,
 }: ModalCreateNewItemProps) => (
 	<Modal open={open} onClose={onClose} className={`flex flex-col overflow-hidden ${className}`}>
 		<div className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
@@ -71,37 +74,49 @@ export const ModalCreateNewItem = ({
 			</Button>
 		</div>
 		<div className="flex-1 space-y-4 bg-surface-system p-5">{children}</div>
-		<div className="flex items-center justify-end gap-2 bg-surface-default px-4 py-3">
-			{secondaryAction && (
+		<div className="flex items-center justify-between gap-4 bg-surface-default px-4 py-3">
+			{error ? (
+				<div role="alert" className="flex min-w-0 items-center gap-1">
+					<Icon name={IconName.StatusError} className="h-6 w-6 shrink-0" aria-hidden />
+					<Text variant={TextVariant.Body} text={error} />
+				</div>
+			) : (
+				<span />
+			)}
+			<div className="flex shrink-0 items-center gap-2">
+				{secondaryAction && (
+					<Button
+						onClick={() => {
+							void secondaryAction.onClick();
+						}}
+						disabled={secondaryAction.disabled}
+						theme={ButtonTheme.Outline}
+						size={Size.REGULAR}
+					>
+						{secondaryAction.label}
+					</Button>
+				)}
+				<Button theme={ButtonTheme.Outline} size={Size.REGULAR} onClick={onClose}>
+					Cancel
+				</Button>
 				<Button
 					onClick={() => {
-						void secondaryAction.onClick();
+						void onSubmit();
 					}}
-					disabled={secondaryAction.disabled}
-					theme={ButtonTheme.Outline}
+					disabled={!canSubmit}
+					loading={submitting}
+					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}
+					iconPosition={
+						submitLabel.startsWith('Save') && !submitting ? 'left' : undefined
+					}
 				>
-					{secondaryAction.label}
+					{submitLabel.startsWith('Save') && !submitting ? (
+						<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+					) : null}
+					{submitLabel}
 				</Button>
-			)}
-			<Button theme={ButtonTheme.Outline} size={Size.REGULAR} onClick={onClose}>
-				Cancel
-			</Button>
-			<Button
-				onClick={() => {
-					void onSubmit();
-				}}
-				disabled={!canSubmit}
-				loading={submitting}
-				theme={ButtonTheme.Primary}
-				size={Size.REGULAR}
-				iconPosition={submitLabel.startsWith('Save') && !submitting ? 'left' : undefined}
-			>
-				{submitLabel.startsWith('Save') && !submitting ? (
-					<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
-				) : null}
-				{submitLabel}
-			</Button>
+			</div>
 		</div>
 	</Modal>
 );

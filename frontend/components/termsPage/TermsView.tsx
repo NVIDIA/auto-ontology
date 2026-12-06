@@ -984,7 +984,7 @@ export const TermsView = () => {
 				header: {
 					header: {
 						title: attr.name,
-						icon: IconName.Key,
+						icon: IconName.Attributes,
 						titleEditable: true,
 						certification: { certified: attr.certified, showLabel: true },
 					},
@@ -1527,6 +1527,7 @@ export const TermsView = () => {
 				<ModalCreateNewItem
 					open={sqlEditModalOpen}
 					onClose={handleSqlEditClose}
+					error={sqlEditError}
 					title="SQL Code"
 					submitLabel={sqlEditSubmitting ? 'Saving…' : 'Save'}
 					onSubmit={handleSaveSqlEdit}
@@ -1550,12 +1551,6 @@ export const TermsView = () => {
 					{sqlEditValidationMessage != null && (
 						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
 							{sqlEditValidationMessage}
-						</p>
-					)}
-
-					{sqlEditError != null && (
-						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-							{sqlEditError}
 						</p>
 					)}
 				</ModalCreateNewItem>
@@ -1687,6 +1682,7 @@ export const TermsView = () => {
 				<ModalCreateNewItem
 					open={createSqlAttrModalOpen}
 					onClose={handleCreateSqlAttrClose}
+					error={sqlAttrSubmitError}
 					title="Create New SQL Attribute"
 					submitLabel={sqlAttrSubmitting ? 'Creating…' : 'Create'}
 					onSubmit={handleCreateSqlAttr}
@@ -1724,12 +1720,6 @@ export const TermsView = () => {
 					{sqlAttrValidationMessage != null && (
 						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
 							{sqlAttrValidationMessage}
-						</p>
-					)}
-
-					{sqlAttrSubmitError != null && (
-						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-							{sqlAttrSubmitError}
 						</p>
 					)}
 				</ModalCreateNewItem>
