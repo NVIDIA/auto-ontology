@@ -451,14 +451,12 @@ def delete_connection(
                 )
         clear_connection(database_name=database_name, delete_vault_secret=delete_vault)
 
-    credential_cleanup_pending = False
     if delete_vault:
         try:
             finish_pending_vault_delete(database_name)
         except Exception:
             # The committed removal is hidden from connection readers. Both
             # scheduled teardown and reusing the name retry the remote deletion.
-            credential_cleanup_pending = True
             logger.exception("Vault credential removal pending for %s", database_name)
     _refresh_connection_caches()
 
@@ -466,5 +464,7 @@ def delete_connection(
 
     return {
         "database_name": database_name,
-        "credential_cleanup_pending": credential_cleanup_pending,
+        # The final erase remains part of the background job even when Vault
+        # acknowledged the initial attempt. The status route reads its progress.
+        "credential_cleanup_pending": delete_vault,
     }

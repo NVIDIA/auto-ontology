@@ -3557,7 +3557,7 @@
       },
       "RemovedConnection": {
         "additionalProperties": true,
-        "description": "A detached connection and the outcome of its immediate Vault cleanup.",
+        "description": "A detached connection and whether it has a remaining Vault erasure obligation.",
         "properties": {
           "connection": {
             "anyOf": [
@@ -7067,7 +7067,7 @@
     },
     "/api/connections/{database_name}": {
       "delete": {
-        "description": "Remove a connection, echoing the database name it tore down.\n\nA retry can read the outcome of a pending removal. A name with neither an\nactive connection nor a pending removal returns 404. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone. When immediate Vault credential removal fails,\n``credential_cleanup_pending`` is true and cleanup retries in the background.\nDirect callers can set ``require_status_access`` to verify the shared signing\ngrant before detaching. Settings uses the version-specific deletion route.",
+        "description": "Remove a connection, echoing the database name it tore down.\n\nA retry can read the outcome of a pending removal. A name with neither an\nactive connection nor a pending removal returns 404. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone. A removal that schedules Vault erasure reports\n``credential_cleanup_pending`` until final background cleanup releases the name.\nDirect callers can set ``require_status_access`` to verify the shared signing\ngrant before detaching. Settings uses the version-specific deletion route.",
         "operationId": "delete_connection_api_connections__database_name__delete",
         "parameters": [
           {

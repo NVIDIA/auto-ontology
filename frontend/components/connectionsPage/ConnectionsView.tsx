@@ -194,7 +194,7 @@ export const ConnectionsView = () => {
 					return;
 				}
 				const vaultNotice = res.data.credential_cleanup_pending
-					? ' Vault credential cleanup is pending. Keep Vault deletion access enabled while cleanup retries.'
+					? ' Vault credential cleanup is pending. Keep Vault deletion access enabled until cleanup finishes.'
 					: '';
 				if (checkRemoval) {
 					setCleanupMessage(`No active connection uses the name ${name}.${vaultNotice}`);

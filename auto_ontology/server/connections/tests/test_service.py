@@ -408,7 +408,7 @@ def test_delete_connection_reports_whether_vault_cleanup_is_pending(
     assert calls == ["row", "vault"]
     assert result == {
         "database_name": "database",
-        "credential_cleanup_pending": vault_unavailable,
+        "credential_cleanup_pending": True,
     }
 
 

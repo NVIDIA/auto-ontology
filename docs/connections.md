@@ -112,10 +112,11 @@ catalog. When Vault permits deletion but denies reads, Settings can detach a
 connection identified by its catalog settings and still erase its named
 credential. This fallback requires a signed management request because Vault
 cannot confirm the effective connector type. When the only copy of the settings is in Vault, restore read
-access before trying again. When immediate erasure fails, the response reports
-`credential_cleanup_pending: true` and Settings displays a notice. Keep Vault
-deletion access enabled for the background retry. The name can be reused after
-credential removal succeeds. If the deletion response is lost, select **Check removal
+access before trying again. When a removal schedules Vault erasure, Settings
+shows a notice and the response reports `credential_cleanup_pending: true`. The status stays pending
+until the final cleanup releases the name, including when Vault confirmed the
+first erase and a later attempt failed. Keep Vault deletion access enabled
+until cleanup finishes. If the deletion response is lost, select **Check removal
 status**. The check reports whether the name is active. If the name is in use,
 review the current connection before removing it. If it is free, the check
 keeps the file. To delete it, select the displayed version again and confirm

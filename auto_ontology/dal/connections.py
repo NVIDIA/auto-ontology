@@ -352,7 +352,7 @@ def connection_removal_state(
         return "present"
     return (
         "credential_cleanup_pending"
-        if row["connection"] == PENDING_VAULT_DELETE
+        if row["connection"] in (PENDING_VAULT_DELETE, VAULT_DELETE_CONFIRMED)
         else "detached"
     )
 

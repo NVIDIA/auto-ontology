@@ -300,8 +300,8 @@ def delete_connection(
     active connection nor a pending removal returns 404. The connection
     record is removed synchronously, but deleting the data already ingested
     from it is handed to the ingestion service and is best-effort — a 200 means
-    the connection is gone. When immediate Vault credential removal fails,
-    ``credential_cleanup_pending`` is true and cleanup retries in the background.
+    the connection is gone. A removal that schedules Vault erasure reports
+    ``credential_cleanup_pending`` until final background cleanup releases the name.
     Direct callers can set ``require_status_access`` to verify the shared signing
     grant before detaching. Settings uses the version-specific deletion route.
     """

@@ -632,6 +632,7 @@ def test_final_cleanup_rechecks_an_acknowledged_vault_removal(
         with pytest.raises(ConnectionError):
             reset.reset_connection_data(name, only_if_detached=True)
     assert name in conn.pending_connection_resets()
+    assert conn.connection_removal_state(name) == "credential_cleanup_pending"
     assert name in secret
     reset.reset_connection_data(name, only_if_detached=True)
     assert name not in secret
@@ -865,11 +866,11 @@ def test_verified_removal_can_erase_an_unreadable_credential_for_a_known_connect
     grant = Mock()
     assert service.delete_connection(name, authorize_file=grant) == {
         "database_name": name,
-        "credential_cleanup_pending": False,
+        "credential_cleanup_pending": True,
     }
     grant.assert_called()
     erased.assert_called_once_with(name)
-    assert conn.connection_removal_state(name) == "detached"
+    assert conn.connection_removal_state(name) == "credential_cleanup_pending"
 
 
 def test_vault_only_row_with_unreadable_identity_stays_attached(

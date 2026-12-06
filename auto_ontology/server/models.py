@@ -1153,7 +1153,7 @@ class PublicConnection(ApiModel):
 
 
 class RemovedConnection(PublicConnection):
-    """A detached connection and the outcome of its immediate Vault cleanup."""
+    """A detached connection and whether it has a remaining Vault erasure obligation."""
 
     credential_cleanup_pending: bool
 

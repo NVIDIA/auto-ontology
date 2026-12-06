@@ -12142,7 +12142,7 @@
       },
       "RemovedConnection": {
         "additionalProperties": true,
-        "description": "A detached connection and the outcome of its immediate Vault cleanup.",
+        "description": "A detached connection and whether it has a remaining Vault erasure obligation.",
         "properties": {
           "connection": {
             "anyOf": [
