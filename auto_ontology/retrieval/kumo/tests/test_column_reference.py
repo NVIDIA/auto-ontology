@@ -52,8 +52,26 @@ def test_a_value_that_could_close_the_prompt_withdraws_the_column(value: str) ->
         ("customer_ssn", ["123-45-6789"]),
         ("api_key", ["abcdefghijkl"]),
         ("salary", ["100000"]),
+        ("PhoneNumber", ["Open"]),
+        ("customerEmail", ["Open"]),
+        ("DateOfBirth", ["Open"]),
+        ("CreditCardNumber", ["Open"]),
+        ("eMail", ["Open"]),
+        ("PassWord", ["Open"]),
     ],
-    ids=["email", "name", "ssn", "key", "salary"],
+    ids=[
+        "email",
+        "name",
+        "ssn",
+        "key",
+        "salary",
+        "pascal",
+        "camel",
+        "dob",
+        "card",
+        "split-email",
+        "split-password",
+    ],
 )
 def test_a_column_named_for_something_personal_is_never_offered(
     column: str, values: list[str]
@@ -61,6 +79,13 @@ def test_a_column_named_for_something_personal_is_never_offered(
     """Judged on the name, so one innocuous-looking sample cannot admit the rest."""
     assert is_sensitive_column(column)
     assert safe_values(column, values) == []
+
+
+@pytest.mark.parametrize("column", ["OrderStatus", "CustomerTier", "tier"])
+def test_a_camel_case_name_is_not_flagged_for_a_word_inside_another(
+    column: str,
+) -> None:
+    assert not is_sensitive_column(column)
 
 
 @pytest.mark.parametrize(

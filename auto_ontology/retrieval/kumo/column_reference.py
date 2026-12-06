@@ -45,6 +45,9 @@ _SENSITIVE_COLUMN_NAMES = re.compile(
     r"credit_?card|card_?number|cvv|email|phone|mobile|address|dob|"
     r"date_of_birth|salary|compensation|first_?name|last_?name|full_?name)(?:_|$)"
 )
+# Word boundaries inside a camelCase or PascalCase name (customerEmail,
+# PhoneNumber), so the list above sees the same words it does in snake_case.
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _ENUMERABLE_STYPES = frozenset({"categorical", "multicategorical"})
 
 
@@ -89,7 +92,10 @@ def reads_like_an_instruction(value: str) -> bool:
 def is_sensitive_column(name: str) -> bool:
     """Whether a column's name says its values should not reach a prompt."""
     text = str(name)
-    if _SENSITIVE_COLUMN_NAMES.search(text):
+    # Both forms: splitting cuts a word written with an inner capital (eMail).
+    if _SENSITIVE_COLUMN_NAMES.search(text) or _SENSITIVE_COLUMN_NAMES.search(
+        _CAMEL_BOUNDARY.sub("_", text)
+    ):
         return True
     extra = _extra_sensitive_names()
     return bool(extra and extra.search(text))
