@@ -946,8 +946,16 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
+    # Every table this search resolved, shown again below or not: a table met
+    # earlier through its Term has no matched column to bring it back, and this
+    # query may be the first to carry the value.
     values = (
-        stored_value_lines(ctx, query, new_tables + revisited)
+        stored_value_lines(
+            ctx,
+            query,
+            new_tables
+            + [ctx.seen_tables[tid] for tid in table_ids if tid in ctx.seen_tables],
+        )
         if config.stored_values_enabled()
         else None
     )

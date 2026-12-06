@@ -2,6 +2,8 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from typing import Any
+
 import pytest
 from langchain_core.messages import AIMessage
 
@@ -572,3 +574,31 @@ def test_a_final_run_sql_is_told_to_run_again(
     )
 
     assert "run this version with final=true again" in observation
+
+
+def test_a_jsonb_value_holding_the_words_does_not_break_the_lookup() -> None:
+    """A jsonb cell arrives as a dict or a list, and neither can go in a set."""
+    from sqlglot import exp
+
+    close = {"state": "post-market_close"}
+
+    class Executor:
+        def run(self, *_: Any, **__: Any) -> dict[str, Any]:
+            rows = [{"value": close}, {"value": dict(close)}, {"value": ["close"]}]
+            return {"ok": True, "rows": rows}
+
+    subject = exp.column("payload")
+    literal = exp.Literal.string("Close")
+    held = empty_result._values_holding_words(
+        Executor(),  # type: ignore[arg-type]
+        empty_result._Filter(
+            predicate=exp.EQ(this=subject, expression=literal),
+            subject=subject,
+            literals=[literal],
+            table=exp.to_table("events"),
+        ),
+        exp.to_table("events"),
+        None,
+    )
+
+    assert held == [["close"], close]

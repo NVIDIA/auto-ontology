@@ -576,8 +576,11 @@ def _values_holding_words(
         purpose="empty_result_values_with_words",
     )
     wanted = set(words)
-    holding = {v for v in _values(found) if v is not None and wanted <= _words(v)}
-    return sorted(holding, key=lambda v: (len(str(v)), str(v)))
+    # Keyed by text: a jsonb cell arrives as a dict or a list, which no set holds.
+    holding = {
+        str(v): v for v in _values(found) if v is not None and wanted <= _words(v)
+    }
+    return sorted(holding.values(), key=lambda v: (len(str(v)), str(v)))
 
 
 def _values(entry: dict[str, Any]) -> list[Any]:

@@ -1509,6 +1509,32 @@ def test_a_stored_value_is_named_once_per_episode(
     assert "STORED VALUES" not in again
 
 
+def test_a_table_met_again_through_its_term_has_its_values_searched(
+    calls: dict,
+    stored_values: dict[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first search finds no value; the second carries one in its query
+    and reaches the same table through its Term, with no column matched."""
+    searched: list[list[str]] = []
+    find = tool.stored_value_lines
+
+    def recording(ctx: ToolContext, query: str, tables: list[dict]) -> Any:
+        searched.append([str(t["id"]) for t in tables])
+        return find(ctx, query, tables)
+
+    monkeypatch.setattr(tool, "stored_value_lines", recording)
+    monkeypatch.setattr(tool, "_resolve_tables", lambda *_: (["t-customers"], {}))
+    ctx = ToolContext(connectors=[], database_name="shop", question="How many?")
+
+    tool.retrieve(ctx, "customers")
+    stored_values["exact"] = [_stored("status", "Churned")]
+    again = tool.retrieve(ctx, "Churned customers")
+
+    assert searched == [["t-customers"], ["t-customers"]]
+    assert "- \"Churned\": crm.customers.status = 'Churned'" in again
+
+
 def test_stored_values_can_be_turned_off(
     calls: dict,
     stored_values: dict[str, list[dict[str, Any]]],
