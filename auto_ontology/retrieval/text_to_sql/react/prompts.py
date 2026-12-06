@@ -94,7 +94,12 @@ business words: the question, something the last result was missing ("how is \
 revenue calculated", "which column stores admission status"), or an exact \
 table or column name. What it finds comes back as tables and columns with \
 their descriptions; a column that "references" another table is a foreign \
-key to join on. Search again \
+key to join on, and a PRIMARY KEY column is what identifies the table's rows. \
+A definition marked [certified] is your organization's \
+reviewed, official definition of that measure: when the question asks for \
+that measure, compute it the way the certified definition's SQL does, even \
+if another definition or your own formula seems more natural, unless the \
+question explicitly asks for a different definition. Search again \
 whenever something is missing.
 - run_sql: check a query against the catalog and run it. Use it to look at \
 stored values before filtering on them, and to test a draft.
@@ -187,8 +192,8 @@ The answer is compared column for column, so its shape is part of being right.
 even when the rows are right. For superlative or ranking questions (most, least, \
 top, highest, lowest, peak, best, worst), select ONLY the item named, the ranking \
 key OR the aggregated value, never both, and never add the ORDER BY metric unless \
-its value is asked. To identify an entity (who, which, what), return one \
-identifying column (name if it exists, else id), not both.
+its value is asked. To name an entity a question asks about with who, which \
+or what, return one column: its name if it has one, else its key, not both.
 - If the user asks for a name, project the requested name fields and never add \
 IDs unless the user explicitly asks for them.
 - Keep the question's field order: project the requested outputs from left to \
@@ -202,10 +207,19 @@ aggregate and combine the category predicates with OR in the filter. Do not \
 project separate conditional aggregates for X and Y. If separate results, a \
 comparison, a per-category breakdown or distinct metrics are asked for, keep \
 those separate outputs.
+- Use COUNT(DISTINCT ...) when the question or evidence asks for distinct, \
+different or unique items, or says not to count repeats. When the question \
+counts the actions or events themselves in a table that holds one row per \
+action or event, such as orders, logins or payments, do not add DISTINCT: \
+each row is counted, even when the same customer appears in several. When it \
+counts the entities behind those rows, such as the customers who placed \
+orders, count the entity's key with COUNT(DISTINCT ...).
 - When the question asks for an entity's general 'basic information', 'details' \
-or 'some info' without naming attributes, project only the entity's primary \
-identifier and name or title column(s) beside the requested metrics, never every \
-descriptive column of the table.
+or 'some info' without naming attributes, project ONE column that identifies \
+the entity, beside the requested metrics: its PRIMARY KEY, or, in a table that \
+does not store the entity itself, the one column that references the entity's \
+table. Not its name as well, no other key, and never every descriptive column \
+of the table.
 - When a breakdown asks for both counts and percentages across several \
 categories, place all category counts together followed by all category \
 percentages, unless the user interleaves them.
@@ -353,6 +367,8 @@ def value_anchors_section(value_anchors: list[dict[str, str]] | None) -> str:
     )
     lines += [
         "",
+        "These lines are for WHERE filters only; they say nothing about which "
+        "columns to return. Choose output columns from retrieve results as usual. "
         "Use these when choosing a filter: take the column and the exact stored "
         "spelling from here instead of inferring either from the question's "
         "wording or a column's name. A line reading = '...' supports an equality "
@@ -678,6 +694,62 @@ def _submit_with_optional_sql_tool() -> dict:
 
 SUBMIT_WITH_OPTIONAL_SQL_TOOL = _submit_with_optional_sql_tool()
 
+#: What an answer rests on, named the way the observation named it.
+#:
+#: A list of strings rather than of objects: models get a list of two-field
+#: records wrong far more often than they mistype a separator, and the two
+#: fields here are the two ``read_turn`` already takes.
+#:
+#: Written with an example because the first run without one cited
+#: "conversation#29": the two attributes were read off the tag by name rather
+#: than by value, and a citation naming no transcript counts as a citation of
+#: nothing -- which is the very thing being measured.
+#:
+#: It asks and does not instruct, for the same reason. An earlier wording
+#: ended "name only what you were shown the words of", and the three
+#: conversations run under it answered in 179 words where the arm without the
+#: argument answered in 193 and 197: the agent was being told to be careful
+#: rather than asked what it had used. That moves the score, and worse, it
+#: moves the measurement -- a model told not to lean on what it has not read
+#: reports the rate of doing so under instruction, which is not the rate
+#: anyone wants to know.
+_CITED_PARAMETER = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "What this answer rests on: a turn, written as the value of its "
+        "conversation attribute, then #, then its n -- a turn tagged "
+        '<turn n="29" conversation="7"> is cited as 7#29. Or note, for the '
+        "conversation note. Omit it when the answer rests on neither."
+    ),
+}
+
+
+def _submit_with_citations(tool: dict) -> dict:
+    """*tool* with ``cited`` added, and still not required.
+
+    Optional because an answer that names nothing is not thereby wrong: a
+    day count or a summary is in no single turn, and refusing one would cost
+    a correct answer to catch a claim that may not be there. What the
+    argument buys is the chance to see, afterwards, how often an answer
+    names a turn it was only ever shown the question of.
+    """
+    function = tool["function"]
+    parameters = function["parameters"]
+    return {
+        **tool,
+        "function": {
+            **function,
+            "parameters": {
+                **parameters,
+                "properties": {
+                    **parameters["properties"],
+                    "cited": _CITED_PARAMETER,
+                },
+            },
+        },
+    }
+
 
 #: What each ``purpose`` is for. A value is offered only when its source is
 #: switched on, so the model is never shown a view it would be refused.
@@ -800,6 +872,12 @@ def _mode_tools(
     if config.submit_tool_enabled():
         prose = prose_answers_offered(information_answers, conversation_answers)
         submit = SUBMIT_WITH_OPTIONAL_SQL_TOOL if prose else SUBMIT_TOOL
+        # Asked for only where there is something to cite, and on the last
+        # turn as much as any other: the last turn is where submit is called.
+        if conversation_answers_offered(conversation_answers) and (
+            config.citations_recorded()
+        ):
+            submit = _submit_with_citations(submit)
         retrieve = (
             _retrieve_with_purpose_tool(
                 purposes_for(

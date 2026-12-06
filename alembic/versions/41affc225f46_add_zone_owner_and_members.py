@@ -5,7 +5,7 @@
 """add zone owner and members
 
 Revision ID: 41affc225f46
-Revises: a7c1e93b4d28
+Revises: 93ba8e1ed7a0
 Create Date: 2026-12-06 19:11:00.890950
 
 """
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = '41affc225f46'
-down_revision: Union[str, Sequence[str], None] = 'a7c1e93b4d28'
+down_revision: Union[str, Sequence[str], None] = '93ba8e1ed7a0'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -16,6 +16,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.retrieval.evidence import Citations, Reference
+
+
+@dataclass(frozen=True)
+class SqlRun:
+    """A query ``run_sql`` ran: its SQL as submitted, where, and the frame it got.
+
+    The frame is the connector's, before its columns are deduplicated.
+    """
+
+    sql: str
+    connector: SQLDatabase
+    frame: Any
 
 
 @dataclass
@@ -33,6 +46,11 @@ class ToolContext:
     ``prediction_llm`` and ``custom_prompts`` are what ``predict`` hands
     KumoRFM: the question as the user asked it, not as the model rephrased it,
     and the organization's instructions and glossary the episode's model sees.
+
+    ``evidence`` is the question's clarifications as given. The names they and
+    the question quote are searched by name once, on the episode's first
+    ``retrieve``, which ``quoted_names_searched`` records: the model rewrites
+    them into its own search text and drops the quoting that made them exact.
 
     ``row_counts`` caches the SIMILAR-line counts for the episode;
     ``counts_left`` is how many more the current ``retrieve`` call may run.
@@ -83,15 +101,42 @@ class ToolContext:
     ``empty_result_checked`` holds the queries ``submit`` held back once for
     an empty result to check their filters, with the connector and result; the
     same query is accepted next, with that result on the same connector, and a
-    query on the last answer attempt is accepted without checking.
+    query on the last answer attempt is accepted without checking. A query sent
+    back as a snapshot keeps its result there too.
+
+    ``saw_empty_source_probe`` records when an exploratory read of a table finds
+    nothing, so a final query that returns the finding as a constant is sent
+    back (:mod:`.replayable`); ``snapshot_checked`` holds the queries sent back
+    once for it.
 
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
 
+    ``last_run`` is the latest ``run_sql`` call that returned rows, kept so a
+    ``submit`` of the same SQL on the same connector takes its result instead
+    of running the query a second time.
+
     ``requirements`` is what the question states, read once on the first SQL
     submission (``None`` until then); ``requirements_checked`` holds the queries
     ``submit`` held back once for missing one of them.
+
+    ``shown`` and ``received`` are what the episode has been given to read, as
+    evidence references. ``shown`` is everything a search printed, the turns
+    named by their question alone included; ``received`` is the narrower set
+    whose text was actually in front of the model -- the turns printed in full
+    and the ones ``read_turn`` returned. Two sets, because they answer
+    different questions: whether a thing may be opened, and whether an answer
+    may rest on it. ``conversation_retrieved`` is the one bit they refine, and
+    it cannot tell a title from a body. ``noted`` is the turns a note line the
+    model read was taken from: their words were not shown, but what they said
+    was.
+
+    ``citations`` is what the submission said it rests on, read against those
+    sets. Set only where ``submit`` was given any; it is the record a run
+    is measured from. ``unread_refused`` holds the citations ``submit`` refused
+    for naming turns that were not read -- empty until it does, which is at
+    most once an episode, and only under :func:`config.citations_read_first`.
     """
 
     connectors: list[SQLDatabase]
@@ -103,11 +148,14 @@ class ToolContext:
     conversation_answers: bool = False
     conversation_retrieved: bool = False
     question: str = ""
+    evidence: str = ""
+    quoted_names_searched: bool = False
     prediction_llm: Any = None
     custom_prompts: str = ""
     seen_tables: dict[str, dict[str, Any]] = field(default_factory=dict)
     submitted_database: str | None = None
     joined_pairs: set[frozenset[str]] = field(default_factory=set)
+    deferred_join_pairs: dict[frozenset[str], int] = field(default_factory=dict)
     join_paths: list[dict[str, Any]] = field(default_factory=list)
     sibling_pairs: set[frozenset[str]] = field(default_factory=set)
     catalog_tables: list[dict[str, Any]] | None = None
@@ -127,8 +175,17 @@ class ToolContext:
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    saw_empty_source_probe: bool = False
+    snapshot_checked: set[str] = field(default_factory=set)
+    value_anchors_shown: bool = False
+    shown: set[Reference] = field(default_factory=set)
+    received: set[Reference] = field(default_factory=set)
+    noted: set[Reference] = field(default_factory=set)
+    citations: Citations | None = None
+    unread_refused: tuple[str, ...] = ()
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

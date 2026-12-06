@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from auto_ontology.retrieval.evidence import Citations
 from auto_ontology.retrieval.text_to_sql import pipeline
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
 from auto_ontology.retrieval.text_to_sql.react import agent as agent_module
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.loop import EpisodeResult, Submission
 
 
@@ -66,6 +68,50 @@ def test_an_answer_is_handed_to_formatting(monkeypatch: pytest.MonkeyPatch) -> N
         {"node": "react_sql_agent", "text": "Searching for: revenue"}
     ]
     assert pipeline.route_react(result) == "format_and_respond"
+
+
+@pytest.mark.parametrize("synthesis", ["true", "false"])
+def test_a_snapshot_answer_says_it_does_not_recompute(
+    monkeypatch: pytest.MonkeyPatch, synthesis: str
+) -> None:
+    db_response = QueryResponse(result=['[{"total": null}]'], sliced=False)
+    submission = Submission(
+        "SELECT NULL AS total", "No matching orders.", "", db_response, snapshot=True
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", synthesis)
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+    # A synthesized answer that leaves the note out.
+    monkeypatch.setattr(
+        agent_module, "synthesize_answer", lambda *a, **k: "No orders matched."
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    path_state = result["path_state"]
+    assert path_state["sql_is_snapshot"] is True
+    assert "does not recompute" in path_state["sql_generation_result"].response
+    assert "does not recompute" in path_state["sql_generation_result"].thought
+
+
+def test_a_replayable_answer_clears_an_earlier_snapshot_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
+    submission = Submission("SELECT SUM(amount) FROM orders", "160.", "", db_response)
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+    state = _state()
+    state["path_state"]["sql_is_snapshot"] = True
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert result["path_state"]["sql_is_snapshot"] is False
+    assert "does not recompute" not in (
+        result["path_state"]["sql_generation_result"].response
+    )
 
 
 def test_synthesis_is_given_the_tables_and_analyses_of_the_episode(
@@ -266,6 +312,62 @@ def test_examples_anchors_and_short_answers_reach_the_episode(
     assert calls[0]["sql_examples"] == examples
     assert calls[0]["value_anchors"] == anchors
     assert calls[0]["shorten_answer"] is True
+
+
+def test_what_the_answer_said_it_rests_on_leaves_with_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller measuring an arm cannot reach the episode's context, so the
+    record travels where the trajectory does."""
+
+    def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
+        ctx.citations = Citations(("c1#14",), unread=("c1#14",))
+        ctx.unread_refused = ("c1#14", "c1#20")
+        return _episode(None, "budget_exhausted")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["path_state"]["react_citations"] == {
+        "cited": ("c1#14",),
+        "read": (),
+        "unread": ("c1#14",),
+        "unseen": (),
+        "noted": (),
+    }
+    assert result["path_state"]["react_unread_refused"] == ["c1#14", "c1#20"]
+
+
+def test_a_run_that_kept_no_record_leaves_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "budget_exhausted")
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert "react_citations" not in result["path_state"]
+    assert "react_unread_refused" not in result["path_state"]
+
+
+def test_a_record_from_the_turn_before_is_not_reported_as_this_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "budget_exhausted")
+    )
+    state = _state()
+    state["path_state"] |= {
+        "react_citations": {"cited": ("c1#14",)},
+        "react_unread_refused": ["c1#14"],
+    }
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert "react_citations" not in result["path_state"]
+    assert "react_unread_refused" not in result["path_state"]
 
 
 def test_no_answer_is_reported_as_unconstructable(

@@ -162,6 +162,7 @@ def _apply_follow_up_seed(
         "error",
         "final_response",
         "sql_response_from_db",
+        "sql_is_snapshot",
     ):
         session.path_state.pop(key, None)
     session.last_submitted_sql = ""
