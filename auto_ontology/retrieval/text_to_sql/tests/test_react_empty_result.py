@@ -602,3 +602,39 @@ def test_a_jsonb_value_holding_the_words_does_not_break_the_lookup() -> None:
     )
 
     assert held == [["close"], close]
+
+
+def _held(literal_text: str, stored: list[str]) -> list[Any]:
+    from sqlglot import exp
+
+    class Executor:
+        ran = 0
+
+        def run(self, *_: Any, **__: Any) -> dict[str, Any]:
+            Executor.ran += 1
+            return {"ok": True, "rows": [{"value": value} for value in stored]}
+
+    subject = exp.column("disease")
+    literal = exp.Literal.string(literal_text)
+    held = empty_result._values_holding_words(
+        Executor(),  # type: ignore[arg-type]
+        empty_result._Filter(
+            predicate=exp.EQ(this=subject, expression=literal),
+            subject=subject,
+            literals=[literal],
+            table=exp.to_table("cases"),
+        ),
+        exp.to_table("cases"),
+        None,
+    )
+    return [held, Executor.ran]
+
+
+def test_a_one_letter_word_tells_two_values_apart() -> None:
+    held, _ = _held("Hepatitis B", ["Hepatitis C", "hepatitis_b_chronic"])
+
+    assert held == ["hepatitis_b_chronic"]
+
+
+def test_a_literal_of_one_letter_words_alone_is_not_looked_up() -> None:
+    assert _held("A", ["Grade A"]) == [[], 0]

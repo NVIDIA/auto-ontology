@@ -70,8 +70,9 @@ _MAX_VALUE_CHARS = 60
 
 # Letters and digits; underscores, hyphens, slashes and spaces all separate.
 _WORD = re.compile(r"[^\W_]+")
-# A shorter word matches inside too many unrelated values to mean anything.
-_MIN_WORD_LEN = 2
+# A shorter word matches inside too many unrelated values to search by. It is
+# still compared, once the longer words have found the candidates.
+_MIN_SEARCHED_WORD_LEN = 2
 
 _EQUALITY = (exp.EQ, exp.In)
 _RANGE = (exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between)
@@ -533,7 +534,7 @@ def _probe(
 
 
 def _words(value: Any) -> set[str]:
-    return {w.casefold() for w in _WORD.findall(str(value)) if len(w) >= _MIN_WORD_LEN}
+    return {w.casefold() for w in _WORD.findall(str(value))}
 
 
 def _values_holding_words(
@@ -548,20 +549,24 @@ def _values_holding_words(
     One ``LIKE`` per word narrows the column to candidates; the same word test
     then drops those where a word only matched inside a longer one (``'usd'``
     in ``'usdx'``). Words are letters and digits only, so they need no
-    ``LIKE`` escaping. Only a single string literal is looked up: for ``IN``
+    ``LIKE`` escaping. A one-letter word is not searched by, as it is inside
+    nearly every value, but it is compared: ``'Hepatitis C'`` does not hold the
+    words of ``'Hepatitis B'``. A literal of one-letter words alone is not
+    looked up. Only a single string literal is looked up: for ``IN``
     with several the words of each would have to be kept apart.
     """
     if len(f.literals) != 1 or not f.literals[0].is_string:
         return []
     used = str(f.literals[0].this)
     words = sorted(_words(used))
-    if not words:
+    searched = [w for w in words if len(w) >= _MIN_SEARCHED_WORD_LEN]
+    if not searched:
         return []
     as_text = exp.Lower(this=exp.cast(f.subject.copy(), "TEXT"))
     condition = exp.and_(
         *(
             exp.Like(this=as_text.copy(), expression=exp.Literal.string(f"%{w}%"))
-            for w in words
+            for w in searched
         )
     )
     found = executor.run(
