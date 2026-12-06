@@ -162,7 +162,14 @@ def response_for_frame(
     numeric_kinds = numeric_column_kinds(df) if record_numeric_kinds else []
     values_digest = result_values_digest(df) if record_numeric_kinds else None
     payload = (
-        df.to_json(orient="records", date_format="iso", default_handler=str)
+        df.to_json(
+            orient="records",
+            date_format="iso",
+            default_handler=str,
+            # The default of 10 decimals writes a rate like 3.2e-11 as 0.0;
+            # 15 is the most pandas allows.
+            double_precision=15,
+        )
         if len(df)
         else "[]"
     )

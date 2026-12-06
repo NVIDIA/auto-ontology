@@ -52,6 +52,26 @@ def test_unique_result_columns_remain_unchanged(
     assert json.loads(response.result[0]) == [{"ID": 1, "Name": "Ada"}]
 
 
+def test_small_and_long_floats_survive_serialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # pandas writes 10 decimals by default, which turns 3.2e-11 into 0.0.
+    frame = pd.DataFrame([[3.2e-11, 0.000012345678912]], columns=["rate", "share"])
+    monkeypatch.setattr(
+        sql_execution, "execute_chat_sql", lambda _connector, _sql: frame
+    )
+
+    response = sql_execution._run_sql(
+        "SELECT rate, share",
+        SimpleNamespace(dialect="postgres"),
+    )
+
+    assert response.error is None
+    assert json.loads(response.result[0]) == [
+        {"rate": 3.2e-11, "share": 0.000012345678912}
+    ]
+
+
 def test_metadata_errors_are_returned_as_query_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
