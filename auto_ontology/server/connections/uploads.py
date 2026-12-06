@@ -45,7 +45,9 @@ def require_file_grant(request: Request) -> None:
         )
     except jwt.InvalidTokenError as exc:
         raise HTTPException(
-            403, "Permission for this file connection operation is required."
+            403,
+            "The connection permission grant is missing or invalid. Verify the "
+            "shared authentication secret on the frontend and API.",
         ) from exc
 
 

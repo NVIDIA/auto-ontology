@@ -271,6 +271,7 @@ def delete_connection(
             "Catalog database name, which doubles as the connection's identity."
         )
     ),
+    require_status_access: bool = False,
 ) -> dict:
     """Remove a connection, echoing the database name it tore down.
 
@@ -280,10 +281,14 @@ def delete_connection(
     from it is handed to the ingestion service and is best-effort — a 200 means
     the connection is gone. When immediate Vault credential removal fails,
     ``credential_cleanup_pending`` is true and cleanup retries in the background.
+    Settings sets ``require_status_access`` to verify the shared signing grant
+    before detaching a Vault-backed connection.
     """
     try:
         row = service.delete_connection(
-            database_name, authorize_file=lambda: require_file_grant(request)
+            database_name,
+            authorize_file=lambda: require_file_grant(request),
+            require_status_access=require_status_access,
         )
     except HTTPException:
         raise

@@ -7043,7 +7043,7 @@
     },
     "/api/connections/{database_name}": {
       "delete": {
-        "description": "Remove a connection, echoing the database name it tore down.\n\nA retry can read the outcome of a pending removal. A name with neither an\nactive connection nor a pending removal returns 404. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone. When immediate Vault credential removal fails,\n``credential_cleanup_pending`` is true and cleanup retries in the background.",
+        "description": "Remove a connection, echoing the database name it tore down.\n\nA retry can read the outcome of a pending removal. A name with neither an\nactive connection nor a pending removal returns 404. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone. When immediate Vault credential removal fails,\n``credential_cleanup_pending`` is true and cleanup retries in the background.\nSettings sets ``require_status_access`` to verify the shared signing grant\nbefore detaching a Vault-backed connection.",
         "operationId": "delete_connection_api_connections__database_name__delete",
         "parameters": [
           {
@@ -7055,6 +7055,16 @@
               "description": "Catalog database name, which doubles as the connection's identity.",
               "title": "Database Name",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "require_status_access",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Require Status Access",
+              "type": "boolean"
             }
           }
         ],

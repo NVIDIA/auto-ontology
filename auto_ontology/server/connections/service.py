@@ -399,7 +399,10 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
 
 
 def delete_connection(
-    database_name: str, *, authorize_file: Callable[[], None] | None = None
+    database_name: str,
+    *,
+    authorize_file: Callable[[], None] | None = None,
+    require_status_access: bool = False,
 ) -> dict[str, str | bool] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
@@ -428,9 +431,12 @@ def delete_connection(
                 }
             return None
         managed = is_file_database(stored.get("type"))
-        if managed and authorize_file is not None:
+        vault = is_vault_configured()
+        if authorize_file is not None and (
+            managed or (vault and require_status_access)
+        ):
             authorize_file()
-        delete_vault = is_vault_configured() and (
+        delete_vault = vault and (
             not managed or bool(read_secret(database_name, strict=True))
         )
         clear_connection(database_name=database_name, delete_vault_secret=delete_vault)

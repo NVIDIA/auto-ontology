@@ -1982,6 +1982,16 @@
               "title": "Database Name",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "require_status_access",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Require Status Access",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

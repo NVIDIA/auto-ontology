@@ -596,6 +596,54 @@ def test_managed_removal_checks_permission_before_detaching(
     reset.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "vault, require_status_access, signing, expected",
+    [
+        (True, True, "missing", 503),
+        (True, True, "mismatch", 403),
+        (True, True, "valid", 200),
+        (True, False, "missing", 200),
+        (False, True, "missing", 200),
+    ],
+)
+def test_recoverable_network_removal_verifies_status_access_before_vault_detach(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    vault: bool,
+    require_status_access: bool,
+    signing: str,
+    expected: int,
+) -> None:
+    row = {"type": "postgresql", "database": "warehouse"}
+    clear, finish = Mock(), Mock()
+    monkeypatch.setattr(
+        service, "connection_for_removal", lambda name: nullcontext(row)
+    )
+    monkeypatch.setattr(service, "clear_connection", clear)
+    monkeypatch.setattr(service, "is_vault_configured", lambda: vault)
+    monkeypatch.setattr(service, "finish_pending_vault_delete", finish)
+    monkeypatch.setattr(service, "_refresh_connection_caches", Mock())
+    monkeypatch.setattr(service, "trigger_reset", Mock())
+    if signing != "valid":
+        monkeypatch.setenv(
+            "AUTH_SECRET", "" if signing == "missing" else secrets.token_hex(32)
+        )
+
+    response = client.delete(
+        "/connections/warehouse",
+        params={"require_status_access": require_status_access},
+    )
+    assert response.status_code == expected
+    if expected == 200:
+        clear.assert_called_once_with(
+            database_name="warehouse", delete_vault_secret=vault
+        )
+        assert finish.call_count == int(vault)
+    else:
+        clear.assert_not_called()
+        finish.assert_not_called()
+
+
 def test_file_listing_uses_the_frontend_read_grant(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
