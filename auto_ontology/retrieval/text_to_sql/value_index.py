@@ -43,7 +43,12 @@ from auto_ontology.dal.column_values import (
 
 logger = logging.getLogger(__name__)
 
-_TOKEN = re.compile(r"[A-Za-z0-9]+")
+# A word: letters and digits of any script, so '北京' and 'München' are words
+# as much as 'Paris' is. Underscores and punctuation separate.
+_TOKEN = re.compile(r"[^\W_]+")
+# Not preceded, and not followed, by a character of a word.
+_NOT_AFTER_WORD = r"(?<![^\W_])"
+_NOT_BEFORE_WORD = r"(?![^\W_])"
 
 # A value this short matches only where the question spells it in the same
 # case. Two- and three-letter codes are ordinary words in lower case ('IN',
@@ -92,22 +97,47 @@ _MAX_ANCHORS_PER_COLUMN = 3
 _MAX_ANCHORS = 12
 
 
+def _case_flags(value: str) -> int:
+    return 0 if len(value.strip()) <= _CASE_SENSITIVE_MAX_LEN else re.IGNORECASE
+
+
+def _verbatim_span(value: str, question: str) -> tuple[int, int] | None:
+    """Where *question* spells *value* out in full, punctuation included, or None.
+
+    'C++' is found only where "C++" is written, not at a bare "C". Like
+    :func:`_span_in_question`, never inside a longer word.
+    """
+    literal = value.strip()
+    if not _TOKEN.search(literal):
+        return None
+    pattern = _NOT_AFTER_WORD + re.escape(literal) + _NOT_BEFORE_WORD
+    match = re.search(pattern, question, _case_flags(value))
+    return match.span() if match else None
+
+
 def _span_in_question(value: str, question: str) -> tuple[int, int] | None:
     """Where *value* occurs in *question* as whole words, or None.
+
+    Spelled out in full where the question does that. Otherwise by its words
+    alone, whatever separates them, so 'MED-BOX' is found at "med box"; that
+    also finds 'C++' at a bare "C", which is why a value spelled out in full is
+    preferred over it (see :func:`find_indexed_value_anchors`).
 
     The match never starts or ends inside a longer word, which is the part the
     database search cannot judge: it finds 'ASIA' inside "Asian".
     """
+    verbatim = _verbatim_span(value, question)
+    if verbatim is not None:
+        return verbatim
     tokens = _TOKEN.findall(value)
     if not tokens:
         return None
     pattern = (
-        r"(?<![A-Za-z0-9])"
-        + r"[^A-Za-z0-9]+".join(re.escape(token) for token in tokens)
-        + r"(?![A-Za-z0-9])"
+        _NOT_AFTER_WORD
+        + r"[\W_]+".join(re.escape(token) for token in tokens)
+        + _NOT_BEFORE_WORD
     )
-    flags = 0 if len(value.strip()) <= _CASE_SENSITIVE_MAX_LEN else re.IGNORECASE
-    match = re.search(pattern, question, flags)
+    match = re.search(pattern, question, _case_flags(value))
     return match.span() if match else None
 
 
@@ -184,6 +214,11 @@ def _content_words(question: str) -> list[str]:
     ]
 
 
+def _column(row: dict[str, Any]) -> tuple[str, str]:
+    """What tells one column from another: its table's id and its name."""
+    return str(row["table_id"]), str(row["column_name"])
+
+
 def _anchor(row: dict[str, Any], phrase: str, kind: str) -> dict[str, str]:
     return {
         "phrase": phrase,
@@ -202,41 +237,54 @@ def find_indexed_value_anchors(
 
     Exact matches come first, longest phrase first; within one column a match
     lying inside a longer one is dropped, so "New York" does not also report
-    "York". Resemblances follow, then values that abbreviate or contain the
+    "York". A value the question spells out in full is placed before one found
+    by its words alone, so 'C' is reported for "C" and 'C++' is not.
+    Resemblances follow, then values that abbreviate or contain the
     question's words, each only for columns nothing stronger matched: a column
     that already holds the question's word needs no second guess.
+
+    A column is told from another by its table's id, not its name: two schemas
+    can each hold a ``CITY.NAME``, and a match in one says nothing of the other.
     """
     table_ids = [str(table["id"]) for table in relevant_tables if table.get("id")]
     if not table_ids or not question.strip():
         return []
 
-    anchors: list[dict[str, str]] = []
+    # Rows arrive longest value first. Those spelled out in full go first,
+    # keeping that order among themselves (the sort is stable).
+    exact = sorted(
+        find_column_values_in_text(table_ids, question),
+        key=lambda row: _verbatim_span(str(row["value"]), question) is None,
+    )
+    found: list[tuple[tuple[int, int], dict[str, str]]] = []
     spans_by_column: dict[tuple[str, str], list[tuple[int, int]]] = {}
-
-    for row in find_column_values_in_text(table_ids, question):
+    for row in exact:
         span = _span_in_question(str(row["value"]), question)
         if span is None:
             continue
         phrase = question[span[0] : span[1]]
         if not _is_filter_phrase(phrase):
             continue
-        column = (str(row["table_name"]), str(row["column_name"]))
+        column = _column(row)
         taken = spans_by_column.setdefault(column, [])
-        # Rows arrive longest value first, so anything already taken is at
-        # least as long as this one.
         if any(start <= span[0] and span[1] <= end for start, end in taken):
             continue
         if len(taken) >= _MAX_ANCHORS_PER_COLUMN:
             continue
         taken.append(span)
-        anchors.append(_anchor(row, phrase, "value"))
+        found.append((span, _anchor(row, phrase, "value")))
+    # Longest phrase first, as the rows were; ties keep the order found.
+    anchors = [
+        anchor
+        for _, anchor in sorted(found, key=lambda entry: entry[0][0] - entry[0][1])
+    ]
 
     similar_per_column: dict[tuple[str, str], int] = {}
     for row in find_column_values_resembling_text(
         table_ids, question, _SIMILARITY_THRESHOLD
     ):
         value = str(row["value"])
-        column = (str(row["table_name"]), str(row["column_name"]))
+        column = _column(row)
         if column in spans_by_column or len(value.strip()) < _SIMILAR_MIN_LEN:
             continue
         if _span_in_question(value, question) is not None:
@@ -292,7 +340,7 @@ def _word_anchors(
     containing: dict[tuple[str, str], tuple[int, dict[str, str]]] = {}
     for row in rows:
         value = str(row["value"])
-        column = (str(row["table_name"]), str(row["column_name"]))
+        column = _column(row)
         if _span_in_question(value, question) is not None:
             continue
         # A settled column needs no resemblance, but may still hold a value

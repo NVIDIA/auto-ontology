@@ -365,3 +365,63 @@ def test_nothing_is_searched_without_tables_or_a_question(
     assert find_indexed_value_anchors("Customers in France", []) == []
     assert find_indexed_value_anchors("Customers in France", [{"name": "x"}]) == []
     assert find_indexed_value_anchors("  ", _TABLES) == []
+
+
+def test_a_value_in_another_script_is_found(
+    stored_values: dict[str, list[dict[str, Any]]],
+) -> None:
+    stored_values["exact"] = [
+        _row("CITY", "NAME", "北京"),
+        _row("CITY", "NAME", "München"),
+    ]
+
+    anchors = find_indexed_value_anchors(
+        "Customers in 北京 and in münchen", [{"id": "t"}]
+    )
+
+    assert _found(anchors) == [
+        ("münchen", "NAME", "München", "value"),
+        ("北京", "NAME", "北京", "value"),
+    ]
+
+
+def test_a_value_spelled_out_in_full_is_told_from_one_sharing_its_word(
+    stored_values: dict[str, list[dict[str, Any]]],
+) -> None:
+    # Longest first, as the search returns them: 'C++' reduced to its word
+    # would take the first "C" and hide the value that is just 'C'.
+    stored_values["exact"] = [_row("LANG", "NAME", "C++"), _row("LANG", "NAME", "C")]
+
+    both = find_indexed_value_anchors("Compare C and C++ projects", [{"id": "t"}])
+    one = find_indexed_value_anchors("Projects written in C", [{"id": "t"}])
+
+    assert _found(both) == [
+        ("C++", "NAME", "C++", "value"),
+        ("C", "NAME", "C", "value"),
+    ]
+    assert _found(one) == [("C", "NAME", "C", "value")]
+
+
+def test_a_value_is_still_found_by_its_words_when_not_spelled_out(
+    stored_values: dict[str, list[dict[str, Any]]],
+) -> None:
+    stored_values["exact"] = [_row("PART", "P_CONTAINER", "MED-BOX")]
+
+    anchors = find_indexed_value_anchors("Parts shipped in a med box", [{"id": "t"}])
+
+    assert _found(anchors) == [("med box", "P_CONTAINER", "MED-BOX", "value")]
+
+
+def test_tables_of_one_name_in_two_schemas_are_matched_apart(
+    stored_values: dict[str, list[dict[str, Any]]],
+) -> None:
+    sales = {**_row("CITY", "NAME", "New York"), "table_id": "t-sales-city"}
+    archive = {**_row("CITY", "NAME", "York"), "table_id": "t-archive-city"}
+    stored_values["exact"] = [sales, archive]
+
+    anchors = find_indexed_value_anchors("Stores in New York", [{"id": "t"}])
+
+    assert [(a["table_id"], a["stored_value"]) for a in anchors] == [
+        ("t-sales-city", "New York"),
+        ("t-archive-city", "York"),
+    ]
