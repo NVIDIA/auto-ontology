@@ -32,6 +32,8 @@ from auto_ontology.server.responses import (
 
 router = APIRouter()
 
+_CLEANUP_RESPONSES = {409: {"description": "Cleanup is busy. Retry the request."}}
+
 
 @router.get(
     "/health",
@@ -107,7 +109,7 @@ def ingest_connection(
     "/ingest/delete",
     status_code=202,
     response_model=StatusResponse,
-    responses={409: {"description": "Cleanup is busy. Retry the request."}},
+    responses=_CLEANUP_RESPONSES,
 )
 def ingest_delete(
     database_name: str = Query(min_length=1, pattern=r"\S"),
@@ -123,6 +125,19 @@ def ingest_delete(
     except ConnectionWorkBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "accepted"}
+
+
+@router.post(
+    "/ingest/cleanup-detached",
+    status_code=202,
+    response_model=StatusResponse,
+    responses=_CLEANUP_RESPONSES,
+)
+def cleanup_detached_connection(
+    database_name: str = Query(min_length=1, pattern=r"\S"),
+) -> dict[str, str]:
+    """Finish a recorded Settings removal, preserving any active replacement."""
+    return ingest_delete(database_name, only_if_detached=True)
 
 
 @router.post("/semantic/reset", status_code=202, response_model=StatusResponse)

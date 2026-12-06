@@ -312,6 +312,42 @@ def test_update_connection_reports_an_unknown_database_as_missing() -> None:
             raise AssertionError("expected a LookupError for the unknown database")
 
 
+def test_settings_cleanup_never_uses_the_legacy_unguarded_ingestion_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from unittest.mock import Mock
+    from auto_ontology.ingestion_service import router as handlers
+    from auto_ontology.server.ingestion import proxy
+
+    legacy = FastAPI()
+    legacy_resets = Mock()
+
+    @legacy.post("/ingest/delete", status_code=202)
+    def legacy_delete(database_name: str) -> dict:
+        legacy_resets(database_name)
+        return {"status": "accepted"}
+
+    current = FastAPI()
+    current.include_router(handlers.router)
+    guarded_reset = Mock()
+    monkeypatch.setattr(handlers, "trigger_delete_ingest", guarded_reset)
+    monkeypatch.setenv("INGESTION_SERVICE_URL", "http://testserver")
+    statuses = []
+    for application in (legacy, current):
+        with TestClient(application) as client:
+            client.event_hooks["response"].append(
+                lambda response: statuses.append(response.status_code)
+            )
+            monkeypatch.setattr(proxy.httpx, "post", client.post)
+            proxy.trigger_reset("orders")
+
+    assert statuses == [404, 202]
+    legacy_resets.assert_not_called()
+    guarded_reset.assert_called_once_with("orders", only_if_detached=True)
+
+
 def test_delete_connection_clears_the_stored_record() -> None:
     """The record has to go from this process. Leaving it to the ingestion
     service meant a delete did nothing whenever that service was unreachable,

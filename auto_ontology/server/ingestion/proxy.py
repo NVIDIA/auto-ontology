@@ -125,13 +125,19 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
 
 
 def trigger_reset(database_name: str) -> None:
-    """Ask the ingestion service to reset a database's data (best-effort)."""
-    url = f"{_base_url()}/ingest/delete"
+    """Notify ingestion about a detached connection without resetting by name."""
+    # Older workers ignore unknown query parameters on /ingest/delete. A
+    # separate path lets them decline safely while the catalog retains the job.
+    url = f"{_base_url()}/ingest/cleanup-detached"
     try:
-        httpx.post(
-            url,
-            params={"database_name": database_name, "only_if_detached": "true"},
-            timeout=_REQUEST_TIMEOUT,
-        ).raise_for_status()
+        response = httpx.post(
+            url, params={"database_name": database_name}, timeout=_REQUEST_TIMEOUT
+        )
+        if response.status_code == 404:
+            logger.info(
+                "Detached cleanup endpoint unavailable; leaving the removal for the scheduler"
+            )
+            return
+        response.raise_for_status()
     except Exception:
         logger.exception("Failed to trigger reset via %s", url)

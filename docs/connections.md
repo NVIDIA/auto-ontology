@@ -114,7 +114,12 @@ data and vectors before saving the replacement. A delayed removal skips the new 
 replacement even if they could never open the previous file.
 Settings records the pending removal in the catalog. If cleanup is interrupted,
 the ingestion scheduler retries on startup and on its next pass, including
-when there are no connections left. The ingestion reset endpoint preserves active
+when there are no connections left. During a rolling upgrade, an older
+ingestion worker returns 404 for the detached-cleanup notification. The catalog
+retains the removal and any pending Vault deletion for the upgraded worker. Existing
+workers still use their previous connection caches and publication rules.
+Use the new file workflow once the API and ingestion deployments have rolled
+out. The ingestion reset endpoint preserves active
 managed file connections, including active file URLs in `CONNECTION_STRINGS`.
 A busy cleanup request returns HTTP 409 and
 releases its worker slot.

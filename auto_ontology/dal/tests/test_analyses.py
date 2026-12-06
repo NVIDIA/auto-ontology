@@ -622,6 +622,52 @@ def test_interrupted_vault_removal_is_completed_before_name_reuse(
     retry.assert_called_once_with(world.prefix)
 
 
+def test_upgraded_scheduler_retries_vault_before_finishing_a_deferred_removal(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    import httpx
+    from auto_ontology.dal import reset
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.server.connections import service
+    from auto_ontology.server.ingestion import proxy
+
+    name = world.prefix
+    credentials = {name: {"type": "postgresql", "database": name}}
+    conn.insert_connection(database_name=name, connection="")
+    monkeypatch.setattr(conn, "read_secret", lambda key, **kw: credentials.get(key, ""))
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "_refresh_connection_caches", Mock())
+    monkeypatch.setattr(
+        reset,
+        "delete_secrets",
+        Mock(side_effect=PermissionError("Vault is unavailable")),
+    )
+    legacy = Mock(return_value=httpx.Response(404))
+    monkeypatch.setattr(proxy.httpx, "post", legacy)
+
+    assert service.delete_connection(name) == {
+        "database_name": name,
+        "credential_cleanup_pending": True,
+    }
+    assert legacy.call_args.args[0].endswith("/ingest/cleanup-detached")
+    # A failed retry must preserve both the credential and its cleanup record.
+    monkeypatch.setattr(
+        ingest,
+        "pending_connection_resets",
+        lambda: [key for key in conn.pending_connection_resets() if key == name],
+    )
+    ingest.retry_detached_resets()
+    assert name in credentials
+    assert conn.connection_removal_state(name) == "credential_cleanup_pending"
+
+    monkeypatch.setattr(reset, "delete_secrets", credentials.pop)
+    ingest.retry_detached_resets()
+    assert name not in credentials
+    assert conn.connection_removal_state(name) == "absent"
+
+
 @pytest.mark.parametrize("kind", ["postgresql", "sqlite"])
 def test_verified_removal_can_erase_an_unreadable_credential_for_a_known_connection(
     world: World, monkeypatch: pytest.MonkeyPatch, kind: str
