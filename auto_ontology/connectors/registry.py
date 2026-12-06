@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
 from time import monotonic
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
+from auto_ontology.env import (
+    configured_connection_strings,
+    parse_connection_strings as parse_connection_strings,
+)
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.connectors.file_database import (
@@ -83,15 +86,6 @@ class _PendingFile:
 
 _cache_lock = RLock()
 _connectors: list[SQLDatabase | _PendingFile] | None = None
-
-
-def parse_connection_strings(raw: str) -> list[str]:
-    """Return connection URLs separated by commas, newlines, or both."""
-    return [
-        connection_string.strip()
-        for connection_string in re.split(r"[,\r\n]+", raw)
-        if connection_string.strip()
-    ]
 
 
 def _redact(connection_string: str) -> str:
@@ -226,13 +220,17 @@ def create_connector(
 
 def get_connectors_for_subject_token(
     subject_token: str | None,
+    *,
+    target_db: str | None = None,
 ) -> list[SQLDatabase]:
     """Build connectors, authenticating federated connections as the caller.
 
     Connections with "Authenticate as signed-in user" enabled get their stored
     PAT replaced by a token exchanged from *subject_token* (the caller's SSO
     JWT), so SQL runs under that user's Unity Catalog grants. Other database
-    engines reuse the shared cache.
+    engines reuse the shared cache. An explicitly targeted ask resolves only
+    that database. The HTTP entry point applies its deployment-wide SSO check
+    before submitting work.
 
     Fail-closed: a federated connection with no usable subject token raises
     rather than falling back to the stored PAT — otherwise the query would
@@ -252,7 +250,10 @@ def get_connectors_for_subject_token(
     databricks_names = {
         c.database_name.casefold() for c in cached if isinstance(c, DatabricksDatabase)
     }
-    if subject_token is None and not databricks_names:
+    target = target_db.strip().casefold() if target_db else ""
+    if target:
+        cached = [c for c in cached if c.database_name.casefold() == target]
+    elif subject_token is None and not databricks_names:
         return cached
 
     # Bind the Databricks authority and credentials to one settings read after
@@ -280,6 +281,8 @@ def get_connectors_for_subject_token(
     for conn in connections:
         if str(conn.get("type") or "").strip().lower() != "databricks":
             continue
+        if target and str(conn.get("database") or "").strip().casefold() != target:
+            continue
         federated = uses_sso_federation(conn)
         if federated:
             if not subject_token:
@@ -300,9 +303,12 @@ def get_connectors_for_subject_token(
     if not connections:
         # A removed Settings connector must not survive a switch to deployment
         # configuration. Only the current operator URLs authorize stored tokens.
-        for url in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")):
-            if url.partition(":")[0].lower().split("+", 1)[0] == "databricks":
-                loaded.append(create_connector(url))
+        for url in configured_connection_strings():
+            if url.partition(":")[0].lower().split("+", 1)[0] != "databricks":
+                continue
+            if target and unquote(urlparse(url).path.lstrip("/")).casefold() != target:
+                continue
+            loaded.append(create_connector(url))
     loaded.extend(
         c
         for c in cached
@@ -422,10 +428,9 @@ def _connection_specs() -> list[_ConnectionSpec]:
     if not specs:
         # CONNECTION_STRINGS carries no connection dict, so an env-configured
         # connection cannot express a table filter.
-        raw = os.environ.get("CONNECTION_STRINGS", "")
         specs = [
             (connection_string, None, TableFilter(), None, None)
-            for connection_string in parse_connection_strings(raw)
+            for connection_string in configured_connection_strings()
         ]
     return specs
 
@@ -437,7 +442,7 @@ def _managed_file_url(url: str) -> bool:
 def environment_file_revision(database_name: str) -> str | None:
     """Bind an operator notification to its configured URL without opening the database."""
     name = database_name.strip().casefold()
-    for url in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")):
+    for url in configured_connection_strings():
         if not _managed_file_url(url):
             continue
         try:

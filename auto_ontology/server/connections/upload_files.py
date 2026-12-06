@@ -23,7 +23,7 @@ from auto_ontology.connectors.file_database import (
     file_connections_dir,
     is_file_database,
 )
-from auto_ontology.connectors.registry import parse_connection_strings
+from auto_ontology.env import configured_connection_strings
 from auto_ontology.dal.connections import list_connections_for_cleanup
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,7 @@ def referenced_files() -> set[Path]:
         for conn in list_connections_for_cleanup()
         if is_file_database(conn.get("type")) and conn.get("file_path")
     }
-    for url in parse_connection_strings(os.getenv("CONNECTION_STRINGS", "")):
+    for url in configured_connection_strings():
         if url.startswith(("sqlite+file:///", "duckdb+file:///")):
             paths.add((root / unquote(urlsplit(url).path[1:])).resolve())
         elif url.startswith("sqlite:"):

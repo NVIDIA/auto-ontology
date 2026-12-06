@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, TypedDict
 
 from fastapi import APIRouter, HTTPException, Path, Request
@@ -15,6 +14,7 @@ from pydantic import BaseModel
 
 from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.dal.connections import list_connections as _list_connections
+from auto_ontology.env import configured_connection_strings
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.uploads import (
@@ -77,11 +77,7 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
 @router.get("/connections/source", response_model=bool)
 def is_env_source() -> bool:
     """Report whether connections are managed via the ``CONNECTION_STRINGS`` env."""
-    connection_strings = os.environ.get("CONNECTION_STRINGS", "")
-    connection_strings_exists = [
-        cs.strip() for cs in connection_strings.split(",") if cs.strip()
-    ]
-    return bool(connection_strings_exists)
+    return bool(configured_connection_strings())
 
 
 @router.get("/connections", response_model=ConnectionListResponse)

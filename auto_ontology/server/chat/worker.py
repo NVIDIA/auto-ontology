@@ -147,7 +147,9 @@ def _worker_loop(
         try:
             # Recheck per-user authority against the connectors for this ask,
             # including when the router admitted it without an SSO token.
-            ask_connectors = get_connectors_for_subject_token(subject_token)
+            ask_connectors = get_connectors_for_subject_token(
+                subject_token, target_db=target_db
+            )
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,

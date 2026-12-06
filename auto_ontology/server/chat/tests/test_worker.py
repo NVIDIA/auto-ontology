@@ -33,6 +33,7 @@ def _run_loop(
     connector_batches: list[list[str]],
     *,
     evidence: str | None = None,
+    target_db: str | None = None,
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -83,7 +84,9 @@ def _run_loop(
         "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
     )
 
-    in_q = _FakeQueue([(worker_module._MSG_ASK, ("q", None, None, None, [], evidence))])
+    in_q = _FakeQueue(
+        [(worker_module._MSG_ASK, ("q", None, target_db, None, [], evidence))]
+    )
     worker_module._worker_loop(in_q, _FakeQueue())
     return captured
 
@@ -339,5 +342,5 @@ def test_worker_checks_tokenless_authority_before_streaming(
     monkeypatch.setattr(
         "auto_ontology.connectors.registry.get_connectors_for_subject_token", resolve
     )
-    assert _run_loop(monkeypatch, [["cached-connector"]]) == {}
-    resolve.assert_called_once_with(None)
+    assert _run_loop(monkeypatch, [["cached-connector"]], target_db="sales") == {}
+    resolve.assert_called_once_with(None, target_db="sales")
