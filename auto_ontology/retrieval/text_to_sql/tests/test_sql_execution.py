@@ -130,6 +130,13 @@ def test_sqlite_connector_preserves_duplicate_column_values_through_run_sql(
             "SELECT CAST('2024-01-02' AS DATE) AS d FROM t",
         ),
         ('SELECT * FROM "public" . t -- public.t', "SELECT * FROM t -- public.t"),
+        # A dot inside a comment between qualifier and separator is not the separator.
+        (
+            "SELECT * FROM public /* note.v1 */ . t",
+            "SELECT * FROM /* note.v1 */ t",
+        ),
+        # Cutting the quoted qualifier must not fuse FROM to the table name.
+        ('SELECT * FROM"public".t', "SELECT * FROM t"),
     ],
 )
 def test_sqlite_strips_the_public_schema_but_not_literals(
