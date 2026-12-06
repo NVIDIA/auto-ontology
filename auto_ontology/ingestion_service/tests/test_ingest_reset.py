@@ -37,7 +37,12 @@ class _RecordingVdb:
         self.written.extend(records)
         return sum(len(batch) for batch in records)
 
-    def publish_pending(self, pending: str, database: str, expected_rows: int) -> int:
+    def begin_attempt(self, database: str) -> int:
+        return 1
+
+    def publish_pending(
+        self, pending: str, database: str, expected_rows: int, attempt: int
+    ) -> int:
         self.published = (pending, database, expected_rows)
         return expected_rows
 
@@ -115,8 +120,10 @@ def test_a_chunk_that_failed_to_embed_leaves_the_catalog_alone(
     with pytest.raises(RuntimeError, match="incomplete"):
         run_ingest(_Connector())
 
-    # Nothing was embedded, so nothing was written and nothing opened.
-    assert opened == []
+    # Nothing was embedded, so nothing was written, published or left pending.
+    assert len(opened) == 1
+    assert opened[0].written == [] and opened[0].published is None
+    assert len(opened[0].discarded) == 1
 
 
 def test_a_partly_embedded_refresh_is_not_published(

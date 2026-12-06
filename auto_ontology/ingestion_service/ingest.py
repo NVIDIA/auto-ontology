@@ -125,29 +125,51 @@ def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -
     "Every row" is checked by identity, not by count: the keys expected from the
     frame against the keys written. Returns the number of rows published, or
     ``0`` when there was nothing to write (the live rows are then untouched).
+
+    The run takes an attempt number before it embeds anything. A newer refresh
+    of the same database supersedes it, and a superseded refresh fails at
+    publish instead of making its older snapshot live, whatever order the two
+    finish in.
+
+    Which writers this guarantee covers:
+
+    * **Covered:** full refreshes (this function), and deletes of a database,
+      scoped or not -- a delete removes that database's pending rows, so an
+      in-flight refresh fails its publish instead of bringing the catalog back.
+    * **Edit-triggered re-embedding** (``catalog_reembed``) writes straight to
+      the live rows and deletes by node id, which also removes that node's
+      pending copy. If the refresh had already staged the node, its publish
+      fails and keeps the live catalog: the edit is kept and the next refresh
+      reads it from the catalog. Edits before the refresh read the catalog, or
+      after it published, are not a conflict.
+    * **Not covered:**
+        - An edit that lands after the refresh read the catalog but *before* the
+          refresh staged that node. Nothing notices it: the publish installs the
+          pre-edit vector, and the next refresh corrects it.
+        - An ingestion writer from before this change, which resets and appends
+          live rows without taking part in any of the above.
     """
     expected = expected_row_keys(embed_rows)
+    if not expected:
+        # Nothing could be written, so there is nothing to embed or to publish.
+        return 0
     vdb = None
     pending = new_pending_name(database_name)
     written: set[Any] = set()
     rows_written = 0
     try:
+        vdb = get_data_vdb()
+        attempt = vdb.begin_attempt(database_name)
+        vdb.purge_stale_pending(_STALE_PENDING_S)
         for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
             records = to_vdb_records(chunk)
             if not records:
                 # Every row in the chunk came back without an embedding. Already
                 # logged as a warning by the embed step; nothing to write.
                 continue
-            if vdb is None:
-                # Opened on the first chunk with something to write, so a run
-                # that produces nothing never touches the store.
-                vdb = get_data_vdb()
-                vdb.purge_stale_pending(_STALE_PENDING_S)
             rows_written += vdb.run(records, database_name=pending)
             written |= record_keys(records)
 
-        if not expected:
-            return 0
         missing = expected - written
         if missing:
             # No tolerance: readers see a complete old catalog or a complete new
@@ -159,8 +181,7 @@ def _embed_and_publish(embed_rows: Any, embed_params: Any, database_name: str) -
                 f"{len(expected)} row(s) were not embedded, e.g. {examples}. "
                 "The previous catalog was kept."
             )
-        assert vdb is not None  # expected rows, all written: a chunk opened it
-        return vdb.publish_pending(pending, database_name, rows_written)
+        return vdb.publish_pending(pending, database_name, rows_written, attempt)
     except BaseException:
         if vdb is not None:
             try:

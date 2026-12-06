@@ -38,6 +38,7 @@ def _embedded(*nodes: str) -> list[dict[str, Any]]:
 class _FakeVDB:
     def __init__(self) -> None:
         self.run_calls: list[tuple[int, str | None]] = []
+        self.attempts = 0
         self.published: tuple[str, str, int] | None = None
         self.discarded: list[str] = []
         self.purged = 0
@@ -52,7 +53,14 @@ class _FakeVDB:
         self.run_calls.append((count, database_name))
         return count
 
-    def publish_pending(self, pending: str, database: str, expected_rows: int) -> int:
+    def begin_attempt(self, database: str) -> int:
+        self.attempts += 1
+        return self.attempts
+
+    def publish_pending(
+        self, pending: str, database: str, expected_rows: int, attempt: int
+    ) -> int:
+        assert attempt == self.attempts, "published with a stale attempt number"
         self.published = (pending, database, expected_rows)
         return expected_rows
 

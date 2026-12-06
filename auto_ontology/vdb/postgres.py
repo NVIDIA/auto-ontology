@@ -47,6 +47,10 @@ _ROW_ID_NAMESPACE = uuid.UUID("6f1d3c52-8e0a-4b7e-9a51-2c4f0d7b9e13")
 #: in-flight rows, and the whole stays inside the column's ``VARCHAR(100)``.
 _PENDING_PREFIX = "~pending~"
 
+#: Per-database counter of refresh attempts, in the collection's schema. See
+#: :meth:`PostgresVDB.begin_attempt`.
+_ATTEMPTS_TABLE = "ingest_attempts"
+
 
 def _database_tag(database_name: str) -> str:
     """A short, ``LIKE``-safe tag naming *database_name* inside a pending name."""
@@ -750,8 +754,53 @@ class PostgresVDB:
     # Pending refreshes
     # ------------------------------------------------------------------
 
+    def _attempts_table(self) -> sql.Identifier:
+        return sql.Identifier(self.schema_name, _ATTEMPTS_TABLE)
+
+    def begin_attempt(self, database_name: str) -> int:
+        """Number a new refresh of *database_name*, newer than every earlier one.
+
+        The number comes from the database, not a clock, so two refreshes that
+        start in the same instant still get an order. Taking it supersedes every
+        refresh already running for this database: :meth:`publish_pending` only
+        lets the latest one through.
+        """
+        self._ensure_schema()
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                # Serialises the lazy CREATE TABLE; two concurrent IF NOT EXISTS
+                # can still collide on the catalog entry otherwise.
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    (f"{self.schema_name}.{_ATTEMPTS_TABLE}",),
+                )
+                cur.execute(
+                    sql.SQL(
+                        "CREATE TABLE IF NOT EXISTS {t} ("
+                        " collection text NOT NULL,"
+                        " database_name text NOT NULL,"
+                        " latest bigint NOT NULL,"
+                        " PRIMARY KEY (collection, database_name))"
+                    ).format(t=self._attempts_table())
+                )
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {t} AS a (collection, database_name, latest)"
+                        " VALUES (%s, %s, 1)"
+                        " ON CONFLICT (collection, database_name)"
+                        " DO UPDATE SET latest = a.latest + 1"
+                        " RETURNING latest"
+                    ).format(t=self._attempts_table()),
+                    (self.collection_name, database_name),
+                )
+                return cur.fetchone()[0]
+
     def publish_pending(
-        self, pending_name: str, database_name: str, expected_rows: int
+        self,
+        pending_name: str,
+        database_name: str,
+        expected_rows: int,
+        attempt: int,
     ) -> int:
         """Replace *database_name*'s rows with the rows written under *pending_name*.
 
@@ -763,8 +812,14 @@ class PostgresVDB:
         Raises, and changes nothing, when the pending rows are not exactly
         *expected_rows*. Those are this refresh's own rows -- the name is unique
         to it -- so a shortfall means something removed them (a reset mid-run),
-        and publishing would install a partial catalog. Concurrent publishes for
-        one database queue on an advisory lock; the last one wins whole.
+        and publishing would install a partial catalog.
+
+        Raises, and changes nothing, when *attempt* is no longer the latest
+        number given out by :meth:`begin_attempt` for this database: a newer
+        refresh has started, so this one is superseded and must not make its
+        older snapshot live, whatever order the two finish in. Publishes for one
+        database queue on an advisory lock, so that check and the swap are one
+        step.
         """
         if not pending_name.startswith(_PENDING_PREFIX):
             raise ValueError(f"not a pending name: {pending_name!r}")
@@ -779,6 +834,21 @@ class PostgresVDB:
                     "SELECT pg_advisory_xact_lock(hashtext(%s))",
                     (f"{self.collection_name}:{database_name}",),
                 )
+                cur.execute(
+                    sql.SQL(
+                        "SELECT latest FROM {t}"
+                        " WHERE collection = %s AND database_name = %s"
+                    ).format(t=self._attempts_table()),
+                    (self.collection_name, database_name),
+                )
+                row = cur.fetchone()
+                latest = row[0] if row else None
+                if latest != attempt:
+                    conn.rollback()
+                    raise RuntimeError(
+                        f"refresh {attempt} of {database_name} was superseded by "
+                        f"refresh {latest}; the live catalog was kept"
+                    )
                 cur.execute(
                     sql.SQL("SELECT count(*) FROM {t} WHERE {c} = %s").format(
                         t=table, c=column

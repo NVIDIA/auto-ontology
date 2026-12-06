@@ -62,6 +62,11 @@ def _record(node: str, database: str | None, label: str = "Table") -> dict[str, 
     }
 
 
+def _publish(vdb: PostgresVDB, pending: str, database: str, rows: int) -> int:
+    """Publish as a refresh that is the newest for *database*."""
+    return vdb.publish_pending(pending, database, rows, vdb.begin_attempt(database))
+
+
 def _ids(vdb: PostgresVDB, where: dict[str, Any] | None = None) -> list[str]:
     hits = vdb.retrieval([_QUERY], top_k=50, where=where)[0]
     return sorted(hit["metadata"]["id"] for hit in hits)
@@ -85,7 +90,7 @@ def test_publish_swaps_pending_in_for_the_live_rows(vdb: PostgresVDB) -> None:
     vdb.run([[_record("1", "a"), _record("2", "b")]])
     vdb.run([[_record("3", "a"), _record("4", "a")]], database_name=pending)
 
-    assert vdb.publish_pending(pending, "a", expected_rows=2) == 2
+    assert _publish(vdb, pending, "a", 2) == 2
 
     assert _ids(vdb, {"database_name": "a"}) == ["3", "4"]
     # Another database is not touched, and the metadata readers see is real.
@@ -101,7 +106,7 @@ def test_a_row_count_mismatch_publishes_nothing(vdb: PostgresVDB) -> None:
     vdb.run([[_record("2", "a")]], database_name=pending)
 
     with pytest.raises(RuntimeError, match="expected 2"):
-        vdb.publish_pending(pending, "a", expected_rows=2)
+        _publish(vdb, pending, "a", 2)
 
     assert _ids(vdb, {"database_name": "a"}) == ["1"]
     assert vdb.discard_pending(pending) == 1
@@ -115,7 +120,7 @@ def test_concurrent_refreshes_stay_separate(vdb: PostgresVDB) -> None:
     # Discarding one leaves the other whole, which a count over the database
     # could not tell apart.
     assert vdb.discard_pending(first) == 1
-    assert vdb.publish_pending(second, "a", expected_rows=2) == 2
+    assert _publish(vdb, second, "a", 2) == 2
     assert _ids(vdb, {"database_name": "a"}) == ["2", "3"]
 
 
@@ -146,9 +151,9 @@ def test_deleting_a_database_takes_its_in_flight_refresh_with_it(
 
     assert _ids(vdb, {"database_name": "a"}) == []
     with pytest.raises(RuntimeError, match="expected 1"):
-        vdb.publish_pending(mine, "a", expected_rows=1)
+        _publish(vdb, mine, "a", 1)
     # Another database's refresh is untouched.
-    assert vdb.publish_pending(other, "b", expected_rows=1) == 1
+    assert _publish(vdb, other, "b", 1) == 1
     assert _ids(vdb, {"database_name": "b"}) == ["3"]
 
 
@@ -168,6 +173,26 @@ def test_a_negated_database_filter_still_hides_pending_rows(vdb: PostgresVDB) ->
     assert _ids(vdb, {"database_name": {"$nin": ["b"]}}) == ["1"]
 
 
+def _wait_until_blocked_on_update(dsn: str, timeout_s: float = 10.0) -> None:
+    """Block until some backend is waiting on a lock inside an ``UPDATE``.
+
+    That is the publish's rename waiting for the staged rows another connection
+    holds: the checkpoint the race needs, which a fixed sleep only guesses at.
+    """
+    deadline = time.monotonic() + timeout_s
+    with psycopg.connect(dsn, autocommit=True) as watcher:
+        while time.monotonic() < deadline:
+            blocked = watcher.execute(
+                "SELECT count(*) FROM pg_stat_activity"
+                " WHERE datname = current_database()"
+                "   AND wait_event_type = 'Lock' AND query ILIKE 'UPDATE%'"
+            ).fetchone()[0]
+            if blocked:
+                return
+            time.sleep(0.05)
+    pytest.fail("publish never reached the rename")
+
+
 def test_staged_rows_removed_mid_publish_leave_the_live_ones(
     vdb: PostgresVDB,
 ) -> None:
@@ -180,12 +205,13 @@ def test_staged_rows_removed_mid_publish_leave_the_live_ones(
     pending = new_pending_name("a")
     vdb.run([[_record("1", "a")]])
     vdb.run([[_record("2", "a")]], database_name=pending)
+    attempt = vdb.begin_attempt("a")
 
     outcome: list[BaseException | int] = []
 
-    def _publish() -> None:
+    def _run_publish() -> None:
         try:
-            outcome.append(vdb.publish_pending(pending, "a", expected_rows=1))
+            outcome.append(vdb.publish_pending(pending, "a", 1, attempt))
         except BaseException as exc:  # noqa: BLE001 -- handed back to the test
             outcome.append(exc)
 
@@ -195,9 +221,9 @@ def test_staged_rows_removed_mid_publish_leave_the_live_ones(
             f'DELETE FROM vdb."{vdb.collection_name}" WHERE database_name = %s',
             (pending,),
         )  # uncommitted: row locks held, still visible to the publish's count
-        worker = threading.Thread(target=_publish)
+        worker = threading.Thread(target=_run_publish)
         worker.start()
-        time.sleep(1.0)  # publish is now blocked on the staged rows
+        _wait_until_blocked_on_update(vdb.connection_string)
         other.commit()
         worker.join(timeout=20)
     finally:
@@ -207,3 +233,48 @@ def test_staged_rows_removed_mid_publish_leave_the_live_ones(
     assert len(outcome) == 1 and isinstance(outcome[0], RuntimeError)
     assert "renamed 0" in str(outcome[0])
     assert _ids(vdb, {"database_name": "a"}) == ["1"]
+
+
+def test_an_older_refresh_finishing_last_cannot_overwrite_the_newer_one(
+    vdb: PostgresVDB,
+) -> None:
+    """Equal row counts, so only the attempt number can tell them apart (#788)."""
+    older, newer = new_pending_name("a"), new_pending_name("a")
+    first = vdb.begin_attempt("a")
+    second = vdb.begin_attempt("a")
+    assert second > first
+    vdb.run([[_record("1", "a")]], database_name=older)
+    vdb.run([[_record("2", "a")]], database_name=newer)
+
+    assert vdb.publish_pending(newer, "a", 1, second) == 1
+    with pytest.raises(RuntimeError, match="superseded"):
+        vdb.publish_pending(older, "a", 1, first)
+
+    assert _ids(vdb, {"database_name": "a"}) == ["2"]
+    # Its rows are still staged for the caller to discard, not live.
+    assert vdb.discard_pending(older) == 1
+
+
+def test_a_refresh_is_superseded_as_soon_as_a_newer_one_starts(
+    vdb: PostgresVDB,
+) -> None:
+    """Not only once the newer one publishes: it may yet fail, or still be running."""
+    pending = new_pending_name("a")
+    vdb.run([[_record("1", "a")]])
+    vdb.run([[_record("2", "a")]], database_name=pending)
+    stale = vdb.begin_attempt("a")
+    vdb.begin_attempt("a")
+
+    with pytest.raises(RuntimeError, match="superseded"):
+        vdb.publish_pending(pending, "a", 1, stale)
+
+    assert _ids(vdb, {"database_name": "a"}) == ["1"]
+
+
+def test_attempts_are_numbered_per_database(vdb: PostgresVDB) -> None:
+    assert [vdb.begin_attempt("a"), vdb.begin_attempt("a")] == [1, 2]
+    assert vdb.begin_attempt("b") == 1
+    # Other databases are not superseded by a's refreshes.
+    pending = new_pending_name("b")
+    vdb.run([[_record("3", "b")]], database_name=pending)
+    assert vdb.publish_pending(pending, "b", 1, 1) == 1
