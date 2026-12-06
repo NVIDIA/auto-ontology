@@ -333,6 +333,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 								size={Size.SMALL}
 								iconOnly
 								type="button"
+								disabled={saving}
 								onClick={() =>
 									setRemoved((prev) => new Set(prev).add(itemKey(item)))
 								}
@@ -396,6 +397,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 									aria-label="Tag name"
 									value={draftName}
 									maxLength={MAX_TAG_NAME_LENGTH}
+									disabled={saving}
 									onChange={(e) => {
 										setDraftName(e.target.value);
 										setSaveError(null);
