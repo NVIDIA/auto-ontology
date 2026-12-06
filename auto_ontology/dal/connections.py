@@ -59,6 +59,7 @@ def _resolved_connections(
     *,
     include_fallback: bool = False,
     lock_name: str | None = None,
+    authorize_catalog_fallback: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     connections: list[dict[str, Any]] = []
     query = select(
@@ -78,7 +79,15 @@ def _resolved_connections(
         if not revision or include_fallback:
             # Protect legacy Vault references during cleanup even after a managed
             # file has been updated to catalog-only storage.
-            secret = secret_reader(str(row["name"]))
+            try:
+                secret = secret_reader(str(row["name"]))
+            except Exception:
+                if not stored or authorize_catalog_fallback is None:
+                    raise
+                # The unreadable credential may identify a different effective
+                # source. Only a manager authorized for either kind may detach it.
+                authorize_catalog_fallback()
+                secret = ""
             if secret:
                 connections.append(secret)
                 if not include_fallback:
@@ -97,10 +106,16 @@ def _resolved_connections(
 
 
 @contextmanager
-def connection_for_removal(name: str) -> Iterator[dict[str, Any] | None]:
+def connection_for_removal(
+    name: str, *, authorize_catalog_fallback: Callable[[], None] | None = None
+) -> Iterator[dict[str, Any] | None]:
     """Authorize and detach the same row even when its name is reused concurrently."""
     with write_transaction():
-        rows = _resolved_connections(partial(read_secret, strict=True), lock_name=name)
+        rows = _resolved_connections(
+            partial(read_secret, strict=True),
+            lock_name=name,
+            authorize_catalog_fallback=authorize_catalog_fallback,
+        )
         yield rows[0] if rows else None
 
 

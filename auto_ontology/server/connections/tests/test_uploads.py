@@ -193,7 +193,9 @@ def test_keep_reuse_delete_and_cleanup(
         lambda *, database_name, **kwargs: catalog.pop(database_name),
     )
     monkeypatch.setattr(
-        service, "connection_for_removal", lambda name: nullcontext(catalog.get(name))
+        service,
+        "connection_for_removal",
+        lambda name, **kwargs: nullcontext(catalog.get(name)),
     )
     monkeypatch.setattr(service, "is_vault_configured", lambda: False)
     monkeypatch.setattr(service, "trigger_ingest", Mock())
@@ -583,7 +585,7 @@ def test_managed_removal_checks_permission_before_detaching(
     handlers = importlib.import_module("auto_ontology.server.connections.router")
     row = {"type": "sqlite", "database": "orders", "file_path": "orders.sqlite"}
     monkeypatch.setattr(
-        service, "connection_for_removal", lambda name: nullcontext(row)
+        service, "connection_for_removal", lambda name, **kwargs: nullcontext(row)
     )
     clear, reset = Mock(), Mock()
     monkeypatch.setattr(service, "clear_connection", clear)
@@ -603,10 +605,13 @@ def test_managed_removal_checks_permission_before_detaching(
         (True, True, "mismatch", 403),
         (True, True, "valid", 200),
         (True, False, "missing", 200),
-        (False, True, "missing", 200),
+        (False, True, "missing", 503),
+        (False, True, "mismatch", 403),
+        (False, True, "valid", 200),
+        (False, False, "missing", 200),
     ],
 )
-def test_recoverable_network_removal_verifies_status_access_before_vault_detach(
+def test_recoverable_network_removal_verifies_status_access_before_detaching(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     vault: bool,
@@ -616,9 +621,8 @@ def test_recoverable_network_removal_verifies_status_access_before_vault_detach(
 ) -> None:
     row = {"type": "postgresql", "database": "warehouse"}
     clear, finish = Mock(), Mock()
-    monkeypatch.setattr(
-        service, "connection_for_removal", lambda name: nullcontext(row)
-    )
+    resolve = Mock(return_value=nullcontext(row))
+    monkeypatch.setattr(service, "connection_for_removal", resolve)
     monkeypatch.setattr(service, "clear_connection", clear)
     monkeypatch.setattr(service, "is_vault_configured", lambda: vault)
     monkeypatch.setattr(service, "finish_pending_vault_delete", finish)
@@ -640,6 +644,7 @@ def test_recoverable_network_removal_verifies_status_access_before_vault_detach(
         )
         assert finish.call_count == int(vault)
     else:
+        resolve.assert_not_called()
         clear.assert_not_called()
         finish.assert_not_called()
 

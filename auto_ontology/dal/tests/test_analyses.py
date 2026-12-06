@@ -622,6 +622,59 @@ def test_interrupted_vault_removal_is_completed_before_name_reuse(
     retry.assert_called_once_with(world.prefix)
 
 
+@pytest.mark.parametrize("kind", ["postgresql", "sqlite"])
+def test_verified_removal_can_erase_an_unreadable_credential_for_a_known_connection(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.dal import reset
+    from auto_ontology.server.connections import service
+
+    name = world.prefix
+    conn.insert_connection(
+        connection=json.dumps({"type": kind, "database": name}), database_name=name
+    )
+    denied_read = Mock(side_effect=PermissionError("Vault denies reads"))
+    monkeypatch.setattr(conn, "read_secret", denied_read)
+    monkeypatch.setattr(service, "read_secret", denied_read)
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    erased = Mock()
+    monkeypatch.setattr(reset, "delete_secrets", erased)
+    monkeypatch.setattr(service, "_refresh_connection_caches", Mock())
+    monkeypatch.setattr(service, "trigger_reset", Mock())
+
+    denied_grant = Mock(side_effect=PermissionError("Management permission required"))
+    with pytest.raises(PermissionError, match="Management permission"):
+        service.delete_connection(name, authorize_file=denied_grant)
+    assert conn.connection_removal_state(name) == "present"
+    erased.assert_not_called()
+
+    grant = Mock()
+    assert service.delete_connection(name, authorize_file=grant) == {
+        "database_name": name,
+        "credential_cleanup_pending": False,
+    }
+    grant.assert_called()
+    erased.assert_called_once_with(name)
+    assert conn.connection_removal_state(name) == "detached"
+
+
+def test_vault_only_row_with_unreadable_identity_stays_attached(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.server.connections import service
+
+    conn.insert_connection(database_name=world.prefix, connection="")
+    monkeypatch.setattr(
+        conn, "read_secret", Mock(side_effect=PermissionError("Vault denies reads"))
+    )
+    with pytest.raises(PermissionError, match="Vault denies reads"):
+        service.delete_connection(world.prefix, authorize_file=Mock())
+    assert conn.connection_removal_state(world.prefix) == "present"
+
+
 def test_aborted_vault_successor_is_cleaned_before_a_successful_retry(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

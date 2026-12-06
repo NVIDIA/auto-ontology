@@ -402,7 +402,6 @@ def delete_connection(
     database_name: str,
     *,
     authorize_file: Callable[[], None] | None = None,
-    require_status_access: bool = False,
 ) -> dict[str, str | bool] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
@@ -419,7 +418,9 @@ def delete_connection(
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    with connection_for_removal(database_name) as stored:
+    with connection_for_removal(
+        database_name, authorize_catalog_fallback=authorize_file
+    ) as stored:
         if stored is None:
             state = connection_removal_state(database_name)
             if state in ("detached", "credential_cleanup_pending"):
@@ -431,14 +432,20 @@ def delete_connection(
                 }
             return None
         managed = is_file_database(stored.get("type"))
-        vault = is_vault_configured()
-        if authorize_file is not None and (
-            managed or (vault and require_status_access)
-        ):
+        if managed and authorize_file is not None:
             authorize_file()
-        delete_vault = vault and (
-            not managed or bool(read_secret(database_name, strict=True))
-        )
+        delete_vault = is_vault_configured()
+        if managed and delete_vault:
+            # New file connections have no stored credential, but a legacy one
+            # can still exist under this name. Named Vault deletion is idempotent.
+            try:
+                delete_vault = bool(read_secret(database_name, strict=True))
+            except Exception:
+                logger.warning(
+                    "Could not check the prior Vault credential for %s; scheduling removal",
+                    database_name,
+                    exc_info=True,
+                )
         clear_connection(database_name=database_name, delete_vault_secret=delete_vault)
 
     credential_cleanup_pending = False

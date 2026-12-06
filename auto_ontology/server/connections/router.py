@@ -282,13 +282,13 @@ def delete_connection(
     the connection is gone. When immediate Vault credential removal fails,
     ``credential_cleanup_pending`` is true and cleanup retries in the background.
     Settings sets ``require_status_access`` to verify the shared signing grant
-    before detaching a Vault-backed connection.
+    before detaching any connection.
     """
+    if require_status_access:
+        require_file_grant(request)
     try:
         row = service.delete_connection(
-            database_name,
-            authorize_file=lambda: require_file_grant(request),
-            require_status_access=require_status_access,
+            database_name, authorize_file=lambda: require_file_grant(request)
         )
     except HTTPException:
         raise

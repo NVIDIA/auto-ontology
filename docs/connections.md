@@ -91,12 +91,17 @@ the file pending, clears its old index, and republishes after rebuilding it.
 Files with no affected index entries remain available during metadata catch-up.
 Saving while a worker is updating that database returns a retryable
 conflict and preserves the current settings.
+Before detaching a connection, Settings verifies the signed permission it needs
+to read the result later. Configure the same authentication secret on the
+frontend and the API if this check fails. Direct API clients can request the
+same check with `require_status_access=true`.
+
 A Vault-backed removal first records the pending credential deletion in the
-catalog. Before detaching a Vault-backed connection, Settings verifies the signed
-permission it needs to read the result later. Configure the same authentication
-secret on the frontend and the API if this check fails. Direct API clients can
-request the same check with `require_status_access=true`.
-When immediate erasure fails, the deletion response reports
+catalog. When Vault permits deletion but denies reads, Settings can detach a
+connection identified by its catalog settings and still erase its named
+credential. This fallback requires a signed management request because Vault
+cannot confirm the effective connector type. When the only copy of the settings is in Vault, restore read
+access before trying again. When immediate erasure fails, the response reports
 `credential_cleanup_pending: true` and Settings displays a notice. Keep Vault
 deletion access enabled for the background retry. The name can be reused after
 credential removal succeeds. If the deletion response is lost, select **Check removal
