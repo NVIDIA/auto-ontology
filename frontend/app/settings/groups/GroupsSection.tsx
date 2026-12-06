@@ -301,7 +301,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 	return (
 		<section className="flex flex-1 flex-col">
 			{!loading && !isEmpty && (
-				<div className="mb-4 flex items-start justify-between gap-4">
+				<div className="mb-5 flex items-start justify-between gap-4">
 					<div>
 						<div className="flex items-center gap-2">
 							<Icon name={IconName.Users} className="h-6 w-6 shrink-0 text-body" />
