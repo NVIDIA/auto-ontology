@@ -43,7 +43,7 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_connector_for_sql,
     wildcard_for,
 )
-from auto_ontology.retrieval.text_to_sql.react import config, fanout
+from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
 from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
 
 logger = logging.getLogger(__name__)
@@ -507,6 +507,12 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     except Exception as error:  # noqa: BLE001 — the model must see the failure
         logger.info("ReAct run_sql failed: %s", error)
         return _clip(f"Error from the database: {' '.join(str(error).split())}")
+    if (
+        config.empty_result_check_enabled()
+        and replayable.found_nothing(replayable.frame_rows(frame))
+        and replayable.reads_data(check.statement) is True
+    ):
+        ctx.saw_empty_source_probe = True
     ctx.last_run = SqlRun(sql, connector, frame)
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
