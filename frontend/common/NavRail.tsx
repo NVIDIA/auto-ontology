@@ -49,17 +49,6 @@ const TILE = 'relative block size-9 max-w-none shrink-0';
 
 const TILE_CLIP = 'block w-9 shrink-0';
 
-// Open, the label's color carries on from the icon tile. The tile's own rounded
-// right corners would leave a notch where the two meet, so these two corner
-// pieces fill just that gap, outside the tile's curve, with the row's color
-// (`--row`; `--r` is the tile's corner radius, which differs per state).
-const NOTCH =
-	'pointer-events-none absolute hidden size-[var(--r)] [left:calc(var(--r)*-1)] group-hover/rail:block group-has-[:focus-visible]/rail:block';
-const NOTCH_TOP =
-	'top-0 [background:radial-gradient(circle_at_0_100%,transparent_var(--r),var(--row)_var(--r))]';
-const NOTCH_BOTTOM =
-	'bottom-0 [background:radial-gradient(circle_at_0_0,transparent_var(--r),var(--row)_var(--r))]';
-
 type Theme = 'light' | 'dark';
 
 // The icons are static, fixed-size files, so a plain <img> is all they need.
@@ -163,8 +152,8 @@ export const NavRail = ({
 		// green on hover, a stronger green for the current page. The tile carries
 		// its own color, so the two meet without doubling up.
 		const labelColor = isActive
-			? '[--r:8px] [--row:var(--color-action-selected)] bg-action-selected text-action'
-			: '[--r:4px] [--row:transparent] text-body group-hover:[--row:var(--color-action-light-hover)] group-hover:bg-action-light-hover group-hover:text-action';
+			? 'bg-action-selected text-action'
+			: 'text-body group-hover:bg-action-light-hover group-hover:text-action';
 
 		const fallbackIconColor = isActive
 			? 'rounded-lg group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none bg-action-selected text-action'
@@ -190,8 +179,6 @@ export const NavRail = ({
 				<span
 					className={`relative flex h-9 min-w-0 flex-1 items-center rounded-r-lg pr-3 text-sm whitespace-nowrap ${labelColor}`}
 				>
-					<span aria-hidden className={`${NOTCH} ${NOTCH_TOP}`} />
-					<span aria-hidden className={`${NOTCH} ${NOTCH_BOTTOM}`} />
 					<span className="truncate">{item.label}</span>
 				</span>
 			</Link>
