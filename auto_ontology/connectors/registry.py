@@ -228,9 +228,10 @@ def get_connectors_for_subject_token(
     Connections with "Authenticate as signed-in user" enabled get their stored
     PAT replaced by a token exchanged from *subject_token* (the caller's SSO
     JWT), so SQL runs under that user's Unity Catalog grants. Other database
-    engines reuse the shared cache. An explicitly targeted ask resolves only
-    that database. The HTTP entry point applies its deployment-wide SSO check
-    before submitting work.
+    engines reuse the shared cache. An explicitly targeted ask returns only that
+    database. When the caller supplies a bearer, validate its configured
+    federation exchanges before returning any source. The HTTP entry point
+    applies its deployment-wide SSO check before submitting work.
 
     Fail-closed: a federated connection with no usable subject token raises
     rather than falling back to the stored PAT — otherwise the query would
@@ -284,16 +285,18 @@ def get_connectors_for_subject_token(
     for conn in connections:
         if str(conn.get("type") or "").strip().lower() != "databricks":
             continue
-        if target and str(conn.get("database") or "").strip().casefold() != target:
-            continue
         federated = uses_sso_federation(conn)
-        if federated:
-            if not subject_token:
-                raise DatabricksOAuthError(
-                    "This connection authenticates as the signed-in user, but the request carried no SSO token"
-                )
+        if federated and subject_token is not None:
+            # Selecting an independent target must not skip validation of the
+            # caller's bearer in a deployment using Databricks federation.
             token = exchange_subject_token(str(conn.get("host") or ""), subject_token)
             conn = {**conn, "access_token_override": token}
+        if target and str(conn.get("database") or "").strip().casefold() != target:
+            continue
+        if federated and subject_token is None:
+            raise DatabricksOAuthError(
+                "This connection authenticates as the signed-in user, but the request carried no SSO token"
+            )
         connector = create_connector(
             build_connection_string(conn),
             schemas=_schema_filter(conn),

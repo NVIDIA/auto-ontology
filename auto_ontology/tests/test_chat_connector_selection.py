@@ -80,7 +80,24 @@ def test_worker_discovers_published_upload_beside_federated_source(
         )
         assert published.file_revision == "saved"
         assert list(published.execute("SELECT id FROM products")["id"]) == [1]
-        exchange.assert_not_called()
+        if subject_token is None:
+            exchange.assert_not_called()
+        else:
+            exchange.assert_called_with(sales["host"], subject_token)
+        exchange.reset_mock()
+
+        # A bearer must still establish its authority before an independent
+        # target can be returned in a deployment with federation enabled.
+        exchange.side_effect = databricks_oauth.DatabricksOAuthError("Exchange refused")
+        with pytest.raises(
+            databricks_oauth.DatabricksOAuthError, match="Exchange refused"
+        ):
+            registry.get_connectors_for_subject_token(
+                "unverified-test-subject", target_db="Inventory"
+            )
+        exchange.assert_called_once_with(sales["host"], "unverified-test-subject")
+        exchange.side_effect = None
+        exchange.reset_mock()
 
         for target in ("SALES", None):
             with pytest.raises(databricks_oauth.DatabricksOAuthError):
