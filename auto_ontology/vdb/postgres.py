@@ -608,6 +608,45 @@ class PostgresVDB:
         )
         return deleted
 
+    def delete_superseded(self, node_ids: list[str], batch_size: int = 1000) -> int:
+        """Delete every row of *node_ids* except the one an upsert writes for it.
+
+        The counterpart of ``run(..., upsert=True)`` for replacing a row without
+        a window in which the node has none: write the new row first, then drop
+        the older copies. The row an upsert writes has the id :func:`_row_id`
+        derives from the node id; rows written before upserts existed have
+        random ids, so everything else under the node id is the old copy.
+        """
+        if not node_ids or not self._table_exists():
+            return 0
+
+        deleted = 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(node_ids), batch_size):
+                    batch = list(node_ids[start : start + batch_size])
+                    keep = [str(_row_id({"id": node_id})) for node_id in batch]
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            DELETE FROM {table}
+                            WHERE langchain_metadata ->> 'id' = ANY(%s)
+                              AND langchain_id::text <> ALL(%s)
+                            """
+                        ).format(
+                            table=sql.Identifier(self.schema_name, self.collection_name)
+                        ),
+                        (batch, keep),
+                    )
+                    deleted += cur.rowcount
+        logger.info(
+            "PostgresVDB.delete_superseded: deleted %d old rows from %s for %d id(s)",
+            deleted,
+            self.collection_name,
+            len(node_ids),
+        )
+        return deleted
+
     def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
         """Delete one transcript's rows in *database_name*; returns how many.
 

@@ -34,7 +34,17 @@ to sort the values (or drop them) before they are compared, in
 
 A row stamped with a different embedding model than the current one counts as
 changed, since its text matching says nothing about its vector. A row with no
-stamp predates the marker and is taken to be current.
+stamp is taken to be current, which is a blind spot: rows written before the
+stamp existed carry none, so after a model switch they are not re-embedded.
+Delete the database's embeddings once (the ingest delete) to rebuild them under
+the new model. Every writer of catalog rows must call
+:func:`~auto_ontology.utils.embedding.stamp_embed_model`, or it hides the next
+model change the same way.
+
+A changed row is replaced without a gap: the new row is written first (upsert),
+and only then are the older copies of that node deleted, so a crash between the
+two leaves a duplicate -- which the next run replaces -- rather than a missing
+node.
 """
 
 from __future__ import annotations
@@ -45,15 +55,16 @@ from typing import Any
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
-from auto_ontology.utils.embedding import EmbedParams, batch_embed_chunks
+from auto_ontology.utils.embedding import (
+    EmbedParams,
+    batch_embed_chunks,
+    stamp_embed_model,
+)
 from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
 from auto_ontology.vdb import get_data_vdb
 from auto_ontology.vdb.records import to_vdb_records
 
 logger = logging.getLogger(__name__)
-
-#: Metadata key recording which model produced a row's vector.
-EMBED_MODEL_KEY = "embed_model"
 
 _LABELS = [Labels.TABLE, Labels.COLUMN]
 
@@ -124,13 +135,26 @@ def sync_catalog_embeddings(database_name: str, params: EmbedParams) -> int:
         )
         return 0
 
-    wanted = (
+    if columns_df.empty:
+        # Every table has columns, so tables without any is a partial read, not
+        # a catalog. Acting on it would delete every stored Column row.
+        logger.warning(
+            "Database %s has %d stored table(s) but no columns; leaving its "
+            "embeddings untouched",
+            database_name,
+            len(tables_df),
+        )
+        return 0
+
+    built = (
         CatalogEmbeddingRowsOp(database_name=database_name)
         .process((tables_df, columns_df))
         .to_dict(orient="records")
     )
-    for row in wanted:
-        row["metadata"][EMBED_MODEL_KEY] = params.model_name
+    # One row per node: a duplicate would be written twice and the copies would
+    # then read as an unclean row on every later run.
+    wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
+    stamp_embed_model(wanted, params)
 
     vdb = get_data_vdb(database_name=database_name)
     diff = diff_rows(
@@ -151,16 +175,17 @@ def sync_catalog_embeddings(database_name: str, params: EmbedParams) -> int:
         records = to_vdb_records(chunk)
         if not records:
             continue
-        # Embedded before anything is deleted, so a failed embed leaves the old
-        # rows in place; only ids actually being replaced are dropped.
-        vdb.delete_by_ids(
+        # Written before the old copies go, so there is no moment at which a
+        # replaced node has no row. Upsert makes the write idempotent and gives
+        # the new row the id that delete_superseded keeps.
+        written += vdb.run(records, upsert=True)
+        vdb.delete_superseded(
             [
                 str(r["metadata"]["id"])
                 for r in records[0]
                 if str(r["metadata"]["id"]) in diff.replaced
             ]
         )
-        written += vdb.run(records)
 
     vdb.delete_by_ids(sorted(diff.removed))
     return written

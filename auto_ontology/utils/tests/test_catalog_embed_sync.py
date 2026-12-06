@@ -75,6 +75,8 @@ class _Vdb:
     def __init__(self, stored: dict[str, list[tuple[str, str | None]]]) -> None:
         self.stored = stored
         self.deleted: list[list[str]] = []
+        self.superseded: list[list[str]] = []
+        self.order: list[str] = []
         self.written: list[str] = []
 
     def fetch_rows_for_diff(self, database: str, labels: list[str]) -> Any:
@@ -84,7 +86,14 @@ class _Vdb:
         self.deleted.append(list(ids))
         return len(ids)
 
-    def run(self, records: list) -> int:
+    def delete_superseded(self, ids: list[str]) -> int:
+        self.order.append("delete")
+        self.superseded.append(list(ids))
+        return len(ids)
+
+    def run(self, records: list, *, upsert: bool = False) -> int:
+        assert upsert, "a changed row is replaced through an upsert"
+        self.order.append("write")
         ids = [r["metadata"]["id"] for batch in records for r in batch]
         self.written.extend(ids)
         return len(ids)
@@ -153,6 +162,7 @@ def test_nothing_is_embedded_when_the_catalog_is_unchanged(
     assert mod.sync_catalog_embeddings("db", _params()) == 0
 
     assert vdb.written == []
+    assert vdb.superseded == []
     assert all(ids == [] for ids in vdb.deleted)
 
 
@@ -168,7 +178,9 @@ def test_a_changed_column_re_embeds_it_and_its_table_only(
     assert mod.sync_catalog_embeddings("db", _params()) == 2
 
     assert sorted(vdb.written) == ["c1", "t1"]
-    assert sorted(vdb.deleted[0]) == ["c1", "t1"]
+    assert sorted(vdb.superseded[0]) == ["c1", "t1"]
+    # Written before the old copies are deleted, never the other way round.
+    assert vdb.order == ["write", "delete"]
 
 
 def test_dropped_nodes_are_deleted(
@@ -214,3 +226,57 @@ def test_an_empty_catalog_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> No
     )
 
     assert mod.sync_catalog_embeddings("db", _params()) == 0
+
+
+def test_a_partial_read_with_no_columns_deletes_nothing(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables, columns = _frames()
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (tables, columns.iloc[0:0]),
+    )
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+
+    assert vdb.deleted == []
+
+
+def test_rows_are_stamped_with_the_embedding_model(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+
+    def embed(rows: Any, params: Any, label: str = "") -> Any:
+        seen.extend(r["metadata"].get("embed_model") for r in rows)
+        return iter(())
+
+    vdb = _Vdb({})
+    _use(monkeypatch, vdb)
+    monkeypatch.setattr(mod, "batch_embed_chunks", embed)
+
+    mod.sync_catalog_embeddings("db", _params())
+
+    assert seen and set(seen) == {MODEL}
+
+
+def test_a_node_built_twice_is_embedded_once(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables, columns = _frames()
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (pd.concat([tables, tables]), columns),
+    )
+    vdb = _Vdb({})
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    mod.sync_catalog_embeddings("db", _params())
+
+    assert sorted(vdb.written) == sorted(set(vdb.written))

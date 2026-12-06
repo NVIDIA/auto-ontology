@@ -98,6 +98,21 @@ class EmbedParams:
     request_timeout_s: float = 600.0
 
 
+#: Metadata key recording which model produced a row's vector.
+EMBED_MODEL_KEY = "embed_model"
+
+
+def stamp_embed_model(rows: "list[dict[str, Any]]", params: EmbedParams) -> None:
+    """Record, on each row's metadata, the model that is about to embed it.
+
+    Lets a later ingest tell a vector made by another model from one that is
+    merely old. Every writer of catalog rows should call this; a row without the
+    stamp is taken to be current, so an unstamped writer hides a model change.
+    """
+    for row in rows:
+        row.setdefault("metadata", {})[EMBED_MODEL_KEY] = params.model_name
+
+
 def get_embed_params() -> EmbedParams:
     return EmbedParams(
         embed_invoke_url=_EMBED_ENDPOINT,
