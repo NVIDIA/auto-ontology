@@ -4,6 +4,8 @@
 
 'use client';
 
+import { UserAvatar } from '@/common/UserAvatar';
+import { TextInput } from '@/common/Input';
 import {
 	PaginationArrowButton,
 	PaginationItemRangeText,
@@ -17,7 +19,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { tagsApi, type TagSortField } from '@/api/tags';
+import { usersApi } from '@/api/users';
 import { Button } from '@/common/Button';
+import { FilterMenu, type FilterGroup } from '@/common/FilterMenu';
 import { formatDate } from '@/common/date';
 import { EmptyState, NoResults } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
@@ -29,6 +33,7 @@ import { SkeletonRows } from '@/common/Skeleton';
 import { ProductSpinner } from '@/common/Spinner';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { AUTO_GENERATED_LABEL, MAX_TAG_NAME_LENGTH } from '@/constants/tags';
 import { ButtonTheme, Size } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
@@ -38,11 +43,12 @@ import { invalidateTagVocabulary } from '@/lib/queries/tags';
 import { isProtectedTag } from '@/lib/tags';
 import type { TableColumn } from '@/types/table';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
+import type { User } from '@/types/auth';
 import type { Tag, TagAuthor } from '@/types/tags';
 
 import { TagDetailView } from './TagDetailView';
-import { TagsFilter, type TagsFilterValue } from './TagsFilter';
 import { FOCUS_PARAM, TAGS_PANEL_CLASSNAME, TAGS_PANEL_PADDING, tagPath } from './tags-path';
+import { initials } from '@/lib/initials';
 
 /** As long as the Rules list waits: long enough to type a word into the box. */
 const SEARCH_DEBOUNCE_MS = 1000;
@@ -51,8 +57,10 @@ const SEARCH_DEBOUNCE_MS = 1000;
 // the rows — the panel's padding, the title, the toolbar, the pagination bar, the
 // gaps between them, the card's borders and its header — plus a little slack.
 const TAG_ROW_HEIGHT = 37;
-// The space under the pagination bar: the column's 20px gap plus a 20px spacer.
-const TAG_BOTTOM_SPACE = 40;
+// Nothing is counted under the pagination bar: it sits at the bottom of the
+// column, and the panel's own 40px padding (counted in the 80 below) is the
+// space under it.
+const TAG_BOTTOM_SPACE = 0;
 const TAG_PAGE_CHROME = 80 + 28 + 36 + 40 + 3 * 20 + 2 + 33 + 8 + TAG_BOTTOM_SPACE;
 const MIN_TAG_PAGE_SIZE = 5;
 const MAX_TAG_PAGE_SIZE = 50;
@@ -89,7 +97,7 @@ const CELL_LINE = 'text-body';
 
 /** The tag drawn as the chip it is everywhere else in the app, as in the legacy list. */
 const TAG_PILL =
-	'inline-flex h-6 min-w-0 max-w-full items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-action';
+	'inline-flex h-6 min-w-0 max-w-full items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
 
 /**
  * Who an author column names, with the initial the rest of the app draws a
@@ -107,12 +115,9 @@ const TagAuthorCell = ({ author }: { author: TagAuthor | null | undefined }) => 
 
 	return (
 		<span className="flex min-w-0 items-center gap-2">
-			<span
-				aria-hidden="true"
-				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${name === '' ? 'bg-zinc-200 text-secondary dark:bg-zinc-700 ' : 'bg-action text-light'}`}
-			>
-				{label.charAt(0).toUpperCase()}
-			</span>
+			<UserAvatar size="sm" image={author?.image} muted={name === ''}>
+				{initials(label)}
+			</UserAvatar>
 			<span className="text-body">{label}</span>
 		</span>
 	);
@@ -141,7 +146,27 @@ const TagsList = () => {
 	const [hasLoaded, setHasLoaded] = useState(false);
 	const [sortBy, setSortBy] = useState<TagSortField>('name');
 	const [direction, setDirection] = useState<SortDirection>('asc');
-	const [filter, setFilter] = useState<TagsFilterValue>({ createdBy: null, modifiedBy: null });
+	const [filter, setFilter] = useState<{ createdBy: string | null; modifiedBy: string | null }>({
+		createdBy: null,
+		modifiedBy: null,
+	});
+	// The accounts a tag can be filtered by. A caller who may not list accounts
+	// gets a filter with nobody to pick, which is honest.
+	const [users, setUsers] = useState<User[]>([]);
+	useEffect(() => {
+		let active = true;
+		void usersApi.list().then((result) => {
+			if (active) setUsers(result.users);
+		});
+		return () => {
+			active = false;
+		};
+	}, []);
+	const userOptions = users.map((user) => ({ value: user.id, label: user.name || user.email }));
+	const filterGroups: FilterGroup[] = [
+		{ key: 'createdBy', label: 'Created By', options: userOptions, single: true },
+		{ key: 'modifiedBy', label: 'Modified By', options: userOptions, single: true },
+	];
 
 	// The height of the panel the list sits in, which is what sets the page size.
 	// Nothing is read until it is known, so the first request is already the right size.
@@ -371,7 +396,9 @@ const TagsList = () => {
 			header: <span className="sr-only">Actions</span>,
 			width: 'w-px',
 			nowrap: true,
-			headerClassName: 'text-right',
+			// Hugs the menu button: tighter side padding than the other columns.
+			headerClassName: 'px-2! text-right',
+			className: 'px-2!',
 			cell: (tag) =>
 				isProtectedTag(tag) ? null : (
 					// Stop propagation so opening the menu never also opens the tag.
@@ -396,7 +423,7 @@ const TagsList = () => {
 							]}
 							trigger={({ toggle }) => (
 								<Button
-									theme={ButtonTheme.IconNeutral}
+									theme={ButtonTheme.Icon}
 									size={Size.SMALL}
 									iconOnly
 									type="button"
@@ -432,7 +459,9 @@ const TagsList = () => {
 						<>
 							<div className="flex items-center gap-3">
 								<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
-								<h1 className="text-xl font-semibold text-heading">Tags</h1>
+								<Text as="h1" variant={TextVariant.PageTitle}>
+									Tags
+								</Text>
 							</div>
 
 							{/* A box for narrowing a list, so there is none until there is a
@@ -452,10 +481,22 @@ const TagsList = () => {
 										aria-label="Search tags"
 										className="min-w-0 flex-1"
 									/>
-									<TagsFilter
-										value={filter}
-										onChange={(change) =>
-											setFilter((current) => ({ ...current, ...change }))
+									<FilterMenu
+										groups={filterGroups}
+										selected={{
+											createdBy: filter.createdBy ? [filter.createdBy] : [],
+											modifiedBy: filter.modifiedBy
+												? [filter.modifiedBy]
+												: [],
+										}}
+										onChange={(key, values) =>
+											setFilter((current) => ({
+												...current,
+												[key]: values[0] ?? null,
+											}))
+										}
+										onReset={() =>
+											setFilter({ createdBy: null, modifiedBy: null })
 										}
 									/>
 									<SortMenu
@@ -503,34 +544,34 @@ const TagsList = () => {
 								/>
 							) : null}
 
+							{/* Stuck to the bottom of the panel, whatever the rows leave free, with the panel's 40px padding beneath it. */}
 							{!loading && tags.length > 0 && (
-								<PaginationRoot
-									totalItems={total}
-									pageSize={pageSize}
-									page={page}
-									onPageChange={(next) =>
-										setPageState({ key: listingKey, page: next })
-									}
-								>
-									<PaginationNavigationGroup withTabs>
-										<PaginationArrowButton direction="previous" />
-										<PaginationPageList />
-										<PaginationArrowButton direction="next" />
-									</PaginationNavigationGroup>
-									<PaginationItemRangeText
-										rangeTextFormatFn={({
-											firstItemIndex,
-											lastItemIndex,
-											totalItems,
-										}) =>
-											`${firstItemIndex}-${lastItemIndex} out of ${totalItems}`
+								<div className="mt-auto">
+									<PaginationRoot
+										totalItems={total}
+										pageSize={pageSize}
+										page={page}
+										onPageChange={(next) =>
+											setPageState({ key: listingKey, page: next })
 										}
-									/>
-								</PaginationRoot>
+									>
+										<PaginationNavigationGroup withTabs>
+											<PaginationArrowButton direction="previous" />
+											<PaginationPageList />
+											<PaginationArrowButton direction="next" />
+										</PaginationNavigationGroup>
+										<PaginationItemRangeText
+											rangeTextFormatFn={({
+												firstItemIndex,
+												lastItemIndex,
+												totalItems,
+											}) =>
+												`${firstItemIndex}-${lastItemIndex} out of ${totalItems}`
+											}
+										/>
+									</PaginationRoot>
+								</div>
 							)}
-
-							{/* With the column's 20px gap, 40px under the last control. */}
-							<div className="h-5 shrink-0" aria-hidden />
 
 							{/* A search that matches nothing is not a deployment with no
 					    tags, so it says so and offers no first tag to make — the
@@ -571,11 +612,11 @@ const TagsList = () => {
 			<ModalCreateNewItem
 				open={dialog !== null}
 				onClose={closeDialog}
+				icon={IconName.Tag}
 				title={renaming == null ? 'Create New Tag' : 'Rename Tag'}
 				submitLabel={renaming == null ? 'Create' : 'Save'}
 				canSubmit={canSubmit}
 				onSubmit={handleSubmit}
-				className="w-[520px] max-w-full"
 			>
 				<div>
 					<label
@@ -588,7 +629,7 @@ const TagsList = () => {
 							(Max. {MAX_TAG_NAME_LENGTH})
 						</span>
 					</label>
-					<input
+					<TextInput
 						id="tag-name"
 						type="text"
 						value={name}
@@ -601,7 +642,6 @@ const TagsList = () => {
 							setSubmitError(null);
 						}}
 						placeholder="Type Tag Name"
-						className={`w-full rounded-lg border bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${submitError == null ? 'border-zinc-200 focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700' : 'border-error focus:border-error focus:ring-2 focus:ring-error/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30'}`}
 					/>
 				</div>
 
@@ -613,7 +653,6 @@ const TagsList = () => {
 
 				{/* Footer rule. Negative margins cancel the modal body's padding so it
 				    spans the full width, as the dialog's header rule does. */}
-				<div className="-mx-6 border-t border-zinc-200 dark:border-zinc-700" />
 			</ModalCreateNewItem>
 
 			<ConfirmModal

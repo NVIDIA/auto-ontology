@@ -4,8 +4,10 @@
 
 'use client';
 
+import { UserAvatar } from '@/common/UserAvatar';
 import { AUTO_GENERATED_LABEL } from '@/constants/tags';
 import type { TagAuthor } from '@/types/tags';
+import { initials } from '@/lib/initials';
 
 /**
  * A person a rule records, with the initial the rest of the app draws one as.
@@ -21,19 +23,25 @@ import type { TagAuthor } from '@/types/tags';
  * covers a rename that carried no identity to record, which nothing on the
  * deployed path does.
  */
-export const RuleAuthor = ({ author }: { author?: TagAuthor | null }) => {
+export const RuleAuthor = ({
+	author,
+	size = 'sm',
+}: {
+	author?: TagAuthor | null;
+	/** `md` is the 24px avatar and 14px name the rule cards draw; `sm` is the compact one. */
+	size?: 'sm' | 'md';
+}) => {
 	const name = author?.name || author?.email || '';
 	const label = name || AUTO_GENERATED_LABEL;
 
 	return (
 		<span className="flex min-w-0 items-center gap-2">
-			<span
-				aria-hidden="true"
-				className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${name === '' ? 'bg-zinc-200 text-secondary dark:bg-zinc-700 ' : 'bg-action text-light'}`}
-			>
-				{label.charAt(0).toUpperCase()}
+			<UserAvatar size={size} image={author?.image} muted={name === ''}>
+				{initials(label)}
+			</UserAvatar>
+			<span className={`min-w-0 truncate text-body ${size === 'md' ? 'text-sm' : 'text-xs'}`}>
+				{label}
 			</span>
-			<span className="min-w-0 truncate text-xs text-body">{label}</span>
 		</span>
 	);
 };
