@@ -110,16 +110,12 @@ the name is in use, review the current connection before removing it.
 Rotating credentials or changing the SSO setting
 on an existing network connection remains available during ingestion.
 Reusing a removed name finishes cleanup of its previous catalog, semantic
-data and vectors before saving the replacement. A delayed removal skips the new connection. Other replicas pick up the
+data and vectors before saving the replacement. On the updated release, a delayed
+removal skips the new connection. Other replicas pick up the
 replacement even if they could never open the previous file.
 Settings records the pending removal in the catalog. If cleanup is interrupted,
 the ingestion scheduler retries on startup and on its next pass, including
-when there are no connections left. During a rolling upgrade, an older
-ingestion worker returns 404 for the detached-cleanup notification. The catalog
-retains the removal and any pending Vault deletion for the upgraded worker. Existing
-workers still use their previous connection caches and publication rules.
-Use the new file workflow once the API and ingestion deployments have rolled
-out. The ingestion reset endpoint preserves active
+when there are no connections left. The ingestion reset endpoint preserves active
 managed file connections, including active file URLs in `CONNECTION_STRINGS`.
 A busy cleanup request returns HTTP 409 and
 releases its worker slot.
@@ -209,6 +205,27 @@ name. If the registry cannot verify revisions, managed file queries wait until
 the catalog is available again.
 To require completed indexing and PII processing before first query access,
 save the file in Settings using **Shared directory path** or **Upload database file**.
+
+#### Rolling upgrades with existing connections
+
+1. Before the first API or ingestion replica changes version, pause connection
+   removals and reuse of removed names for **all** database types, through both
+   Settings and API clients. Let in-flight removals, ingestion jobs and cleanup
+   requests finish. A legacy cleanup queued by name can erase a replacement's
+   catalog and semantic data if that name is reused too soon.
+2. Apply the release migration and roll out the API, its query workers and
+   ingestion. Keep the pause until all old replicas and their in-flight work
+   have drained. Old readers can still use a Vault credential while its erasure
+   is pending. If a new API reaches an old ingestion replica, the dedicated
+   cleanup endpoint returns 404 and the catalog keeps the retry record.
+3. Confirm the upgraded services are ready and pending removals have finished
+   before reusing names. If a legacy API removed a connection during the
+   overlap, check its credential, catalog, semantic data and vectors before
+   releasing the name. A busy worker may have declined the legacy cleanup;
+   that API leaves no retry record. Finish any outstanding cleanup while the
+   name is still unused. Review an existing replacement before taking any
+   cleanup action. Resume removals and start the managed-file workflow once
+   these checks are complete.
 
 #### Before downgrading a deployment with managed file connections
 
