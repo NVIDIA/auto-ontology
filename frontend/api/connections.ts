@@ -82,7 +82,7 @@ export const connectionsApi = {
 		),
 
 	delete: (databaseName: string) =>
-		requests.delete<{ data: { database_name: string } }>(
+		requests.delete<{ data: { database_name: string; credential_cleanup_pending?: boolean } }>(
 			`connections/${encodeURIComponent(databaseName)}`,
 		),
 };

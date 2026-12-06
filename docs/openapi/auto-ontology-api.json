@@ -1989,7 +1989,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DataResponse_PublicConnection_"
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
                 }
               }
             },
@@ -10175,6 +10175,17 @@
         "title": "DataResponse[PublicConnection]",
         "type": "object"
       },
+      "DataResponse_RemovedConnection_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RemovedConnection"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[RemovedConnection]",
+        "type": "object"
+      },
       "DataResponse_Rule_": {
         "additionalProperties": true,
         "properties": {
@@ -11955,7 +11966,7 @@
       },
       "PublicConnection": {
         "additionalProperties": true,
-        "description": "A UI-managed connection with its credentials stripped.\n\n``connection`` is absent from the delete response, which echoes only the\ndatabase name it tore down; the list and create reads carry the full\ncredential-free config.",
+        "description": "A UI-managed connection with its credentials stripped.",
         "properties": {
           "connection": {
             "anyOf": [
@@ -11976,6 +11987,35 @@
         },
         "required": ["database_name"],
         "title": "PublicConnection",
+        "type": "object"
+      },
+      "RemovedConnection": {
+        "additionalProperties": true,
+        "description": "A detached connection and the outcome of its immediate Vault cleanup.",
+        "properties": {
+          "connection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection"
+          },
+          "credential_cleanup_pending": {
+            "title": "Credential Cleanup Pending",
+            "type": "boolean"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          }
+        },
+        "required": ["database_name", "credential_cleanup_pending"],
+        "title": "RemovedConnection",
         "type": "object"
       },
       "RetainedUpload": {

@@ -23,6 +23,7 @@ from auto_ontology.server.connections.uploads import (
 )
 from auto_ontology.server.responses import (
     ConnectionListResponse,
+    ConnectionRemovalResponse,
     ConnectionResponse,
     ConnectionTestResponse,
     SsoFederationResponse,
@@ -236,7 +237,7 @@ def set_sso_federation(
     return {"data": row}
 
 
-@router.delete("/connections/{database_name}", response_model=ConnectionResponse)
+@router.delete("/connections/{database_name}", response_model=ConnectionRemovalResponse)
 def delete_connection(
     request: Request,
     database_name: str = Path(
@@ -250,7 +251,8 @@ def delete_connection(
     404 when no connection carries that ``database_name``. The connection
     record is removed synchronously, but deleting the data already ingested
     from it is handed to the ingestion service and is best-effort — a 200 means
-    the connection is gone, not that its graph is.
+    the connection is gone. When immediate Vault credential removal fails,
+    ``credential_cleanup_pending`` is true and cleanup retries in the background.
     """
     try:
         row = service.delete_connection(

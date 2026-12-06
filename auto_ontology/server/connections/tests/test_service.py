@@ -6,6 +6,8 @@ import json
 from contextlib import nullcontext
 from unittest.mock import patch
 
+import pytest
+
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
@@ -331,12 +333,21 @@ def test_delete_connection_clears_the_stored_record() -> None:
         database_name="database", delete_vault_secret=False
     )
     trigger_reset.assert_called_once_with("database")
-    assert result == {"database_name": "database"}
+    assert result == {"database_name": "database", "credential_cleanup_pending": False}
 
 
-def test_delete_connection_records_removal_before_deleting_the_vault_secret() -> None:
+@pytest.mark.parametrize("vault_unavailable", [False, True])
+def test_delete_connection_reports_whether_vault_cleanup_is_pending(
+    vault_unavailable: bool,
+) -> None:
     """A process interruption must leave a durable cleanup instruction."""
     calls: list[str] = []
+
+    def remove_secret(name: str) -> None:
+        assert name == "database"
+        calls.append("vault")
+        if vault_unavailable:
+            raise RuntimeError("Vault is unavailable")
 
     with (
         patch.object(
@@ -348,7 +359,7 @@ def test_delete_connection_records_removal_before_deleting_the_vault_secret() ->
         patch.object(
             service,
             "finish_pending_vault_delete",
-            side_effect=lambda *_: calls.append("vault"),
+            side_effect=remove_secret,
         ),
         patch.object(
             service, "clear_connection", side_effect=lambda **_: calls.append("row")
@@ -356,9 +367,13 @@ def test_delete_connection_records_removal_before_deleting_the_vault_secret() ->
         patch.object(service, "_refresh_connection_caches"),
         patch.object(service, "trigger_reset"),
     ):
-        service.delete_connection("database")
+        result = service.delete_connection("database")
 
     assert calls == ["row", "vault"]
+    assert result == {
+        "database_name": "database",
+        "credential_cleanup_pending": vault_unavailable,
+    }
 
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:

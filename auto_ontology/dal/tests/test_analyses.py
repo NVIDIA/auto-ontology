@@ -588,7 +588,10 @@ def test_interrupted_vault_removal_is_completed_before_name_reuse(
         raise ConnectionError("Vault acknowledgment unavailable")
 
     monkeypatch.setattr(reset, "delete_secrets", interrupted)
-    assert service.delete_connection(world.prefix) == {"database_name": world.prefix}
+    assert service.delete_connection(world.prefix) == {
+        "database_name": world.prefix,
+        "credential_cleanup_pending": True,
+    }
     assert world.prefix in conn.pending_connection_resets()
     assert not any(
         row.get("database") == world.prefix for row in conn.list_connections()

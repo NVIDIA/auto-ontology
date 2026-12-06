@@ -399,7 +399,7 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
 
 def delete_connection(
     database_name: str, *, authorize_file: Callable[[], None] | None = None
-) -> dict[str, str] | None:
+) -> dict[str, str | bool] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
     ``None`` when no connection carries that name, which the route turns into a
@@ -426,15 +426,20 @@ def delete_connection(
         )
         clear_connection(database_name=database_name, delete_vault_secret=delete_vault)
 
+    credential_cleanup_pending = False
     if delete_vault:
         try:
             finish_pending_vault_delete(database_name)
         except Exception:
             # The committed removal is hidden from connection readers. Both
             # scheduled teardown and reusing the name retry the remote deletion.
+            credential_cleanup_pending = True
             logger.exception("Vault credential removal pending for %s", database_name)
     _refresh_connection_caches()
 
     trigger_reset(database_name)
 
-    return {"database_name": database_name}
+    return {
+        "database_name": database_name,
+        "credential_cleanup_pending": credential_cleanup_pending,
+    }

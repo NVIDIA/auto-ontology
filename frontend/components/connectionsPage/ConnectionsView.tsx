@@ -142,6 +142,11 @@ export const ConnectionsView = () => {
 					setDeleteError(res.message ?? 'Failed to delete connection.');
 					return;
 				}
+				if (res.data.credential_cleanup_pending) {
+					setCleanupMessage(
+						`Removed ${name}. Vault credential cleanup is pending. Keep Vault deletion access enabled while cleanup retries.`,
+					);
+				}
 				setConnectionRemoved(true);
 				await patchConnections((prev) => prev.filter((c) => c.database_name !== name));
 			}
@@ -158,7 +163,7 @@ export const ConnectionsView = () => {
 					setDeleteError(message);
 					return;
 				}
-				setCleanupMessage(message);
+				setCleanupMessage((previous) => [previous, message].filter(Boolean).join(' '));
 			}
 			setDeletingConnection(null);
 		} finally {
