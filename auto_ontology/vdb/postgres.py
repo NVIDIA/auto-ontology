@@ -175,7 +175,7 @@ class PostgresVDB:
     # straight into ``PGVectorStore.similarity_search_with_score_by_vector``.
     metadata_filter_format = "dict"
 
-    def __init__(self, *, reset: bool = False, **kwargs: Any) -> None:
+    def __init__(self, **kwargs: Any) -> None:
         connection_string = kwargs.get("connection_string")
         if not connection_string:
             raise ValueError(
@@ -193,18 +193,9 @@ class PostgresVDB:
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
         self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
-        # Resetting the database embeddings prior to ingestion
-        # In order to support without recreate:
-        # 1. The ingestion should return which tables/columns were added/updated/deleted
-        # 2. The implemtation should support be fault tolerant and support incremental ingestion, which is challenging.
+        # Recorded only. The constructor used to wipe the database's rows when
+        # asked to reset; ingest is incremental now, so nothing deletes here.
         self.database_name = kwargs.get("database_name")
-        if self.database_name and reset:
-            ids = self.delete_by_database(self.database_name)
-            logger.info(
-                "PostgresVDB.delete_by_database: deleted %d rows for database %s",
-                len(ids),
-                self.database_name,
-            )
 
     # ------------------------------------------------------------------
     # Engine / store lifecycle
