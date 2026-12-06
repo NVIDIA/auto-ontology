@@ -245,12 +245,10 @@ save the file in Settings using **Shared directory path** or **Upload database f
 1. Before the first API or ingestion replica changes version, pause connection
    changes for **all** database types, including creates, edits, credential
    rotations, removals and name reuse, through both Settings and API clients.
-   Stop old writers from updating the connection secrets in Vault and let
-   in-flight settings requests, ingestion jobs and cleanup requests finish. A legacy cleanup queued by name can erase a replacement's
-   catalog and semantic data if that name is reused too soon. It can also erase
-   a pending removal record before Vault cleanup finishes. If a legacy reset
-   ran during the overlap, check Vault directly while the name is still unused.
-   An absent catalog record alone cannot confirm erasure in that case.
+   Stop old writers from updating the connection secrets in Vault. Wait for
+   in-flight settings requests, ingestion jobs and queued cleanups to finish.
+   A legacy cleanup can erase a replacement's catalog and semantic data, or
+   remove a pending removal record before credentials and vectors are cleared.
 2. Apply the release migration and roll out the API, its query workers and
    ingestion. Keep the pause until all old replicas and their in-flight work
    have drained. Old readers can still use a Vault credential while its erasure
@@ -263,12 +261,16 @@ save the file in Settings using **Shared directory path** or **Upload database f
    deletion available and all old writers quiesced through the whole rollout because
    a writer that runs after final cleanup can recreate the credential.
 3. Confirm the upgraded services are ready and pending removals have finished
-   before reusing names. If a legacy API removed a connection during the
-   overlap, check its credential, catalog, semantic data and vectors before
-   releasing the name. A busy worker may have declined the legacy cleanup;
-   that API leaves no retry record. Finish any outstanding cleanup while the
-   name is still unused. Review an existing replacement before taking any
-   cleanup action. If an older catalog already contains replacement settings
+   before reusing names. If a legacy removal or reset ran during the overlap,
+   keep the affected name unused. Check its credential directly in Vault, its
+   catalog and semantic records, and its data and semantic vectors. A legacy
+   worker can commit the catalog deletion and then fail during vector cleanup.
+   A busy worker can also decline a legacy cleanup without recording a retry.
+   In either case, the removal-status response alone cannot establish which
+   stores were cleared. Finish any outstanding cleanup and verify each affected
+   store before releasing the name. If the name has already been reused, review
+   the replacement before taking any cleanup action.
+   If an older catalog already contains replacement settings
    on a pending row, cleanup and new saves stop for that name. Back up the
    catalog and Vault, drain old writers, and reconcile the conflicting record
    and its derived data before restoring the intended connection. A Vault-only
