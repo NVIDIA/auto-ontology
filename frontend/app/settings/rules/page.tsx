@@ -416,7 +416,7 @@ export default function RulesSettingsPage() {
 												</div>
 											</div>
 											<div className="h-px w-full bg-[var(--color-menu-divider)]" />
-											<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm leading-5">
+											<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs leading-[18px]">
 												<div className="flex min-w-0 items-center gap-2 text-secondary">
 													<Icon
 														name={IconName.Users}

@@ -281,7 +281,7 @@ const ZoneCard = ({
 				/>
 			</div>
 			<div className="h-px w-full bg-[var(--color-menu-divider)]" />
-			<div className="flex items-center justify-between gap-4 text-sm leading-5">
+			<div className="flex items-center justify-between gap-4 text-xs leading-[18px]">
 				<div className="flex min-w-0 items-center gap-2">
 					{members.length > 0 ? (
 						<span className="flex shrink-0 items-center">
@@ -295,7 +295,9 @@ const ZoneCard = ({
 							))}
 						</span>
 					) : null}
-					<span className="truncate text-secondary">
+					<span
+						className={`truncate ${members.length === 0 ? 'text-body' : 'text-secondary'}`}
+					>
 						{members.length === 0
 							? 'No members'
 							: `${members.length} ${members.length === 1 ? 'member' : 'members'}`}
@@ -303,7 +305,17 @@ const ZoneCard = ({
 				</div>
 				<div className="flex min-w-0 shrink-0 items-center gap-2">
 					<span className="truncate text-body">{owner?.name ?? 'Unassigned'}</span>
-					{owner ? <OwnerAvatar owner={owner} /> : null}
+					{owner ? (
+						<OwnerAvatar owner={owner} />
+					) : (
+						// The design system's "Unassigned" avatar: the user glyph on the action tint.
+						<span
+							aria-hidden
+							className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action-selected text-action-text"
+						>
+							<Icon name={IconName.User} className="h-6 w-6" />
+						</span>
+					)}
 				</div>
 			</div>
 		</div>

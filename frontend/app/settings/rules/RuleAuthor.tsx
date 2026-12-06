@@ -28,7 +28,7 @@ export const RuleAuthor = ({
 	size = 'sm',
 }: {
 	author?: TagAuthor | null;
-	/** `md` is the 24px avatar and 14px name the rule cards draw; `sm` is the compact one. */
+	/** `md` is the 24px avatar the rule cards draw; `sm` is the compact one. */
 	size?: 'sm' | 'md';
 }) => {
 	const name = author?.name || author?.email || '';
@@ -39,9 +39,7 @@ export const RuleAuthor = ({
 			<UserAvatar size={size} image={author?.image} muted={name === ''}>
 				{initials(label)}
 			</UserAvatar>
-			<span className={`min-w-0 truncate text-body ${size === 'md' ? 'text-sm' : 'text-xs'}`}>
-				{label}
-			</span>
+			<span className="min-w-0 truncate text-xs text-body">{label}</span>
 		</span>
 	);
 };
