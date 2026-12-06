@@ -588,7 +588,7 @@ def _build_retriever(database_name: str) -> Retriever | None:
         return None
 
     return Retriever(
-        get_semantic_vdb(database_name=database_name),
+        get_semantic_vdb(),
         EmbedParams(
             model_name=_EMBED_MODEL,
             embed_invoke_url=_EMBED_ENDPOINT,

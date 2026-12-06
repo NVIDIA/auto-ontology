@@ -193,9 +193,6 @@ class PostgresVDB:
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
         self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
-        # Recorded only. The constructor used to wipe the database's rows when
-        # asked to reset; ingest is incremental now, so nothing deletes here.
-        self.database_name = kwargs.get("database_name")
 
     # ------------------------------------------------------------------
     # Engine / store lifecycle

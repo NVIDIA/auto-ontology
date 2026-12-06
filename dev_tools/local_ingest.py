@@ -41,7 +41,7 @@ def run_ingest(connection_string: str) -> None:
 
     # PostgresVDB.__init__ wipes existing rows for `database_name` before we
     # re-ingest, so the store starts clean for this database.
-    vdb = get_data_vdb(database_name=database_name)
+    vdb = get_data_vdb()
 
     if result_df is not None and not result_df.empty:
         written = write_embedded_rows(vdb, result_df)

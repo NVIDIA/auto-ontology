@@ -156,7 +156,7 @@ def sync_catalog_embeddings(database_name: str, params: EmbedParams) -> int:
     wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
     stamp_embed_model(wanted, params)
 
-    vdb = get_data_vdb(database_name=database_name)
+    vdb = get_data_vdb()
     diff = diff_rows(
         wanted,
         vdb.fetch_rows_for_diff(database_name, _LABELS),

@@ -76,7 +76,7 @@ def withhold_pii_column_values(
     vectors_deleted = 0
     for database_name, rows in attributes_by_database.items():
         try:
-            vdb = get_semantic_vdb(database_name=database_name)
+            vdb = get_semantic_vdb()
             stale = set(
                 vdb.ids_with_content_containing(
                     [row["attribute_id"] for row in rows], SAMPLE_VALUES_MARKER

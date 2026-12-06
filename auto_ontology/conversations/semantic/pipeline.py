@@ -1059,7 +1059,7 @@ def _embed(
                 conversation_id,
             )
             return 0
-        vdb = get_conversation_semantic_vdb(database_name=database_name)
+        vdb = get_conversation_semantic_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         return int(vdb.run(records, upsert=True))
@@ -1136,7 +1136,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
                 conversation_id,
             )
             return 0
-        vdb = get_one_hop_path_vdb(database_name=database_name)
+        vdb = get_one_hop_path_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         # Under each path's own id, so re-embedding after re-adjudication
