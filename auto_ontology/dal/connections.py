@@ -12,6 +12,7 @@ doubles as the connection's identity.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Callable, Iterator
@@ -36,7 +37,7 @@ from auto_ontology.infra.connection_work import (
 logger = logging.getLogger(__name__)
 
 
-def list_connections() -> list[dict[str, Any]]:
+def list_connections(*, include_removal_version: bool = False) -> list[dict[str, Any]]:
     """Every catalog database's resolved connection.
 
     Managed file revisions resolve to their saved catalog settings. Other
@@ -44,7 +45,9 @@ def list_connections() -> list[dict[str, Any]]:
     makes this "connections" rather than "databases" — an ingested catalog with
     no UI connection has nothing to return.
     """
-    return _resolved_connections(read_secret)
+    return _resolved_connections(
+        read_secret, include_removal_version=include_removal_version
+    )
 
 
 def list_connections_for_cleanup() -> list[dict[str, Any]]:
@@ -58,11 +61,13 @@ def _resolved_connections(
     secret_reader: Callable[[str], dict[str, str] | str],
     *,
     include_fallback: bool = False,
+    include_removal_version: bool = False,
     lock_name: str | None = None,
     authorize_catalog_fallback: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     connections: list[dict[str, Any]] = []
     query = select(
+        s.catalog_database.c.id,
         s.catalog_database.c.name,
         s.catalog_database.c.connection,
         s.catalog_database.c.file_revision,
@@ -74,8 +79,10 @@ def _resolved_connections(
     for row in store().query_read(query):
         if row["connection_reset_pending"] and not include_fallback:
             continue
+        candidates = []
         stored = row["connection"]
         revision = row["file_revision"]
+        secret = None
         if not revision or include_fallback:
             # Protect legacy Vault references during cleanup even after a managed
             # file has been updated to catalog-only storage.
@@ -89,10 +96,8 @@ def _resolved_connections(
                 authorize_catalog_fallback()
                 secret = ""
             if secret:
-                connections.append(secret)
-                if not include_fallback:
-                    continue
-        if stored:
+                candidates.append(secret)
+        if stored and (include_fallback or not secret):
             settings = json.loads(stored) if isinstance(stored, str) else stored
             if revision:
                 settings = {
@@ -101,21 +106,45 @@ def _resolved_connections(
                     "file_ingest_pending": revision != row["ingested_file_revision"],
                 }
             if settings != PENDING_VAULT_DELETE:
-                connections.append(settings)
+                candidates.append(settings)
+        for settings in candidates:
+            if include_removal_version:
+                # A reused name gets a new catalog id. The revision also changes
+                # on a file edit. Legacy Vault files have only their type/path.
+                identity = [row["id"], revision]
+                if is_file_database(settings.get("type")):
+                    identity.extend([settings["type"], settings.get("file_path")])
+                version = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+                settings = {**settings, "_removal_version": version}
+            connections.append(settings)
     return connections
+
+
+class ConnectionVersionChanged(ValueError):
+    """The source no longer matches the version a caller confirmed."""
 
 
 @contextmanager
 def connection_for_removal(
-    name: str, *, authorize_catalog_fallback: Callable[[], None] | None = None
+    name: str,
+    *,
+    authorize_catalog_fallback: Callable[[], None] | None = None,
+    expected_version: str | None = None,
 ) -> Iterator[dict[str, Any] | None]:
     """Authorize and detach the same row even when its name is reused concurrently."""
     with write_transaction():
         rows = _resolved_connections(
             partial(read_secret, strict=True),
             lock_name=name,
+            include_removal_version=expected_version is not None,
             authorize_catalog_fallback=authorize_catalog_fallback,
         )
+        if expected_version is not None and (
+            not rows or rows[0]["_removal_version"] != expected_version
+        ):
+            raise ConnectionVersionChanged(
+                "This connection changed or was removed. Review the current connection before removing it."
+            )
         yield rows[0] if rows else None
 
 

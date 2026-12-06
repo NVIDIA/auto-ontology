@@ -142,11 +142,28 @@ export const ConnectionsView = () => {
 		try {
 			const name = deletingConnection.database_name;
 			if (!connectionRemoved) {
+				const version = deletingConnection.removal_version;
+				if (!version) {
+					setDeletingConnection(null);
+					void invalidateConnectionList(queryClient);
+					setCleanupMessage(
+						'A connection version is required. Refresh the list and confirm the current connection.',
+					);
+					return;
+				}
 				const res = checkRemoval
 					? await connectionsApi.removalStatus(name)
-					: await connectionsApi.delete(name);
+					: await connectionsApi.delete(name, version);
 				if (checkRemoval) void invalidateConnectionList(queryClient);
 				if (res.error) {
+					if (!checkRemoval && res.status === 412) {
+						setDeletingConnection(null);
+						void invalidateConnectionList(queryClient);
+						setCleanupMessage(
+							res.message ?? 'The connection changed. Review it before removing it.',
+						);
+						return;
+					}
 					setCheckRemoval(true);
 					setDeleteError(res.message ?? 'Failed to delete connection.');
 					return;

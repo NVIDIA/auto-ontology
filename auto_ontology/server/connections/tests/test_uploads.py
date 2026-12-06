@@ -661,7 +661,7 @@ def test_file_listing_uses_the_frontend_read_grant(
         "file_path": "orders.sqlite",
         "file_ingest_pending": True,
     }
-    monkeypatch.setattr(handlers, "_list_connections", lambda: [network, file])
+    monkeypatch.setattr(handlers, "_list_connections", lambda **_: [network, file])
     authorized = client.get("/connections").json()
     assert authorized["count"] == 2 and authorized["data"][1]["connection"] == file
     client.event_hooks["request"].clear()

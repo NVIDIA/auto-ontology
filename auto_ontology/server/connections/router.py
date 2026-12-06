@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
 from auto_ontology.connectors.file_database import is_file_database
-from auto_ontology.dal.connections import connection_removal_state
+from auto_ontology.dal.connections import (
+    ConnectionVersionChanged,
+    connection_removal_state,
+)
 from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.env import configured_connection_strings
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
@@ -57,6 +60,7 @@ class ConnectionTestBody(ConnectionBody):
 
 
 class PublicConnection(TypedDict):
+    removal_version: NotRequired[str]
     database_name: str
     connection: dict[str, Any]
 
@@ -66,12 +70,16 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
     public_connection = {
         key: value
         for key, value in connection.items()
-        if key not in service.SECRET_FIELDS and key != "_file_revision"
+        if key not in service.SECRET_FIELDS
+        and key not in ("_file_revision", "_removal_version")
     }
-    return {
+    row: PublicConnection = {
         "database_name": str(connection.get("database") or ""),
         "connection": public_connection,
     }
+    if "_removal_version" in connection:
+        row["removal_version"] = connection["_removal_version"]
+    return row
 
 
 @router.get("/connections/source", response_model=bool)
@@ -99,7 +107,7 @@ def list_connections(request: Request) -> dict:
         require_file_grant(request)
     rows = [
         _serialize_connection(conn)
-        for conn in _list_connections()
+        for conn in _list_connections(include_removal_version=granted)
         if granted or not is_file_database(conn.get("type"))
     ]
     return {"data": rows, "count": len(rows)}
@@ -261,6 +269,21 @@ def get_removal_status(request: Request, database_name: str) -> dict:
     }
 
 
+@router.delete(
+    "/connections/{database_name}/versions/{version}",
+    response_model=ConnectionRemovalResponse,
+    responses={
+        412: {"description": "The confirmed connection was replaced or removed."}
+    },
+)
+def delete_connection_version(
+    request: Request, database_name: str, version: str
+) -> dict:
+    """Remove only the connection version a manager confirmed in Settings."""
+    require_file_grant(request)
+    return _remove_connection(request, database_name, version)
+
+
 @router.delete("/connections/{database_name}", response_model=ConnectionRemovalResponse)
 def delete_connection(
     request: Request,
@@ -279,15 +302,25 @@ def delete_connection(
     from it is handed to the ingestion service and is best-effort — a 200 means
     the connection is gone. When immediate Vault credential removal fails,
     ``credential_cleanup_pending`` is true and cleanup retries in the background.
-    Settings sets ``require_status_access`` to verify the shared signing grant
-    before detaching any connection.
+    Direct callers can set ``require_status_access`` to verify the shared signing
+    grant before detaching. Settings uses the version-specific deletion route.
     """
     if require_status_access:
         require_file_grant(request)
+    return _remove_connection(request, database_name)
+
+
+def _remove_connection(
+    request: Request, database_name: str, version: str | None = None
+) -> dict:
     try:
         row = service.delete_connection(
-            database_name, authorize_file=lambda: require_file_grant(request)
+            database_name,
+            authorize_file=lambda: require_file_grant(request),
+            expected_version=version,
         )
+    except ConnectionVersionChanged as exc:
+        raise HTTPException(status_code=412, detail=str(exc)) from exc
     except HTTPException:
         raise
     except ValueError as exc:

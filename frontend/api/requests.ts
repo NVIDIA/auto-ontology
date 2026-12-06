@@ -42,6 +42,7 @@ const extractServerMessage = (data: unknown): string | undefined => {
 
 const errorHandler = (err: AxiosError): ApiError => {
 	return {
+		status: err.response?.status,
 		message: (err.response != null && extractServerMessage(err.response.data)) || err.message,
 		error: true,
 	};

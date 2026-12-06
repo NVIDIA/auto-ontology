@@ -2235,6 +2235,75 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/connections/{database_name}/versions/{version}": {
+      "delete": {
+        "description": "Remove only the connection version shown in the confirmation dialog.",
+        "operationId": "delete_api_connections_database_name_versions_version_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "412": {
+            "description": "The confirmed connection was replaced or removed."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Connection Version",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/[database_name]/versions/[version]/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
     "/api/connections/source": {
       "get": {
         "description": "connectionsApi.isEnvSource — whether connections come from env config.",
@@ -12053,6 +12122,18 @@
           "database_name": {
             "title": "Database Name",
             "type": "string"
+          },
+          "removal_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque version for a conditional deletion from the signed connection list.",
+            "title": "Removal Version"
           }
         },
         "required": ["database_name"],
@@ -12082,6 +12163,18 @@
           "database_name": {
             "title": "Database Name",
             "type": "string"
+          },
+          "removal_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque version for a conditional deletion from the signed connection list.",
+            "title": "Removal Version"
           }
         },
         "required": ["database_name", "credential_cleanup_pending"],

@@ -402,6 +402,7 @@ def delete_connection(
     database_name: str,
     *,
     authorize_file: Callable[[], None] | None = None,
+    expected_version: str | None = None,
 ) -> dict[str, str | bool] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
@@ -419,7 +420,9 @@ def delete_connection(
     connection that comes back from the dead.
     """
     with connection_for_removal(
-        database_name, authorize_catalog_fallback=authorize_file
+        database_name,
+        authorize_catalog_fallback=authorize_file,
+        expected_version=expected_version,
     ) as stored:
         if stored is None:
             state = connection_removal_state(database_name)

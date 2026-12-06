@@ -1145,6 +1145,12 @@ class PublicConnection(ApiModel):
     database_name: str
     connection: dict[str, Any] | None = None
 
+    removal_version: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Opaque version for a conditional deletion from the signed connection list.",
+    )
+
 
 class RemovedConnection(PublicConnection):
     """A detached connection and the outcome of its immediate Vault cleanup."""

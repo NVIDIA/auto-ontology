@@ -88,8 +88,8 @@ export const connectionsApi = {
 			`connections/${encodeURIComponent(databaseName)}/removal-status`,
 		),
 
-	delete: (databaseName: string) =>
+	delete: (databaseName: string, version: string) =>
 		requests.delete<RemovalResponse>(
-			`connections/${encodeURIComponent(databaseName)}?require_status_access=true`,
+			`connections/${encodeURIComponent(databaseName)}/versions/${encodeURIComponent(version)}`,
 		),
 };

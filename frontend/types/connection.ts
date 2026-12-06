@@ -124,6 +124,7 @@ export type ConnectionParams = (
 
 /** A stored connection returned by the API. */
 export type Connection = {
+	removal_version?: string;
 	database_name: string;
 	connection: ConnectionParams;
 };

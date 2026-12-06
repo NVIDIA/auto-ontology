@@ -472,6 +472,38 @@ def test_verify_connectivity_succeeds_against_a_live_store() -> None:
     conn.verify_connectivity()
 
 
+@pytest.mark.parametrize("replacement", ["same-file", "edited-file", "network"])
+def test_confirmed_removal_preserves_a_replaced_source(world, replacement) -> None:
+    name = world.prefix
+    original = {"type": "sqlite", "database": name, "file_path": "sales.sqlite"}
+    conn.insert_connection(connection=json.dumps(original), database_name=name)
+
+    def version() -> str:
+        return next(
+            record["_removal_version"]
+            for record in conn.list_connections(include_removal_version=True)
+            if record.get("database") == name
+        )
+
+    confirmed = version()
+    if replacement == "edited-file":
+        current = {**original, "file_path": "next/sales.sqlite"}
+    else:
+        conn.clear_connection(database_name=name)
+        current = (
+            original
+            if replacement == "same-file"
+            else {"type": "postgresql", "database": name}
+        )
+    conn.insert_connection(connection=json.dumps(current), database_name=name)
+    with pytest.raises(conn.ConnectionVersionChanged, match="changed or was removed"):
+        with conn.connection_for_removal(name, expected_version=confirmed):
+            pytest.fail("stale confirmation reached the deletion")
+    with conn.connection_for_removal(name, expected_version=version()) as live:
+        assert live["type"] == current["type"]
+    assert conn.connection_removal_state(name) == "present"
+
+
 def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
     from auto_ontology.dal.reset import reset_connection_data
 
