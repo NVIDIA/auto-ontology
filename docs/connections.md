@@ -164,7 +164,11 @@ the selection. Choose **Delete selected files** to review the filenames, count
 and total size before confirming. The result distinguishes files removed by
 this request, files already gone, and files kept because a connection uses them.
 Shared-directory sources are managed by
-the operator. Identical files uploaded with the same name reuse a copy. Upload a new snapshot to refresh the data.
+the operator. Identical files uploaded with the same name reuse one server copy.
+Cleanup protects copies referenced by saved connections. An open draft does not
+reserve a copy. Deleting a version, including retrying cleanup after another
+draft uploads the same version again, can require that draft to re-upload it.
+Choose **Keep files and exit** when another draft needs the snapshot.
 
 For files already on the server, select **Shared directory path** and enter
 the relative path, for example `sales/orders.duckdb` or `customers.sqlite`.

@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSession } from '@/auth/auth-client';
 import {
 	RetainedFileDetails,
@@ -130,18 +130,27 @@ export const ConnectionModal = ({
 			: toFieldValues(connection.connection),
 	);
 	const filesOnExit = filesForDraftCleanup(draftUploads, fileSelection.path, values.file_path);
+	const queryClient = useQueryClient();
+	const retainedKey = ['connections', 'retained-uploads', userId];
 	const {
 		data: retained = [],
+		fetchStatus: retainedFetchStatus,
 		isFetchedAfterMount: fetchedRetained,
 		isError: listFailed,
 		refetch,
 	} = useQuery({
-		queryKey: ['connections', 'retained-uploads', userId],
+		queryKey: retainedKey,
 		queryFn: connectionsApi.retainedUploads,
 		enabled: open && !editing,
 		staleTime: 0,
 		refetchOnMount: 'always',
 	});
+	const refreshAfterCleanup = () => {
+		if (editing) return;
+		// A cleanup may have changed the server even if its response was lost.
+		queryClient.setQueryData<RetainedUpload[]>(retainedKey, []);
+		void refetch();
+	};
 	const rememberUpload = (path: string) =>
 		setDraftUploads((paths) => (paths.includes(path) ? paths : [...paths, path]));
 	const requestCancel = useCallback(() => {
@@ -335,7 +344,7 @@ export const ConnectionModal = ({
 			setCleaning(true);
 			try {
 				const res = await connectionsApi.cleanupUploads(filesOnExit);
-				if (!editing && (res.error || res.failed.length > 0)) await refetch();
+				if (res.error || res.failed.length > 0) refreshAfterCleanup();
 				if (res.error) {
 					setCleanupError(
 						res.message ?? 'Could not clean up uploaded files. Please retry.',
@@ -361,7 +370,7 @@ export const ConnectionModal = ({
 				}
 				onCleanup(message);
 			} catch {
-				if (!editing) await refetch();
+				refreshAfterCleanup();
 				setCleanupError('Could not clean up uploaded files. Please retry.');
 				return;
 			} finally {
@@ -378,7 +387,7 @@ export const ConnectionModal = ({
 		setCleanupError('');
 		try {
 			const result = await connectionsApi.cleanupUploads(paths);
-			await refetch();
+			refreshAfterCleanup();
 			if (result.error) {
 				setCleanupError(
 					result.message || 'Could not clean up uploaded files. Please retry.',
@@ -403,7 +412,7 @@ export const ConnectionModal = ({
 			setPendingCleanup(null);
 		} catch {
 			setCleanupError('Could not clean up uploaded files. Please retry.');
-			void refetch();
+			refreshAfterCleanup();
 		} finally {
 			setCleaning(false);
 		}
@@ -600,7 +609,7 @@ export const ConnectionModal = ({
 								Retry
 							</button>
 						</p>
-					) : !fetchedRetained ? (
+					) : !fetchedRetained || (!retained.length && retainedFetchStatus !== 'idle') ? (
 						<p
 							role="status"
 							className="mx-2 mb-2 text-sm text-secondary dark:text-zinc-400"
@@ -665,7 +674,10 @@ export const ConnectionModal = ({
 							<p className="mb-1 font-medium">
 								{`Files selected: ${pendingCleanup.length.toLocaleString()} · Total size: ${formatTotalUploadSize(pendingCleanup)}`}
 							</p>
-							<p>These copies will be permanently removed from the server.</p>
+							<p>
+								Deleting these shared copies also removes them from other open
+								drafts.
+							</p>
 							<ul className="mt-2 max-h-48 list-disc space-y-1 overflow-y-auto pl-5">
 								{pendingCleanup.map((file) => (
 									<li key={file.file_path}>

@@ -347,7 +347,9 @@ export const UploadCleanupChoice = ({
 				Delete uploaded files from the server
 			</label>
 			<p className="text-xs text-secondary dark:text-zinc-400">
-				Kept files are available the next time you create a connection.
+				{remove
+					? 'Other open drafts using a deleted file will need to upload it again.'
+					: 'Kept files are available the next time you create a connection.'}
 			</p>
 		</div>
 	);
