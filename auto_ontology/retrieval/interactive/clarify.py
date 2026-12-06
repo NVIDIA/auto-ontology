@@ -25,7 +25,12 @@ from .entity_resolution import (
     _CONNECTIVES,
     _KB_VDB_DISAMBIG_THRESHOLD,
 )
-from .kb_coverage import _compact_column_meanings, _compact_schema, _parse_kb_entries
+from .kb_coverage import (
+    _compact_column_meanings,
+    _compact_schema,
+    _norm_key,
+    _parse_kb_entries,
+)
 
 if TYPE_CHECKING:
     from .state import InteractiveSessionState
@@ -529,6 +534,12 @@ def should_clarify(
                 # language (see _FORCED_QUESTION_PROMPT), so lexical overlap with
                 # that question is not a reliable "already asked" signal on its own.
                 continue
+            if _kb_covers_term(session, term):
+                # The KB already defines it; the decide-LLM can still ASK on its own.
+                logger.info(
+                    "Clarify — no forced ASK for KB-covered incomplete term %r", term
+                )
+                continue
             term_tokens = {
                 tok
                 for tok in _TOKEN_SPLIT.split(term.lower())
@@ -567,6 +578,22 @@ def should_clarify(
         "Clarify — DECISION: PROCEED  (history len=%d)", len(session.clarify_history)
     )
     return False, None
+
+
+def _kb_covers_term(session: "InteractiveSessionState", term: str) -> bool:
+    """Whether a KB entry seen this phase covers *term*.
+
+    True when the term itself was matched to a KB entry, or when the term
+    names one, as "Driver Age at time of win" names the entry "Driver Age".
+    """
+    key = _normalize_entity(term) or term.lower().strip()
+    if key in session._ever_kb_covered_norms:
+        return True
+    term_text = _norm_key(term)
+    return any(
+        name and re.search(rf"\b{re.escape(name)}\b", term_text)
+        for name in _parse_kb_entries(session.cumulative_grounded_knowledge)
+    )
 
 
 def _generate_forced_question(term: str, description: str, llm) -> str:
