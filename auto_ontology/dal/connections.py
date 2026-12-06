@@ -24,6 +24,7 @@ from uuid import uuid4
 from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from auto_ontology.catalog.table_filter import FILTER_KEYS
 from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.connectors.vault import read_secret
 from auto_ontology.dal import schema as s
@@ -35,6 +36,43 @@ from auto_ontology.infra.connection_work import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# Only source selectors enter the confirmation version. Vault credentials and
+# arbitrary extension fields must never become inputs to a public fingerprint.
+_REMOVAL_SOURCE_FIELDS = (
+    "type",
+    "database",
+    "host",
+    "port",
+    "user",
+    "account",
+    "warehouse",
+    "http_path",
+    "http_scheme",
+    "protocol",
+    "project",
+    "datasets",
+    "location",
+    "schema",
+    "schemas",
+    "auth_mode",
+    "sso_federation",
+    "ssa_url",
+    "truststore_file",
+    "file_path",
+    *FILTER_KEYS,
+)
+
+
+def _removal_version(
+    database_id: str, file_revision: str | None, settings: dict[str, Any]
+) -> str:
+    source = {
+        field: settings[field] for field in _REMOVAL_SOURCE_FIELDS if field in settings
+    }
+    identity = json.dumps([database_id, file_revision, source], sort_keys=True)
+    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def list_connections(*, include_removal_version: bool = False) -> list[dict[str, Any]]:
@@ -109,12 +147,7 @@ def _resolved_connections(
                 candidates.append(settings)
         for settings in candidates:
             if include_removal_version:
-                # A reused name gets a new catalog id. The revision also changes
-                # on a file edit. Legacy Vault files have only their type/path.
-                identity = [row["id"], revision]
-                if is_file_database(settings.get("type")):
-                    identity.extend([settings["type"], settings.get("file_path")])
-                version = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+                version = _removal_version(row["id"], revision, settings)
                 settings = {**settings, "_removal_version": version}
             connections.append(settings)
     return connections

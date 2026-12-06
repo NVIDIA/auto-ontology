@@ -504,6 +504,53 @@ def test_confirmed_removal_preserves_a_replaced_source(world, replacement) -> No
     assert conn.connection_removal_state(name) == "present"
 
 
+@pytest.mark.parametrize("vault", [False, True])
+def test_network_removal_tracks_the_effective_source_without_using_credentials(
+    world, monkeypatch, vault
+) -> None:
+    name = world.prefix
+    settings = {
+        "type": "postgresql",
+        "database": name,
+        "host": "first.invalid",
+        "port": 5432,
+        "user": "reader",
+        "password": "fixture",
+    }
+
+    def read_secret(database_name, *, strict=False):
+        return dict(settings) if vault and database_name == name else ""
+
+    monkeypatch.setattr(conn, "read_secret", read_secret)
+
+    def write() -> dict:
+        return conn.insert_connection(
+            database_name=name, connection="" if vault else json.dumps(settings)
+        )
+
+    def version() -> str:
+        return next(
+            row["_removal_version"]
+            for row in conn.list_connections(include_removal_version=True)
+            if row.get("database") == name
+        )
+
+    row_id = write()["id"]
+    confirmed = version()
+    settings["password"] = "rotated-fixture"
+    assert write()["id"] == row_id
+    assert version() == confirmed
+    settings["host"] = "second.invalid"
+    if not vault:
+        assert write()["id"] == row_id
+    with pytest.raises(conn.ConnectionVersionChanged):
+        with conn.connection_for_removal(name, expected_version=confirmed):
+            pytest.fail("a changed network source reached deletion")
+    with conn.connection_for_removal(name, expected_version=version()) as current:
+        assert current["host"] == "second.invalid"
+    assert conn.connection_removal_state(name) == "present"
+
+
 def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
     from auto_ontology.dal.reset import reset_connection_data
 
