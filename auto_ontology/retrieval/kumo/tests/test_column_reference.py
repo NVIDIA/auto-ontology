@@ -58,6 +58,7 @@ def test_a_value_that_could_close_the_prompt_withdraws_the_column(value: str) ->
         ("CreditCardNumber", ["Open"]),
         ("eMail", ["Open"]),
         ("PassWord", ["Open"]),
+        ("customerEMail", ["Open"]),
     ],
     ids=[
         "email",
@@ -71,6 +72,7 @@ def test_a_value_that_could_close_the_prompt_withdraws_the_column(value: str) ->
         "card",
         "split-email",
         "split-password",
+        "upper-run",
     ],
 )
 def test_a_column_named_for_something_personal_is_never_offered(
