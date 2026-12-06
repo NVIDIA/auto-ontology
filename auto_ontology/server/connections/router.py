@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
 from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.dal.connections import connection_removal_state
 from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.env import configured_connection_strings
 from auto_ontology.infra.connection_work import ConnectionWorkBusy
@@ -237,6 +238,31 @@ def set_sso_federation(
     return {"data": row}
 
 
+@router.get(
+    "/connections/{database_name}/removal-status",
+    response_model=ConnectionRemovalResponse,
+    responses={409: {"description": "The catalog name is still in use."}},
+)
+def get_removal_status(request: Request, database_name: str) -> dict:
+    """Check a removal after a lost response without touching a same-name replacement."""
+    require_file_grant(request)
+    state = connection_removal_state(database_name)
+    if state == "present":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The database name is still in use. Close this dialog and review the "
+                "current connection before starting another removal."
+            ),
+        )
+    return {
+        "data": {
+            "database_name": database_name,
+            "credential_cleanup_pending": state == "credential_cleanup_pending",
+        }
+    }
+
+
 @router.delete("/connections/{database_name}", response_model=ConnectionRemovalResponse)
 def delete_connection(
     request: Request,
@@ -248,7 +274,8 @@ def delete_connection(
 ) -> dict:
     """Remove a connection, echoing the database name it tore down.
 
-    404 when no connection carries that ``database_name``. The connection
+    A retry can read the outcome of a pending removal. A name with neither an
+    active connection nor a pending removal returns 404. The connection
     record is removed synchronously, but deleting the data already ingested
     from it is handed to the ingestion service and is best-effort — a 200 means
     the connection is gone. When immediate Vault credential removal fails,

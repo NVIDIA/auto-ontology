@@ -50,6 +50,7 @@ export const ConnectionsView = () => {
 	const [deletingConnection, setDeletingConnection] = useState<Connection | null>(null);
 	const [removeUpload, setRemoveUpload] = useState(false);
 	const [connectionRemoved, setConnectionRemoved] = useState(false);
+	const [checkRemoval, setCheckRemoval] = useState(false);
 	const [cleanupMessage, setCleanupMessage] = useState('');
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -113,6 +114,7 @@ export const ConnectionsView = () => {
 		setDeleteError(null);
 		setRemoveUpload(false);
 		setConnectionRemoved(false);
+		setCheckRemoval(false);
 		setDeletingConnection(
 			connections.find((row) => row.database_name === databaseName) ?? null,
 		);
@@ -130,6 +132,9 @@ export const ConnectionsView = () => {
 			? settings.file_path
 			: null;
 
+	const removeLabel = removeUpload ? 'Remove connection and file' : 'Remove';
+	const retryLabel = removeUpload ? 'Retry cleanup' : 'Close';
+
 	const handleDeleteConfirm = async () => {
 		if (!deletingConnection || deleting) return;
 		setDeleting(true);
@@ -137,8 +142,12 @@ export const ConnectionsView = () => {
 		try {
 			const name = deletingConnection.database_name;
 			if (!connectionRemoved) {
-				const res = await connectionsApi.delete(name);
+				const res = checkRemoval
+					? await connectionsApi.removalStatus(name)
+					: await connectionsApi.delete(name);
+				if (checkRemoval) void invalidateConnectionList(queryClient);
 				if (res.error) {
+					setCheckRemoval(true);
 					setDeleteError(res.message ?? 'Failed to delete connection.');
 					return;
 				}
@@ -148,7 +157,9 @@ export const ConnectionsView = () => {
 					);
 				}
 				setConnectionRemoved(true);
-				await patchConnections((prev) => prev.filter((c) => c.database_name !== name));
+				if (!checkRemoval) {
+					await patchConnections((prev) => prev.filter((c) => c.database_name !== name));
+				}
 			}
 			if (removeUpload && uploadPath) {
 				const res = await connectionsApi.cleanupUploads([uploadPath]);
@@ -259,7 +270,9 @@ export const ConnectionsView = () => {
 							<>
 								{connectionRemoved
 									? 'The connection has been removed.'
-									: `Remove ${deletingConnection.database_name}? The connection is removed immediately and its ingested data is cleaned up in the background. This action cannot be undone.`}
+									: checkRemoval
+										? `Check whether ${deletingConnection.database_name} was removed before continuing.`
+										: `Remove ${deletingConnection.database_name}? The connection is removed immediately and its ingested data is cleaned up in the background. This action cannot be undone.`}
 								{uploadPath && (
 									<UploadCleanupChoice
 										paths={[uploadPath]}
@@ -271,15 +284,13 @@ export const ConnectionsView = () => {
 							</>
 						) : null
 					}
-					cancelLabel={connectionRemoved ? 'Close' : 'Cancel'}
+					cancelLabel={connectionRemoved || checkRemoval ? 'Close' : 'Cancel'}
 					confirmLabel={
 						connectionRemoved
-							? removeUpload
-								? 'Retry cleanup'
-								: 'Close'
-							: removeUpload
-								? 'Remove connection and file'
-								: 'Remove'
+							? retryLabel
+							: checkRemoval
+								? 'Check removal status'
+								: removeLabel
 					}
 					onConfirm={handleDeleteConfirm}
 					onCancel={handleDeleteClose}

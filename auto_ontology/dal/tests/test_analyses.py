@@ -592,6 +592,13 @@ def test_interrupted_vault_removal_is_completed_before_name_reuse(
         "database_name": world.prefix,
         "credential_cleanup_pending": True,
     }
+    # The first response can be lost after the catalog commit. Repeating the
+    # request reports the marker without deleting the secret a second time.
+    assert conn.connection_removal_state(world.prefix) == "credential_cleanup_pending"
+    assert service.delete_connection(world.prefix) == {
+        "database_name": world.prefix,
+        "credential_cleanup_pending": True,
+    }
     assert world.prefix in conn.pending_connection_resets()
     assert not any(
         row.get("database") == world.prefix for row in conn.list_connections()
@@ -610,6 +617,7 @@ def test_interrupted_vault_removal_is_completed_before_name_reuse(
         select(s.custom_analysis.c.id).where(s.custom_analysis.c.id == analysis)
     )
     assert world.prefix not in conn.pending_connection_resets()
+    assert conn.connection_removal_state(world.prefix) == "present"
     reset.finish_pending_vault_delete(world.prefix)
     retry.assert_called_once_with(world.prefix)
 

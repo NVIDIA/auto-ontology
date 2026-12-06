@@ -95,7 +95,10 @@ A Vault-backed removal first records the pending credential deletion in the
 catalog. When immediate erasure fails, the deletion response reports
 `credential_cleanup_pending: true` and Settings displays a notice. Keep Vault
 deletion access enabled for the background retry. The name can be reused after
-credential removal succeeds. Rotating credentials or changing the SSO setting
+credential removal succeeds. If the deletion response is lost, select **Check removal
+status**. Settings reads the outcome and continues the selected file cleanup. If
+the name is in use, review the current connection before removing it.
+Rotating credentials or changing the SSO setting
 on an existing network connection remains available during ingestion.
 Reusing a removed name finishes cleanup of its previous catalog, semantic
 data and vectors before saving the replacement. A delayed removal skips the new connection. Other replicas pick up the

@@ -459,6 +459,7 @@ def test_cleanup_waits_for_concurrent_file_save(
 def test_snapshot_routes_require_a_manager_grant(client: TestClient) -> None:
     client.event_hooks["request"].clear()
     assert client.get("/connections/uploads").status_code == 403
+    assert client.get("/connections/orders/removal-status").status_code == 403
     for kind in ("duckdb", "sqlite"):
         body = {"connection": {"type": kind, "file_path": "orders.db"}}
         assert client.post("/connections/test", json=body).status_code == 403
@@ -466,6 +467,36 @@ def test_snapshot_routes_require_a_manager_grant(client: TestClient) -> None:
         assert client.put("/connections/orders", json=body).status_code == 403
     inherited = {"connection": {"file_path": "orders.db"}}
     assert client.put("/connections/orders", json=inherited).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "state, status, pending",
+    [
+        ("absent", 200, False),
+        ("detached", 200, False),
+        ("credential_cleanup_pending", 200, True),
+        ("present", 409, None),
+    ],
+)
+def test_checking_removal_never_deletes_a_replacement(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    status: int,
+    pending: bool | None,
+) -> None:
+    query = Mock(return_value=state)
+    remove = Mock()
+    monkeypatch.setattr(
+        "auto_ontology.server.connections.router.connection_removal_state", query
+    )
+    monkeypatch.setattr(service, "delete_connection", remove)
+    response = client.get("/connections/orders/removal-status")
+    assert response.status_code == status
+    if pending is not None:
+        assert response.json()["data"]["credential_cleanup_pending"] is pending
+    query.assert_called_once_with("orders")
+    remove.assert_not_called()
 
 
 def test_partial_cleanup_returns_receipt(

@@ -2096,6 +2096,66 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/connections/{database_name}/removal-status": {
+      "get": {
+        "description": "Read a previous removal outcome without issuing another delete.",
+        "operationId": "get_api_connections_database_name_removal_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "409": {
+            "description": "The catalog name is still in use."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Removal Status",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/[database_name]/removal-status/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
     "/api/connections/{database_name}/sso-federation": {
       "patch": {
         "description": "connectionsApi.setSsoFederation — toggle \"authenticate as signed-in user\"\non an existing connection (admin only).",

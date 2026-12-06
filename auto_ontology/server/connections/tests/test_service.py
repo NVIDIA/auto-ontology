@@ -379,6 +379,7 @@ def test_delete_connection_reports_whether_vault_cleanup_is_pending(
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
     with (
         patch.object(service, "connection_for_removal", return_value=nullcontext(None)),
+        patch.object(service, "connection_removal_state", return_value="absent"),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "trigger_reset") as trigger_reset,
     ):

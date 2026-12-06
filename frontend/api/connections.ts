@@ -11,6 +11,8 @@ import type {
 } from '@/types/connection';
 import type { ApiError, ApiResponse, ResponseWithCount } from './types';
 
+type RemovalResponse = { data: { database_name: string; credential_cleanup_pending?: boolean } };
+
 type CreateResponse = ApiError | { data: Connection };
 // A successful test also returns the connection's schemas (for the picker).
 type TestResponse = ApiError | { success: true; schemas: string[] };
@@ -81,8 +83,11 @@ export const connectionsApi = {
 			{ enabled },
 		),
 
-	delete: (databaseName: string) =>
-		requests.delete<{ data: { database_name: string; credential_cleanup_pending?: boolean } }>(
-			`connections/${encodeURIComponent(databaseName)}`,
+	removalStatus: (databaseName: string) =>
+		requests.get<RemovalResponse>(
+			`connections/${encodeURIComponent(databaseName)}/removal-status`,
 		),
+
+	delete: (databaseName: string) =>
+		requests.delete<RemovalResponse>(`connections/${encodeURIComponent(databaseName)}`),
 };

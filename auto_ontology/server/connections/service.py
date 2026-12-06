@@ -34,6 +34,7 @@ from auto_ontology.dal.reset import finish_pending_vault_delete
 from auto_ontology.dal.connections import (
     clear_connection,
     connection_for_removal,
+    connection_removal_state,
     insert_connection,
     list_connections,
 )
@@ -417,6 +418,14 @@ def delete_connection(
     """
     with connection_for_removal(database_name) as stored:
         if stored is None:
+            state = connection_removal_state(database_name)
+            if state in ("detached", "credential_cleanup_pending"):
+                if authorize_file is not None:
+                    authorize_file()
+                return {
+                    "database_name": database_name,
+                    "credential_cleanup_pending": state == "credential_cleanup_pending",
+                }
             return None
         managed = is_file_database(stored.get("type"))
         if managed and authorize_file is not None:

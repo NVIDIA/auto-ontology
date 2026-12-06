@@ -17,7 +17,7 @@ import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import case, func, select, update
@@ -242,6 +242,25 @@ def clear_connection(*, database_name: str, delete_vault_secret: bool = False) -
             connection_reset_pending=True,
         )
     )
+
+
+def connection_removal_state(
+    database_name: str,
+) -> Literal["absent", "present", "detached", "credential_cleanup_pending"]:
+    """Read a removal outcome without acting on a connection that reused the name."""
+    table = s.catalog_database
+    rows = store().query_read(
+        select(
+            table.c.connection_reset_pending,
+            (table.c.connection == PENDING_VAULT_DELETE).label("pending_credential"),
+        ).where(table.c.name == database_name)
+    )
+    if not rows:
+        return "absent"
+    if not rows[0]["connection_reset_pending"]:
+        # Even a row with no catalog credentials can name a live Vault connection.
+        return "present"
+    return "credential_cleanup_pending" if rows[0]["pending_credential"] else "detached"
 
 
 def pending_connection_resets() -> list[str]:
