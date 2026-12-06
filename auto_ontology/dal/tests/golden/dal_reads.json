@@ -8116,7 +8116,9 @@
         }
       ],
       "label": "Zone",
-      "name": "Retired zone"
+      "members": [],
+      "name": "Retired zone",
+      "owner_id": null
     },
     "zones.get_zone_by_id__enabled": {
       "color": "#4f46e5",
@@ -8141,7 +8143,9 @@
         }
       ],
       "label": "Zone",
-      "name": "Film domain"
+      "members": [],
+      "name": "Film domain",
+      "owner_id": null
     },
     "zones.list_zones": [
       {
@@ -8150,7 +8154,9 @@
         "enabled": true,
         "id": "<zone:Cross database>",
         "label": "Zone",
-        "name": "Cross database"
+        "members": [],
+        "name": "Cross database",
+        "owner_id": null
       },
       {
         "color": "#4f46e5",
@@ -8158,7 +8164,9 @@
         "enabled": true,
         "id": "<zone:Film domain>",
         "label": "Zone",
-        "name": "Film domain"
+        "members": [],
+        "name": "Film domain",
+        "owner_id": null
       },
       {
         "color": "#dc2626",
@@ -8166,7 +8174,9 @@
         "enabled": false,
         "id": "<zone:Retired zone>",
         "label": "Zone",
-        "name": "Retired zone"
+        "members": [],
+        "name": "Retired zone",
+        "owner_id": null
       }
     ]
   }
