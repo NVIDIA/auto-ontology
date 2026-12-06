@@ -21,7 +21,7 @@ export const ConnectionTypeStep = ({ onSelect }: ConnectionTypeStepProps) => (
 		<div className="grid grid-cols-2 gap-3">
 			{CONNECTOR_TYPES.map((type) => (
 				<OptionCard key={type} onClick={() => onSelect(type)}>
-					<ConnectorLogo type={type} size={44} />
+					<ConnectorLogo type={type} size={24} />
 					<span className="text-sm font-semibold text-heading">
 						{connectionDisplayName[type]}
 					</span>

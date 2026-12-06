@@ -41,6 +41,7 @@ import {
 	patchNodeInTree,
 } from '@/lib/data/datasource-tree-merge';
 import { datasources } from '@/api/datasources';
+import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
 
 export type DataWorkspaceViewProps = Record<string, never>;
 
@@ -116,6 +117,17 @@ export function DataWorkspaceView() {
 	const searchParams = useSearchParams();
 	const rawFocus = searchParams.get('focus');
 	const treeFocusId = rawFocus != null && rawFocus.trim() !== '' ? rawFocus.trim() : null;
+
+	// Certifying saves immediately, but the confetti waits for Save. Moving to
+	// another node ends the edit session, so it drops any pending celebration.
+	const {
+		begin: beginCelebration,
+		reset: resetCelebration,
+		celebrate: celebrateSave,
+	} = useCelebrateOnSave();
+	useEffect(() => {
+		resetCelebration();
+	}, [treeFocusId, resetCelebration]);
 
 	const [databases, setDatabases] = useState<Database[]>([]);
 	const [loadError, setLoadError] = useState<string | null>(null);
@@ -414,6 +426,7 @@ export function DataWorkspaceView() {
 	const handleCertificationChange = useCallback(
 		async (_id: string, certified: boolean) => {
 			if (focusedEntityId == null) return;
+			const record = beginCelebration();
 			const res = await datasources.updateNode(focusedEntityId, {
 				description_certified: certified,
 			});
@@ -422,13 +435,15 @@ export function DataWorkspaceView() {
 				return;
 			}
 			setCertError(null);
+			record(focusedEntityId, certified);
 			applyNodePatch(focusedEntityId, { description_certified: certified });
 		},
-		[applyNodePatch, focusedEntityId],
+		[applyNodePatch, beginCelebration, focusedEntityId],
 	);
 
 	const handleChildCertificationChange = useCallback(
 		async (_sectionId: string, rowId: string, certified: boolean) => {
+			const record = beginCelebration();
 			const res = await datasources.updateNode(rowId, {
 				description_certified: certified,
 			});
@@ -437,9 +452,10 @@ export function DataWorkspaceView() {
 				return;
 			}
 			setCertError(null);
+			record(rowId, certified);
 			applyNodePatch(rowId, { description_certified: certified });
 		},
-		[applyNodePatch],
+		[applyNodePatch, beginCelebration],
 	);
 
 	const catalogActor = session?.user
@@ -579,6 +595,12 @@ export function DataWorkspaceView() {
 						treeDataEpoch={treeDataEpoch}
 						getSinglePage={getSinglePage}
 						onPatchEdits={handleSave}
+						onSave={() => {
+							celebrateSave();
+						}}
+						onCancel={() => {
+							resetCelebration();
+						}}
 						onDataTableRowClick={handleDataTableRowClick}
 						onCertificationChange={handleCertificationChange}
 						onDataTableCertificationChange={handleChildCertificationChange}

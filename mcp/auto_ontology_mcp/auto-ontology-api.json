@@ -1335,8 +1335,8 @@
     "/api/configurations/feature-flags": {
       "get": {
         "tags": ["configurations"],
-        "summary": "Every registered flag and its current value, for Settings > Management.",
-        "description": "Every registered flag and its current value, for Settings > Management.",
+        "summary": "Every registered flag and its current value, for Settings > Configuration.",
+        "description": "Every registered flag and its current value, for Settings > Configuration.",
         "operationId": "get_api_configurations_feature_flags",
         "responses": {
           "200": {
@@ -1777,7 +1777,7 @@
       "get": {
         "tags": ["configurations"],
         "summary": "Report whether the instance-wide \"Visualize Query Results\" setting is on.",
-        "description": "Report whether the instance-wide \"Visualize Query Results\" setting is on.\n\nThe flag lives under Settings > Management, stored in the\n`configurations` key/value table. The chat proxy route resolves the value per\nrequest, so a client cannot override it.",
+        "description": "Report whether the instance-wide \"Visualize Query Results\" setting is on.\n\nThe flag lives under Settings > Configuration, stored in the\n`configurations` key/value table. The chat proxy route resolves the value per\nrequest, so a client cannot override it.",
         "operationId": "get_api_configurations_visualization",
         "responses": {
           "200": {
@@ -7176,6 +7176,68 @@
               ],
               "description": "Case-insensitive substring filter on the tag name.",
               "title": "Query"
+            }
+          },
+          {
+            "description": "Keep the tags this account created.",
+            "in": "query",
+            "name": "created_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep the tags this account created.",
+              "title": "Created By"
+            }
+          },
+          {
+            "description": "Keep the tags this account last renamed.",
+            "in": "query",
+            "name": "modified_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep the tags this account last renamed.",
+              "title": "Modified By"
+            }
+          },
+          {
+            "description": "What to order by.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order by.",
+              "enum": ["name", "created", "modified"],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ascending or descending.",
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "description": "Ascending or descending.",
+              "enum": ["asc", "desc"],
+              "title": "Direction",
+              "type": "string"
             }
           },
           {

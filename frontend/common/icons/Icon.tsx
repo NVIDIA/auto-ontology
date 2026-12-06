@@ -26,8 +26,10 @@ import SchemaSvg from './svg/schema.svg';
 import ColumnSvg from './svg/column.svg';
 import ChartLineSvg from './svg/chart-line.svg';
 import UsersSvg from './svg/users.svg';
+import ThemeSvg from './svg/theme.svg';
 import UserSvg from './svg/user.svg';
 import KeySvg from './svg/key.svg';
+import PasswordSvg from './svg/password.svg';
 import TagSvg from './svg/tag.svg';
 import TermsSvg from './svg/terms.svg';
 import ExplorationSvg from './svg/exploration.svg';
@@ -74,6 +76,31 @@ import SearchSvg from './svg/search.svg';
 import CloseXSvg from './svg/close-x.svg';
 import ZoneSvg from './svg/zone.svg';
 import AttributesSvg from './svg/attributes.svg';
+import CollapseLeftSvg from './svg/collapse-left.svg';
+import CollapseRightSvg from './svg/collapse-right.svg';
+import MaximizeViewSvg from './svg/maximize-view.svg';
+import StatusSuccessSvg from './svg/status-success.svg';
+import StatusErrorSvg from './svg/status-error.svg';
+import ChevronLeftSvg from './svg/chevron-left.svg';
+import ChevronUpSvg from './svg/chevron-up.svg';
+import SemanticFabricSvg from './svg/semantic-fabric.svg';
+import UserManagementSvg from './svg/user-management.svg';
+import AccessSvg from './svg/access.svg';
+import CheckboxUncheckedSvg from './svg/checkbox-unchecked.svg';
+import CheckboxCheckedSvg from './svg/checkbox-checked.svg';
+import CheckboxIndeterminateSvg from './svg/checkbox-indeterminate.svg';
+import CheckboxUncheckedDisabledSvg from './svg/checkbox-unchecked-disabled.svg';
+import CheckboxCheckedDisabledSvg from './svg/checkbox-checked-disabled.svg';
+import RadioUncheckedSvg from './svg/radio-unchecked.svg';
+import RadioCheckedSvg from './svg/radio-checked.svg';
+import RadioUncheckedDisabledSvg from './svg/radio-unchecked-disabled.svg';
+import RadioCheckedDisabledSvg from './svg/radio-checked-disabled.svg';
+import ToggleOnSvg from './svg/toggle-on.svg';
+import ToggleOffSvg from './svg/toggle-off.svg';
+import ToggleOnHoverSvg from './svg/toggle-on-hover.svg';
+import ToggleOffHoverSvg from './svg/toggle-off-hover.svg';
+import ToggleOnDisabledSvg from './svg/toggle-on-disabled.svg';
+import ToggleOffDisabledSvg from './svg/toggle-off-disabled.svg';
 
 export enum IconName {
 	Close = 'close',
@@ -100,8 +127,10 @@ export enum IconName {
 	Schema = 'schema',
 	Column = 'column',
 	Users = 'users',
+	Theme = 'theme',
 	User = 'user',
 	Key = 'key',
+	Password = 'password',
 	Tag = 'tag',
 	Terms = 'terms',
 	Exploration = 'exploration',
@@ -153,6 +182,36 @@ export enum IconName {
 	/** The design system's "AO-IL System / Zone" and "AO-IL System / Attributes". */
 	Zone = 'zone',
 	Attributes = 'attributes',
+	/** The design system's "Collapse Left/Right", "Maximize View" and the coloured "Status" marks. */
+	CollapseLeft = 'collapse-left',
+	CollapseRight = 'collapse-right',
+	MaximizeView = 'maximize-view',
+	StatusSuccess = 'status-success',
+	StatusError = 'status-error',
+	ChevronLeft = 'chevron-left',
+	ChevronUp = 'chevron-up',
+	/** The design system's settings navigation icons. */
+	SemanticFabric = 'semantic-fabric',
+	UserManagement = 'user-management',
+	Access = 'access',
+	/** The design system's "AO-IL Checkbox" states. */
+	CheckboxUnchecked = 'checkbox-unchecked',
+	CheckboxChecked = 'checkbox-checked',
+	CheckboxIndeterminate = 'checkbox-indeterminate',
+	CheckboxUncheckedDisabled = 'checkbox-unchecked-disabled',
+	CheckboxCheckedDisabled = 'checkbox-checked-disabled',
+	/** The design system's "AO-IL Radio Button" states. */
+	RadioUnchecked = 'radio-unchecked',
+	RadioChecked = 'radio-checked',
+	RadioUncheckedDisabled = 'radio-unchecked-disabled',
+	RadioCheckedDisabled = 'radio-checked-disabled',
+	/** The design system's "AO-IL Toggle" states. */
+	ToggleOn = 'toggle-on',
+	ToggleOff = 'toggle-off',
+	ToggleOnHover = 'toggle-on-hover',
+	ToggleOffHover = 'toggle-off-hover',
+	ToggleOnDisabled = 'toggle-on-disabled',
+	ToggleOffDisabled = 'toggle-off-disabled',
 }
 
 const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
@@ -180,8 +239,10 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Schema]: SchemaSvg,
 	[IconName.Column]: ColumnSvg,
 	[IconName.Users]: UsersSvg,
+	[IconName.Theme]: ThemeSvg,
 	[IconName.User]: UserSvg,
 	[IconName.Key]: KeySvg,
+	[IconName.Password]: PasswordSvg,
 	[IconName.Tag]: TagSvg,
 	[IconName.Terms]: TermsSvg,
 	[IconName.Exploration]: ExplorationSvg,
@@ -226,6 +287,31 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CloseX]: CloseXSvg,
 	[IconName.Zone]: ZoneSvg,
 	[IconName.Attributes]: AttributesSvg,
+	[IconName.CollapseLeft]: CollapseLeftSvg,
+	[IconName.CollapseRight]: CollapseRightSvg,
+	[IconName.MaximizeView]: MaximizeViewSvg,
+	[IconName.StatusSuccess]: StatusSuccessSvg,
+	[IconName.StatusError]: StatusErrorSvg,
+	[IconName.ChevronLeft]: ChevronLeftSvg,
+	[IconName.ChevronUp]: ChevronUpSvg,
+	[IconName.SemanticFabric]: SemanticFabricSvg,
+	[IconName.UserManagement]: UserManagementSvg,
+	[IconName.Access]: AccessSvg,
+	[IconName.CheckboxUnchecked]: CheckboxUncheckedSvg,
+	[IconName.CheckboxChecked]: CheckboxCheckedSvg,
+	[IconName.CheckboxIndeterminate]: CheckboxIndeterminateSvg,
+	[IconName.CheckboxUncheckedDisabled]: CheckboxUncheckedDisabledSvg,
+	[IconName.CheckboxCheckedDisabled]: CheckboxCheckedDisabledSvg,
+	[IconName.RadioUnchecked]: RadioUncheckedSvg,
+	[IconName.RadioChecked]: RadioCheckedSvg,
+	[IconName.RadioUncheckedDisabled]: RadioUncheckedDisabledSvg,
+	[IconName.RadioCheckedDisabled]: RadioCheckedDisabledSvg,
+	[IconName.ToggleOn]: ToggleOnSvg,
+	[IconName.ToggleOff]: ToggleOffSvg,
+	[IconName.ToggleOnHover]: ToggleOnHoverSvg,
+	[IconName.ToggleOffHover]: ToggleOffHoverSvg,
+	[IconName.ToggleOnDisabled]: ToggleOnDisabledSvg,
+	[IconName.ToggleOffDisabled]: ToggleOffDisabledSvg,
 };
 
 export type IconProps = SVGProps<SVGSVGElement> & {

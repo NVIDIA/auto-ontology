@@ -254,7 +254,7 @@
     "attach_tag": "(*, tag_id: 'str', kind: 'str', item_id: 'str', tagged_by: 'str | None' = None) -> 'list[dict[str, Any]] | None'",
     "attach_tags_by_rule": "(*, rule_id: 'str', tag_ids: 'list[str]', targets: 'list[tuple[str, str]]') -> 'int'",
     "count_tag_targets": "(tag_id: 'str') -> 'int'",
-    "count_tags": "(*, search: 'str | None' = None) -> 'int'",
+    "count_tags": "(*, search: 'str | None' = None, created_by: 'str | None' = None, modified_by: 'str | None' = None) -> 'int'",
     "create_tag": "(*, name: 'str', created_by: 'str | None' = None) -> 'dict[str, Any]'",
     "delete_tag": "(tag_id: 'str') -> 'bool'",
     "detach_tag": "(*, tag_id: 'str', kind: 'str', item_id: 'str') -> 'list[dict[str, Any]] | None'",
@@ -265,7 +265,7 @@
     "get_tag_by_name": "(name: 'str') -> 'dict[str, Any] | None'",
     "is_protected_tag": "(tag: 'dict[str, Any]') -> 'bool'",
     "list_tag_targets": "(tag_id: 'str', *, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
-    "list_tags": "(*, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "list_tags": "(*, search: 'str | None' = None, created_by: 'str | None' = None, modified_by: 'str | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "remove_labels_no_longer_matched": "(*, rule_id: 'str', targets: 'dict[str, Select]') -> 'int'",
     "update_tag": "(*, tag_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },

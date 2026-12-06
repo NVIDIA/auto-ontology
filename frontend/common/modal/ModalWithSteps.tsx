@@ -82,7 +82,7 @@ export const ModalWithSteps = ({
 			<div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
 				<div className="flex items-center gap-2">
 					{typeof titleIcon === 'string' ? (
-						<Icon name={titleIcon} className="h-5 w-5 text-body" />
+						<Icon name={titleIcon} className="h-6 w-6 text-body" />
 					) : (
 						titleIcon
 					)}
@@ -95,9 +95,7 @@ export const ModalWithSteps = ({
 					iconOnly
 					aria-label="Close"
 				>
-					<svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-						<path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-					</svg>
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</div>
 
@@ -124,7 +122,7 @@ export const ModalWithSteps = ({
 							{index < steps.length - 1 && (
 								<Icon
 									name={IconName.ChevronRight}
-									className="h-3.5 w-3.5 shrink-0 text-disabled"
+									className="h-6 w-6 shrink-0 text-disabled"
 									aria-hidden
 								/>
 							)}

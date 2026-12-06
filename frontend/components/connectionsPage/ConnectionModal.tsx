@@ -561,7 +561,7 @@ export const ConnectionModal = ({
 				open={open}
 				onClose={requestCancel}
 				titleIcon={
-					onTypeStep ? undefined : <ConnectorLogo type={connectionType} size={20} />
+					onTypeStep ? undefined : <ConnectorLogo type={connectionType} size={24} />
 				}
 				title={editing ? `Edit ${connection.database_name}` : 'Create New Connection'}
 				steps={steps}

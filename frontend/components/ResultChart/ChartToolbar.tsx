@@ -4,11 +4,11 @@
 'use client';
 
 import type { FC } from 'react';
-import { ChevronDown, ChevronUp, Download } from '@/adapters/ui/icons';
 import { Button } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
 import { downloadCsv } from './export-csv';
 import type { ChartSpec } from './types';
+import { Icon, IconName } from '@/common/icons';
 
 /** Per-chart actions: reveal the underlying rows, or export them as CSV. */
 export const ChartToolbar: FC<{
@@ -27,11 +27,11 @@ export const ChartToolbar: FC<{
 			onClick={onToggleData}
 		>
 			{dataOpen ? (
-				<ChevronUp className="h-3.5 w-3.5" />
+				<Icon name={IconName.ChevronUp} className="h-6 w-6" />
 			) : (
-				<ChevronDown className="h-3.5 w-3.5" />
+				<Icon name={IconName.ChevronDown} className="h-6 w-6" />
 			)}
-			{dataOpen ? 'Hide data' : 'Show data'}
+			{dataOpen ? 'Hide Data' : 'Show Data'}
 		</Button>
 		<div className="ml-auto">
 			<Button
@@ -41,7 +41,7 @@ export const ChartToolbar: FC<{
 				title="Download the Chart Data as CSV"
 				onClick={() => downloadCsv(spec)}
 			>
-				<Download className="h-3.5 w-3.5" />
+				<Icon name={IconName.Download} className="h-6 w-6" />
 				CSV
 			</Button>
 		</div>

@@ -5,7 +5,7 @@
 'use client';
 
 import { type ReactNode } from 'react';
-import { BackPanelLayout } from '@/common/BackPanelLayout';
+import { SidePanelLayout } from '@/common/SidePanelLayout';
 import { SettingsNav } from '@/components/settings/SettingsNav';
 
 type SettingsPanelLayoutProps = {
@@ -18,12 +18,16 @@ export const SettingsPanelLayout = ({
 	children,
 	connectionsEnvManaged,
 }: SettingsPanelLayoutProps) => (
-	<BackPanelLayout
+	<SidePanelLayout
 		panelAriaLabel="Settings sections"
 		expandAriaLabel="Expand settings menu"
 		collapseAriaLabel="Collapse settings menu"
 		panel={<SettingsNav connectionsEnvManaged={connectionsEnvManaged} />}
+		collapsedPanel={<SettingsNav collapsed connectionsEnvManaged={connectionsEnvManaged} />}
+		expandedWidthClass="w-[172px]"
+		collapsedWidthClass="w-[33px]"
 	>
-		{children}
-	</BackPanelLayout>
+		{/* The design system's System background behind every settings page. */}
+		<div className="flex h-full min-h-0 min-w-0 flex-col bg-surface-system">{children}</div>
+	</SidePanelLayout>
 );

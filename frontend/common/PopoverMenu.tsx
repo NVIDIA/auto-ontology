@@ -5,9 +5,19 @@
 'use client';
 
 import { type ReactNode } from 'react';
-import { SelectButton } from '@/common/Button';
 import { Popover } from '@/common/Popover';
-import { SelectButtonTheme } from '@/enums/button';
+
+// AO "Dropdown Menus": default background, 8px radius, the menu shadow, no border.
+const MENU_SURFACE = 'rounded-lg bg-[var(--color-menu-surface)] shadow-menu';
+
+// AO "Menu Items" (Icon): 14px text, 12px side and 4px vertical padding, 4px gap.
+// Hover is the light action fill with the action colour; disabled is the disabled text.
+const itemClassName = (danger: boolean, disabled: boolean): string => {
+	const base = 'flex w-full cursor-pointer items-center gap-1 px-3 py-1 text-left text-sm';
+	if (disabled) return `${base} cursor-not-allowed text-disabled`;
+	if (danger) return `${base} text-error-text hover:bg-error-bg`;
+	return `${base} text-body hover:bg-action-light-hover hover:text-action`;
+};
 
 export type PopoverMenuItem = {
 	label: string;
@@ -37,7 +47,8 @@ export const PopoverMenu = ({ items, trigger, header, className = '' }: PopoverM
 	<Popover
 		trigger={trigger}
 		className={className}
-		panelClassName="w-max min-w-32 whitespace-nowrap py-1"
+		surfaceClassName={MENU_SURFACE}
+		panelClassName="w-max min-w-32 whitespace-nowrap py-1.5"
 	>
 		{({ close }) => (
 			<>
@@ -47,9 +58,9 @@ export const PopoverMenu = ({ items, trigger, header, className = '' }: PopoverM
 					</div>
 				)}
 				{items.map((item) => (
-					<SelectButton
-						theme={SelectButtonTheme.ListItem}
-						danger={item.danger}
+					<button
+						type="button"
+						className={itemClassName(item.danger === true, item.disabled === true)}
 						disabled={item.disabled}
 						key={item.label}
 						onClick={() => {
@@ -59,7 +70,7 @@ export const PopoverMenu = ({ items, trigger, header, className = '' }: PopoverM
 					>
 						{item.icon}
 						{item.label}
-					</SelectButton>
+					</button>
 				))}
 			</>
 		)}

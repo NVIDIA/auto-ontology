@@ -49,17 +49,14 @@ export const SqlQueryTimeoutCard = ({
 
 	return (
 		<form
-			className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700"
+			className="flex items-center justify-between gap-4 rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3"
 			onSubmit={(e) => {
 				e.preventDefault();
 				void handleSave();
 			}}
 		>
 			<div className="flex min-w-0 flex-col pr-4">
-				<label
-					htmlFor="sql-query-timeout"
-					className="text-sm font-medium text-heading dark:text-zinc-100"
-				>
+				<label htmlFor="sql-query-timeout" className="text-sm font-semibold text-heading">
 					SQL Query Timeout
 				</label>
 				<span className="text-xs text-secondary">
@@ -80,7 +77,7 @@ export const SqlQueryTimeoutCard = ({
 					disabled={saving}
 					aria-invalid={!draftValid}
 					onChange={(e) => setDraft(e.target.value)}
-					className="h-9 w-24 rounded-md border border-zinc-300 bg-white px-3 text-sm text-body outline-none transition-colors focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-disabled aria-[invalid=true]:border-red-500 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:disabled:bg-zinc-800/50 dark:disabled:text-zinc-400"
+					className="h-9 w-24 rounded-lg border border-[#e9eaea] bg-white px-3 text-sm text-[#2b3036] outline-none transition-colors focus:border-[#d3d4d6] focus:ring-1 focus:ring-[#d3d4d6] disabled:cursor-not-allowed disabled:text-[#8d9096] aria-[invalid=true]:border-error dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:focus:border-[#3f3f46] dark:focus:ring-[#3f3f46] dark:disabled:text-[#8a8a94]"
 				/>
 				<Button
 					theme={ButtonTheme.Primary}

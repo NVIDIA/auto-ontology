@@ -38,7 +38,7 @@ export const ConnectionInfoCard = ({
 			: [
 					{
 						label: 'Edit',
-						icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 						onClick: () => onEdit(connection),
 					},
 				]),
@@ -47,7 +47,7 @@ export const ConnectionInfoCard = ({
 			: [
 					{
 						label: 'Remove',
-						icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 						onClick: () => onDelete(connection.database_name),
 						danger: true,
 					},
@@ -77,7 +77,7 @@ export const ConnectionInfoCard = ({
 				</div>
 				<div className="relative shrink-0">
 					{menuDisabled ? (
-						<Icon name={IconName.DotsVertical} className="h-4 w-4 text-disabled" />
+						<Icon name={IconName.DotsVertical} className="h-6 w-6 text-disabled" />
 					) : (
 						<PopoverMenu
 							className="relative"
@@ -91,7 +91,7 @@ export const ConnectionInfoCard = ({
 									onClick={toggle}
 									aria-label={`Actions for ${connection.database_name}`}
 								>
-									<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+									<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 								</Button>
 							)}
 						/>

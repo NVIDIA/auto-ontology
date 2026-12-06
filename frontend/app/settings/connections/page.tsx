@@ -17,8 +17,10 @@ export default async function ConnectionsSettingsPage() {
 	}
 
 	return (
-		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
-			<ConnectionsView />
+		<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+			<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col">
+				<ConnectionsView />
+			</div>
 		</main>
 	);
 }
