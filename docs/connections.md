@@ -238,13 +238,22 @@ save the file in Settings using **Shared directory path** or **Upload database f
    have drained. Old readers can still use a Vault credential while its erasure
    is pending. If a new API reaches an old ingestion replica, the dedicated
    cleanup endpoint returns 404 and the catalog keeps the retry record.
+   The database rejects a legacy upsert that would overwrite a pending removal,
+   including a Vault-backed upsert with empty catalog settings. A legacy API
+   can write to Vault before its catalog operation is refused. Keep the removal
+   and name-reuse pause for the whole rollout.
 3. Confirm the upgraded services are ready and pending removals have finished
    before reusing names. If a legacy API removed a connection during the
    overlap, check its credential, catalog, semantic data and vectors before
    releasing the name. A busy worker may have declined the legacy cleanup;
    that API leaves no retry record. Finish any outstanding cleanup while the
    name is still unused. Review an existing replacement before taking any
-   cleanup action. Deploy the updated frontend before starting managed-file
+   cleanup action. If an older catalog already contains replacement settings
+   on a pending row, cleanup and new saves stop for that name. Back up the
+   catalog and Vault, drain old writers, and reconcile the conflicting record
+   and its derived data before restoring the intended connection. A Vault-only
+   overwrite that predates the database guard can leave empty catalog settings
+   and requires checking the Vault record as well. Deploy the updated frontend before starting managed-file
    chat so it can sign each request. Resume removals and start the managed-file
    workflow once these checks are complete.
 

@@ -28,7 +28,11 @@ from auto_ontology.catalog.table_filter import FILTER_KEYS
 from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.connectors.vault import read_secret
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.reset import PENDING_VAULT_DELETE, reset_connection_data
+from auto_ontology.dal.reset import (
+    PENDING_VAULT_DELETE,
+    VAULT_DELETE_CONFIRMED,
+    reset_connection_data,
+)
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.infra.connection_work import (
     CONNECTION_WORK_NAMESPACE,
@@ -143,7 +147,7 @@ def _resolved_connections(
                     "_file_revision": revision,
                     "file_ingest_pending": revision != row["ingested_file_revision"],
                 }
-            if settings != PENDING_VAULT_DELETE:
+            if settings not in (PENDING_VAULT_DELETE, VAULT_DELETE_CONFIRMED):
                 candidates.append(settings)
         for settings in candidates:
             if include_removal_version:
@@ -311,7 +315,10 @@ def clear_connection(*, database_name: str, delete_vault_secret: bool = False) -
     """
     store().query_write(
         update(s.catalog_database)
-        .where(s.catalog_database.c.name == database_name)
+        .where(
+            s.catalog_database.c.name == database_name,
+            ~s.catalog_database.c.connection_reset_pending,
+        )
         .values(
             connection=PENDING_VAULT_DELETE if delete_vault_secret else None,
             file_revision=None,
@@ -329,15 +336,25 @@ def connection_removal_state(
     rows = store().query_read(
         select(
             table.c.connection_reset_pending,
-            (table.c.connection == PENDING_VAULT_DELETE).label("pending_credential"),
+            table.c.connection,
+            table.c.file_revision,
         ).where(table.c.name == database_name)
     )
     if not rows:
         return "absent"
-    if not rows[0]["connection_reset_pending"]:
+    row = rows[0]
+    if (
+        not row["connection_reset_pending"]
+        or row["file_revision"]
+        or row["connection"] not in (None, PENDING_VAULT_DELETE, VAULT_DELETE_CONFIRMED)
+    ):
         # Even a row with no catalog credentials can name a live Vault connection.
         return "present"
-    return "credential_cleanup_pending" if rows[0]["pending_credential"] else "detached"
+    return (
+        "credential_cleanup_pending"
+        if row["connection"] == PENDING_VAULT_DELETE
+        else "detached"
+    )
 
 
 def pending_connection_resets() -> list[str]:

@@ -473,7 +473,9 @@ def test_verify_connectivity_succeeds_against_a_live_store() -> None:
 
 
 @pytest.mark.parametrize("replacement", ["same-file", "edited-file", "network"])
-def test_confirmed_removal_preserves_a_replaced_source(world, replacement) -> None:
+def test_confirmed_removal_preserves_a_replaced_source(
+    world: World, replacement: str
+) -> None:
     name = world.prefix
     original = {"type": "sqlite", "database": name, "file_path": "sales.sqlite"}
     conn.insert_connection(connection=json.dumps(original), database_name=name)
@@ -506,7 +508,7 @@ def test_confirmed_removal_preserves_a_replaced_source(world, replacement) -> No
 
 @pytest.mark.parametrize("vault", [False, True])
 def test_network_removal_tracks_the_effective_source_without_using_credentials(
-    world, monkeypatch, vault
+    world: World, monkeypatch: pytest.MonkeyPatch, vault: bool
 ) -> None:
     name = world.prefix
     settings = {
@@ -518,12 +520,14 @@ def test_network_removal_tracks_the_effective_source_without_using_credentials(
         "password": "fixture",
     }
 
-    def read_secret(database_name, *, strict=False):
+    def read_secret(
+        database_name: str, *, strict: bool = False
+    ) -> dict[str, str | int] | str:
         return dict(settings) if vault and database_name == name else ""
 
     monkeypatch.setattr(conn, "read_secret", read_secret)
 
-    def write() -> dict:
+    def write() -> dict[str, object]:
         return conn.insert_connection(
             database_name=name, connection="" if vault else json.dumps(settings)
         )
@@ -549,6 +553,60 @@ def test_network_removal_tracks_the_effective_source_without_using_credentials(
     with conn.connection_for_removal(name, expected_version=version()) as current:
         assert current["host"] == "second.invalid"
     assert conn.connection_removal_state(name) == "present"
+
+
+@pytest.mark.parametrize(
+    "recreated", [None, {"type": "postgresql", "host": "replacement.invalid"}]
+)
+@pytest.mark.parametrize("pending_vault", [False, True])
+def test_legacy_upsert_cannot_overwrite_a_detached_row(
+    world: World, recreated: dict[str, str] | None, pending_vault: bool
+) -> None:
+    from sqlalchemy.dialects.postgresql import insert
+    from sqlalchemy.exc import IntegrityError
+
+    name = world.prefix
+    table_id = world.table("preserved")
+    conn.clear_connection(database_name=name, delete_vault_secret=pending_vault)
+    # The merge-base DAL updates only connection, including JSON null when
+    # the legacy API stores its settings in Vault.
+    statement = insert(s.catalog_database).values(name=name, connection=recreated)
+    with pytest.raises(IntegrityError, match="pending connection removal"):
+        store().query_write(
+            statement.on_conflict_do_update(
+                index_elements=[s.catalog_database.c.name],
+                set_={"connection": statement.excluded.connection},
+            ).returning(s.catalog_database.c.id)
+        )
+    assert conn.connection_removal_state(name) == (
+        "credential_cleanup_pending" if pending_vault else "detached"
+    )
+    assert store().query_read(
+        select(s.catalog_table.c.id).where(s.catalog_table.c.id == table_id)
+    )
+
+
+def test_cleanup_preserves_an_existing_conflicting_legacy_record(world: World) -> None:
+    from auto_ontology.dal.reset import reset_connection_data
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+
+    name = world.prefix
+    table_id = world.table("replacement")
+    settings = {"database": name, "type": "postgresql", "host": "replacement.invalid"}
+    # A persisted catalog from before the fence may already contain both.
+    store().query_write(
+        s.catalog_database.update()
+        .where(s.catalog_database.c.name == name)
+        .values(connection=settings, connection_reset_pending=True)
+    )
+    assert conn.connection_removal_state(name) == "present"
+    with pytest.raises(ConnectionWorkBusy, match="Reconcile the connection"):
+        reset_connection_data(name, only_if_detached=True)
+    with pytest.raises(ConnectionWorkBusy, match="Reconcile the connection"):
+        conn.insert_connection(database_name=name, connection=json.dumps(settings))
+    assert store().query_read(
+        select(s.catalog_table.c.id).where(s.catalog_table.c.id == table_id)
+    )
 
 
 def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:

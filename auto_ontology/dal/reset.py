@@ -34,6 +34,7 @@ from auto_ontology.connectors.file_database import is_file_database
 from auto_ontology.connectors.vault import delete_secrets, is_vault_configured
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.vdb import (
     get_conversation_semantic_vdb,
     get_conversation_vdb,
@@ -402,6 +403,7 @@ def _delete_data_vectors(database_name: str | None) -> int:
 # A detached row can retain this non-secret cleanup instruction until Vault
 # acknowledges deletion. The catalog row lock serializes it with name reuse.
 PENDING_VAULT_DELETE = {"_pending_vault_delete": True}
+VAULT_DELETE_CONFIRMED = {"_vault_delete_confirmed": True}
 
 
 def _delete_named_vault_secret(database_name: str) -> None:
@@ -424,7 +426,9 @@ def finish_pending_vault_delete(database_name: str) -> None:
         )
         if store().query_read(select(table.c.id).where(marked).with_for_update()):
             _delete_named_vault_secret(database_name)
-            store().query_write(update(table).where(marked).values(connection=None))
+            store().query_write(
+                update(table).where(marked).values(connection=VAULT_DELETE_CONFIRMED)
+            )
 
 
 def reset_connection_data(database_name: str, *, only_if_detached: bool) -> ResetResult:
@@ -472,6 +476,14 @@ def reset_connection_data(database_name: str, *, only_if_detached: bool) -> Rese
         settings = row["connection"]
         if isinstance(settings, str) and settings:
             settings = json.loads(settings)
+        if row["connection_reset_pending"] and (
+            row["file_revision"]
+            or settings not in (None, PENDING_VAULT_DELETE, VAULT_DELETE_CONFIRMED)
+        ):
+            # Preserve a replacement already written before the SQL fence was installed.
+            raise ConnectionWorkBusy(
+                "A pending removal contains active settings. Reconcile the connection before cleanup or name reuse."
+            )
         if row["file_revision"] or (
             settings and is_file_database(settings.get("type"))
         ):
