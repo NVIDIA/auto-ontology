@@ -22,9 +22,9 @@ import type { TableColumn } from '@/types/table';
 // `undefined` days = never expires, which is what an unattended script wants.
 const EXPIRY_OPTIONS: { label: string; days?: number }[] = [
 	{ label: 'Never' },
-	{ label: '30 days', days: 30 },
-	{ label: '90 days', days: 90 },
-	{ label: '1 year', days: 365 },
+	{ label: '30 Days', days: 30 },
+	{ label: '90 Days', days: 90 },
+	{ label: '1 Year', days: 365 },
 ];
 
 const inputClassName =
@@ -186,7 +186,7 @@ export const ApiTokensView = () => {
 						setRevoking(token);
 					}}
 				>
-					<Icon name={IconName.Trash} className="h-4 w-4" />
+					<Icon name={IconName.Trash} className="h-6 w-6" />
 				</Button>
 			),
 		},
@@ -204,7 +204,7 @@ export const ApiTokensView = () => {
 						</p>
 					</div>
 					<Button theme={ButtonTheme.Primary} size={Size.SMALL} onClick={openCreate}>
-						<Icon name={IconName.Plus} className="mr-1.5 h-4 w-4" />
+						<Icon name={IconName.Plus} className="mr-1.5 h-6 w-6" />
 						New Token
 					</Button>
 				</div>
@@ -307,7 +307,7 @@ export const ApiTokensView = () => {
 								void handleCreate();
 							}}
 						>
-							{creating ? 'Creating…' : 'Create token'}
+							{creating ? 'Creating…' : 'Create Token'}
 						</Button>
 					</div>
 				</div>

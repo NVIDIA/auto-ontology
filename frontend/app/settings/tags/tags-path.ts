@@ -20,10 +20,9 @@ export const tagPath = (tagId: string): string =>
 	`${TAGS_PATH}?${FOCUS_PARAM}=${encodeURIComponent(tagId)}`;
 
 /** What separates the panel's content from its edges, wherever it is applied. */
-export const TAGS_PANEL_PADDING = 'px-7 py-6 sm:px-10 sm:py-7';
+export const TAGS_PANEL_PADDING = 'p-10';
 
-const TAGS_PANEL_FRAME =
-	'min-h-0 min-w-0 flex-1 bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]';
+const TAGS_PANEL_FRAME = 'min-h-0 min-w-0 flex-1 bg-surface-system ';
 
 /**
  * The settings panel, which does **not** scroll itself.

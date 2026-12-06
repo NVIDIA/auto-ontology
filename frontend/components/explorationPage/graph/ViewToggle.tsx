@@ -26,7 +26,7 @@ export const ViewToggle = ({ layer, onToggle }: ViewToggleProps) => {
 			iconPosition="left"
 			shadow
 		>
-			<Icon name={isSemantic ? IconName.Database : IconName.Terms} className="h-4 w-4" />
+			<Icon name={isSemantic ? IconName.Database : IconName.Terms} className="h-6 w-6" />
 			Switch to {isSemantic ? 'Data Objects' : 'Semantic Objects'}
 		</Button>
 	);

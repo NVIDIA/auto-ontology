@@ -4,6 +4,7 @@
 
 'use client';
 
+import { InfoHint } from '@/common/InfoHint';
 import { useState } from 'react';
 import { Button } from '@/common/Button';
 import { Modal } from '@/common/modal';
@@ -40,11 +41,10 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 					onInvite({ email, name, role });
 				}}
 			>
-				<h2 className="text-sm font-semibold text-heading">Invite user</h2>
-				<p className="text-xs text-secondary">
-					Creates a one-time link. Copy it and send it yourself — no email is sent. They
-					set their own password on the link.
-				</p>
+				<div className="flex items-center gap-1">
+					<h2 className="text-sm font-semibold text-heading">Invite user</h2>
+					<InfoHint hint="Creates a one-time link. Copy it and send it yourself — no email is sent. They set their own password on the link." />
+				</div>
 
 				<label className="block space-y-1.5" htmlFor="invite-email">
 					<span className="text-xs font-semibold text-body">Email</span>

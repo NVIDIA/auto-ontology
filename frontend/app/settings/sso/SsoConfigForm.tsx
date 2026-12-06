@@ -4,9 +4,11 @@
 
 'use client';
 
+import { InfoHint } from '@/common/InfoHint';
 import { useState } from 'react';
 import { authApi, type SsoProvider } from '@/api/auth';
 import { Button } from '@/common/Button';
+import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
 import { Toast } from '@/common/Toast';
@@ -95,13 +97,13 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	const isConfigured = Boolean(provider);
 
 	return (
-		<div className="h-full overflow-auto p-6">
-			<div className="mx-auto max-w-xl">
-				<h1 className="mb-1 text-xl font-semibold text-heading">Single Sign-On (OIDC)</h1>
-				<p className="mb-4 text-xs text-secondary">
-					Configure a single OpenID Connect provider. Endpoints are discovered from the
-					issuer. The client secret is stored securely and never shown again.
-				</p>
+		<div className="h-full overflow-auto p-10">
+			<div className="mx-auto max-w-[900px]">
+				<div className="mb-5 flex items-center gap-2">
+					<Icon name={IconName.Access} className="h-6 w-6 shrink-0 text-body" />
+					<h1 className="text-xl font-semibold text-heading">Single Sign-On (OIDC)</h1>
+					<InfoHint hint="Configure a single OpenID Connect provider. Endpoints are discovered from the issuer. The client secret is stored securely and never shown again." />
+				</div>
 
 				<form onSubmit={handleSubmit} className="flex flex-col gap-4">
 					<div className="flex flex-col gap-1.5">
@@ -170,7 +172,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 							>
 								{deletingId === provider.provider_id
 									? 'Deleting…'
-									: 'Delete provider'}
+									: 'Delete Provider'}
 							</Button>
 						</div>
 					) : (
@@ -181,7 +183,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 								type="submit"
 								disabled={submitting}
 							>
-								{submitting ? 'Saving…' : 'Save provider'}
+								{submitting ? 'Saving…' : 'Save Provider'}
 							</Button>
 						</div>
 					)}
