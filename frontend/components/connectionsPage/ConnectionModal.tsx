@@ -335,6 +335,7 @@ export const ConnectionModal = ({
 			setCleaning(true);
 			try {
 				const res = await connectionsApi.cleanupUploads(filesOnExit);
+				if (!editing && (res.error || res.failed.length > 0)) await refetch();
 				if (res.error) {
 					setCleanupError(
 						res.message ?? 'Could not clean up uploaded files. Please retry.',
@@ -360,6 +361,7 @@ export const ConnectionModal = ({
 				}
 				onCleanup(message);
 			} catch {
+				if (!editing) await refetch();
 				setCleanupError('Could not clean up uploaded files. Please retry.');
 				return;
 			} finally {
