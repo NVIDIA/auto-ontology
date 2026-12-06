@@ -249,14 +249,32 @@ def get_connectors_for_subject_token(
     from auto_ontology.dal.connections import list_connections
 
     cached = get_connectors()
-    if subject_token is None and not any(
-        isinstance(c, DatabricksDatabase) for c in cached
-    ):
+    databricks_names = {
+        c.database_name.casefold() for c in cached if isinstance(c, DatabricksDatabase)
+    }
+    if subject_token is None and not databricks_names:
         return cached
 
     # Bind the Databricks authority and credentials to one settings read after
     # resolving the cache. A cache refresh can bring in newly federated sources.
-    connections = list_connections()
+    try:
+        connections = list_connections()
+    except Exception as exc:
+        # Routing accepts case-insensitive names. Omit aliases of the unavailable
+        # Databricks sources as well, so a targeted ask cannot switch databases.
+        independent = [
+            c for c in cached if c.database_name.casefold() not in databricks_names
+        ]
+        if not independent:
+            raise DatabricksOAuthError(
+                "Could not verify Databricks connection settings"
+            ) from exc
+        logger.warning(
+            "Databricks settings unavailable; using independent connectors",
+            exc_info=True,
+        )
+        return independent
+
     loaded: list[SQLDatabase] = []
     federated_names: set[str] = set()
     for conn in connections:
@@ -276,7 +294,7 @@ def get_connectors_for_subject_token(
             table_filter=_table_filter(conn),
         )
         if federated:
-            federated_names.add(connector.database_name)
+            federated_names.add(connector.database_name.casefold())
         loaded.append(connector)
 
     if not connections:
@@ -289,7 +307,7 @@ def get_connectors_for_subject_token(
         c
         for c in cached
         if not isinstance(c, DatabricksDatabase)
-        and c.database_name not in federated_names
+        and c.database_name.casefold() not in federated_names
     )
     return loaded
 

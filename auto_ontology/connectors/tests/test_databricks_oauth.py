@@ -2,6 +2,8 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
+import sqlite3
 from typing import Any
 
 import httpx
@@ -347,3 +349,56 @@ def test_chat_resolves_databricks_credentials_from_current_settings(
     assert [
         c.database_name for c in registry.get_connectors_for_subject_token(None)
     ] == ["operator"]
+
+
+@pytest.mark.parametrize("subject_token", [None, "test-subject"])
+def test_unavailable_databricks_settings_leave_independent_sources_available(
+    tmp_path: Path, monkeypatch: MonkeyPatch, subject_token: str | None
+) -> None:
+    from auto_ontology.connectors import registry
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.dal import connections
+    from auto_ontology.retrieval.text_to_sql.connector_routing import (
+        resolve_target_database_name,
+    )
+
+    warmed = registry.create_connector(
+        build_connection_string(
+            {
+                "type": "databricks",
+                "host": "example.invalid",
+                "http_path": "/sql/warehouse",
+                "database": "orders",
+                "password": "test-credential",
+            }
+        )
+    )
+
+    def unavailable() -> list[dict]:
+        raise RuntimeError("settings unavailable")
+
+    monkeypatch.setattr(connections, "list_connections", unavailable)
+    cached = [warmed]
+    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    try:
+        for name in ("ORDERS", "inventory"):
+            path = tmp_path / f"{name}.sqlite"
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE inventory (count INTEGER)")
+                db.execute("INSERT INTO inventory VALUES (7)")
+            db.close()
+            cached.append(registry.create_connector(f"sqlite:///{path}"))
+
+        available = registry.get_connectors_for_subject_token(subject_token)
+        assert [connector.database_name for connector in available] == ["inventory"]
+        assert list(available[0].execute("SELECT count FROM inventory")["count"]) == [7]
+        with pytest.raises(ValueError, match="does not match"):
+            resolve_target_database_name("orders", available)
+        cached.pop().close()
+        with pytest.raises(DatabricksOAuthError, match="settings"):
+            registry.get_connectors_for_subject_token(subject_token)
+    finally:
+        for connector in cached:
+            connector.close()

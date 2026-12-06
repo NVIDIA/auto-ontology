@@ -83,8 +83,9 @@ def any_connection_uses_sso_federation() -> bool:
 
     Drives the chat endpoint's fail-closed check: when nothing is federated the
     request proceeds without a token, exactly as before this feature existed.
-    Lookup failures return False so a storage blip degrades to the stored access
-    token rather than taking chat down.
+    On a lookup failure the router admits the ask for worker-side resolution.
+    The worker verifies Databricks settings before using a credential and can
+    still serve other databases when it cannot read those settings.
 
     The result is cached for :data:`_SSO_FEDERATION_TTL_S` seconds to avoid a
     catalog + Vault round-trip on every chat completion request.
