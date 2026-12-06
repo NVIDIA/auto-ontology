@@ -28,6 +28,9 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+    monkeypatch.setattr(llm_invoke, "_REASONING_PROVIDER", "nvidia")
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_PROVIDER", "nvidia")
+    llm_invoke._reset_structured_cooldown()
 
 
 class _Model:
@@ -67,6 +70,53 @@ def test_other_models_keep_the_langchain_default() -> None:
     """json_schema is preferred where supported, so nothing is forced for them."""
     for name in ("nvidia/nemotron-3.5-lightning-30b-a3b", "gpt-4o", ""):
         assert _structured_output_kwargs(_Model(name)) == {}
+
+
+def test_nvidia_guided_json_rejection_uses_response_format() -> None:
+    """Hosted inference now rejects guided_json but accepts response_format."""
+
+    class _Ready(BaseModel):
+        ok: bool
+
+    class _Response:
+        content = '{"ok": true}'
+
+    class _Bound:
+        def __init__(self, parent: "_NvidiaClient") -> None:
+            self.parent = parent
+
+        def invoke(self, _messages: list[BaseMessage]) -> _Response:
+            self.parent.bound_calls += 1
+            return _Response()
+
+    class _NvidiaClient:
+        model_name = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+        def __init__(self) -> None:
+            self.bound_calls = 0
+
+        def with_structured_output(self, *_args: Any, **_kwargs: Any) -> Any:
+            class _Rejected:
+                def invoke(self, _messages: list[BaseMessage]) -> Any:
+                    raise Exception(
+                        "[400] Failed to deserialize: unknown field `guided_json`"
+                    )
+
+            return _Rejected()
+
+        def bind(self, **_kwargs: Any) -> _Bound:
+            return _Bound(self)
+
+    client = _NvidiaClient()
+    client.__class__.__module__ = "langchain_nvidia_ai_endpoints.chat_models"
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client,  # type: ignore[arg-type]
+        [HumanMessage(content="Return ok=true.")],
+        _Ready,
+    )
+
+    assert result == _Ready(ok=True)
+    assert client.bound_calls == 1
 
 
 def test_a_client_exposing_model_instead_of_model_name_still_matches() -> None:
@@ -227,6 +277,103 @@ class _Binding:
 
     def __init__(self, bound: object) -> None:
         self.bound = bound
+
+
+def test_bedrock_client_uses_native_credentials_region_and_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: dict[str, object] = {}
+
+    class _Bedrock:
+        def __init__(self, **kwargs: object) -> None:
+            built.update(kwargs)
+
+    monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: "placeholder")
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "langchain_aws",
+        type("_AwsModule", (), {"ChatBedrockConverse": _Bedrock})(),
+    )
+    monkeypatch.setenv("BEDROCK_PROFILE", "analysis")
+    monkeypatch.setenv("BEDROCK_REGION", "eu-north-1")
+
+    llm_invoke._build_bedrock_client(
+        model="anthropic.claude-sonnet-5-5",
+        temperature=0.0,
+        max_tokens=4096,
+    )
+
+    assert built == {
+        "model": "anthropic.claude-sonnet-5-5",
+        "temperature": 0.0,
+        "max_tokens": 4096,
+        "max_retries": 0,
+        "timeout": llm_invoke.LLM_INVOKE_TIMEOUT_S,
+        "credentials_profile_name": "analysis",
+        "region_name": "eu-north-1",
+    }
+
+
+def test_bedrock_builder_uses_the_standard_aws_credential_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: dict[str, object] = {}
+
+    class _Bedrock:
+        def __init__(self, **kwargs: object) -> None:
+            built.update(kwargs)
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "langchain_aws",
+        type("_AwsModule", (), {"ChatBedrockConverse": _Bedrock})(),
+    )
+    monkeypatch.delenv("BEDROCK_PROFILE", raising=False)
+    monkeypatch.delenv("BEDROCK_REGION", raising=False)
+
+    llm_invoke._build_bedrock_client(
+        model="anthropic.claude-sonnet-5-5",
+        temperature=0.0,
+        max_tokens=4096,
+    )
+
+    assert "credentials_profile_name" not in built
+    assert "region_name" not in built
+
+
+def test_bedrock_role_does_not_require_an_nvidia_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel = object()
+    monkeypatch.setattr(llm_invoke, "_REASONING_PROVIDER", "bedrock")
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+    monkeypatch.setattr(llm_invoke, "_MODEL_NAME", "anthropic.claude-sonnet-5-5")
+    monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: sentinel)
+
+    assert llm_invoke.get_llm_client() is sentinel
+
+
+def test_nvidia_role_still_requires_an_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm_invoke, "_REASONING_PROVIDER", "nvidia")
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+
+    with pytest.raises(EnvironmentError, match="REASONING_API_KEY"):
+        llm_invoke.get_llm_client()
+
+
+def test_explicit_gateway_provider_keeps_gateway_models_working() -> None:
+    client = llm_invoke._build_client(
+        model="aws/anthropic/bedrock-claude-opus-5-5",
+        api_key="gateway-key",
+        base_url="https://gateway.example/v1",
+        provider="gateway",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert type(client).__name__ == "ChatOpenAI"
 
 
 def test_non_reasoning_client_is_marked(monkeypatch: Any) -> None:
@@ -643,3 +790,71 @@ def test_other_clients_keep_with_structured_output() -> None:
     assert result == _GuidedAnswer(name="x")
     llm.with_structured_output.assert_called_once()
     assert not llm.bind.called
+
+
+def test_structured_calls_use_the_extended_retry_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider-wide cooldown needs more than the short text-call budget."""
+    attempts: list[int] = []
+
+    class _Structured:
+        def invoke(self, _messages: list[BaseMessage]) -> _GuidedAnswer:
+            attempts.append(len(attempts) + 1)
+            if len(attempts) < 4:
+                raise RuntimeError("429 Too Many Requests")
+            return _GuidedAnswer(name="x")
+
+    class _Client:
+        model_name = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+        def with_structured_output(self, *_args: Any, **_kwargs: Any) -> _Structured:
+            return _Structured()
+
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _seconds: None)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        _Client(),  # type: ignore[arg-type]
+        [HumanMessage(content="q")],
+        _GuidedAnswer,
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert attempts == [1, 2, 3, 4]
+
+
+def test_structured_cooldown_skips_correlated_followup_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After exhaustion, the next stage must not hammer the same saturated endpoint."""
+    calls = 0
+
+    class _Structured:
+        def invoke(self, _messages: list[BaseMessage]) -> _GuidedAnswer:
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("429 Too Many Requests")
+
+    class _Client:
+        model_name = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+        def with_structured_output(self, *_args: Any, **_kwargs: Any) -> _Structured:
+            return _Structured()
+
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(RuntimeError, match="429"):
+        llm_invoke.safe_invoke_with_structured_output(
+            _Client(),  # type: ignore[arg-type]
+            [HumanMessage(content="q")],
+            _GuidedAnswer,
+        )
+
+    with pytest.raises(llm_invoke.StructuredCooldownError):
+        llm_invoke.invoke_with_structured_output(
+            _Client(),  # type: ignore[arg-type]
+            [HumanMessage(content="q")],
+            _GuidedAnswer,
+        )
+
+    assert calls == llm_invoke.STRUCTURED_RETRY_MAX_ATTEMPTS

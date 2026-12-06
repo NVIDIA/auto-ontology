@@ -25,6 +25,7 @@ import pytest
 
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler
+from auto_ontology.semantic.compile import SemanticRunResult
 
 
 class _Connector:
@@ -70,6 +71,7 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
     monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(mod, "enrich_low_cardinality_values", lambda c, db: 0)
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
     monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
     monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
@@ -430,6 +432,42 @@ def test_semantic_scheduler_reports_success_and_table_total(
     assert "semantic: finished successfully — 2 database(s), 14 table(s)" in text
     # The "nothing to compile" note belongs only on a pass that compiled nothing.
     assert "no table needed compiling" not in text
+
+
+def test_semantic_scheduler_reports_model_partial_without_success(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Usable partial output is still not reported as a complete success."""
+    _patch_semantic_scheduler(
+        monkeypatch,
+        ["pagila"],
+        lambda db: SemanticRunResult(
+            tables_compiled=4,
+            partial_failures=17,
+            failure_detail="1 description batch failed for 17 attribute(s): id",
+        ),
+    )
+
+    import auto_ontology.ingestion_service.semantic_scheduler as mod
+    from auto_ontology.dal.schema import RUN_FAILED
+
+    finished: list[tuple[int | None, str | None]] = []
+    monkeypatch.setattr(mod, "record_run_start", lambda: 11)
+    monkeypatch.setattr(
+        mod,
+        "record_run_finish",
+        lambda run_id, outcome: finished.append((run_id, outcome)),
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(SemanticScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "semantic: finished partially" in text
+    assert "17 unfinished model item(s)" in text
+    assert "semantic: finished successfully" not in text
+    assert "Semantic compilation partially completed for database pagila" in text
+    assert finished == [(11, RUN_FAILED)]
 
 
 def test_semantic_scheduler_explains_a_zero_table_pass(

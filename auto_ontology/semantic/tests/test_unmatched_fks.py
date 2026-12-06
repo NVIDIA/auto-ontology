@@ -145,6 +145,10 @@ def _embed_with(rows_or_error: list | Exception) -> tuple[MagicMock, MagicMock]:
             f"{_MODULE}.fetch_terms_and_attributes_for_table",
             return_value=(terms, attrs),
         ),
+        patch(
+            f"{_MODULE}._embedding_input_from_table_attrs",
+            side_effect=lambda rows: rows,
+        ),
         patch(f"{_MODULE}.write_embedded_rows") as write,
     ):
         unmatched_fks._embed_table_terms(_TABLES["employees"], embedder)

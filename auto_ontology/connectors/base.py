@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Optional
 
 import pandas as pd
 
-from auto_ontology.utils.sql_identifiers import qualified_name
+from auto_ontology.utils.sql_identifiers import qualified_name, quoted_identifier
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from auto_ontology.catalog.table_filter import TableFilter
@@ -184,6 +184,43 @@ class SQLDatabase(ABC):
         nullable. A missing or null value means "could not determine", which
         the catalog stores as NULL and callers treat as nullable.
         """
+
+    def get_low_cardinality_values(
+        self, columns: pd.DataFrame | None
+    ) -> dict[tuple[str, str, str], list[object]]:
+        """Return complete value vocabularies for dictionary-backed columns.
+
+        The default is empty because the concept is engine-specific: ClickHouse
+        implements it for its ``LowCardinality`` wrapper. A caller uses the
+        method's presence/result as an enrichment source and must never infer
+        that an omitted column has no values.
+        """
+        return {}
+
+    def sampled_table(
+        self,
+        schema: str | None,
+        table: str,
+        *,
+        columns: list[str] | None,
+        limit: int,
+        timeout_s: float | None = None,
+    ) -> pd.DataFrame:
+        """Return a bounded row sample from *table*.
+
+        Connectors override this only when a bare relation reference cannot be
+        sampled. The default preserves the historical ``SELECT *`` shape used
+        by every ordinary table and view.
+        """
+        selected = (
+            "*"
+            if columns is None
+            else ", ".join(quoted_identifier(name, self.dialect) for name in columns)
+        )
+        sql = f"SELECT {selected} FROM {self.qualify(schema, table)} LIMIT {limit}"
+        if timeout_s is not None and self.supports_statement_timeout:
+            return self.execute(sql, timeout_s=timeout_s)
+        return self.execute(sql)
 
     @abstractmethod
     def get_queries(self, hours: int = 24) -> pd.DataFrame:

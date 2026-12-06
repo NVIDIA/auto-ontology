@@ -21,7 +21,8 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from threading import Lock
+from dataclasses import dataclass
+from threading import Event, Lock
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -36,6 +37,7 @@ from auto_ontology.server.sql_attributes.service import (
     create_sql_attribute,
 )
 from auto_ontology.utils.llm_invoke import (
+    StructuredCooldownError,
     get_llm_client,
     invoke_with_structured_output,
 )
@@ -59,6 +61,16 @@ class _SuggestedAttr(BaseModel):
 
 class _Suggestions(BaseModel):
     suggestions: list[_SuggestedAttr]
+
+
+@dataclass(frozen=True)
+class SqlAttributeSuggestionRun:
+    """Written nodes plus model failures that made the pass partial."""
+
+    written: int
+    failed_terms: int
+    failed_term_names: tuple[str, ...]
+    cancelled: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -573,7 +585,11 @@ def _judge_with_llm(
     ]
 
     result = invoke_with_structured_output(llm, messages, _Suggestions)
-    return result.suggestions if result else []
+    if result is None:
+        raise RuntimeError(
+            "SqlAttribute suggestion model returned no structured result"
+        )
+    return result.suggestions
 
 
 # ---------------------------------------------------------------------------
@@ -581,7 +597,7 @@ def _judge_with_llm(
 # ---------------------------------------------------------------------------
 
 
-def suggest_sql_attributes(database_name: str) -> int:
+def suggest_sql_attributes(database_name: str) -> SqlAttributeSuggestionRun:
     """Suggest and persist SqlAttributes from query history for every Term.
 
     For each Term:
@@ -602,7 +618,7 @@ def suggest_sql_attributes(database_name: str) -> int:
         logger.info(
             "No terms with associated SQL queries — skipping SqlAttribute suggestion."
         )
-        return 0
+        return SqlAttributeSuggestionRun(0, 0, ())
 
     logger.info(
         "Found %d term(s) with SQL queries in database %r.",
@@ -627,8 +643,11 @@ def suggest_sql_attributes(database_name: str) -> int:
     # SqlAttribute nodes when terms share the same underlying table.
     seen_expressions: set[str] = set()
     seen_lock = Lock()
+    cooldown = Event()
 
     def _process_term(row: dict[str, Any]) -> list[str]:
+        if cooldown.is_set():
+            return []
         term_id: str = row["term_id"]
         term_name: str = row["term_name"]
         term_description: str = row.get("term_description") or ""
@@ -649,11 +668,23 @@ def suggest_sql_attributes(database_name: str) -> int:
         )
 
         # _judge_with_llm only needs (expr, score) pairs.
-        suggestions = _judge_with_llm(
-            term_name,
-            term_description,
-            [(expr, score) for expr, score, _ in top],
-        )
+        try:
+            suggestions = _judge_with_llm(
+                term_name,
+                term_description,
+                [(expr, score) for expr, score, _ in top],
+            )
+        except StructuredCooldownError:
+            cooldown.set()
+            logger.warning(
+                "Term %r: SqlAttribute suggestions deferred because the LLM "
+                "endpoint is cooling down after rate limiting",
+                term_name,
+            )
+            return []
+        except Exception:
+            logger.exception("Term %r: SqlAttribute model call failed", term_name)
+            raise
 
         if not suggestions:
             logger.info("Term %r: LLM suggested 0 SqlAttributes.", term_name)
@@ -749,15 +780,24 @@ def suggest_sql_attributes(database_name: str) -> int:
 
     with ThreadPoolExecutor(max_workers=_TERM_WORKERS) as pool:
         futures = {pool.submit(_process_term, row): row for row in term_rows}
+        failed_terms: list[str] = []
         for future in as_completed(futures):
             try:
                 new_attr_ids.extend(future.result())
             except Exception:
                 row = futures[future]
+                failed_terms.append(
+                    str(row.get("term_name") or row.get("term_id") or "unknown term")
+                )
                 logger.exception("Error processing term %r", row.get("term_name"))
 
     total = len(new_attr_ids)
     logger.info(
         "SqlAttribute suggestion pass complete — %d new node(s) written.", total
     )
-    return total
+    return SqlAttributeSuggestionRun(
+        written=total,
+        failed_terms=len(failed_terms),
+        failed_term_names=tuple(sorted(failed_terms)),
+        cancelled=cooldown.is_set(),
+    )

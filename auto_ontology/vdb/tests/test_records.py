@@ -219,6 +219,50 @@ def test_an_id_is_hashed_as_given(vdb: Any) -> None:
     assert _count(vdb) == 2
 
 
+def test_incremental_cleanup_deletes_only_stale_ids_in_the_database(vdb: Any) -> None:
+    write_embedded_rows(
+        vdb,
+        [
+            _turn("keep", "c1", 0),
+            _turn("remove", "c1", 1),
+            build_embed_row(
+                text="other",
+                node_id="other",
+                label="Table",
+                name="other",
+                schema_name="public",
+                database_name="elsewhere",
+            )
+            | {
+                "metadata": {
+                    **build_embed_row(
+                        text="other",
+                        node_id="other",
+                        label="Table",
+                        name="other",
+                        schema_name="public",
+                        database_name="elsewhere",
+                    )["metadata"],
+                    "embedding": _unit(2),
+                }
+            },
+        ],
+        upsert=True,
+    )
+
+    assert vdb.ids_by_database("shared") == {"keep", "remove"}
+    assert vdb.delete_by_ids(["remove"]) == 1
+    assert vdb.ids_by_database("shared") == {"keep"}
+    assert vdb.ids_by_database("elsewhere") == {"other"}
+
+
+def test_write_embedded_rows_can_upsert_by_id(vdb: Any) -> None:
+    write_embedded_rows(vdb, [_turn("t1", "c1", 0)], upsert=True)
+    write_embedded_rows(vdb, [_turn("t1", "c1", 1)], upsert=True)
+
+    assert _count(vdb) == 1
+
+
 def test_a_plain_write_still_appends(vdb: Any) -> None:
     vdb.run(to_vdb_records([_turn("t1", "c1", 0)]))
     vdb.run(to_vdb_records([_turn("t1", "c1", 0)]))

@@ -16,9 +16,11 @@ built from that, so nothing is re-embedded here.
 
 from __future__ import annotations
 
-import logging
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import logging
+from threading import Event, Lock
 from typing import Any
 
 from auto_ontology.dal.attributes import (
@@ -29,6 +31,7 @@ from auto_ontology.dal.attributes import (
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.deterministic import describe_columns
+from auto_ontology.utils.llm_invoke import StructuredCooldownError
 from auto_ontology.utils.sample_values import stringify_sample_values
 
 logger = logging.getLogger(__name__)
@@ -57,15 +60,26 @@ placed the order"), not as a table and column name.
 - Return exactly one entry per column, using the physical column name."""
 
 
-def describe_column_attributes(database_name: str) -> int:
+@dataclass(frozen=True)
+class DescriptionRun:
+    """Rows written and model batches left for the next pass."""
+
+    written: int
+    failed_batches: int
+    failed_attributes: int
+    failed_names: tuple[str, ...]
+
+
+def describe_column_attributes(database_name: str) -> DescriptionRun:
     """Write a description onto every undescribed attribute of *database_name*.
 
-    Returns the number of attributes written.
+    Returns counts and names for failed batches so callers can report a partial
+    pass instead of presenting model failures as an empty successful result.
     """
     rows = fetch_attributes_to_describe(database_name)
     if not rows:
         logger.info("describe_column_attributes: every attribute is described")
-        return 0
+        return DescriptionRun(0, 0, 0, ())
 
     references: dict[str, list[str]] = defaultdict(list)
     referrers: dict[str, list[str]] = defaultdict(list)
@@ -86,23 +100,53 @@ def describe_column_attributes(database_name: str) -> int:
         for i in range(0, len(group), _BATCH_SIZE)
     ]
 
+    failed_batches = 0
+    failed_attributes = 0
+    failed_names: list[str] = []
+    written = 0
+    cooldown = Event()
+    failure_lock = Lock()
+
+    def defer(batch: list[dict[str, Any]]) -> int:
+        with failure_lock:
+            nonlocal failed_batches, failed_attributes
+            failed_batches += 1
+            failed_attributes += len(batch)
+            failed_names.extend(sorted(row["column_name"] for row in batch))
+        return 0
+
     def describe(batch: list[dict[str, Any]]) -> int:
+        if cooldown.is_set():
+            return defer(batch)
         if is_cancelled():
             return 0
         try:
             return _describe_batch(batch, references, referrers)
+        except StructuredCooldownError:
+            cooldown.set()
+            logger.warning(
+                "describe_column_attributes: deferred %d attribute(s) for table %s "
+                "because the LLM endpoint is cooling down after rate limiting",
+                len(batch),
+                batch[0]["table_name"],
+            )
         except Exception:
             logger.exception(
                 "describe_column_attributes: failed for table %s",
                 batch[0]["table_name"],
             )
-            return 0
+        return defer(batch)
 
     with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(batches))) as pool:
         written = sum(pool.map(describe, batches))
     if is_cancelled():
         logger.info("describe_column_attributes: cancelled")
-    return written
+    return DescriptionRun(
+        written=written,
+        failed_batches=failed_batches,
+        failed_attributes=failed_attributes,
+        failed_names=tuple(failed_names),
+    )
 
 
 def _describe_batch(
@@ -114,6 +158,11 @@ def _describe_batch(
     generated = describe_columns(
         _SYSTEM, _prompt(batch, references, referrers), list(by_column)
     )
+    if not generated:
+        # The lower-level helper deliberately tolerates a failed optional
+        # column-description batch. At this required post-semantic stage an
+        # empty answer is instead a deferred batch for the next compilation.
+        raise RuntimeError("attribute description model returned no structured result")
     return store_attribute_descriptions(
         {by_column[name]["attribute_id"]: text for name, text in generated.items()}
     )

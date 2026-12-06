@@ -57,7 +57,7 @@ def _prompt(dal: dict[str, MagicMock]) -> str:
 def test_nothing_to_describe_asks_nothing(dal) -> None:
     dal["rows"].return_value = []
 
-    assert stage.describe_column_attributes("shop") == 0
+    assert stage.describe_column_attributes("shop").written == 0
     dal["describe"].assert_not_called()
 
 
@@ -93,7 +93,7 @@ def test_every_fact_reaches_the_prompt(dal) -> None:
         "joined": "When the customer signed up, as YYMMDD.",
     }
 
-    assert stage.describe_column_attributes("shop") == 2
+    assert stage.describe_column_attributes("shop").written == 2
 
     prompt = _prompt(dal)
     assert "Term: Customers — A buyer" in prompt
@@ -173,12 +173,29 @@ def test_each_table_is_its_own_prompt_and_one_failure_spares_the_rest(dal) -> No
 
     dal["describe"].side_effect = describe
 
-    assert stage.describe_column_attributes("shop") == 1
+    result = stage.describe_column_attributes("shop")
+    assert result.written == 1
+    assert result.failed_batches == 1
+    assert result.failed_attributes == 1
+    assert result.failed_names == ("id",)
     dal["store"].assert_called_once_with({"attr:orders.total": "What the order cost."})
+
+
+def test_cooldown_defers_batches_and_reports_them(dal) -> None:
+    dal["rows"].return_value = [_row("customers", "id"), _row("orders", "total")]
+    dal["describe"].side_effect = RuntimeError(
+        "LLM structured endpoint cooling down for 300s"
+    )
+
+    result = stage.describe_column_attributes("shop")
+
+    assert result.written == 0
+    assert result.failed_batches == 2
+    assert result.failed_attributes == 2
 
 
 def test_cancellation_stops_describing(dal) -> None:
     dal["rows"].return_value = [_row("customers", "id")]
     with patch(f"{_MODULE}.is_cancelled", return_value=True):
-        assert stage.describe_column_attributes("shop") == 0
+        assert stage.describe_column_attributes("shop").written == 0
     dal["describe"].assert_not_called()

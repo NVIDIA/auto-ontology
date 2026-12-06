@@ -731,6 +731,13 @@ class ForeignKeyRef(ApiModel):
     target_sample_values: list[str] | None = None
 
 
+class ExplorationQueryProfile(ApiModel):
+    """One SQL statement behind an Exploration edge and its AST categories."""
+
+    sql: str
+    profile: SqlQueryProfile | None = None
+
+
 class ExplorationEdge(ApiModel):
     """Two tables connected by a shared SQL query and/or a foreign key.
 
@@ -743,6 +750,7 @@ class ExplorationEdge(ApiModel):
     source: str
     target: str
     queries: list[str] = Field(default_factory=list)
+    query_profiles: list[ExplorationQueryProfile] = Field(default_factory=list)
     via_foreign_key: bool = False
     foreign_keys: list[ForeignKeyRef] = Field(default_factory=list)
     relationship_types: list[str] = Field(default_factory=list)
@@ -810,6 +818,26 @@ class SemanticExplorationGraph(ApiModel):
     links: list[GraphLink] = Field(default_factory=list)
 
 
+class SqlQueryProfile(ApiModel):
+    """Deterministic structural facts about a stored SQL statement.
+
+    ``patterns`` describes query shapes, not business intent: for example,
+    ``DIRECT_JOIN`` proves an explicit join clause, while ``MEMBERSHIP`` proves
+    an ``IN``/``EXISTS`` relationship. Source and target tables are names read
+    from the statement, not catalog ids.
+    """
+
+    operation: str
+    patterns: list[str] = Field(default_factory=list)
+    cte_count: int = 0
+    join_count: int = 0
+    union_count: int = 0
+    membership_count: int = 0
+    has_aggregation: bool = False
+    source_tables: list[str] = Field(default_factory=list)
+    target_tables: list[str] = Field(default_factory=list)
+
+
 class TableSqlQuery(ApiModel):
     """A stored SQL query that references the table.
 
@@ -817,10 +845,15 @@ class TableSqlQuery(ApiModel):
     this query has no ``_NON_EMPTY_SQL`` filter, so a Sql node with a null or
     blank ``sql_full_query`` reaches the response. Declaring it required would
     turn that row into a 500 for the whole table-detail modal.
+
+    ``profile`` is derived at read time from the statement's AST. It is absent
+    for SQL the configured dialects cannot parse, rather than inferred from
+    keywords.
     """
 
     id: str
     sql: str | None = None
+    profile: SqlQueryProfile | None = None
 
 
 class TableExplorationTerm(TermSummary):

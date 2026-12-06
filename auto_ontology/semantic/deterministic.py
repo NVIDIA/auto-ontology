@@ -19,6 +19,7 @@ from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.models import ColumnAttributeSpec, ColumnDescriptionResult
 from auto_ontology.utils.catalog_reembed import refresh_catalog_embeddings
 from auto_ontology.utils.llm_invoke import (
+    StructuredCooldownError,
     get_llm_client,
     invoke_with_structured_output,
 )
@@ -136,7 +137,8 @@ def describe_columns(
 ) -> dict[str, str]:
     """Run one column-description prompt and key its answers by column name.
 
-    Returns a ``{column_name: description}`` map; empty when the call fails.
+    Returns a ``{column_name: description}`` map. Raises when the required
+    structured call fails, so the caller can retain the affected batch for retry.
     """
     try:
         result = invoke_with_structured_output(
@@ -147,6 +149,8 @@ def describe_columns(
             ],
             ColumnDescriptionResult,
         )
+    except StructuredCooldownError:
+        raise
     except Exception:
         logger.warning(
             "column description batch errored — proceeding without them",

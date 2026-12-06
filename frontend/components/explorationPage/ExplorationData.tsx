@@ -53,6 +53,10 @@ export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph =>
 			source: link.source,
 			target: link.target,
 			queries: link.queries,
+			queryProfiles: (link.query_profiles ?? []).map((query) => ({
+				sql: query.sql,
+				profile: query.profile,
+			})),
 			viaForeignKey: link.via_foreign_key,
 			foreignKeys: (link.foreign_keys ?? []).map((fk) => ({
 				sourceColumn: fk.source_column,

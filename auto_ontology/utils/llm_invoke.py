@@ -5,6 +5,8 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import contextvars
+import json
 import logging
 import os
 import random
@@ -18,7 +20,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import model_provider, resolve
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,49 @@ class StrictLLMOutputModel(BaseModel):
 
 RETRY_MAX_ATTEMPTS = 3
 LLM_INVOKE_TIMEOUT_S = int(os.environ.get("LLM_INVOKE_TIMEOUT_S", "120"))
+STRUCTURED_RETRY_MAX_ATTEMPTS = int(
+    os.environ.get("LLM_STRUCTURED_RETRY_ATTEMPTS", "6")
+)
+STRUCTURED_RETRY_BASE_WAIT_S = float(
+    os.environ.get("LLM_STRUCTURED_RETRY_BASE_WAIT_S", "2")
+)
+STRUCTURED_RETRY_MAX_WAIT_S = float(
+    os.environ.get("LLM_STRUCTURED_RETRY_MAX_WAIT_S", "30")
+)
+STRUCTURED_RATE_LIMIT_COOLDOWN_S = float(
+    os.environ.get("LLM_STRUCTURED_RATE_LIMIT_COOLDOWN_S", "300")
+)
+_STRUCTURED_COOLDOWN_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "structured_cooldown_scope",
+    default=os.environ.get("LLM_STRUCTURED_COOLDOWN_SCOPE", "default")
+    .strip()
+    .casefold(),
+)
+_STRUCTURED_COOLDOWN_UNTIL: dict[str, float] = {}
+_STRUCTURED_COOLDOWN_LOCK = threading.Lock()
+
+
+def _structured_cooldown_remaining(scope: str | None = None) -> float:
+    scoped = scope or _STRUCTURED_COOLDOWN_SCOPE.get()
+    with _STRUCTURED_COOLDOWN_LOCK:
+        return max(0.0, _STRUCTURED_COOLDOWN_UNTIL.get(scoped, 0.0) - time.monotonic())
+
+
+def _start_structured_cooldown(scope: str | None = None) -> None:
+    scoped = scope or _STRUCTURED_COOLDOWN_SCOPE.get()
+    with _STRUCTURED_COOLDOWN_LOCK:
+        _STRUCTURED_COOLDOWN_UNTIL[scoped] = max(
+            _STRUCTURED_COOLDOWN_UNTIL.get(scoped, 0.0),
+            time.monotonic() + STRUCTURED_RATE_LIMIT_COOLDOWN_S,
+        )
+
+
+def _reset_structured_cooldown(scope: str | None = None) -> None:
+    """Testing/support hook; production calls establish the cooldown naturally."""
+    scoped = scope or _STRUCTURED_COOLDOWN_SCOPE.get()
+    with _STRUCTURED_COOLDOWN_LOCK:
+        _STRUCTURED_COOLDOWN_UNTIL.pop(scoped, None)
+
 
 # Concurrent LLM requests are unbounded here by default. A process-wide cap used
 # to live at this call site, defaulting to 6, to stop semantic compilation's
@@ -132,6 +177,22 @@ def limit_inflight(max_inflight: int) -> Iterator[None]:
             _refresh_inflight()
 
 
+@contextlib.contextmanager
+def structured_cooldown_scope(scope: str) -> Iterator[None]:
+    """Attribute a structured endpoint outage to one semantic pass.
+
+    The cooldown is deliberately process-wide within this scope because a
+    provider quota is shared by every worker in the process. It is not global
+    across unrelated callers, so an outage while testing one subsystem cannot
+    poison a later, independent pass.
+    """
+    token = _STRUCTURED_COOLDOWN_SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        _STRUCTURED_COOLDOWN_SCOPE.reset(token)
+
+
 def _inflight_guard() -> "contextlib.AbstractContextManager[object]":
     """The active concurrency bound, or a no-op when unbounded."""
     semaphore = _INFLIGHT
@@ -209,6 +270,44 @@ _API_KEY = resolve("REASONING", "API_KEY")
 _NON_REASONING_BASE_URL = resolve("NON_REASONING", "ENDPOINT")
 _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
+_REASONING_PROVIDER = model_provider("REASONING")
+_NON_REASONING_PROVIDER = model_provider("NON_REASONING")
+
+
+def _build_bedrock_client(
+    *,
+    model: str,
+    temperature: float,
+    max_tokens: int,
+) -> BaseChatModel:
+    """Build a native Amazon Bedrock Converse client.
+
+    Credentials and region follow boto3's standard chain. ``BEDROCK_PROFILE``
+    and ``BEDROCK_REGION`` provide application-specific overrides so a Compose
+    deployment can mount the same AWS profile used outside its containers.
+    """
+    try:
+        from langchain_aws import ChatBedrockConverse
+    except ImportError as exc:
+        raise RuntimeError(
+            "Amazon Bedrock was selected, but langchain-aws is not installed. "
+            "Install the project dependencies before starting Auto Ontology."
+        ) from exc
+
+    client_kwargs: dict[str, object] = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "max_retries": 0,
+        "timeout": LLM_INVOKE_TIMEOUT_S,
+    }
+    profile = os.environ.get("BEDROCK_PROFILE", "").strip()
+    region = os.environ.get("BEDROCK_REGION", "").strip()
+    if profile:
+        client_kwargs["credentials_profile_name"] = profile
+    if region:
+        client_kwargs["region_name"] = region
+    return ChatBedrockConverse(**client_kwargs)
 
 
 def _build_client(
@@ -216,16 +315,28 @@ def _build_client(
     model: str,
     api_key: str,
     base_url: str,
+    provider: str,
     temperature: float,
     max_tokens: int,
 ) -> BaseChatModel:
-    """Build a chat client for the given model/endpoint.
+    """Build a chat client for the selected provider, model, and endpoint.
 
-    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
-    ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    Native Amazon Bedrock uses LangChain's ``ChatBedrockConverse`` and AWS
+    credentials. An explicit ``gateway`` provider, or the default ``auto`` mode
+    for ``openai/``, ``azure/``, and ``aws/`` model names, uses an
+    OpenAI-compatible endpoint. NVIDIA uses ``ChatNVIDIA``.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
+    if provider == "bedrock":
+        return _build_bedrock_client(
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+    gateway = provider == "gateway" or (
+        provider == "auto" and model.startswith(("openai/", "azure/", "aws/"))
+    )
+    if gateway:
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
@@ -235,7 +346,6 @@ def _build_client(
             # temperature omitted: gpt-5.x/o-series reject any explicit value and
             # only allow the server default (1). Unset => langchain sends no
             # temperature field, so the provider default applies.
-            # temperature=temperature,
             max_tokens=max_tokens,
             timeout=LLM_INVOKE_TIMEOUT_S,
             max_retries=0,
@@ -267,13 +377,14 @@ def get_llm_client(
     model : str | None
         Override the default ``REASONING_MODEL`` env var for this client.
     """
-    if not _API_KEY:
+    if _REASONING_PROVIDER != "bedrock" and not _API_KEY:
         raise EnvironmentError("REASONING_API_KEY is not set")
 
     return _build_client(
         model=model or _MODEL_NAME,
         api_key=_API_KEY,
         base_url=_BASE_URL,
+        provider=_REASONING_PROVIDER,
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -296,13 +407,14 @@ def get_non_reasoning_llm_client(
     model : str | None
         Override the default ``NON_REASONING_MODEL`` env var for this client.
     """
-    if not _NON_REASONING_API_KEY:
+    if _NON_REASONING_PROVIDER != "bedrock" and not _NON_REASONING_API_KEY:
         raise EnvironmentError("NON_REASONING_API_KEY is not set")
 
     client = _build_client(
         model=model or _NON_REASONING_MODEL_NAME,
         api_key=_NON_REASONING_API_KEY,
         base_url=_NON_REASONING_BASE_URL,
+        provider=_NON_REASONING_PROVIDER,
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -417,7 +529,12 @@ def _ensure_non_system_message(messages: list[BaseMessage]) -> list[BaseMessage]
 
 def _is_claude(llm: BaseChatModel) -> bool:
     """True when *llm* serves an Anthropic/Claude model, matched by name."""
-    model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "")
+    model = str(
+        getattr(llm, "model_name", "")
+        or getattr(llm, "model_id", "")
+        or getattr(llm, "model", "")
+        or ""
+    )
     lowered = model.lower()
     return "anthropic" in lowered or "claude" in lowered
 
@@ -447,6 +564,60 @@ def _system_messages_first(
     system = [m for m in messages if isinstance(m, SystemMessage)]
     rest = [m for m in messages if not isinstance(m, SystemMessage)]
     return system + rest
+
+
+def _is_nvidia_chat_model(llm: BaseChatModel) -> bool:
+    """Whether *llm* is the NVIDIA LangChain chat client."""
+    return type(llm).__module__.startswith("langchain_nvidia_ai_endpoints.")
+
+
+def _is_guided_json_rejection(error: Exception) -> bool:
+    """Whether an NVIDIA endpoint rejected its unsupported ``guided_json`` field."""
+    detail = str(error)
+    return "guided_json" in detail and "unknown field" in detail
+
+
+def _invoke_nvidia_response_format(
+    llm: BaseChatModel,
+    messages: list[BaseMessage],
+    schema: Type[T],
+) -> T:
+    """Call NVIDIA's supported JSON-schema response path and validate locally.
+
+    The installed LangChain NVIDIA client tries NVIDIA's legacy ``guided_json``
+    extension even when the hosted inference endpoint now accepts only the
+    OpenAI-compatible ``response_format`` field. The endpoint reports that as a
+    400 after every chain in ``with_structured_output`` fails.
+
+    Keep this fallback deliberately narrow: it exists only for the NVIDIA chat
+    client and only after that specific rejection. Other providers and errors
+    retain their existing structured-output and retry behaviour.
+    """
+    if not isinstance(schema, type) or not issubclass(schema, BaseModel):
+        raise TypeError("NVIDIA response_format fallback requires a Pydantic schema")
+    json_schema = schema.model_json_schema()
+    bound = llm.bind(
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": schema.__name__,
+                "schema": json_schema,
+                "strict": True,
+            },
+        }
+    )
+    with _inflight_guard():
+        response = bound.invoke(messages)
+    content = getattr(response, "content", response)
+    if isinstance(content, dict):
+        return schema.model_validate(content)
+    if not isinstance(content, str):
+        raise TypeError("NVIDIA response_format returned non-text content")
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return schema.model_validate_json(content)
+    return schema.model_validate(payload)
 
 
 def _structured_output_kwargs(llm: BaseChatModel) -> dict:
@@ -658,6 +829,10 @@ def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
         return _safe_invoke_text(fallback, prompt)
 
 
+class StructuredCooldownError(RuntimeError):
+    """A required structured stage is temporarily paused at one endpoint."""
+
+
 def safe_invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -668,8 +843,15 @@ def safe_invoke_with_structured_output(
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
     guided_json = _is_hosted_chat_nvidia(llm)
+    attempts = max(1, STRUCTURED_RETRY_MAX_ATTEMPTS)
+    remaining = _structured_cooldown_remaining()
+    if remaining > 0:
+        raise StructuredCooldownError(
+            f"LLM structured endpoint cooling down for {remaining:.1f}s "
+            f"after repeated rate limiting"
+        )
 
-    for attempt in range(RETRY_MAX_ATTEMPTS):
+    for attempt in range(attempts):
         try:
             ordered = _system_messages_first(llm, current_messages)
             if guided_json:
@@ -677,23 +859,39 @@ def safe_invoke_with_structured_output(
                     result = _invoke_guided_json(llm, ordered, schema)
             else:
                 model_llm = llm.with_structured_output(schema, **structured_kwargs)
-                with _inflight_guard():
-                    result = model_llm.invoke(ordered)
+                try:
+                    with _inflight_guard():
+                        result = model_llm.invoke(ordered)
+                except Exception as error:
+                    if not (
+                        _is_nvidia_chat_model(llm) and _is_guided_json_rejection(error)
+                    ):
+                        raise
+                    logger.warning(
+                        "NVIDIA endpoint rejected guided_json for %s; retrying with "
+                        "response_format",
+                        schema_name,
+                    )
+                    result = _invoke_nvidia_response_format(llm, ordered, schema)
         except _requests.exceptions.ReadTimeout:
             logger.error(
                 "LLM invoke timed out after %ds on attempt %d/%d for %s",
                 LLM_INVOKE_TIMEOUT_S,
                 attempt + 1,
-                RETRY_MAX_ATTEMPTS,
+                attempts,
                 schema_name,
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if attempt < attempts - 1:
+                wait = min(
+                    STRUCTURED_RETRY_MAX_WAIT_S,
+                    STRUCTURED_RETRY_BASE_WAIT_S * 2**attempt,
+                ) + random.uniform(0, 1)
                 time.sleep(wait)
                 continue
+            _start_structured_cooldown()
             raise
         except ValidationError as e:
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
+            if attempt < attempts - 1:
                 if attempt == 0:
                     # First retry: append the error so the model can self-correct.
                     current_messages.append(
@@ -713,32 +911,36 @@ def safe_invoke_with_structured_output(
                         "Structured output still failing after error-context retry "
                         "(attempt %d/%d) for %s — resetting to fresh messages",
                         attempt + 1,
-                        RETRY_MAX_ATTEMPTS,
+                        attempts,
                         schema_name,
                     )
                     current_messages = _ensure_non_system_message(messages.copy())
                 continue
-            else:
-                logger.error(
-                    f"Validation failed after {RETRY_MAX_ATTEMPTS} attempts for {schema_name}"
-                )
-                raise
+            logger.error(
+                f"Validation failed after {attempts} attempts for {schema_name}"
+            )
+            raise
         except Exception as e:
             is_retryable = _is_retryable(e)
-            if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if is_retryable and attempt < attempts - 1:
+                wait = min(
+                    STRUCTURED_RETRY_MAX_WAIT_S,
+                    STRUCTURED_RETRY_BASE_WAIT_S * 2**attempt,
+                ) + random.uniform(0, 1)
                 logger.warning(
                     "Retryable LLM error (endpoint saturated/rate-limited) on attempt "
                     "%d/%d for %s — retrying in %.1fs",
                     attempt + 1,
-                    RETRY_MAX_ATTEMPTS,
+                    attempts,
                     schema_name,
                     wait,
                 )
                 time.sleep(wait)
                 continue
+            if is_retryable:
+                _start_structured_cooldown()
             logger.error(
-                f"Unexpected error on attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS} for {schema_name}: "
+                f"Unexpected error on attempt {attempt + 1}/{attempts} for {schema_name}: "
                 f"{type(e).__name__}: {e}",
                 exc_info=True,
             )
@@ -749,15 +951,23 @@ def safe_invoke_with_structured_output(
                 "LLM returned None for %s on attempt %d/%d — retrying.",
                 schema_name,
                 attempt + 1,
-                RETRY_MAX_ATTEMPTS,
+                attempts,
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if attempt < attempts - 1:
+                wait = min(
+                    STRUCTURED_RETRY_MAX_WAIT_S,
+                    STRUCTURED_RETRY_BASE_WAIT_S * 2**attempt,
+                ) + random.uniform(0, 1)
                 time.sleep(wait)
             continue
         if isinstance(result, schema):
             return result
         return schema.model_validate(result)
+
+    _start_structured_cooldown()
+    raise RuntimeError(
+        f"structured output exhausted {attempts} attempts for {schema_name}"
+    )
 
 
 def invoke_with_structured_output(
@@ -773,12 +983,16 @@ def invoke_with_structured_output(
     schema_name = getattr(schema, "__name__", str(schema))
     try:
         return safe_invoke_with_structured_output(llm, messages, schema)
+    except StructuredCooldownError:
+        raise
     except Exception as e:
         fallback = _reasoning_fallback_client(llm)
         if fallback is not None:
             _log_non_reasoning_fallback(e, schema_name)
             try:
                 return safe_invoke_with_structured_output(fallback, messages, schema)
+            except StructuredCooldownError:
+                raise
             except Exception as e2:
                 logger.error(
                     "Reasoning LLM also failed for %s: %s: %s",

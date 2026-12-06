@@ -33,6 +33,7 @@ from auto_ontology.infra.feature_flags import (
 from auto_ontology.ingestion_service.rules import replay_rules
 from auto_ontology.ingestion_service.pii import run_pii_propagation
 from auto_ontology.pii_detection.service import detect_and_tag_pii
+from auto_ontology.semantic.visit_enter import enrich_low_cardinality_values
 
 logger = logging.getLogger("ingestion_service.ingest")
 
@@ -66,6 +67,19 @@ def _row_count(frame: Any) -> int:
         return 0 if frame is None else len(frame)
     except TypeError:
         return 0
+
+
+def _catalog_ids(tables_df: Any, columns_df: Any) -> set[str]:
+    """Table and Column ids present in a successful catalog extraction."""
+    ids: set[str] = set()
+    for frame in (tables_df, columns_df):
+        try:
+            if frame is None or frame.empty or "id" not in frame:
+                continue
+            ids.update(str(value) for value in frame["id"].dropna() if value)
+        except (AttributeError, TypeError):
+            continue
+    return ids
 
 
 def _run_pii_detection(columns_df: Any, database_name: str) -> None:
@@ -120,10 +134,20 @@ def run_ingest(connector: SQLDatabase) -> None:
             database_name,
         )
 
+    low_cardinality_columns = enrich_low_cardinality_values(connector, database_name)
+    if low_cardinality_columns:
+        logger.info(
+            "LowCardinality values updated in place for %d column(s) in %s",
+            low_cardinality_columns,
+            database_name,
+        )
+
     embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(
         (tables_df, columns_df)
     )
 
+    catalog_ids = _catalog_ids(tables_df, columns_df)
+    existing_vector_ids: set[str] | None = None
     data_vdb = None
     rows_written = 0
     for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
@@ -133,13 +157,30 @@ def run_ingest(connector: SQLDatabase) -> None:
             # logged as a warning by the embed step; nothing to write.
             continue
         if data_vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write. Resetting up front would delete the live catalog and then
-            # spend minutes embedding, so a failed embed — a bad key, a dead
-            # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
-        rows_written += data_vdb.run(records)
+            # Insert the collection lazily, on the first chunk with an actual
+            # embedding. Rows are upserted by catalog id below, so a partial
+            # embed leaves every prior vector in place and successfully embedded
+            # rows replace their same-id counterparts rather than appending
+            # duplicates.
+            data_vdb = get_data_vdb(database_name=database_name)
+            existing_vector_ids = data_vdb.ids_by_database(database_name)
+        rows_written += data_vdb.run(records, upsert=True)
+
+    # Embedding can legitimately produce no rows (a failed or disabled
+    # endpoint), but catalog deletion still happened. Open the store in that
+    # case solely to remove vectors whose ids no longer exist.
+    if data_vdb is None and catalog_ids:
+        data_vdb = get_data_vdb(database_name=database_name)
+        existing_vector_ids = data_vdb.ids_by_database(database_name)
+    if existing_vector_ids is not None and catalog_ids:
+        stale_ids = sorted(existing_vector_ids - catalog_ids)
+        if stale_ids:
+            deleted = data_vdb.delete_by_ids(stale_ids)
+            logger.info(
+                "Removed %d stale table/column vector(s) for %s",
+                deleted,
+                database_name,
+            )
 
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)

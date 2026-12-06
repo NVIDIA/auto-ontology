@@ -54,6 +54,10 @@ export type ExplorationLink = {
 	source: string;
 	target: string;
 	queries: string[];
+	queryProfiles?: Array<{
+		sql: string;
+		profile: SqlQueryProfile | null;
+	}>;
 	/** True when this pair of tables is also (or only) linked by a foreign key. */
 	viaForeignKey?: boolean;
 	/** FK column pairs joining the two tables; empty for SQL-only links. */
@@ -175,6 +179,10 @@ export type DataGraphEdgeDto = {
 	source: string;
 	target: string;
 	queries: string[];
+	query_profiles: Array<{
+		sql: string;
+		profile: SqlQueryProfile | null;
+	}>;
 	via_foreign_key: boolean;
 	foreign_keys: DataGraphForeignKeyDto[];
 	relationship_types: string[];
@@ -185,10 +193,27 @@ export type DataExplorationGraph = {
 	links: DataGraphEdgeDto[];
 };
 
+/**
+ * Deterministic categories derived from a SQL statement's AST. These describe
+ * proven query structure, not inferred business intent.
+ */
+export type SqlQueryProfile = {
+	operation: string;
+	patterns: string[];
+	cte_count: number;
+	join_count: number;
+	union_count: number;
+	membership_count: number;
+	has_aggregation: boolean;
+	source_tables: string[];
+	target_tables: string[];
+};
+
 export type TableExplorationDetails = {
 	queries: Array<{
 		id: string;
 		sql: string;
+		profile: SqlQueryProfile | null;
 	}>;
 	terms: Array<{
 		id: string;
@@ -392,10 +417,9 @@ export type SqlExplorationDetails = {
  * SQL text and so shares that same Sql node — see `expandSqlNode`.
  *
  * `connection` is not a graph node at all — it stands in for a clicked
- * term↔term Semantic-layer edge itself (see `activeSemanticConnectionEntity`
- * in `ExplorationView.tsx`) — a clicked table↔table Data-layer edge no
- * longer shows anything at all. `relationshipTypes`/`connectionHops` below
- * are its only real payload.
+ * relationship edge (see `activeConnectionEntity` in `ExplorationView.tsx`).
+ * Data-layer connections expose their foreign-key column pairs; semantic
+ * connections expose the real hop chain between their endpoints.
  */
 export type ExpansionEntityKind =
 	| 'schema'
@@ -478,13 +502,25 @@ export type ExpansionEntity = {
 	 * every other kind.
 	 */
 	sqlText?: string;
+	/** Structural categories for a `sql` entity, shown beside its statement. */
+	sqlProfile?: SqlQueryProfile;
 	/**
 	 * A `connection` entity's own `ExplorationLink.relationshipTypes` — the
-	 * relationship kind(s) (`REPRESENTS`, `HAS_ATTRIBUTE`,
-	 * `SEMANTIC_FK`) reaching the two terms' shared table, same as drawn on
-	 * the Semantic-layer edge itself. `undefined` for every other kind.
+	 * relationship kind(s) behind a Data-layer edge (`SQL`, `FOREIGN_KEY`) or
+	 * reaching the two terms' shared table (`REPRESENTS`, `HAS_ATTRIBUTE`,
+	 * `SEMANTIC_FK`) on the Semantic layer. `undefined` for every other kind.
 	 */
 	relationshipTypes?: string[];
+	/** Which layer the clicked connection came from. */
+	connectionKind?: 'data' | 'semantic';
+	/**
+	 * Exact column pairs behind a Data-layer table connection. Empty for an
+	 * SQL-only edge. Each pair is oriented from `connectionSource` to
+	 * `connectionTarget`. `undefined` for every other kind.
+	 */
+	connectionForeignKeys?: ExplorationForeignKey[];
+	/** SQL statements behind a Data-layer connection, with their structural profiles. */
+	connectionQueries?: Array<{ sql: string; profile: SqlQueryProfile | null }>;
 	/**
 	 * A `connection` entity's own two Term endpoints — their raw ids (the
 	 * halves `id` above joins with a `:`) paired with their display names,
@@ -495,7 +531,7 @@ export type ExpansionEntity = {
 	connectionSource?: { id: string; name: string };
 	connectionTarget?: { id: string; name: string };
 	/**
-	 * A `connection` entity's own real hop chain, fetched from
+	 * A semantic `connection` entity's own real hop chain, fetched from
 	 * `explorationApi.getSemanticLinkPath` — `null` while that request is
 	 * still in flight (distinct from `[]`, an edge whose two terms
 	 * genuinely share no path). `undefined` for every other kind.

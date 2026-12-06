@@ -945,6 +945,100 @@ def fetch_all_terms_and_attributes(
     return terms, [dict(r) for r in store().query_read(statement)]
 
 
+def _fetch_terms_and_attributes_for_database(
+    database_name: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every semantic Term and ColumnAttribute represented in *database_name*.
+
+    This is the refresh input for source-owned value changes. Unlike the
+    glossary list it includes Term metadata directly and limits attributes to
+    tables in this database.
+    """
+    terms = [
+        dict(row)
+        for row in store().query_read(
+            select(
+                s.term.c.name,
+                s.term.c.description,
+                s.term.c.synonyms,
+                s.term.c.id,
+                func.array_agg(func.distinct(s.catalog_schema.c.name)).label(
+                    "schema_names"
+                ),
+            )
+            .select_from(
+                s.term.join(s.table__term, s.table__term.c.term_id == s.term.c.id)
+                .join(
+                    s.catalog_table,
+                    s.catalog_table.c.id == s.table__term.c.table_id,
+                )
+                .join(
+                    s.catalog_schema,
+                    s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+                )
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+            )
+            .where(
+                s.catalog_database.c.name == database_name,
+                s.term.c.source == SEMANTIC_SOURCE,
+            )
+            .group_by(s.term.c.id)
+            .order_by(s.term.c.id)
+        )
+    ]
+    attrs = [
+        dict(row)
+        for row in store().query_read(
+            select(
+                s.column_attribute.c.name,
+                s.column_attribute.c.description,
+                s.column_attribute.c.term_name,
+                s.column_attribute.c.source_column,
+                s.catalog_column.c.description.label("column_description"),
+                attribute_family_prefix(s.column_attribute.c.id).label("family_prefix"),
+                s.catalog_column.c.sample_values,
+                s.catalog_column.c.is_unique,
+                s.catalog_column.c.data_type.label("datatype"),
+                s.catalog_table.c.id.label("table_id"),
+                s.catalog_table.c.name.label("table_name"),
+                s.catalog_schema.c.name.label("schema_name"),
+                s.column_attribute.c.id,
+            )
+            .select_from(
+                s.column_attribute.join(
+                    s.column__has_attribute,
+                    s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+                )
+                .join(
+                    s.catalog_column,
+                    s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+                )
+                .join(
+                    s.catalog_table,
+                    s.catalog_table.c.id == s.catalog_column.c.table_id,
+                )
+                .join(
+                    s.catalog_schema,
+                    s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+                )
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+            )
+            .where(
+                s.catalog_database.c.name == database_name,
+                s.column_attribute.c.source == SEMANTIC_SOURCE,
+            )
+            .order_by(s.column_attribute.c.id)
+        )
+    ]
+    return terms, attrs
+
+
 def get_full_term_by_id(
     term_id: str,
     zone_ids: list[str] | None = None,
@@ -1287,6 +1381,38 @@ def _embedding_attrs_for_table(table_id: str):
     )
 
 
+def _embedding_input_from_table_attrs(
+    attrs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Add the owning column's current type to table-level embedding inputs.
+
+    The public DAL read retains its historical projection. This private adapter
+    fills ``datatype`` only where embedding text needs to distinguish a
+    LowCardinality vocabulary, and does so from ``catalog_column`` rather than
+    relying on a ColumnAttribute's stored type.
+    """
+    ids = [str(row["id"]) for row in attrs if row.get("id")]
+    if not ids:
+        return attrs
+    types = {
+        str(row["attribute_id"]): row["data_type"]
+        for row in store().query_read(
+            select(
+                s.column__has_attribute.c.attribute_id,
+                s.catalog_column.c.data_type,
+            )
+            .select_from(
+                s.column__has_attribute.join(
+                    s.catalog_column,
+                    s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+                )
+            )
+            .where(s.column__has_attribute.c.attribute_id.in_(ids))
+        )
+    }
+    return [{**row, "datatype": types.get(str(row.get("id")))} for row in attrs]
+
+
 def fetch_terms_and_attributes_for_table(
     table_id: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1314,8 +1440,8 @@ def fetch_terms_and_attributes_for_table(
         )
         .group_by(s.term.c.id)
     )
-    attrs = store().query_read(_embedding_attrs_for_table(table_id))
-    return [dict(r) for r in terms], [dict(r) for r in attrs]
+    attrs = [dict(r) for r in store().query_read(_embedding_attrs_for_table(table_id))]
+    return [dict(r) for r in terms], attrs
 
 
 def fetch_term_and_column_attributes_for_embedding(
@@ -1416,6 +1542,7 @@ def fetch_column_attribute_embedding_contexts_by_column_id(
             attribute_family_prefix(s.column_attribute.c.id).label("family_prefix"),
             s.catalog_column.c.sample_values,
             s.catalog_column.c.is_unique,
+            s.catalog_column.c.data_type.label("datatype"),
             s.catalog_table.c.id.label("table_id"),
             s.catalog_table.c.name.label("table_name"),
             s.catalog_schema.c.name.label("schema_name"),
@@ -1476,6 +1603,7 @@ def fetch_column_attribute_embedding_contexts_by_column_id(
                 "family_prefix": row["family_prefix"],
                 "sample_values": row["sample_values"],
                 "is_unique": row["is_unique"],
+                "datatype": row["datatype"],
                 "table_id": row["table_id"],
                 "table_name": row["table_name"],
                 "schema_name": row["schema_name"],

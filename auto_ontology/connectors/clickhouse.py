@@ -63,6 +63,8 @@ Example
 from __future__ import annotations
 
 import logging
+import os
+import re
 import threading
 import time
 from typing import Any, Optional
@@ -73,6 +75,7 @@ import pandas as pd
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.utils.sql_identifiers import quoted_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +148,75 @@ def _is_unknown_column(error: Exception) -> bool:
     """Whether *error* is ClickHouse rejecting a column name it does not know."""
     text = str(error).lower()
     return any(marker in text for marker in _UNKNOWN_COLUMN_MARKERS)
+
+
+# A view definition containing ``{name:Type}`` parameters cannot be described
+# through ``system.columns``. These helpers preserve ClickHouse's exact query
+# text through the first brace, then record each typed placeholder so the
+# metadata request can send an empty value of the declared type. Nested braces
+# in the ClickHouse type (for example ``Tuple(String, Array(UInt8))``) stay part
+# of that parameter's type until the matching closing brace.
+def _view_select(definition: str) -> str:
+    """Return the query portion of a ClickHouse ``CREATE VIEW ... AS`` body."""
+    marker = re.search(r"\bAS\b", definition, flags=re.IGNORECASE)
+    if marker is None:
+        raise ValueError("view definition has no AS query")
+    query = definition[marker.end() :].strip()
+    if not query:
+        raise ValueError("view definition has an empty AS query")
+    return query
+
+
+def _query_placeholders(query: str) -> list[tuple[str, str]]:
+    """Return the typed ``{name:Type}`` placeholders in source order."""
+    placeholders: list[tuple[str, str]] = []
+    position = 0
+    while position < len(query):
+        start = query.find("{", position)
+        if start < 0:
+            break
+        depth = 0
+        end = -1
+        for index in range(start, len(query)):
+            if query[index] == "{":
+                depth += 1
+            elif query[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+        if end < 0:
+            raise ValueError("unterminated ClickHouse query parameter")
+        match = re.fullmatch(
+            r"([A-Za-z_][A-Za-z0-9_]*):(.+)",
+            query[start + 1 : end].strip(),
+            flags=re.DOTALL,
+        )
+        if match is None:
+            raise ValueError(
+                f"unsupported ClickHouse brace syntax: {query[start : end + 1]!r}"
+            )
+        placeholders.append((match.group(1), match.group(2).strip()))
+        position = end + 1
+    return list(dict.fromkeys(placeholders))
+
+
+def _empty_value_for_type(data_type: str) -> str:
+    """Return a valid empty input for a ClickHouse query parameter type."""
+    normalized = data_type.strip()
+    lowered = normalized.casefold()
+    if lowered == "string":
+        return ""
+    if lowered.startswith("array(") and lowered.endswith(")"):
+        return "[]"
+    if lowered in {"bool", "boolean"}:
+        return "0"
+    if re.fullmatch(r"(?:u?int(?:8|16|32|64|128|256)|float(?:32|64))", lowered):
+        return "0"
+    if lowered.startswith("nullable(") and lowered.endswith(")"):
+        escaped = normalized.replace("'", "''")
+        return f"CAST(NULL, '{escaped}')"
+    raise ValueError(f"unsupported query parameter type: {data_type!r}")
 
 
 def _first(query: dict[str, list[str]], key: str) -> str | None:
@@ -342,6 +414,9 @@ class ClickHouseDatabase(SQLDatabase):
 
         self._lock = threading.RLock()
         self._client: httpx.Client | None = None
+        self._parameterized_view_queries: (
+            dict[tuple[str, str], tuple[str, dict[str, str]]] | None
+        ) = None
 
     # ------------------------------------------------------------------
     # Transport
@@ -385,6 +460,7 @@ class ClickHouseDatabase(SQLDatabase):
         sql: str,
         timeout_s: float | None = None,
         cap_rows: bool = True,
+        extra_params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Run *sql* over the HTTP interface and return the decoded JSON body.
 
@@ -407,6 +483,8 @@ class ClickHouseDatabase(SQLDatabase):
             "database": self._database_name,
             "default_format": "JSONCompact",
         }
+        if extra_params:
+            params.update(extra_params)
         if cap_rows:
             # Applied server-side, so a runaway query is bounded by work done
             # rather than by rows kept.
@@ -540,25 +618,7 @@ class ClickHouseDatabase(SQLDatabase):
         columns, behind nothing louder than a warning.
         """
         body = self._post(sql, timeout_s=timeout_s, cap_rows=cap_rows)
-        meta = body.get("meta") or []
-        if not meta:
-            return pd.DataFrame()
-        columns = [str(descriptor.get("name") or "") for descriptor in meta]
-        types = [str(descriptor.get("type") or "") for descriptor in meta]
-        rows: list[list[Any]] = list(body.get("data") or [])
-
-        # ClickHouse reports the break as a flag on the response rather than as
-        # an error, so without this a truncated answer is indistinguishable from
-        # a complete one.
-        if cap_rows and len(rows) >= self._max_rows:
-            logger.warning(
-                "ClickHouse result truncated at max_rows=%s; add a LIMIT or raise "
-                "max_rows on the connection. Statement: %s",
-                self._max_rows,
-                sql,
-            )
-
-        return _coerce_datetimes(pd.DataFrame(rows, columns=columns), columns, types)
+        return self._frame_from_body(body, cap_rows=cap_rows)
 
     def _introspect(self, sql: str) -> pd.DataFrame:
         """Run a metadata query against the ``system`` tables, uncapped."""
@@ -605,7 +665,7 @@ class ClickHouseDatabase(SQLDatabase):
         return frame
 
     def get_columns(self) -> pd.DataFrame:
-        """Return the bound database's columns.
+        """Return the bound database's columns, including view output columns.
 
         Nullability is derived from the type annotation rather than selected:
         ClickHouse encodes it in the type (``Nullable(String)``) and its
@@ -613,6 +673,14 @@ class ClickHouseDatabase(SQLDatabase):
         ``UInt8`` and a ``'YES'``/``'NO'`` string across versions, so reading
         the type is both stabler and the only source that survives a
         ``LowCardinality`` wrapper.
+
+        ``system.columns`` omits the output columns of views that contain
+        ``{name:Type}`` query parameters. Such a view cannot be described until
+        the values are supplied, and reporting it without columns would make
+        the whole extraction fail its coverage check. Select its result shape
+        through a wrapping ``LIMIT 0`` query, and provide an empty value of the
+        declared type for each placeholder. The wrapper forces result metadata
+        before execution, and no source row is read.
         """
         frame = self._introspect(f"""
             SELECT
@@ -634,13 +702,320 @@ class ClickHouseDatabase(SQLDatabase):
             "ordinal_position",
         ]
         if frame.empty:
-            return pd.DataFrame(columns=columns)
+            frame = pd.DataFrame(
+                columns=[
+                    "table_schema",
+                    "table_name",
+                    "column_name",
+                    "data_type",
+                    "ordinal_position",
+                ]
+            )
+        frame = self._with_parameterized_view_columns(frame)
         # Built with ``astype(bool)`` so the column is a real bool dtype rather
         # than an object column of Python bools; see ``test_nullability.py``.
         frame["is_nullable"] = frame["data_type"].map(_is_nullable).astype(bool)
         # Reindexed rather than returned as-is: ``is_nullable`` was appended
         # above, so without this it trails ``ordinal_position``.
         return frame[columns]
+
+    def _with_parameterized_view_columns(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """Add result columns for ClickHouse views missing catalog metadata.
+
+        A parameterized view is absent from ``system.columns`` on current
+        ClickHouse versions, even though the view is present in
+        ``system.tables``. Query records the parameters in their original text,
+        rather than only their names, because the type is needed to send a
+        valid empty value. Unknown or malformed placeholder syntax fails that
+        one view's inference and leaves it absent from *frame*; the shared
+        catalog coverage check then rejects ingestion instead of publishing a
+        relation whose columns are unknown.
+        """
+        views = self._query(f"""
+            SELECT
+                database AS table_schema,
+                name AS table_name,
+                create_table_query AS view_definition
+            FROM system.tables
+            WHERE {self._database_predicate()}
+              AND is_temporary = 0
+              AND engine IN ({", ".join(_quoted_literal(name) for name in sorted(_VIEW_ENGINES))})
+            ORDER BY table_schema, table_name
+        """)
+        if views.empty:
+            return frame
+
+        described = {
+            (str(row.table_schema), str(row.table_name))
+            for row in frame.itertuples(index=False)
+        }
+        missing = [
+            row
+            for row in views.itertuples(index=False)
+            if (str(row.table_schema), str(row.table_name)) not in described
+        ]
+        if not missing:
+            return frame
+
+        inferred: list[dict[str, Any]] = []
+        for view in missing:
+            schema = str(view.table_schema)
+            table = str(view.table_name)
+            try:
+                result_columns = self._parameterized_view_columns(
+                    schema, table, str(view.view_definition or "")
+                )
+            except ClickHouseError:
+                logger.warning(
+                    "Could not infer columns for parameterized ClickHouse view %s.%s",
+                    schema,
+                    table,
+                    exc_info=True,
+                )
+                continue
+            except ValueError as error:
+                logger.warning(
+                    "Could not parse parameterized ClickHouse view %s.%s: %s",
+                    schema,
+                    table,
+                    error,
+                )
+                continue
+            inferred.extend(
+                {
+                    "table_schema": schema,
+                    "table_name": table,
+                    "column_name": column["name"],
+                    "data_type": column["type"],
+                    "ordinal_position": position,
+                }
+                for position, column in enumerate(result_columns, start=1)
+            )
+
+        if not inferred:
+            return frame
+        return pd.concat([frame, pd.DataFrame(inferred)], ignore_index=True)
+
+    def _parameterized_view_columns(
+        self, schema: str, table: str, definition: str
+    ) -> list[dict[str, str]]:
+        """Return a parameterized view's output columns from result metadata."""
+        view_query = _view_select(definition)
+        placeholders = _query_placeholders(view_query)
+        if not placeholders:
+            raise ValueError("view definition has no typed query parameters")
+
+        params = {
+            f"param_{name}": _empty_value_for_type(data_type)
+            for name, data_type in placeholders
+        }
+        # A wildcard SELECT directly over the view returns
+        # EMPTY_LIST_OF_COLUMNS_QUERIED for this shape. Wrapping the complete
+        # stored query preserves its SQL and lets the server report projection
+        # metadata; LIMIT 0 guarantees no source row is read.
+        body = self._post(
+            f"SELECT * FROM ({view_query}) LIMIT 0",
+            timeout_s=30,
+            cap_rows=False,
+            extra_params=params,
+        )
+        meta = body.get("meta") or []
+        columns = [
+            {"name": str(item.get("name") or ""), "type": str(item.get("type") or "")}
+            for item in meta
+        ]
+        if not columns or any(
+            not column["name"] or not column["type"] for column in columns
+        ):
+            raise ValueError(
+                f"ClickHouse returned incomplete result metadata for {schema}.{table}"
+            )
+        return columns
+
+    def sampled_table(
+        self,
+        schema: str | None,
+        table: str,
+        *,
+        columns: list[str] | None,
+        limit: int,
+        timeout_s: float | None = None,
+    ) -> pd.DataFrame:
+        """Sample a table, expanding a parameterized view before execution."""
+        parameters = self._view_parameters(schema, table)
+        if parameters is None:
+            return super().sampled_table(
+                schema,
+                table,
+                columns=columns,
+                limit=limit,
+                timeout_s=timeout_s,
+            )
+        view_query, extra_params = parameters
+        selected = (
+            "*"
+            if columns is None
+            else ", ".join(quoted_identifier(name, self.dialect) for name in columns)
+        )
+        body = self._post(
+            f"SELECT {selected} FROM ({view_query}) LIMIT {limit}",
+            timeout_s=timeout_s,
+            cap_rows=True,
+            extra_params=extra_params,
+        )
+        return self._frame_from_body(body, cap_rows=True)
+
+    def _frame_from_body(self, body: dict[str, Any], *, cap_rows: bool) -> pd.DataFrame:
+        """Decode a JSONCompact response shared by the query paths."""
+        meta = body.get("meta") or []
+        if not meta:
+            return pd.DataFrame()
+        columns = [str(descriptor.get("name") or "") for descriptor in meta]
+        types = [str(descriptor.get("type") or "") for descriptor in meta]
+        rows: list[list[Any]] = list(body.get("data") or [])
+        if cap_rows and len(rows) >= self._max_rows:
+            logger.warning(
+                "ClickHouse result truncated at max_rows=%s; add a LIMIT or raise "
+                "max_rows on the connection.",
+                self._max_rows,
+            )
+        return _coerce_datetimes(pd.DataFrame(rows, columns=columns), columns, types)
+
+    def _view_parameters(
+        self, schema: str | None, table: str
+    ) -> tuple[str, dict[str, str]] | None:
+        """Return a parameterized view query and its empty typed bindings.
+
+        ``None`` means the relation has no typed query parameters and should
+        use the connector's ordinary table query.
+        """
+        if schema is None:
+            return None
+        if self._parameterized_view_queries is None:
+            self._parameterized_view_queries = self._load_parameterized_view_queries()
+        return self._parameterized_view_queries.get((schema, table))
+
+    def _load_parameterized_view_queries(
+        self,
+    ) -> dict[tuple[str, str], tuple[str, dict[str, str]]]:
+        """Read every view definition once for parameterized sampling.
+
+        The catalog normally calls ``get_columns`` first, which already tests
+        parameterized views with ``LIMIT 0``. Profiling then needs the same
+        stored query and bindings, so caching this metadata avoids reopening
+        every relation while compiling hundreds of ordinary tables.
+        """
+        body = self._post(
+            f"""
+            SELECT
+                database AS table_schema,
+                name AS table_name,
+                create_table_query AS view_definition
+            FROM system.tables
+            WHERE {self._database_predicate()}
+              AND is_temporary = 0
+              AND engine IN ({
+                ", ".join(_quoted_literal(name) for name in sorted(_VIEW_ENGINES))
+            })
+            ORDER BY table_schema, table_name
+            """,
+            timeout_s=30,
+            cap_rows=False,
+        )
+        definitions = self._frame_from_body(body, cap_rows=False)
+        queries: dict[tuple[str, str], tuple[str, dict[str, str]]] = {}
+        for row in definitions.itertuples(index=False):
+            schema = str(row.table_schema)
+            table = str(row.table_name)
+            try:
+                view_query = _view_select(str(row.view_definition or ""))
+                placeholders = _query_placeholders(view_query)
+                if not placeholders:
+                    continue
+                bindings = {
+                    f"param_{name}": _empty_value_for_type(data_type)
+                    for name, data_type in placeholders
+                }
+            except ValueError as error:
+                logger.warning(
+                    "Could not prepare parameterized view %s.%s for sampling: %s",
+                    schema,
+                    table,
+                    error,
+                )
+                continue
+            queries[(schema, table)] = (view_query, bindings)
+        return queries
+
+    def get_low_cardinality_values(
+        self, columns: pd.DataFrame | None
+    ) -> dict[tuple[str, str, str], list[Any]]:
+        """Read every non-null value of the requested ``LowCardinality`` columns.
+
+        ClickHouse exposes the declared wrapper through ``system.columns`` but
+        not the values held in the per-part dictionaries. ``groupUniqArray`` is
+        still one scan of the compact column and returns its complete distinct
+        set, rather than the first N rows or an arbitrary sample. One statement
+        covers all requested columns on a table.
+
+        The result is keyed by ``(schema, table, column)``. A failed table is
+        logged and omitted so one unreadable relation does not prevent value
+        discovery for the rest of the database. Callers must treat an omitted
+        key as unavailable, never as an empty value set.
+        """
+        required = {"table_schema", "table_name", "column_name", "data_type"}
+        if columns is None or columns.empty or not required.issubset(columns.columns):
+            return {}
+
+        grouped: dict[tuple[str, str], list[str]] = {}
+        for row in columns.to_dict(orient="records"):
+            data_type = str(row.get("data_type") or "").strip().casefold()
+            if not data_type.startswith("lowcardinality("):
+                continue
+            schema = str(row.get("table_schema") or "")
+            table = str(row.get("table_name") or "")
+            column = str(row.get("column_name") or "")
+            if not table or not column:
+                continue
+            table_filter = getattr(self, "table_filter", None)
+            if table_filter is not None and not table_filter.keep(table):
+                continue
+            names = grouped.setdefault((schema, table), [])
+            if column not in names:
+                names.append(column)
+
+        values: dict[tuple[str, str, str], list[Any]] = {}
+        for (schema, table), names in sorted(grouped.items()):
+            aliases = [f"__lc_{index}" for index in range(len(names))]
+            selected = ", ".join(
+                "arrayFilter(x -> isNotNull(x), "
+                f"groupUniqArray({quoted_identifier(name, self.dialect)})) "
+                f"AS {quoted_identifier(alias, self.dialect)}"
+                for name, alias in zip(names, aliases)
+            )
+            qualified = self.qualify(schema or None, table)
+            try:
+                frame = self._query(
+                    f"SELECT {selected} FROM {qualified}",
+                    timeout_s=120,
+                    cap_rows=False,
+                )
+            except ClickHouseError as error:
+                logger.warning(
+                    "Could not read LowCardinality values from %s: %s",
+                    qualified,
+                    error,
+                )
+                continue
+            if frame.empty:
+                continue
+            row = frame.iloc[0]
+            for name, alias in zip(names, aliases):
+                raw = row.get(alias)
+                if raw is None:
+                    continue
+                values[(schema, table, name)] = list(raw)
+        return values
 
     def get_views(self) -> pd.DataFrame:
         """Return view definitions from ``system.tables``.
@@ -778,11 +1153,26 @@ class ClickHouseDatabase(SQLDatabase):
         a failure here is reported as "no history" rather than as an ingestion
         error.
 
+        Set ``CLICKHOUSE_QUERY_HISTORY=false`` to skip this optional input
+        entirely and avoid parsing history from query builders whose SQL is
+        not understood by the catalog parser.
+
         Only ``QueryFinish`` rows are returned: a ``QueryStart`` row is the
         same statement logged twice, and the exception rows are queries that
         never produced a result, so neither is evidence of how the data is
         actually used.
         """
+        if os.environ.get("CLICKHOUSE_QUERY_HISTORY", "true").strip().lower() in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }:
+            logger.info(
+                "ClickHouse query history disabled for %s",
+                self._base_url,
+            )
+            return pd.DataFrame(columns=["end_time", "query_text"])
         try:
             frame = self._introspect(f"""
                 SELECT

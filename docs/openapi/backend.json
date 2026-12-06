@@ -1823,6 +1823,13 @@
             "title": "Queries",
             "type": "array"
           },
+          "query_profiles": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationQueryProfile"
+            },
+            "title": "Query Profiles",
+            "type": "array"
+          },
           "relationship_types": {
             "items": {
               "type": "string"
@@ -1984,6 +1991,31 @@
           "type"
         ],
         "title": "ExplorationLinkPathNode",
+        "type": "object"
+      },
+      "ExplorationQueryProfile": {
+        "additionalProperties": true,
+        "description": "One SQL statement behind an Exploration edge and its AST categories.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SqlQueryProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sql": {
+            "title": "Sql",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sql"
+        ],
+        "title": "ExplorationQueryProfile",
         "type": "object"
       },
       "ExplorationRelatedNode": {
@@ -4700,6 +4732,67 @@
         "title": "SqlExpressionValidationResult",
         "type": "object"
       },
+      "SqlQueryProfile": {
+        "additionalProperties": true,
+        "description": "Deterministic structural facts about a stored SQL statement.\n\n``patterns`` describes query shapes, not business intent: for example,\n``DIRECT_JOIN`` proves an explicit join clause, while ``MEMBERSHIP`` proves\nan ``IN``/``EXISTS`` relationship. Source and target tables are names read\nfrom the statement, not catalog ids.",
+        "properties": {
+          "cte_count": {
+            "default": 0,
+            "title": "Cte Count",
+            "type": "integer"
+          },
+          "has_aggregation": {
+            "default": false,
+            "title": "Has Aggregation",
+            "type": "boolean"
+          },
+          "join_count": {
+            "default": 0,
+            "title": "Join Count",
+            "type": "integer"
+          },
+          "membership_count": {
+            "default": 0,
+            "title": "Membership Count",
+            "type": "integer"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "patterns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Patterns",
+            "type": "array"
+          },
+          "source_tables": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Tables",
+            "type": "array"
+          },
+          "target_tables": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Target Tables",
+            "type": "array"
+          },
+          "union_count": {
+            "default": 0,
+            "title": "Union Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "SqlQueryProfile",
+        "type": "object"
+      },
       "SqlValidationResult": {
         "additionalProperties": true,
         "description": "``/custom-analyses/validate`` \u2014 a parse failure is a 422, not ``valid: false``.",
@@ -4917,11 +5010,21 @@
       },
       "TableSqlQuery": {
         "additionalProperties": true,
-        "description": "A stored SQL query that references the table.\n\n``sql`` is nullable: unlike the other Sql reads in ``auto_ontology/dal/exploration``\nthis query has no ``_NON_EMPTY_SQL`` filter, so a Sql node with a null or\nblank ``sql_full_query`` reaches the response. Declaring it required would\nturn that row into a 500 for the whole table-detail modal.",
+        "description": "A stored SQL query that references the table.\n\n``sql`` is nullable: unlike the other Sql reads in ``auto_ontology/dal/exploration``\nthis query has no ``_NON_EMPTY_SQL`` filter, so a Sql node with a null or\nblank ``sql_full_query`` reaches the response. Declaring it required would\nturn that row into a 500 for the whole table-detail modal.\n\n``profile`` is derived at read time from the statement's AST. It is absent\nfor SQL the configured dialects cannot parse, rather than inferred from\nkeywords.",
         "properties": {
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SqlQueryProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "sql": {
             "anyOf": [

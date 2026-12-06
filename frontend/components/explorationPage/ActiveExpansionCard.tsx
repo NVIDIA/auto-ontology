@@ -16,6 +16,7 @@ import { TextVariant } from '@/enums/text';
 import type {
 	ExpansionEntity,
 	ExpansionEntityKind,
+	ExplorationForeignKey,
 	ExplorationLinkPathHopDto,
 } from '@/types/exploration';
 
@@ -140,9 +141,207 @@ const PathChain = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
 	);
 };
 
+/** Human-readable labels for the deterministic SQL AST categories. */
+const SQL_PATTERN_LABELS: Record<string, string> = {
+	DIRECT_JOIN: 'Direct join',
+	MEMBERSHIP: 'IN / EXISTS membership',
+	UNION_COMPATIBLE: 'UNION-compatible',
+	LINEAGE_OR_MUTATION: 'Data lineage or mutation',
+	CTE_PIPELINE: 'CTE pipeline',
+	AGGREGATION: 'Aggregation',
+	TABLE_REFERENCE: 'Table reference',
+};
+
+const SQL_OPERATION_LABELS: Record<string, string> = {
+	SELECT: 'Select',
+	INSERT_SELECT: 'Insert into … select',
+	INSERT: 'Insert',
+	UPDATE: 'Update',
+	DELETE: 'Delete',
+	CREATE: 'Create',
+	SET_OPERATION: 'Set operation',
+};
+
+/** Structural query facts displayed with an expanded SQL node. */
+const SqlProfileDetails = ({
+	profile,
+}: {
+	profile: NonNullable<ExpansionEntity['sqlProfile']>;
+}) => {
+	const facts = [
+		profile.join_count > 0 ? `${profile.join_count} join${profile.join_count === 1 ? '' : 's'}` : null,
+		profile.cte_count > 0 ? `${profile.cte_count} CTE${profile.cte_count === 1 ? '' : 's'}` : null,
+		profile.union_count > 0
+			? `${profile.union_count} union${profile.union_count === 1 ? '' : 's'}`
+			: null,
+		profile.membership_count > 0
+			? `${profile.membership_count} membership check${profile.membership_count === 1 ? '' : 's'}`
+			: null,
+		profile.has_aggregation ? 'aggregation' : null,
+	].filter((fact): fact is string => fact != null);
+
+	return (
+		<div className="flex flex-col gap-2">
+			<PropertyRow
+				label="Query type"
+				value={SQL_OPERATION_LABELS[profile.operation] ?? profile.operation}
+			/>
+			<PropertyRow
+				label="Relationship patterns"
+				value={profile.patterns
+					.map((pattern) => SQL_PATTERN_LABELS[pattern] ?? pattern)
+					.join(', ')}
+			/>
+			{facts.length > 0 && <PropertyRow label="Structure" value={facts.join(' · ')} />}
+			{profile.target_tables.length > 0 && (
+				<PropertyRow
+					label="Target table"
+					value={profile.target_tables.join(', ')}
+					monospace
+				/>
+			)}
+		</div>
+	);
+};
+
+/** A compact inline state for connections that have no join columns. */
+const InlineState = ({ title }: { title: string }) => (
+	<div className="rounded-lg border border-zinc-200 px-3 py-2 text-xs text-secondary dark:border-zinc-700 dark:text-zinc-400">
+		{title}
+	</div>
+);
+
+/** Aggregate and per-query categories behind a Data-layer SQL connection. */
+const SqlConnectionProfiles = ({
+	queries,
+}: {
+	queries: NonNullable<ExpansionEntity['connectionQueries']>;
+}) => {
+	if (queries.length === 0) return null;
+	const patternCounts = new Map<string, number>();
+	queries.forEach(({ profile }) => {
+		profile?.patterns.forEach((pattern) => {
+			patternCounts.set(pattern, (patternCounts.get(pattern) ?? 0) + 1);
+		});
+	});
+	const classified = [...patternCounts.entries()]
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([pattern, count]) => `${SQL_PATTERN_LABELS[pattern] ?? pattern} (${count})`);
+
+	return (
+		<>
+			<PropertyRow
+				label="Connection types"
+				value={
+					classified.length > 0
+						? classified.join(', ')
+						: 'No structural profile available'
+				}
+			/>
+			<details className="rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
+				<summary className="cursor-pointer text-xs font-medium text-body dark:text-zinc-300">
+					Queries ({queries.length})
+				</summary>
+				<div className="mt-2 flex flex-col gap-2">
+					{queries.map((query, index) => (
+						<div
+							key={`${query.sql.slice(0, 80)}:${index}`}
+							className="rounded-md bg-zinc-100 px-2 py-1.5 text-[10px] dark:bg-zinc-950"
+						>
+							{query.profile != null ? (
+								<>
+									<div className="font-medium text-body dark:text-zinc-200">
+										{SQL_OPERATION_LABELS[query.profile.operation] ?? query.profile.operation}
+									</div>
+									<div className="text-secondary dark:text-zinc-400">
+										{query.profile.patterns
+											.map((pattern) => SQL_PATTERN_LABELS[pattern] ?? pattern)
+											.join(', ')}
+									</div>
+								</>
+							) : (
+								<span className="text-secondary dark:text-zinc-400">
+									Unclassified SQL
+								</span>
+							)}
+						</div>
+					))}
+				</div>
+				<div className="mt-2 flex flex-col gap-2">
+					{queries.map((query, index) => (
+						<SqlBlock key={`sql:${index}`} sql={query.sql} />
+					))}
+				</div>
+			</details>
+		</>
+	);
+};
+
+/** The exact column pairs behind a clicked Data-layer table connection. */
+const DataConnectionDetails = ({
+	foreignKeys,
+	queries,
+	sourceName,
+	targetName,
+}: {
+	foreignKeys: ExplorationForeignKey[];
+	queries: NonNullable<ExpansionEntity['connectionQueries']>;
+	sourceName: string;
+	targetName: string;
+}) => {
+	return (
+		<div className="flex flex-col gap-2">
+			{foreignKeys.length === 0 && (
+				<InlineState title="Shared SQL connection. No join-column relationship is stored for this table pair." />
+			)}
+			{foreignKeys.length > 0 && (
+				<Text as="p" variant={TextVariant.Caption}>
+					Join columns
+				</Text>
+			)}
+			{foreignKeys.map((foreignKey, index) => (
+				<div
+					key={`${foreignKey.sourceColumn}:${foreignKey.targetColumn}:${index}`}
+					className="rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700"
+				>
+					<div className="grid grid-cols-[1fr_auto_1fr] items-start gap-2 font-mono text-xs text-body dark:text-zinc-300">
+						<div className="wrap-anywhere">
+							<div className="mb-0.5 text-[10px] font-sans text-secondary dark:text-zinc-400">
+								{sourceName}
+							</div>
+							{foreignKey.sourceColumn}
+						</div>
+						<span className="pt-4 text-secondary" aria-label="joins to">
+							→
+						</span>
+						<div className="wrap-anywhere">
+							<div className="mb-0.5 text-[10px] font-sans text-secondary dark:text-zinc-400">
+								{targetName}
+							</div>
+							{foreignKey.targetColumn}
+						</div>
+					</div>
+					{foreignKey.sourceSampleValues != null &&
+						foreignKey.targetSampleValues != null && (
+							<div className="mt-2 grid grid-cols-2 gap-2 border-t border-zinc-200 pt-2 text-[10px] text-secondary dark:border-zinc-700 dark:text-zinc-400">
+								<span className="wrap-anywhere">
+									Samples: {foreignKey.sourceSampleValues.join(', ') || '—'}
+								</span>
+								<span className="wrap-anywhere">
+									Samples: {foreignKey.targetSampleValues.join(', ') || '—'}
+								</span>
+							</div>
+						)}
+				</div>
+			))}
+			<SqlConnectionProfiles queries={queries} />
+		</div>
+	);
+};
+
 /**
- * The real path connecting a `connection` entity's two terms — `null`
- * while `ExplorationView`'s `getSemanticLinkPath` request is still in
+ * The real path connecting a semantic `connection` entity's two terms —
+ * `null` while `ExplorationView`'s `getSemanticLinkPath` request is still in
  * flight, `[]` on the (now rare — see `find_term_link_path`'s own doc
  * comment) case where they genuinely share no traceable path.
  */
@@ -192,11 +391,12 @@ type ActiveExpansionCardProps = {
  * query text via `SqlBlock` instead of the plain-text Description row
  * every other kind gets. A `connection` entity is the odd one out — not a
  * graph node, but a clicked Semantic-layer term↔term *edge* itself (see
- * `activeSemanticConnectionEntity` in `ExplorationView.tsx`); it shows the
- * real hop chain connecting the two terms in place of a Description, ends
- * with one "ID" row per Term endpoint (`connectionSource`/`connectionTarget`)
- * instead of a single row for the raw composite `id`, and skips the "View"
- * button entirely since it doesn't name a single entity to view.
+ * `activeConnectionEntity` in `ExplorationView.tsx`); a Semantic connection
+ * shows its real hop chain, while a Data connection shows the exact join
+ * columns carried by the edge. Both end with one "ID" row per endpoint
+ * (`connectionSource`/`connectionTarget`) instead of a single row for the
+ * raw composite `id`, and skip the "View" button since the edge does not
+ * name one entity to view.
  */
 export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCardProps) => (
 	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
@@ -248,10 +448,29 @@ export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCa
 				{node.kind === 'columnAttribute' && node.relationshipType != null && (
 					<PropertyRow label="Relationship" value={node.relationshipType} monospace />
 				)}
+				{node.kind === 'connection' && (node.relationshipTypes?.length ?? 0) > 0 && (
+					<PropertyRow
+						label="Relationship type"
+						value={(node.relationshipTypes ?? []).join(', ')}
+						monospace
+					/>
+				)}
 				{node.kind === 'sql' ? (
-					<SqlBlock sql={node.sqlText ?? ''} />
+					<>
+						{node.sqlProfile != null && <SqlProfileDetails profile={node.sqlProfile} />}
+						<SqlBlock sql={node.sqlText ?? ''} />
+					</>
 				) : node.kind === 'connection' ? (
-					<ConnectionDetails hops={node.connectionHops} />
+					node.connectionForeignKeys != null ? (
+						<DataConnectionDetails
+							foreignKeys={node.connectionForeignKeys ?? []}
+							queries={node.connectionQueries ?? []}
+							sourceName={node.connectionSource?.name ?? 'Source table'}
+							targetName={node.connectionTarget?.name ?? 'Target table'}
+						/>
+					) : (
+						<ConnectionDetails hops={node.connectionHops} />
+					)
 				) : (
 					<PropertyRow
 						label="Description"

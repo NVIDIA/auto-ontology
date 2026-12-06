@@ -999,6 +999,22 @@ def test_terms_and_attributes_for_table(world) -> None:
     assert [row["name"] for row in attrs] == [f"{world.prefix}-order-id"]
 
 
+def test_table_embedding_adapter_adds_the_columns_current_type(world) -> None:
+    world.table("alerts", columns=("severity",))
+    world.term("Alert", represents=("alerts",))
+    world.column_attribute("severity", "Alert", table="alerts", column="severity")
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["alerts.severity"])
+        .values(data_type="LowCardinality(String)")
+    )
+    _, attrs = t.fetch_terms_and_attributes_for_table(world.tables["alerts"])
+
+    enriched = t._embedding_input_from_table_attrs(attrs)
+
+    assert enriched[0]["datatype"] == "LowCardinality(String)"
+
+
 def test_term_and_attributes_for_embedding(world) -> None:
     world.table("orders", columns=("id",))
     term = world.term("Order", represents=("orders",))
@@ -1008,6 +1024,23 @@ def test_term_and_attributes_for_embedding(world) -> None:
     assert row["name"] == f"{world.prefix}-Order"
     assert row["database_name"] == world.prefix
     assert [a["name"] for a in attrs] == [f"{world.prefix}-order-id"]
+
+
+def test_embedding_context_carries_the_current_column_type(world) -> None:
+    world.table("alerts", columns=("severity",))
+    world.term("Alert", represents=("alerts",))
+    world.column_attribute("severity", "Alert", table="alerts", column="severity")
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["alerts.severity"])
+        .values(data_type="LowCardinality(String)")
+    )
+
+    contexts = t.fetch_column_attribute_embedding_contexts_by_column_id(
+        world.columns["alerts.severity"]
+    )
+
+    assert contexts[0][1][0]["datatype"] == "LowCardinality(String)"
 
 
 def test_embedding_context_for_a_missing_term_is_none() -> None:

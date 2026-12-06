@@ -46,7 +46,10 @@ from auto_ontology.dal.term_families import (
     fetch_table_families,
     replace_term_families,
 )
-from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+from auto_ontology.dal.terms import (
+    _embedding_input_from_table_attrs,
+    fetch_terms_and_attributes_for_table,
+)
 from auto_ontology.semantic.embed import SemanticEmbedder
 
 logger = logging.getLogger(__name__)
@@ -322,6 +325,7 @@ def _reembed_moved_tables(
     for table_id in moved:
         try:
             _, attrs = fetch_terms_and_attributes_for_table(table_id)
+            attrs = _embedding_input_from_table_attrs(attrs)
             for attr in attrs:
                 embedder.vdb.delete_by_id(attr["id"])
             embedder.embed_column_attributes(attrs)

@@ -63,7 +63,15 @@ export const sampleValuesEditable = (dataType: string | null | undefined): boole
 	) {
 		return false;
 	}
-	const base = lowered.split('(')[0];
+	let inner = lowered;
+	// ClickHouse dictionary types are ordinary string values to this editor.
+	while (
+		(inner.startsWith('lowcardinality(') || inner.startsWith('nullable(')) &&
+		inner.endsWith(')')
+	) {
+		inner = inner.slice(inner.indexOf('(') + 1, -1).trim();
+	}
+	const base = inner.split('(')[0];
 	return (base.match(TYPE_TOKEN) ?? []).some((token) => TEXT_TYPES.has(token));
 };
 

@@ -31,6 +31,7 @@ def test_table_failure_message_caps_names_but_retains_the_full_list() -> None:
     assert "and 5 more" in str(error)
 
 
+@patch("auto_ontology.semantic.pipeline.fetch_databases")
 @patch("auto_ontology.semantic.pipeline.process_table")
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")
 @patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
@@ -40,8 +41,10 @@ def test_compile_processes_all_tables(
     _mock_summary: MagicMock,
     mock_fetch_ctx: MagicMock,
     mock_process: MagicMock,
+    _mock_databases: MagicMock,
 ) -> None:
     """Two tables → two process_table calls → count == 2."""
+    _mock_databases.return_value = [{"name": "dbx"}]
     mock_fetch_tables.return_value = [
         {"id": "t1", "name": "orders", "description": ""},
         {"id": "t2", "name": "customers", "description": ""},
@@ -387,3 +390,28 @@ def test_table_aggregations_follow_their_own_flag_only(
     assert mock_process.call_args.kwargs["extract_table_sql_attributes"] is expected
     # The history flag belongs to the cross-table pass, not to the per-table one.
     assert "sql_attributes_from_history_enabled" not in reads
+
+
+@patch("auto_ontology.semantic.pipeline.fetch_databases")
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term", return_value=[])
+def test_compile_rejects_database_absent_from_catalog(
+    _mock_fetch_tables: MagicMock,
+    mock_fetch_databases: MagicMock,
+) -> None:
+    """A failed ingest must not be logged as a successful zero-table pass."""
+    mock_fetch_databases.return_value = [{"name": "events"}]
+
+    with pytest.raises(RuntimeError, match="no ingested catalog tables"):
+        compile_semantic_layer("pcq")
+
+
+@patch("auto_ontology.semantic.pipeline.fetch_databases")
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term", return_value=[])
+def test_compile_accepts_settled_catalog(
+    _mock_fetch_tables: MagicMock,
+    mock_fetch_databases: MagicMock,
+) -> None:
+    """A populated database with no pending tables is a legitimate zero."""
+    mock_fetch_databases.return_value = [{"name": "events"}]
+
+    assert compile_semantic_layer("events") == 0

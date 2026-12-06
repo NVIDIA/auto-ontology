@@ -54,8 +54,10 @@ class _Fake(SQLDatabase):
 
     def __init__(self, connection_string: str = "x") -> None:
         self.closed = False
+        self.statements: list[str] = []
 
     def execute(self, sql: str, parameters: list | None = None) -> pd.DataFrame:
+        self.statements.append(sql)
         return pd.DataFrame()
 
     def get_tables(self) -> pd.DataFrame:
@@ -101,6 +103,16 @@ def test_context_manager_closes_even_when_the_body_raises() -> None:
         with db:
             raise ValueError("boom")
     assert db.closed is True
+
+
+def test_low_cardinality_discovery_defaults_to_unavailable() -> None:
+    assert _Fake().get_low_cardinality_values(pd.DataFrame()) == {}
+
+
+def test_table_sampling_defaults_to_a_bounded_relation_query() -> None:
+    db = _Fake()
+    db.sampled_table("public", "orders", columns=None, limit=1000)
+    assert db.statements == ['SELECT * FROM "public"."orders" LIMIT 1000']
 
 
 def test_get_queries_defaults_to_24_hours() -> None:

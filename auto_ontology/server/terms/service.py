@@ -168,7 +168,6 @@ def update_column_attribute(
 
     embedder = build_semantic_embedder(row.get("database_name") or "", reset=False)
     if embedder is not None:
-        embedder.vdb.delete_by_id(attr_id)
         attr = {
             "id": row["id"],
             "name": row["name"],
@@ -196,6 +195,7 @@ def refresh_term_embeddings(term_id: str, *, refresh_dependent_attrs: bool) -> N
     )
     if term is None:
         return
+    column_attrs = terms_dal._embedding_input_from_table_attrs(column_attrs)
 
     embedder = build_semantic_embedder(term.get("database_name") or "", reset=False)
     if embedder is None:

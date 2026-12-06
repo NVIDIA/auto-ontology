@@ -33,8 +33,9 @@ from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture(scope="module")
 def require_schema():
+    """Request the database explicitly from tests that need its fixtures."""
     if not os.environ.get("POSTGRES_USER"):
         pytest.skip("POSTGRES_* not set")
     try:
@@ -122,7 +123,7 @@ class World:
 
 
 @pytest.fixture
-def world():
+def world(require_schema):
     w = World(f"x-{uuid.uuid4().hex[:8]}")
     yield w
     for zone_id in w.zones.values():
@@ -221,6 +222,19 @@ def test_degrees_survive_truncation(graph) -> None:
     assert node["relationship_count"] == page["total"]
 
 
+def test_fk_column_pairs_queries_both_declared_and_semantic_links() -> None:
+    """The data-edge column payload includes inferred links, not only DDL FKs.
+
+    This compile-only assertion needs no database, while the populated edge
+    test below proves the resulting columns and edge.
+    """
+    sql = str(e._fk_column_pairs()).lower()
+    assert "column__foreign_key" in sql
+    assert "column__semantic_fk" in sql
+    assert "column__has_attribute" in sql
+    assert " union " in sql
+
+
 # --------------------------------------------------------------------------
 # Edges
 # --------------------------------------------------------------------------
@@ -247,6 +261,44 @@ def test_a_foreign_key_only_pair_carries_no_queries(graph) -> None:
     key = tuple(sorted((graph.tables["orders"], graph.tables["items"])))
     assert edges[key]["queries"] == []
     assert edges[key]["via_foreign_key"] is True
+
+
+def test_a_semantic_fk_edge_carries_its_join_columns(world) -> None:
+    """ClickHouse and other declaration-free sources still expose their edges.
+
+    A SEMANTIC_FK points at a ColumnAttribute. The graph must resolve its target
+    through the attribute's HAS_ATTRIBUTE owner, or the UI receives a related
+    table with no source/target column pair to display.
+    """
+    world.table("orders", columns=("id", "customer_ref"))
+    world.table("customers", columns=("id",))
+    attribute = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-customer-id",
+        source_column="id",
+        table_id=world.tables["customers"],
+    )
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["customers.id"],
+        attribute_id=attribute,
+    )
+    _link(
+        s.column__semantic_fk,
+        column_id=world.columns["orders.customer_ref"],
+        attribute_id=attribute,
+    )
+
+    edge = _mine(e.fetch_data_exploration_edges(), world)[0]
+    detail = edge["foreign_keys"][0]
+    owner = "orders" if edge["source"] == world.tables["orders"] else "customers"
+    expected = {
+        "orders": ("customer_ref", "id"),
+        "customers": ("id", "customer_ref"),
+    }[owner]
+    assert edge["via_foreign_key"] is True
+    assert edge["queries"] == []
+    assert (detail["source_column"], detail["target_column"]) == expected
 
 
 def test_a_sql_only_pair_is_not_flagged_as_a_foreign_key(graph) -> None:
@@ -337,6 +389,21 @@ def test_no_zone_ids_means_unscoped_not_empty(graph) -> None:
 # --------------------------------------------------------------------------
 # Table details
 # --------------------------------------------------------------------------
+
+
+def test_sql_dialects_fall_back_to_active_connectors(monkeypatch) -> None:
+    """ClickHouse catalog names can differ from the connector's registered name."""
+    from auto_ontology.dal import exploration as exploration
+
+    connector = type("Connector", (), {"dialect": "clickhouse"})()
+    monkeypatch.setattr(exploration, "get_dialects", lambda _name: ["", "postgres"])
+    monkeypatch.setattr(exploration, "get_connectors", lambda: [connector])
+
+    assert exploration._sql_dialects("events") == [
+        "",
+        "postgres",
+        "clickhouse",
+    ]
 
 
 def test_table_details_lists_statements_and_terms(world) -> None:
