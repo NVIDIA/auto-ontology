@@ -794,7 +794,7 @@ def extract_tables_and_columns(
                 result[candidates[0]].columns.add(col_name)
             elif len(candidates) > 1 and col_name in join_keys:
                 matched = [t for t in candidates if t in join_keys[col_name]]
-                for tbl in matched or candidates:
+                for tbl in matched:
                     result[tbl].columns.add(col_name)
             # else: ambiguous — omit rather than guess.
 

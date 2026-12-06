@@ -125,6 +125,52 @@ def test_extract_tables_and_columns_cte_with_count_star_from_real_table() -> Non
     assert "cte" not in result.tables
 
 
+def _mock_schema_with_id_on_orders_and_customers() -> MagicMock:
+    """Schema fixture where ``id`` is owned by both orders and customers."""
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "orders", "column_name": "id"},
+            {"table_name": "orders", "column_name": "amount"},
+            {"table_name": "customers", "column_name": "id"},
+            {"table_name": "customers", "column_name": "name"},
+        ]
+    )
+    schema.table_exists.return_value = True
+    return schema
+
+
+def test_extract_tables_and_columns_ambiguous_bare_column_not_guessed() -> None:
+    """A bare column stays unattributed when no join narrows its candidates.
+
+    ``id`` belongs to both orders and customers, and the only join on ``id``
+    lives in an unrelated EXISTS subquery over tables the catalog does not
+    own — so the join-key filter matches no candidate and the column must be
+    omitted rather than guessed onto every candidate table.
+    """
+    schemas = {"mydb": _mock_schema_with_id_on_orders_and_customers()}
+    result = extract_tables_and_columns(
+        "SELECT id FROM orders, customers "
+        "WHERE EXISTS (SELECT 1 FROM shipments s JOIN deliveries d ON s.id = d.id)",
+        ["postgres"],
+        schemas,
+    )
+    assert result.tables["orders"].columns == set()
+    assert result.tables["customers"].columns == set()
+
+
+def test_extract_tables_and_columns_join_narrowed_bare_column_attributed() -> None:
+    """A bare column is still attributed when the join involves a candidate."""
+    schemas = {"mydb": _mock_schema_with_id_on_orders_and_customers()}
+    result = extract_tables_and_columns(
+        "SELECT id FROM orders o JOIN customers c ON o.id = c.id",
+        ["postgres"],
+        schemas,
+    )
+    assert result.tables["orders"].columns == {"id"}
+    assert result.tables["customers"].columns == {"id"}
+
+
 def test_parse_query_single_succeeds_for_count_star() -> None:
     """parse_query_single returns a Query object for COUNT(*) over a catalogued table."""
     schema = MagicMock()
