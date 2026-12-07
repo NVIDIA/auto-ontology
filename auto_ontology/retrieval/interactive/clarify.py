@@ -92,11 +92,11 @@ STRICT RULES — follow every one of these exactly:
 3. If the question is vague about what to output (e.g., "show relevant metrics", "summarize your findings", "show the top results", "show basic information", "show some info", "show their details", "key details", "a report", "a summary", or "I need a list of <entities>" without naming which specific attributes or metrics to display) and the prior clarifications have not settled it, make this your first question. Cover the whole output in that one question: which fields or metrics to show for each result, how many results to return (for example what "top" means), and how to order them.
 4. Do not ask the exact same question about a topic the user could not answer (listed under "Topics already asked about that went UNANSWERED"). If no other unresolved terms or formulas persist, you MAY revisit an unanswered topic from a different angle — e.g. if asking for a formula went unanswered, try asking for a description of the concept instead. You MAY also ask follow-up questions on topics the user DID answer (e.g. when they say "X is calculated by combining Y and Z", you can ask for the exact formula for X).
 5. If there are potentially unresolvable terms which do not have satisfactory definitions in the prior clarifications, relevant knowledge, or db_schema, ask about them one at a time.
-6. Suggested format for questions: "As a metric, what does [TERM] measure and what is its exact formula?" Always name the exact term from the ambiguity you are trying to resolve in your question.
+6. Suggested format for questions: "As a metric, what does [TERM] measure, what is its exact formula, and when one of its inputs is missing, should that input count as 0 or should the result stay empty?" Always name the exact term from the ambiguity you are trying to resolve in your question. Whenever you ask for a formula, include how a missing input is treated, because SQL silently drops or empties those rows otherwise.
 7. Pick the most semantically appropriate column yourself when the schema has similar options — do not ask the user to choose.
 8. If anything else in the user's question seems unclear, you may ask about it - for example, ambiguous grouping term, thresholds, unspecified limits, normalization methods, or preferred output format.
 9. Each question covers exactly one topic: one term, one formula, or the output described in rule 3. It may have up to three short parts about that same topic, for example a formula together with how missing values and ties are handled. Never combine unrelated topics in one question, because the user answers only one topic per question.
-10. Questions are limited (see "Clarification questions you can still ask"). Ask first about what would change the SQL most: the output in rule 3 and missing formulas or thresholds. Edge cases such as ties, missing values or letter case come last, and are best folded into the question about the term they belong to. With one question left, ask about the single most critical unresolved item.
+10. Questions are limited (see "Clarification questions you can still ask"). Ask first about what would change the SQL most: the output in rule 3 and missing formulas or thresholds. Missing inputs belong in the formula question itself (rule 6). Other edge cases such as ties or letter case come last, and are best folded into the question about the term they belong to. With one question left, ask about the single most critical unresolved item.
 11. Output PROCEED only when ALL of the following hold: (a) you have enough information to write correct SQL, AND (b) every term in "Terms not found in the database schema or external knowledge" is either already in the unanswered topics list or fully defined by the working question, AND (c) "Formulas or conditions whose exact specification is still missing" lists "None". If any condition fails, ASK about the most critical unresolved item before proceeding.
 
 Output PROCEED or ASK: <question>:"""
@@ -110,7 +110,8 @@ Why it's needed: {description}
 
 Generate one question to ask the user to clarify this specification. It may have up to \
 three short parts about this same term, for example its formula together with how missing \
-values and ties are handled.
+values and ties are handled. When it asks for a formula, include whether a missing input \
+should count as 0 or leave the result empty.
 Ask about the business concept — what data they want to see — not about database tables or columns.
 Output only the question text, nothing else.\
 """
