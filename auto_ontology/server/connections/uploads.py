@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import anyio
+import duckdb
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -45,9 +46,14 @@ def _publish(source: Path, root: Path, kind: str, digest: str) -> str:
         with driver(url, staging_path=source) as connector:
             connector.get_tables()
     except Exception as exc:
-        raise HTTPException(
-            422, "The uploaded database catalog could not be read."
-        ) from exc
+        detail = "The uploaded database catalog could not be read."
+        if (
+            kind == "duckdb"
+            and "?" in source.name
+            and isinstance(exc, duckdb.PermissionException)
+        ):
+            detail += " Rename the DuckDB file to remove '?' and upload it again."
+        raise HTTPException(422, detail) from exc
 
     with upload_files.upload_lock():
         directory = source.parent.parent / digest

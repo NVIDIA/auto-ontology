@@ -99,9 +99,15 @@ export const requests = {
 			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>;
 	},
 
-	post: <OutputType>(url: string, data: unknown = {}, abortController?: AbortController) => {
+	post: <OutputType>(
+		url: string,
+		data: unknown = {},
+		abortController?: AbortController,
+		headers?: Record<string, string>,
+	) => {
 		return api
 			.post<OutputType>(url, data, {
+				headers,
 				signal: abortController?.signal,
 			})
 			.then(responseBody)

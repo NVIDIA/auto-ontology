@@ -53,7 +53,9 @@ def _verified_grant(request: Request) -> dict:
             key,
             algorithms=["HS256"],
             issuer="auto-ontology-frontend",
-            audience=f"{request.method} {request.url.path.rstrip('/')}",
+            # The ASGI path is already decoded. Reparsing it as a URL would
+            # treat literal '#' and '?' in a database name as URL delimiters.
+            audience=f"{request.method} {request.scope['path'].rstrip('/')}",
             options={"require": ["exp", "iat", "sub", "aud", "iss"]},
         )
     except jwt.InvalidTokenError as exc:

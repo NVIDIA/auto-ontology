@@ -753,7 +753,7 @@ async def chat_cancel(conversation_id: UUID, request: Request) -> dict[str, bool
     conversation keeps its user turn with no assistant reply.
     """
 
-    user_id = resolve_internal_user(request, required=True)
+    user_id = require_conversation_grant(request, conversation_id)
     key = f"{user_id}:{conversation_id}"
     with _slot_lock:
         slot = _active_slots.get(key)

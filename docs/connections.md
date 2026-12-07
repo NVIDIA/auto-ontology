@@ -59,6 +59,10 @@ The registry lives in
 
 ### DuckDB and SQLite
 
+SQLite filenames may contain `#` or `?`. DuckDB accepts `#`. If the DuckDB
+driver refuses a snapshot whose filename contains `?`, remove the question
+mark from the filename before uploading it again.
+
 In **Settings → Connections**, create a DuckDB or SQLite connection, select
 **Upload database file** and choose a local file (up to 1 GiB). Use a standalone
 snapshot. Close the writing application or export a backup first so that any

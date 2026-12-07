@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException, Request
 
 from auto_ontology.infra.auth_settings import signing_key
-from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.identity import require_file_grant, resolve_internal_user
 
 
 def _request(
@@ -163,3 +163,57 @@ def test_persistent_turn_requires_write_grant_before_loading_history(
     assert denied.value.status_code == 403
     pool.assert_not_called()
     prepare.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["sales#1", "sales?1", "sales%23"])
+@pytest.mark.parametrize(
+    ("method", "suffix"), [("PUT", ""), ("DELETE", "/versions/fixture")]
+)
+def test_file_grant_preserves_decoded_database_name(
+    monkeypatch: pytest.MonkeyPatch, name: str, method: str, suffix: str
+) -> None:
+    monkeypatch.setenv("AUTH_SECRET", "fixture-secret-32-bytes-long-for-test")
+    path = f"/api/connections/{name}{suffix}"
+    token = _grant("manager", f"{method} {path}")
+    request = _request({"x-auto-ontology-upload-grant": token}, method, path)
+    assert require_file_grant(request) == "manager"
+
+
+@pytest.mark.parametrize("proof", ["cancel", "watch", "other conversation", None])
+def test_cancel_checks_conversation_grant_before_releasing_slot(
+    monkeypatch: pytest.MonkeyPatch, proof: str | None
+) -> None:
+    from auto_ontology.server.chat import router
+
+    monkeypatch.setenv("AUTH_SECRET", "fixture-secret-32-bytes-long-for-test")
+    conversation_id = uuid4()
+    slot, release = Mock(), Mock()
+    slots = {f"reader:{conversation_id}": slot}
+    monkeypatch.setattr(router, "_active_slots", slots)
+    monkeypatch.setattr(router, "_release", release)
+    headers = {"x-auto-ontology-user-id": "reader"}
+    if proof:
+        selected = uuid4() if proof == "other conversation" else conversation_id
+        audience = (
+            "GET /api/chat/watch" if proof == "watch" else "POST /api/chat/cancel"
+        )
+        headers["x-auto-ontology-upload-grant"] = _grant(
+            "reader", audience, str(selected)
+        )
+    request = _request(headers, "POST", "/api/chat/cancel")
+    if proof == "cancel":
+        assert asyncio.run(router.chat_cancel(conversation_id, request)) == {
+            "cancelled": True
+        }
+        slot.cancelled.set.assert_called_once()
+        release.assert_called_once_with(slot)
+        slots.clear()
+        assert asyncio.run(router.chat_cancel(conversation_id, request)) == {
+            "cancelled": False
+        }
+    else:
+        with pytest.raises(HTTPException) as denied:
+            asyncio.run(router.chat_cancel(conversation_id, request))
+        assert denied.value.status_code == 403
+        release.assert_not_called()
+        slot.cancelled.set.assert_not_called()

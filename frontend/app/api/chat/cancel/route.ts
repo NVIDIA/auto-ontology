@@ -11,6 +11,8 @@
 // Cancelling ends the run without a final answer, so FastAPI leaves the
 // persisted user turn without an assistant reply.
 
+import { requests } from '@/api/requests';
+import { fileGrantHeaders } from '@/auth/proxy-backend';
 import { withPermission } from '@/auth/with-auth';
 import { findOwnedConversation } from '@/lib/chatConversations';
 import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
@@ -35,22 +37,18 @@ export const POST = withPermission({ conversation: ['write'] })(async (req, { us
 		return new Response('Conversation not found', { status: 404 });
 	}
 
-	const upstream = await fetch(
+	const result = await requests.post<{ cancelled: boolean }>(
 		`${PYTHON_API_URL}/api/chat/cancel?conversation_id=${encodeURIComponent(conversation.id)}`,
+		null,
+		undefined,
 		{
-			method: 'POST',
-			headers: buildInternalIdentityHeaders(user.id),
+			...buildInternalIdentityHeaders(user.id),
+			...(await fileGrantHeaders(user.id, 'POST', '/api/chat/cancel', conversation.id)),
 		},
 	);
 
-	if (!upstream.ok) {
-		return new Response('Upstream cancel request failed', {
-			status: upstream.status || 502,
-		});
+	if (result.error) {
+		return new Response('Upstream cancel request failed', { status: result.status || 502 });
 	}
-
-	return new Response(await upstream.text(), {
-		status: 200,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return Response.json(result);
 });

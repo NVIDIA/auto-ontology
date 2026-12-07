@@ -103,7 +103,8 @@ persistent turn, it checks chat and conversation-write permissions and signs a
 short-lived grant for the user, route and conversation ID. FastAPI verifies
 the grant before reserving the run or loading history. It checks the stored
 owner before reading prior turns. Reconnecting to a live conversation uses a
-fresh grant after the gateway verifies read permission and ownership.
+fresh grant after the gateway verifies read permission and ownership. Stopping
+a run also requires a fresh grant for that conversation and write permission.
 
 Keep port 3001 private. Configure the same `AUTH_SECRET` (at least 32 bytes)
 on the gateway and backend before routing persistent chat traffic to an

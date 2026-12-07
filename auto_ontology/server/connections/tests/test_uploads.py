@@ -16,6 +16,7 @@ import json
 import sqlite3
 from contextlib import closing, nullcontext
 from unittest.mock import Mock
+from urllib.parse import quote
 
 import duckdb
 import pytest
@@ -24,7 +25,7 @@ from fastapi.testclient import TestClient
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.registry import create_connector
-from auto_ontology.server.connections import service, upload_files
+from auto_ontology.server.connections import service, upload_files, uploads
 from auto_ontology.server.connections.router import router
 from auto_ontology.server.connections.uploads import MAX_UPLOAD_BYTES
 
@@ -94,7 +95,8 @@ def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
     worker = Mock()
     monkeypatch.setattr(service, "trigger_ingest", worker)
 
-    source = tmp_path / f"orders.{kind}"
+    name = "orders?1" if kind == "sqlite" else "orders#1"
+    source = tmp_path / f"{name}.{kind}"
     connect = sqlite3.connect if kind == "sqlite" else duckdb.connect
     with closing(connect(str(source))) as db:
         if kind == "sqlite":
@@ -117,8 +119,8 @@ def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
     body = {"connection": original}
     assert client.post("/connections/test", json=body).json()["success"]
     assert client.post("/connections", json=body).status_code == 201
-    worker.assert_called_once_with(catalog["orders"])
-    assert catalog["orders"]["file_path"] == original["file_path"]
+    worker.assert_called_once_with(catalog[name])
+    assert catalog[name]["file_path"] == original["file_path"]
 
     with closing(connect(str(source))) as db:
         db.execute("INSERT INTO orders VALUES (2)")
@@ -126,15 +128,34 @@ def test_uploaded_snapshot_can_be_tested_saved_and_replaced(
     replacement = published()
     assert replacement != original
     assert (
-        client.put("/connections/orders", json={"connection": replacement}).status_code
+        client.put(
+            f"/connections/{quote(name, safe='')}", json={"connection": replacement}
+        ).status_code
         == 200
     )
-    worker.assert_called_with(catalog["orders"])
-    for stored, expected in ((original, [1]), (catalog["orders"], [1, 2])):
+    worker.assert_called_with(catalog[name])
+    for stored, expected in ((original, [1]), (catalog[name], [1, 2])):
         with create_connector(build_connection_string(stored)) as db:
             assert (
                 list(db.execute("SELECT id FROM orders ORDER BY id")["id"]) == expected
             )
+
+
+def test_duckdb_driver_path_error_suggests_renaming_the_upload(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        uploads,
+        "DuckDBDatabase",
+        Mock(side_effect=duckdb.PermissionException("Cannot open DuckDB journal path")),
+    )
+    source = tmp_path / "fixture.duckdb"
+    with closing(duckdb.connect(str(source))) as db:
+        db.execute("CREATE TABLE orders (id INTEGER)")
+    result = upload(client, "duckdb", "orders?1.duckdb", source.read_bytes())
+    assert result.status_code == 422
+    assert "Rename the DuckDB file" in result.json()["detail"]
+    assert {p.name for p in (tmp_path / ".uploads").iterdir()} <= {".lifecycle.lock"}
 
 
 @pytest.mark.parametrize(
