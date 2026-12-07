@@ -7,7 +7,10 @@
 Runs :func:`run_ingest` for every configured connection once at startup, then
 again every ``INGEST_INTERVAL_HOURS`` hours (default 24) measured from the end
 of the previous run. Connections are reloaded on every pass so newly added
-ones are picked up without a restart.
+ones are picked up without a restart. Each pass creates, uses, and closes its
+owned connectors on one worker thread. Cancellation drains that worker,
+including cleanup, before propagating; synchronous connector I/O never holds
+the event loop.
 
 A pass also replays the tagging rules, but only when semantic compilation is
 switched off — with it on, the semantic pass is the better moment and does it
@@ -20,6 +23,7 @@ import asyncio
 import logging
 import math
 import os
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -83,7 +87,9 @@ class DataScheduler(IntervalScheduler):
             interval if interval is not None else resolve_ingest_interval()
         )
 
-    async def _run_once(self) -> None:
+    def _ingest_connections(
+        self, cancelled: threading.Event
+    ) -> tuple[int, int, float] | None:
         # Each pass owns fresh connectors. Refreshing the shared cache here
         # would close connections still borrowed by semantic/query workers.
         connectors = get_connectors(fresh=True)
@@ -100,18 +106,11 @@ class DataScheduler(IntervalScheduler):
         succeeded = failed = 0
         try:
             for connector in connectors:
+                if cancelled.is_set():
+                    break
                 database_name = getattr(connector, "database_name", "?")
                 try:
-                    work = asyncio.create_task(asyncio.to_thread(run_ingest, connector))
-                    try:
-                        await asyncio.shield(work)
-                    except asyncio.CancelledError as cancelled:
-                        # Cancelling to_thread does not stop its worker. Do not
-                        # close the owned connector until that worker exits.
-                        try:
-                            await work
-                        finally:
-                            raise cancelled
+                    run_ingest(connector)
                     succeeded += 1
                 except Exception:
                     failed += 1
@@ -122,6 +121,33 @@ class DataScheduler(IntervalScheduler):
                     connector.close()
                 except Exception:
                     logger.exception("ingest: failed to close its connector")
+        return succeeded, failed, started
+
+    async def _run_once(self) -> None:
+        cancelled = threading.Event()
+        work = asyncio.create_task(
+            asyncio.to_thread(self._ingest_connections, cancelled)
+        )
+        cancellation: asyncio.CancelledError | None = None
+        while not work.done():
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError as exc:
+                # to_thread cannot stop its worker. Shield every drain wait,
+                # including cleanup, even if the caller cancels again.
+                cancellation = exc
+                cancelled.set()
+            except Exception:
+                if cancellation is None:
+                    raise
+        if cancellation is not None:
+            # Retrieve a worker failure without replacing the caller's cancel.
+            work.exception()
+            raise cancellation
+        result = work.result()
+        if result is None:
+            return
+        succeeded, failed, started = result
 
         # Rules are replayed at the end of the *semantic* pass when compilation
         # is on, because a rule labels both layers and the end of that pass is
@@ -143,7 +169,7 @@ class DataScheduler(IntervalScheduler):
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
                 "%d failed in %.1fs",
                 succeeded,
-                len(connectors),
+                succeeded + failed,
                 failed,
                 elapsed,
             )

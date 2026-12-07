@@ -101,19 +101,20 @@ def test_tiny_interval_passes_do_not_starve_controls(
         calls = 0
         observed: list[int] = []
 
+        loop = asyncio.get_running_loop()
+
         def connectors(*, fresh: bool = False) -> list[object]:
             nonlocal calls
             calls += 1
             # Bound even a broken, non-cooperative loop, so the regression
             # fails rather than hanging the test process.
             if calls == 3:
-                scheduler._stop.set()
+                loop.call_soon_threadsafe(scheduler._stop.set)
             if lookup_fails:
-                raise RuntimeError("connector lookup failed before any await")
+                raise RuntimeError("connector lookup failed")
             return []
 
         monkeypatch.setattr(mod, "get_connectors", connectors)
-        loop = asyncio.get_running_loop()
         # Every 4us deadline has deterministically expired by its first check.
         # Keep the fake clock scoped to this loop, including its shutdown.
         with monkeypatch.context() as clock_patch:
@@ -125,7 +126,7 @@ def test_tiny_interval_passes_do_not_starve_controls(
             await scheduler._task
 
         assert scheduler._interval == timedelta(microseconds=4)
-        assert observed == [1]
+        assert len(observed) == 1 and observed[0] < 3
         assert calls == 3
 
     asyncio.run(scenario())
