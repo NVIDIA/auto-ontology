@@ -69,21 +69,29 @@ def parse_connection_strings(raw: str) -> list[str]:
     ]
 
 
-def _redact(connection_string: str) -> str:
-    """Mask the password/token in a connection string before logging it.
+_SECRET_QUERY_PARAM = re.compile(
+    r"([?&][^=&]*(?:password|passphrase|secret|token|private_key|credentials)[^=&]*=)"
+    r"[^&]+",
+    re.IGNORECASE,
+)
+
+
+def redact_connection_string(connection_string: str) -> str:
+    """Mask every credential in a connection string before logging or showing it.
 
     Connection strings carry a PAT (or, with per-user auth, a caller's exchanged
-    Databricks token), so the raw value must never reach the logs.
+    Databricks token), so the raw value must never reach the logs or the UI.
 
     An uploaded Kyuubi truststore is also collapsed: it is base64 keystore bytes
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
-    on every connector failure. A BigQuery service-account key travels in the
-    query string rather than the password slot, so it is masked separately.
+    on every connector failure. Secrets that travel in the query string rather
+    than the password slot — a BigQuery service-account key, a Snowflake private
+    key and its passphrase, a Kyuubi truststore password — are masked by name.
     """
     connection_string = re.sub(
         r"(truststore_data=)[^&]+", r"\1<keystore>", connection_string
     )
-    connection_string = re.sub(r"(credentials=)[^&]+", r"\1***", connection_string)
+    connection_string = _SECRET_QUERY_PARAM.sub(r"\1***", connection_string)
     parsed = urlparse(connection_string)
     if not parsed.password:
         return connection_string
@@ -189,7 +197,7 @@ def create_connector(
     except Exception:
         logger.exception(
             "Failed to initialize connector for connection string: %s",
-            _redact(connection_string),
+            redact_connection_string(connection_string),
         )
         raise
 
