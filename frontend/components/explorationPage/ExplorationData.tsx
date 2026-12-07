@@ -20,8 +20,6 @@ import type {
 	ExplorationGraph,
 	ExplorationLink,
 } from '@/types/exploration';
-import { ZonesRow } from '@/common/SinglePageComposer';
-
 /** Build the data-layer graph (Tables/Views + their relationships) from the server DTO. */
 export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph => {
 	const nodes: ExplorationDataNode[] = graph.nodes.map((table) => ({
@@ -166,7 +164,6 @@ export const ActiveDataCard = ({
 					/>
 				</span>
 			</div>
-			<ZonesRow zones={node.zones} />
 		</div>
 	</section>
 );

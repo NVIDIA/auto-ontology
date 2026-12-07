@@ -68,7 +68,7 @@ export const InputsSearch = ({
 				type="button"
 				onClick={() => onChange('')}
 				aria-label="Clear search"
-				className="h-6 w-6 shrink-0 rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action focus-visible:bg-action-light-hover focus-visible:text-action focus-visible:outline-none dark:text-[#f0f0f3]"
+				className="h-6 w-6 shrink-0 rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none dark:text-[#f0f0f3]"
 			>
 				<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 			</button>

@@ -2,8 +2,6 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import Image from 'next/image';
-
 type SpinnerProps = {
 	className?: string;
 	/** Accessible name. When omitted the spinner is decorative and hidden from assistive tech. */
@@ -51,8 +49,9 @@ type ProductSpinnerProps = {
 };
 
 /**
- * Design system "AO-IL Spinner / Main" (Product Spinner). The 55px full-area loader, a green
- * gradient arc that fades out. The artwork is the same in light and dark. Use it centred in a
+ * Design system "AO-IL Spinner / Main" (Product Spinner). The 55px full-area loader, an arc in
+ * the accent color that fades out clockwise from a round cap. Drawn in CSS from `--color-action`
+ * rather than shipped as a picture, so it follows the theme and dark mode. Use it centred in a
  * region that is loading as a whole; use `Spinner` for anything inline.
  */
 export const ProductSpinner = ({
@@ -60,14 +59,11 @@ export const ProductSpinner = ({
 	'aria-label': ariaLabel = 'Loading',
 }: ProductSpinnerProps) => (
 	<span role="status" aria-label={ariaLabel} className={`inline-flex ${className}`}>
-		<Image
-			src="/spinner/ao-product-spinner.png"
-			alt=""
-			width={55}
-			height={55}
-			unoptimized
-			priority
-			className="h-full w-full animate-spin"
-		/>
+		<span aria-hidden className="relative block h-full w-full animate-spin">
+			{/* The ring: a conic fade from nothing (3 o'clock) to full color at the cap (11 o'clock). */}
+			<span className="absolute inset-0 rounded-full bg-[conic-gradient(transparent_0deg,transparent_90deg,var(--color-action)_330deg,transparent_330deg)] [mask-image:radial-gradient(farthest-side,transparent_calc(100%-18.2%),#000_calc(100%-18.2%))]" />
+			{/* Round cap where the arc ends. */}
+			<span className="absolute top-[5.4%] left-[20.4%] size-[18.2%] rounded-full bg-action" />
+		</span>
 	</span>
 );

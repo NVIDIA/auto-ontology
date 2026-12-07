@@ -4,7 +4,12 @@
 
 'use client';
 
+import { TextInput } from '@/common/Input';
+import { Radio } from '@/common/Radio';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { useCallback, useState } from 'react';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 
 import { rulesApi } from '@/api/rules';
@@ -31,9 +36,6 @@ import { RuleAuthor } from './RuleAuthor';
 
 /** Long enough to type a word into the box. Every search in the app waits it. */
 const SEARCH_DEBOUNCE_MS = 1000;
-
-/** The radio the export form draws, which these are the only others of. */
-const RADIO_CLASSNAME = 'mt-0.5 h-4 w-4 border-zinc-200 text-action focus:ring-action/30';
 
 // What a delete does about the labels the rule applied. Two answers, both
 // defensible, which is why it is asked rather than decided here: the labels are
@@ -205,6 +207,8 @@ export default function RulesSettingsPage() {
 		reload();
 	};
 
+	const showFirstEmpty = !loading && error == null && rules.length === 0 && debouncedQuery === '';
+
 	return (
 		<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-system ">
 			<InfiniteScroll
@@ -216,7 +220,7 @@ export default function RulesSettingsPage() {
 				// keeps the cards already loaded and gets its own retry control.
 				error={rules.length > 0 ? error : null}
 			>
-				<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col gap-5">
+				<div className="flex w-full flex-1 flex-col gap-5">
 					{initialLoading ? (
 						// Nothing of the page is shown until the first list is known: the
 						// title, search and cards, or the empty state, would flash and then
@@ -226,13 +230,17 @@ export default function RulesSettingsPage() {
 						</div>
 					) : (
 						<>
-							<div className="flex items-center gap-3">
-								<Icon
-									name={IconName.Lightning}
-									className="h-6 w-6 shrink-0 text-body"
-								/>
-								<h1 className="text-xl font-semibold text-heading">Rules</h1>
-							</div>
+							{showFirstEmpty ? null : (
+								<div className="flex items-center gap-3">
+									<Icon
+										name={IconName.Lightning}
+										className="h-6 w-6 shrink-0 text-body"
+									/>
+									<Text as="h1" variant={TextVariant.PageTitle}>
+										Rules
+									</Text>
+								</div>
+							)}
 
 							{/* A box for narrowing a list, so there is none until there is a
 					    list: the empty state is a page about making the first rule,
@@ -241,13 +249,27 @@ export default function RulesSettingsPage() {
 					    is empty *because* of the box, and taking it away would leave
 					    no way to clear the query and get the rules back. */}
 							{hasLoaded && (rules.length > 0 || debouncedQuery !== '') ? (
-								<InputsSearch
-									value={query}
-									onChange={setQuery}
-									placeholder="Search Rules…"
-									aria-label="Search rules"
-									className="w-full"
-								/>
+								<div className="flex items-center gap-3">
+									<InputsSearch
+										value={query}
+										onChange={setQuery}
+										placeholder="Search Rules…"
+										aria-label="Search rules"
+										className="min-w-0 flex-1"
+									/>
+									{/* Rules are made from a search result, so the way to a new
+										    one is the page that has the results. */}
+									<Button
+										theme={ButtonTheme.Primary}
+										size={Size.REGULAR}
+										type="button"
+										onClick={() => router.push('/discovery')}
+										iconPosition="left"
+									>
+										<Icon name={IconName.Discovery} className="h-6 w-6" />
+										Go to Discovery
+									</Button>
+								</div>
 							) : null}
 
 							{!loading && error != null && rules.length === 0 ? (
@@ -262,29 +284,54 @@ export default function RulesSettingsPage() {
 								</div>
 							) : null}
 
-							{!loading && error == null && rules.length === 0 ? (
+							{showFirstEmpty ? (
+								// Same layout and type as the Zones empty state.
+								<div
+									role="status"
+									className="flex w-full flex-1 flex-col items-center justify-center gap-4 text-center"
+								>
+									<Image
+										src="/empty-state/rules-light.svg"
+										alt=""
+										width={900}
+										height={370}
+										unoptimized
+										className="block h-auto w-full max-w-[640px] dark:hidden"
+									/>
+									<Image
+										src="/empty-state/rules-dark.svg"
+										alt=""
+										width={900}
+										height={370}
+										unoptimized
+										className="hidden h-auto w-full max-w-[640px] dark:block"
+									/>
+									<div className="flex max-w-[480px] flex-col gap-1">
+										<p className="text-sm font-semibold text-body">
+											No Rules Created Yet
+										</p>
+										<p className="text-sm text-secondary">
+											Rules are created on the Discovery page. Search for the
+											items you would like to tag, then create a new rule from
+											the results.
+										</p>
+									</div>
+									<Button
+										theme={ButtonTheme.Primary}
+										size={Size.REGULAR}
+										type="button"
+										onClick={() => router.push('/discovery')}
+										iconPosition="left"
+									>
+										<Icon name={IconName.Discovery} className="h-6 w-6" />
+										Go to Discovery
+									</Button>
+								</div>
+							) : !loading && error == null && rules.length === 0 ? (
 								<EmptyState
 									variant={EmptyStateVariant.Dashed}
 									illustration={<Placeholders.NoRules />}
-									title={
-										debouncedQuery
-											? 'No Rules Match Your Search'
-											: 'No Rules Created Yet'
-									}
-									description={
-										debouncedQuery
-											? undefined
-											: 'Rules are created on the Discovery page. Search for the items you would like to tag, then create a new rule from the results.'
-									}
-									action={
-										debouncedQuery
-											? undefined
-											: {
-													label: 'Go to Discovery',
-													shadow: false,
-													onClick: () => router.push('/discovery'),
-												}
-									}
+									title="No Rules Match Your Search"
 								/>
 							) : null}
 
@@ -293,17 +340,22 @@ export default function RulesSettingsPage() {
 									{rules.map((rule) => (
 										<li
 											key={rule.id}
-											className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+											className="flex flex-col gap-4 rounded-xl border border-[var(--color-menu-divider)] bg-surface-default p-5"
 										>
-											<div className="flex items-center gap-2 px-4 py-3">
-												<Icon
-													name={IconName.Lightning}
-													className="h-6 w-6 shrink-0 text-body"
-												/>
-												<span className="min-w-0 flex-1 truncate text-sm font-semibold text-heading">
+											<div className="flex items-center gap-3.5">
+												<span
+													aria-hidden
+													className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-action-light-hover text-action-text"
+												>
+													<Icon
+														name={IconName.Lightning}
+														className="h-6 w-6"
+													/>
+												</span>
+												<span className="min-w-0 flex-1 truncate text-base leading-6 font-semibold text-body">
 													{rule.name}
 												</span>
-												<div className="relative w-[26px] shrink-0">
+												<div className="relative shrink-0">
 													<PopoverMenu
 														items={[
 															{
@@ -347,7 +399,7 @@ export default function RulesSettingsPage() {
 														]}
 														trigger={({ toggle }) => (
 															<Button
-																theme={ButtonTheme.IconNeutral}
+																theme={ButtonTheme.Icon}
 																size={Size.SMALL}
 																iconOnly
 																type="button"
@@ -363,19 +415,21 @@ export default function RulesSettingsPage() {
 													/>
 												</div>
 											</div>
-											<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-200/90 px-4 py-2.5 text-xs text-secondary dark:border-zinc-700/90">
-												<Icon
-													name={IconName.Users}
-													className="h-6 w-6 shrink-0"
-												/>
-												<span>Created By</span>
-												<RuleAuthor author={rule.created_by_user} />
-												<span className="ml-auto flex items-center gap-3">
-													<span>Last Modified</span>
+											<div className="h-px w-full bg-[var(--color-menu-divider)]" />
+											<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs leading-[18px]">
+												<div className="flex items-center gap-2">
+													<span className="text-secondary">
+														Last Modified
+													</span>
 													<span className="text-body">
 														{formatDate(rule.modified)}
 													</span>
-												</span>
+												</div>
+												<RuleAuthor
+													author={rule.created_by_user}
+													size="md"
+													nameFirst
+												/>
 											</div>
 										</li>
 									))}
@@ -394,11 +448,12 @@ export default function RulesSettingsPage() {
 			<ModalCreateNewItem
 				open={renaming !== null}
 				onClose={closeRename}
+				error={renameError}
+				icon={IconName.Lightning}
 				title="Rename Rule"
 				submitLabel={renamingSaving ? 'Saving…' : 'Save'}
 				canSubmit={canRename}
 				onSubmit={handleRename}
-				className="w-[520px] max-w-full"
 			>
 				<div>
 					<label
@@ -408,13 +463,12 @@ export default function RulesSettingsPage() {
 						<Icon name={IconName.Lightning} className="h-6 w-6 text-secondary" />
 						Rule Name
 					</label>
-					<input
+					<TextInput
 						id="rule-name"
 						type="text"
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 						placeholder="Type Rule Name"
-						className="w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 					/>
 					{/* The tags and the search are on the information card, and are not
 					    editable — worth saying inside the dialog that changes the one
@@ -423,16 +477,8 @@ export default function RulesSettingsPage() {
 						Renaming does not change what the rule matches or the tags it applies.
 					</p>
 				</div>
-
-				{renameError ? (
-					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
-						{renameError}
-					</div>
-				) : null}
-
 				{/* Footer rule, as the tag dialog has: the negative margins cancel the
 				    body's padding so it spans the modal. */}
-				<div className="-mx-6 border-t border-zinc-200 dark:border-zinc-700" />
 			</ModalCreateNewItem>
 
 			{/* The tags are the part worth asking about: they are on objects nobody
@@ -443,7 +489,7 @@ export default function RulesSettingsPage() {
 			<ConfirmModal
 				open={confirmDelete !== null}
 				title="Delete Rule"
-				className="w-[520px] max-w-full"
+				className="w-[520px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_rgba(24,39,75,0.12),0_8px_24px_rgba(24,39,75,0.08)]!"
 				message={
 					confirmDelete == null ? (
 						''
@@ -458,15 +504,13 @@ export default function RulesSettingsPage() {
 									{DELETE_OPTIONS.map((option) => (
 										<label
 											key={option.label}
-											className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800/80"
+											className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--color-menu-divider)] px-3 py-2 hover:bg-surface-system"
 										>
-											<input
-												type="radio"
+											<Radio
 												name="rule-delete-scope"
 												checked={keepTags === option.keepTags}
 												onChange={() => setKeepTags(option.keepTags)}
 												disabled={deleting}
-												className={RADIO_CLASSNAME}
 											/>
 											<span>
 												<span className="block text-sm font-semibold text-heading">

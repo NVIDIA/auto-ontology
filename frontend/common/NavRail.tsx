@@ -70,7 +70,7 @@ const GLYPH_MASK: Record<DesignIconName, string> = {
 const Glyph = ({ name }: { name: DesignIconName }) => (
 	<span
 		aria-hidden
-		className={`${TILE} bg-action [mask-position:center] [mask-repeat:no-repeat] [mask-size:36px_36px] ${GLYPH_MASK[name]}`}
+		className={`${TILE} bg-action-text [mask-position:center] [mask-repeat:no-repeat] [mask-size:36px_36px] ${GLYPH_MASK[name]}`}
 	/>
 );
 
@@ -152,12 +152,12 @@ export const NavRail = ({
 		// green on hover, a stronger green for the current page. The tile carries
 		// its own color, so the two meet without doubling up.
 		const labelColor = isActive
-			? 'bg-action-selected text-action'
-			: 'text-body group-hover:bg-action-light-hover group-hover:text-action';
+			? 'bg-action-selected text-action-text'
+			: 'text-body group-hover:bg-action-light-hover group-hover:text-action-text';
 
 		const fallbackIconColor = isActive
-			? 'rounded-lg group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none bg-action-selected text-action'
-			: 'rounded group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none text-body group-hover:bg-action-light-hover group-hover:text-action';
+			? 'rounded-lg group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none bg-action-selected text-action-text'
+			: 'rounded group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none text-body group-hover:bg-action-light-hover group-hover:text-action-text';
 
 		return (
 			<Link

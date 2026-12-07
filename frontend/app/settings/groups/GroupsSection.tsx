@@ -4,8 +4,12 @@
 
 'use client';
 
+import { Dropdown, TextInput, Textarea } from '@/common/Input';
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { Checkbox } from '@/common/Checkbox';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import Image from 'next/image';
-import { InfoHint } from '@/common/InfoHint';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { groupsApi } from '@/api/groups';
@@ -16,7 +20,6 @@ import { PopoverMenu } from '@/common/PopoverMenu';
 import { ProductSpinner } from '@/common/Spinner';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { ColorPicker } from '@/components/settings/ColorPicker';
-import type { ColorOption } from '@/components/settings/ColorPicker';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Role } from '@/enums/auth';
 import type { User } from '@/types/auth';
@@ -24,19 +27,7 @@ import { MAX_GROUP_NAME_LENGTH, type Group } from '@/types/groups';
 import type { TableColumn } from '@/types/table';
 import { invalidateOwners } from '@/lib/queries/owners';
 
-const GROUP_COLORS: readonly ColorOption[] = [
-	{ value: '#0ea5e9', label: 'Sky', colorClass: 'bg-sky-500' },
-	{ value: '#8b5cf6', label: 'Violet', colorClass: 'bg-violet-500' },
-	{ value: '#ec4899', label: 'Pink', colorClass: 'bg-pink-500' },
-	{ value: '#f97316', label: 'Orange', colorClass: 'bg-orange-500' },
-	{ value: '#14b8a6', label: 'Teal', colorClass: 'bg-teal-500' },
-	{ value: '#eab308', label: 'Amber', colorClass: 'bg-yellow-500' },
-];
-
-const DEFAULT_GROUP_COLOR = GROUP_COLORS[0].value;
-
-const inputClassName =
-	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-heading outline-none focus:border-action focus:ring-1 focus:ring-action dark:border-zinc-700 dark:bg-zinc-900';
+const DEFAULT_GROUP_COLOR = '#6bacdb';
 
 const labelClassName = 'mb-1.5 block text-sm font-semibold text-heading';
 
@@ -58,8 +49,10 @@ const emptyDraft = (): Draft => ({
 	userIds: [],
 });
 
-const colorClassFor = (value: string): string =>
-	GROUP_COLORS.find((color) => color.value === value)?.colorClass ?? 'bg-disabled';
+const ROLE_OPTIONS = [
+	{ value: Role.Viewer, label: 'Viewer' },
+	{ value: Role.Admin, label: 'Admin' },
+];
 
 const asRole = (role: string): Role => (role === Role.Admin ? Role.Admin : Role.Viewer);
 
@@ -221,7 +214,9 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			cell: (group) => (
 				<div className="flex items-center gap-2">
 					<span
-						className={`inline-block h-3 w-3 shrink-0 rounded-full ${colorClassFor(group.color)}`}
+						className="inline-block h-3 w-3 shrink-0 rounded-full"
+						// The colour is user data, so it cannot be a Tailwind class.
+						style={{ backgroundColor: group.color }}
 						title={group.color}
 					/>
 					<div className="min-w-0">
@@ -253,10 +248,12 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 		},
 		{
 			key: 'actions',
-			header: 'Actions',
-			width: 'w-16',
+			header: <span className="sr-only">Actions</span>,
+			width: 'w-px',
 			nowrap: true,
-			headerClassName: 'text-right',
+			// Hugs its button: tighter side padding than the other columns.
+			headerClassName: 'px-2! text-right',
+			className: 'px-2!',
 			cell: (group) => (
 				<div className="flex justify-end">
 					<PopoverMenu
@@ -278,7 +275,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 						]}
 						trigger={({ toggle }) => (
 							<Button
-								theme={ButtonTheme.IconNeutral}
+								theme={ButtonTheme.Icon}
 								size={Size.SMALL}
 								iconOnly
 								type="button"
@@ -301,22 +298,11 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 	return (
 		<section className="flex flex-1 flex-col">
 			{!loading && !isEmpty && (
-				<div className="mb-5 flex items-start justify-between gap-4">
-					<div>
-						<div className="flex items-center gap-2">
-							<Icon name={IconName.Users} className="h-6 w-6 shrink-0 text-body" />
-							<h1 className="text-xl font-semibold text-heading">Groups</h1>
-							<InfoHint hint="A group has its own role. Members keep the role on their account." />
-						</div>
-					</div>
-					<Button
-						theme={ButtonTheme.Primary}
-						size={Size.SMALL}
-						type="button"
-						onClick={openCreate}
-					>
-						Create Group
-					</Button>
+				<div className="mb-5 flex items-center gap-2">
+					<Icon name={IconName.Users} className="h-6 w-6 shrink-0 text-body" />
+					<Text as="h1" variant={TextVariant.PageTitle}>
+						Groups
+					</Text>
 				</div>
 			)}
 
@@ -354,7 +340,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 						unoptimized
 						className="hidden h-auto w-full max-w-[684px] dark:block"
 					/>
-					<p className="text-sm text-body">No Groups Created Yet</p>
+					<p className="text-sm font-semibold text-body">No Groups Created Yet</p>
 					<Button
 						theme={ButtonTheme.Primary}
 						size={Size.REGULAR}
@@ -367,24 +353,43 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 					</Button>
 				</div>
 			) : (
-				<Table
-					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
-					columns={columns}
-					rows={groups}
-					rowKey={(group) => group.id}
-					layout="auto"
-					emptyMessage="No Groups Found"
-				/>
+				<SettingsSection
+					title="Groups"
+					hint="A group has its own role. Members keep the role on their account."
+					action={
+						<Button
+							theme={ButtonTheme.Primary}
+							size={Size.REGULAR}
+							type="button"
+							onClick={openCreate}
+							iconPosition="left"
+						>
+							<Icon name={IconName.Users} className="h-6 w-6" />
+							Create Group
+						</Button>
+					}
+				>
+					<Table
+						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+						columns={columns}
+						rows={groups}
+						rowKey={(group) => group.id}
+						layout="auto"
+						emptyMessage="No Groups Found"
+						emptyIcon={IconName.Users}
+					/>
+				</SettingsSection>
 			)}
 
 			<ModalCreateNewItem
 				open={draft != null}
 				onClose={closeDraft}
+				error={submitError}
+				icon={IconName.Users}
 				title={draft?.id == null ? 'Create Group' : 'Edit Group'}
 				submitLabel={draft?.id == null ? 'Create' : 'Save'}
 				canSubmit={canSave}
 				onSubmit={save}
-				className="w-[560px] max-w-full"
 			>
 				{draft ? (
 					<>
@@ -395,7 +400,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 									(Max. {MAX_GROUP_NAME_LENGTH})
 								</span>
 							</label>
-							<input
+							<TextInput
 								id="group-name"
 								type="text"
 								value={draft.name}
@@ -405,28 +410,25 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 									setSubmitError(null);
 								}}
 								placeholder="Finance"
-								className={inputClassName}
 							/>
 						</div>
 						<div>
 							<label htmlFor="group-description" className={labelClassName}>
 								Description
 							</label>
-							<textarea
+							<Textarea
 								id="group-description"
 								value={draft.description}
 								rows={2}
 								onChange={(event) =>
 									setDraft({ ...draft, description: event.target.value })
 								}
-								className={inputClassName}
 							/>
 						</div>
 						<div className="flex items-end gap-4">
 							<div>
 								<span className={labelClassName}>Color</span>
 								<ColorPicker
-									colors={GROUP_COLORS}
 									value={draft.color}
 									onChange={(color) => setDraft({ ...draft, color })}
 								/>
@@ -435,17 +437,12 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 								<label htmlFor="group-role" className={labelClassName}>
 									Role
 								</label>
-								<select
+								<Dropdown
 									id="group-role"
-									className={inputClassName}
 									value={draft.role}
-									onChange={(event) =>
-										setDraft({ ...draft, role: asRole(event.target.value) })
-									}
-								>
-									<option value={Role.Viewer}>Viewer</option>
-									<option value={Role.Admin}>Admin</option>
-								</select>
+									options={ROLE_OPTIONS}
+									onChange={(next) => setDraft({ ...draft, role: next })}
+								/>
 							</div>
 						</div>
 						<div>
@@ -455,7 +452,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 							) : sortedUsers.length === 0 ? (
 								<p className="text-xs text-secondary">No users to add.</p>
 							) : (
-								<ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+								<ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-[var(--color-menu-divider)] p-2">
 									{sortedUsers.map((user) => {
 										const checked = draft.userIds.includes(user.id);
 										const label = user.name || user.email;
@@ -463,9 +460,8 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 											Boolean(user.name) && user.name !== user.email;
 										return (
 											<li key={user.id}>
-												<label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800/60">
-													<input
-														type="checkbox"
+												<label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-surface-system">
+													<Checkbox
 														checked={checked}
 														onChange={() => toggleMember(user.id)}
 													/>
@@ -484,15 +480,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 								</ul>
 							)}
 						</div>
-						{submitError ? (
-							<div
-								className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg"
-								role="alert"
-							>
-								{submitError}
-							</div>
-						) : null}
-						<div className="-mx-6 border-t border-zinc-200 dark:border-zinc-700" />
 					</>
 				) : null}
 			</ModalCreateNewItem>

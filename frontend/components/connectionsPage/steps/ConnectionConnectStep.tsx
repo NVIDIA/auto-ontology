@@ -4,6 +4,8 @@
 
 'use client';
 
+import { Checkbox } from '@/common/Checkbox';
+import { Dropdown, TextInput, Textarea } from '@/common/Input';
 import type { ChangeEvent } from 'react';
 import { ProductSpinner } from '@/common/Spinner';
 import { Button } from '@/common/Button';
@@ -78,20 +80,12 @@ export const ConnectionConnectStep = ({
 								<span className="text-sm font-medium text-heading dark:text-zinc-200">
 									{field.label}
 								</span>
-								<select
+								<Dropdown
 									value={values[field.key] ?? field.defaultValue ?? ''}
-									onChange={({ target }) =>
-										onFieldChange(field.key, target.value)
-									}
+									options={field.options}
+									onChange={(next) => onFieldChange(field.key, next)}
 									data-testid={`connection-field-${field.key}`}
-									className={inputClassName}
-								>
-									{field.options.map((option) => (
-										<option key={option.value} value={option.value}>
-											{option.label}
-										</option>
-									))}
-								</select>
+								/>
 								{field.hint != null && (
 									<span className="text-xs text-secondary">{field.hint}</span>
 								)}
@@ -105,14 +99,13 @@ export const ConnectionConnectStep = ({
 						return (
 							<label key={field.key} className="flex flex-col gap-1.5">
 								<span className="flex items-center gap-2 text-sm font-semibold text-heading">
-									<input
-										type="checkbox"
+									<Checkbox
 										checked={values[field.key] === 'true'}
-										onChange={({ target }) =>
-											onFieldChange(field.key, target.checked ? 'true' : '')
+										onChange={(checked) =>
+											onFieldChange(field.key, checked ? 'true' : '')
 										}
 										data-testid={`connection-field-${field.key}`}
-										className="h-4 w-4 rounded border-zinc-200 accent-action dark:border-zinc-700"
+										aria-label={field.label}
 									/>
 									{field.label}
 								</span>
@@ -170,10 +163,6 @@ export const ConnectionConnectStep = ({
 
 					const readOnly = readOnlyKeys.has(field.key);
 					const keepsCurrent = keepCurrentKeys.has(field.key);
-					const className = readOnly
-						? `${inputClassName} cursor-not-allowed bg-zinc-50 text-secondary dark:bg-zinc-800/60 `
-						: inputClassName;
-
 					return (
 						<label key={field.key} className="flex flex-col gap-1.5">
 							<span className="text-sm font-semibold text-heading">
@@ -185,7 +174,7 @@ export const ConnectionConnectStep = ({
 							{field.multiline ? (
 								// A PEM key is multi-line, and its newlines are
 								// significant, so it cannot use a text input.
-								<textarea
+								<Textarea
 									value={values[field.key] ?? ''}
 									onChange={onChange}
 									placeholder={field.placeholder}
@@ -193,10 +182,9 @@ export const ConnectionConnectStep = ({
 									spellCheck={false}
 									readOnly={readOnly}
 									data-testid={`connection-field-${field.key}`}
-									className={`${className} resize-y`}
 								/>
 							) : (
-								<input
+								<TextInput
 									type={field.secret ? 'password' : 'text'}
 									value={values[field.key] ?? ''}
 									onChange={onChange}
@@ -204,7 +192,6 @@ export const ConnectionConnectStep = ({
 									autoComplete={field.secret ? 'new-password' : 'off'}
 									readOnly={readOnly}
 									data-testid={`connection-field-${field.key}`}
-									className={className}
 								/>
 							)}
 							{keepsCurrent && (
@@ -232,7 +219,7 @@ export const ConnectionConnectStep = ({
 					</Button>
 				)}
 				{testSuccessMessage != null && (
-					<p className="text-sm text-action-fill dark:text-action">
+					<p className="text-sm text-action-fill dark:text-action-text">
 						{testSuccessMessage}
 					</p>
 				)}

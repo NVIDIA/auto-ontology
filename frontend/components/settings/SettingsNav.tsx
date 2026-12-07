@@ -7,7 +7,6 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
-
 type NavItem = { label: string; href: string; icon: IconName };
 type NavSection = { title: string; items: NavItem[] };
 
@@ -16,7 +15,6 @@ const CONNECTIONS_NAV_ITEM: NavItem = {
 	href: '/settings/connections',
 	icon: IconName.Connection,
 };
-const ZONES_NAV_ITEM: NavItem = { label: 'Zones', href: '/settings/zones', icon: IconName.Zone };
 const TAGS_NAV_ITEM: NavItem = { label: 'Tags', href: '/settings/tags', icon: IconName.Tag };
 const RULES_NAV_ITEM: NavItem = {
 	label: 'Rules',
@@ -38,6 +36,11 @@ const THEMES_NAV_ITEM: NavItem = {
 	label: 'Themes',
 	href: '/settings/themes',
 	icon: IconName.Theme,
+};
+const PROFILE_NAV_ITEM: NavItem = {
+	label: 'My Profile',
+	href: '/settings/profile',
+	icon: IconName.UserRole,
 };
 const USERS_NAV_ITEM: NavItem = {
 	label: 'Users',
@@ -63,41 +66,40 @@ const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 const rowClassName = (selected: boolean) =>
 	`flex items-center gap-1 rounded-lg py-1.5 pl-1 pr-2 text-sm no-underline transition-colors ${
 		selected
-			? 'bg-action-selected text-action'
-			: 'text-body hover:bg-action-light-hover hover:text-action'
+			? 'bg-action-selected text-action-text'
+			: 'text-body hover:bg-action-light-hover hover:text-action-text'
 	}`;
 
 export type SettingsNavProps = {
-	/**
-	 * Connections come from the CONNECTION_STRINGS env var, so they are fixed by
-	 * config and the section is dropped. Resolved by the server layout rather
-	 * than fetched here: a client-side lookup rendered the link for as long as
-	 * the request took, then took it away again.
-	 */
-	connectionsEnvManaged: boolean;
 	/** Icon-only rail with a divider between sections, for the collapsed panel. */
 	collapsed?: boolean;
 };
 
 // The whole Settings section is admin-only (gated in app/settings/layout.tsx),
 // so no per-item role checks are needed here.
-export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: SettingsNavProps) => {
+export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 	const pathname = usePathname();
 
 	const sections: NavSection[] = [
-		{ title: 'Settings', items: [ZONES_NAV_ITEM, TAGS_NAV_ITEM, RULES_NAV_ITEM] },
 		{
 			title: 'System Configurations',
 			items: [
-				...(connectionsEnvManaged ? [] : [CONNECTIONS_NAV_ITEM]),
+				CONNECTIONS_NAV_ITEM,
 				SEMANTIC_INPUT_NAV_ITEM,
 				CONFIGURATION_NAV_ITEM,
 				THEMES_NAV_ITEM,
 			],
 		},
+		{ title: 'Settings', items: [TAGS_NAV_ITEM, RULES_NAV_ITEM] },
 		{
 			title: 'Management',
-			items: [USERS_NAV_ITEM, GROUPS_NAV_ITEM, SSO_NAV_ITEM, IMPORT_EXPORT_NAV_ITEM],
+			items: [
+				PROFILE_NAV_ITEM,
+				USERS_NAV_ITEM,
+				GROUPS_NAV_ITEM,
+				SSO_NAV_ITEM,
+				IMPORT_EXPORT_NAV_ITEM,
+			],
 		},
 	];
 
@@ -112,7 +114,9 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 			>
 				{sections.map((section, index) => (
 					<div key={section.title} className="flex w-full flex-col items-center gap-3">
-						{index > 0 && <div className="h-px w-full bg-zinc-200 dark:bg-zinc-800" />}
+						{index > 0 && (
+							<div className="h-px w-full bg-[var(--color-menu-divider)]" />
+						)}
 						{section.items.map((item) => (
 							<Link
 								key={item.href}
@@ -122,8 +126,8 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 								aria-current={isSelected(item) ? 'page' : undefined}
 								className={`flex h-6 w-6 items-center justify-center rounded ${
 									isSelected(item)
-										? 'bg-action-selected text-action'
-										: 'text-body hover:bg-action-light-hover hover:text-action'
+										? 'bg-action-selected text-action-text'
+										: 'text-body hover:bg-action-light-hover hover:text-action-text'
 								}`}
 							>
 								<Icon name={item.icon} className="h-6 w-6" aria-hidden />

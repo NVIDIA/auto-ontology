@@ -60,7 +60,7 @@ export const MessageList = ({
 				variant={EmptyStateVariant.Welcome}
 				illustration={
 					<div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-action-light-hover">
-						<Icon name={IconName.ChatBubble} className="h-6 w-6 text-action" />
+						<Icon name={IconName.ChatBubble} className="h-6 w-6 text-action-text" />
 					</div>
 				}
 				title="Ask a Question"

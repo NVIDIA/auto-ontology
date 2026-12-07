@@ -2182,7 +2182,7 @@ export const ExplorationView = () => {
 												}
 												className={`h-6 w-6 shrink-0 ${
 													node.layer === ExplorationLayer.Semantic
-														? 'text-action'
+														? 'text-action-text'
 														: 'text-obj-table'
 												}`}
 											/>
@@ -2328,7 +2328,7 @@ export const ExplorationView = () => {
 						<div className="flex items-center gap-3">
 							<LegendItem
 								kind="columnAttribute"
-								icon={IconName.Key}
+								icon={IconName.Attributes}
 								label="Column Attribute"
 							/>
 							<LegendItem
@@ -2395,7 +2395,7 @@ export const ExplorationView = () => {
 							<LegendItem kind="term" icon={IconName.Terms} label="Term" />
 							<LegendItem
 								kind="columnAttribute"
-								icon={IconName.Key}
+								icon={IconName.Attributes}
 								label="Column Attribute"
 							/>
 							<LegendItem

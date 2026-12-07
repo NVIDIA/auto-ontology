@@ -26,7 +26,7 @@ export const TABLE_CARD_CONTAINER_CLASSNAME =
 	'overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]';
 
 export const TABLE_THEAD_CLASSNAME =
-	'border-b border-zinc-200 bg-zinc-50 text-left text-xs font-semibold text-body dark:border-zinc-800 dark:bg-zinc-800/60 dark:text-secondary';
+	'border-b border-zinc-200 bg-zinc-100 text-left text-xs font-semibold text-body dark:border-zinc-800 dark:bg-zinc-800 dark:text-secondary';
 
 const DEFAULT_TBODY = '';
 
@@ -90,6 +90,7 @@ export const Table = <T,>({
 	onRowClick,
 	rowClickIsPointerShortcut = false,
 	emptyMessage,
+	emptyIcon,
 }: TableProps<T>) => {
 	const baseRowClassName = rowClassName ?? DEFAULT_ROW;
 	const interactiveRowClassName = onRowClick
@@ -101,7 +102,11 @@ export const Table = <T,>({
 	if (rows.length === 0) {
 		return (
 			<div className={cx(containerClassName ?? DEFAULT_CONTAINER, className)}>
-				<EmptyState variant={EmptyStateVariant.Inline} title={emptyMessage ?? '—'} />
+				<EmptyState
+					variant={EmptyStateVariant.Inline}
+					icon={emptyIcon}
+					title={emptyMessage ?? '—'}
+				/>
 			</div>
 		);
 	}

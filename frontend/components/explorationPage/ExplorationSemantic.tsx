@@ -12,7 +12,6 @@ import { PropertyRow } from '@/common/PropertyRow';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { ExplorationLayer } from '@/enums/exploration';
-import { ZonesRow } from '@/common/SinglePageComposer';
 import type {
 	ExplorationGraph,
 	ExplorationTermNode,
@@ -126,7 +125,6 @@ export const ActiveTermCard = ({
 					/>
 				</span>
 			</div>
-			<ZonesRow zones={node.zones} />
 		</div>
 	</section>
 );

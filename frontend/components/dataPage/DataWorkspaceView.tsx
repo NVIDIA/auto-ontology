@@ -11,7 +11,7 @@ import { SidePanelLayout } from '@/common/SidePanelLayout';
 import type { NodePatch } from '@/api/types';
 import type { BreadcrumbItem } from '@/common/Breadcrumbs';
 import { EmptyState } from '@/common/EmptyState';
-import { IconName } from '@/common/icons';
+import { Icon, IconName } from '@/common/icons';
 import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { SkeletonBlock, SkeletonCard, SkeletonRows } from '@/common/Skeleton';
 import { DataModels } from '@/enums/datasources';
@@ -509,10 +509,10 @@ export function DataWorkspaceView() {
 			<div className="mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-4 py-16 text-center">
 				<div className="rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
 					<div
-						className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-red-100 text-xl dark:bg-error-bg"
+						className="mx-auto mb-4 flex h-14 w-14 items-center justify-center"
 						aria-hidden
 					>
-						⚠
+						<Icon name={IconName.StatusError} className="h-10 w-10" />
 					</div>
 					<h2 className="text-xl font-semibold text-error-text">
 						Couldn&apos;t load databases

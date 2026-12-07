@@ -85,6 +85,7 @@ __all__ = [
     "DatabaseListResponse",
     "DescriptionSuggestionResponse",
     "EntityCoverageResponse",
+    "EnvConnectionListResponse",
     "ExplorationEdgeListResponse",
     "ExplorationRelatedNodesResponse",
     "GlobalSearchCountResponse",
@@ -359,6 +360,7 @@ TableZonesResponse = DataResponse[dict[str, list[ZoneChip]]]
 # Connections
 ConnectionResponse = DataResponse[PublicConnection]
 ConnectionListResponse = ListResponse[PublicConnection]
+EnvConnectionListResponse = ListResponse[str]
 SsoFederationResponse = DataResponse[SsoFederationState]
 
 # Metadata

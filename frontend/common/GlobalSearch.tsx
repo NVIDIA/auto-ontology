@@ -310,6 +310,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 			open={open}
 			onClose={handleClose}
 			align="top"
+			dismissible
 			overlayClassName="px-[200px] pb-4 pt-16"
 			className="flex h-[min(40rem,80vh)] w-full flex-col overflow-hidden"
 		>

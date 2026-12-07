@@ -1152,6 +1152,25 @@ zone = Table(
     # nothing. A boolean rather than a separate table so every read says
     # `enabled` once instead of unioning two sources.
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    # The admin who created the zone. A user id, written once on create.
+    _owner_id(),
+)
+
+# Who a zone is for: the accounts and groups assigned to it, shown on its card.
+# One column holds either id, as ``owner_id`` does, so it cannot be a foreign
+# key; a deleted account or group leaves its id behind, which zone reads keep
+# and the client resolves, as it does for an owner. Membership is descriptive -- it does not scope anyone's access, which
+# still comes from ``zone_target``.
+zone__member = Table(
+    "zone__member",
+    METADATA,
+    Column(
+        "zone_id",
+        Text,
+        ForeignKey(zone.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("member_id", Text, primary_key=True),
 )
 
 # ZONE_OF is polymorphic: a zone can target a Database, a Schema or a Table.

@@ -35,7 +35,7 @@ type TagPickerProps = {
 
 /** "AO-IL Tags" as a menu item: a "+ name" pill in the action's selected colours. */
 const PILL =
-	'inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] px-2 text-sm text-action';
+	'inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
 
 /**
  * The design's "Add Tags" dropdown, behind a plus button.
@@ -103,7 +103,7 @@ export const TagPicker = ({
 					aria-label={triggerKind === 'edit' ? 'Edit tags' : 'Add tags'}
 					aria-haspopup="dialog"
 					aria-expanded={open}
-					className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]"
+					className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
 				>
 					<Icon
 						name={triggerKind === 'edit' ? IconName.Edit : IconName.AddPlusSmall}
@@ -143,7 +143,7 @@ export const TagPicker = ({
 									type="button"
 									aria-label={`Remove ${tag.name}`}
 									onClick={() => onRemove(tag)}
-									className={`${PILL} cursor-pointer gap-0 pr-0 transition-colors hover:bg-action-fill hover:text-on-action`}
+									className={`${PILL} cursor-pointer gap-0 pr-0 transition-colors hover:bg-action-button hover:text-on-button`}
 								>
 									<Text text={tag.name} />
 									<Icon
@@ -180,7 +180,7 @@ export const TagPicker = ({
 								<button
 									type="button"
 									onClick={() => onAdd(tag)}
-									className={`${PILL} cursor-pointer transition-colors hover:bg-action-fill hover:text-on-action`}
+									className={`${PILL} cursor-pointer transition-colors hover:bg-action-button hover:text-on-button`}
 								>
 									<Text text={`+ ${tag.name}`} />
 								</button>

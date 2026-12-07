@@ -4,6 +4,9 @@
 
 'use client';
 
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { useEffect, useState } from 'react';
 import { datasources } from '@/api/datasources';
 import { modelInterchangeApi } from '@/api/modelInterchange';
@@ -13,8 +16,7 @@ import { Radio } from '@/common/Radio';
 import { FileUpload } from '@/common/FileUpload';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
-import { ProgressBar } from '@/common/ProgressBar';
-import { SectionTitleWithInfo } from '@/common/SectionTitleWithInfo';
+import { Spinner } from '@/common/Spinner';
 import { SkeletonRows } from '@/common/Skeleton';
 import { Toast } from '@/common/Toast';
 import { Toggle } from '@/common/Toggle';
@@ -88,6 +90,7 @@ export const ImportExportView = () => {
 	const [confirmImportOpen, setConfirmImportOpen] = useState(false);
 	const [importing, setImporting] = useState(false);
 	const [importError, setImportError] = useState<string | null>(null);
+	const [importMessage, setImportMessage] = useState<string | null>(null);
 	const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
 
 	useEffect(() => {
@@ -115,6 +118,10 @@ export const ImportExportView = () => {
 
 	const allSelected = databases.length > 0 && selectedDbIds.size === databases.length;
 
+	const toggleSelectAll = () => {
+		setSelectedDbIds(allSelected ? new Set() : new Set(databases.map((db) => db.id)));
+	};
+
 	const toggleDatabase = (id: string) => {
 		setSelectedDbIds((prev) => {
 			const next = new Set(prev);
@@ -125,10 +132,6 @@ export const ImportExportView = () => {
 			}
 			return next;
 		});
-	};
-
-	const toggleSelectAll = () => {
-		setSelectedDbIds(allSelected ? new Set() : new Set(databases.map((db) => db.id)));
 	};
 
 	const handleExport = async () => {
@@ -158,6 +161,7 @@ export const ImportExportView = () => {
 				res.blob,
 				withOntology ? OSSIE_WITH_ONTOLOGY_FILENAME : EXPORT_FILENAME[exportFormat],
 			);
+			setImportMessage(null);
 			setExportMessage(
 				withOntology
 					? `Model exported as ${FORMAT_LABEL[exportFormat]}, with its ontology and mapping.`
@@ -201,6 +205,9 @@ export const ImportExportView = () => {
 		}
 
 		setImportSummary(res.summary);
+		// One success toast at a time, so a new one never sits under an old one.
+		setExportMessage(null);
+		setImportMessage('Model imported successfully.');
 		setConfirmImportOpen(false);
 		setImportFile(null);
 	};
@@ -209,19 +216,21 @@ export const ImportExportView = () => {
 		<div className="w-full">
 			<div className="mb-5 flex items-center gap-2">
 				<Icon name={IconName.Upload} className="h-6 w-6 shrink-0 text-body" />
-				<h1 className="text-xl font-semibold text-heading">Import / Export</h1>
+				<Text as="h1" variant={TextVariant.PageTitle}>
+					Import / Export
+				</Text>
 			</div>
 
-			<div className="flex flex-col gap-12">
-				<section>
-					<SectionTitleWithInfo
-						title="Export Model"
-						hint="Download the catalog and semantic layer for the selected databases as a YAML file, or as a .zip when the Ossie ontology is included."
-					/>
-
+			<div className="flex flex-col gap-5">
+				<SettingsSection
+					title="Export Model"
+					hint="Download the catalog and semantic layer for the selected databases as a YAML file, or as a .zip when the Ossie ontology is included."
+				>
 					<fieldset>
-						<legend className="text-sm font-semibold text-heading">Format</legend>
-						<div className="mt-2 grid gap-2 sm:grid-cols-2">
+						<legend className="text-sm font-semibold text-heading">
+							Select Format
+						</legend>
+						<div className="mt-2 flex flex-col gap-3">
 							{FORMAT_OPTIONS.map(({ value, description }) => (
 								<label
 									key={value}
@@ -265,8 +274,21 @@ export const ImportExportView = () => {
 						</div>
 					) : null}
 
+					<div className="mt-4 flex items-center gap-3">
+						<p className="text-sm font-semibold text-heading">Select Data</p>
+						{databases.length > 0 ? (
+							<button
+								type="button"
+								onClick={toggleSelectAll}
+								className="cursor-pointer text-sm text-link transition-colors hover:text-link-hover"
+							>
+								{allSelected ? 'Deselect All' : 'Select All'}
+							</button>
+						) : null}
+					</div>
+
 					{databasesLoading ? (
-						<div className="mt-4">
+						<div className="mt-2">
 							<SkeletonRows rows={3} />
 						</div>
 					) : databasesError ? (
@@ -274,33 +296,28 @@ export const ImportExportView = () => {
 					) : databases.length === 0 ? (
 						<p className="mt-4 text-sm text-secondary">No Databases Found.</p>
 					) : (
-						<div className="mt-3 space-y-2">
-							<label className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
-								<Checkbox
-									checked={allSelected}
-									indeterminate={selectedDbIds.size > 0 && !allSelected}
-									onChange={toggleSelectAll}
-									aria-label="Select all databases"
-								/>
-								<span className="text-sm font-semibold text-heading">
-									{allSelected ? 'Deselect all' : 'Select all'}
-								</span>
-							</label>
-							<div className="max-h-56 overflow-y-auto rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
-								{databases.map((db) => (
-									<label
-										key={db.id}
-										className="flex cursor-pointer items-center gap-3 border-b border-[#e9eaea] px-4 py-3 last:border-b-0 dark:border-[#2e2e33]"
-									>
-										<Checkbox
-											checked={selectedDbIds.has(db.id)}
-											onChange={() => toggleDatabase(db.id)}
-											aria-label={db.name}
-										/>
-										<span className="text-sm text-heading">{db.name}</span>
-									</label>
-								))}
-							</div>
+						<div className="mt-2 flex max-h-72 flex-col gap-3 overflow-y-auto">
+							{databases.map((db) => (
+								<label
+									key={db.id}
+									className="flex cursor-pointer items-start gap-3 rounded-lg border border-[#e9eaea] bg-white px-4 py-3 dark:border-[#2e2e33] dark:bg-[#18181b]"
+								>
+									<Checkbox
+										checked={selectedDbIds.has(db.id)}
+										onChange={() => toggleDatabase(db.id)}
+										aria-label={db.name}
+									/>
+									<span>
+										<span className="block text-sm font-semibold text-heading">
+											{db.name}
+										</span>
+										<span className="block text-xs text-secondary">
+											{db.description ||
+												`${db.num_of_schemas} ${db.num_of_schemas === 1 ? 'schema' : 'schemas'}`}
+										</span>
+									</span>
+								</label>
+							))}
 						</div>
 					)}
 
@@ -308,17 +325,20 @@ export const ImportExportView = () => {
 						<p className="mt-3 text-sm text-error-text">{exportError}</p>
 					) : null}
 
-					{exporting ? (
-						<ProgressBar
-							value={exportProgress.value}
-							showValue
-							label="Exporting"
-							className="mt-4"
-							aria-label={`Exporting model, ${Math.round(exportProgress.value)} percent`}
-						/>
-					) : null}
-
-					<div className="mt-4 flex justify-end">
+					<div className="mt-4 flex items-center justify-end gap-3">
+						{exporting ? (
+							<span
+								role="status"
+								aria-label={`Exporting model, ${Math.round(exportProgress.value)} percent`}
+								className="flex items-center gap-2"
+							>
+								<Spinner aria-hidden />
+								<Text
+									variant={TextVariant.Body}
+									text={`${Math.round(exportProgress.value)}%`}
+								/>
+							</span>
+						) : null}
 						<Button
 							theme={ButtonTheme.Primary}
 							size={Size.REGULAR}
@@ -327,21 +347,18 @@ export const ImportExportView = () => {
 								void handleExport();
 							}}
 							disabled={selectedDbIds.size === 0 || exporting || databasesLoading}
-							loading={exporting}
 							iconPosition="left"
 						>
 							<Icon name={IconName.Download} className="h-6 w-6" />
-							{exporting ? 'Exporting…' : 'Export'}
+							Export
 						</Button>
 					</div>
-				</section>
+				</SettingsSection>
 
-				<section>
-					<SectionTitleWithInfo
-						title="Import Model"
-						hint="Upload a native Auto Ontology or Apache Ossie model YAML file to write it into the catalog and semantic layer. The format is detected from the file."
-					/>
-
+				<SettingsSection
+					title="Import Model"
+					hint="Upload a native Auto Ontology or Apache Ossie model YAML file to write it into the catalog and semantic layer. The format is detected from the file."
+				>
 					<FileUpload
 						value={importFile}
 						uploading={importing}
@@ -426,7 +443,7 @@ export const ImportExportView = () => {
 							Import
 						</Button>
 					</div>
-				</section>
+				</SettingsSection>
 			</div>
 
 			<ConfirmModal
@@ -447,10 +464,18 @@ export const ImportExportView = () => {
 				}
 				confirmLabel="Import"
 				tone="danger"
+				icon={IconName.Upload}
 				onConfirm={handleConfirmImport}
 				onCancel={handleCancelImport}
 				confirming={importing}
 				error={importError}
+			/>
+
+			<Toast
+				open={importMessage !== null}
+				message={importMessage ?? ''}
+				variant={ToastVariant.Success}
+				onClose={() => setImportMessage(null)}
 			/>
 
 			<Toast

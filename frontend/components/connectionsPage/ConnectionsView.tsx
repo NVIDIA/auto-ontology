@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
 import { Button } from '@/common/Button';
@@ -26,7 +26,12 @@ import {
 } from '@/lib/queries/connections';
 import type { Connection } from '@/types/connection';
 
-export const ConnectionsView = () => {
+export type ConnectionsViewProps = {
+	/** Read-only CONNECTION_STRINGS list, shown above the UI-managed connections. */
+	envSection?: ReactNode;
+};
+
+export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => {
 	const queryClient = useQueryClient();
 
 	// Prefetched by the root layout, so the cards are usually drawn on the
@@ -130,6 +135,22 @@ export const ConnectionsView = () => {
 		setDeletingConnection(null);
 	};
 
+	const header = (
+		<>
+			<div className="mb-5 flex items-center gap-3">
+				<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
+				<h1 className="text-xl font-semibold text-heading">Connections</h1>
+			</div>
+			{envSection && <div className="mb-10">{envSection}</div>}
+		</>
+	);
+
+	// CONNECTION_STRINGS is what the app reads while it is set, so connections
+	// made here would not be used: only the connection strings are offered.
+	if (envSection) {
+		return header;
+	}
+
 	// Nothing of the page is shown until the list is known: the title and cards,
 	// or the empty state, would flash and then be swapped out.
 	if (loading) {
@@ -139,13 +160,6 @@ export const ConnectionsView = () => {
 			</div>
 		);
 	}
-
-	const header = (
-		<div className="mb-5 flex items-center gap-3">
-			<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
-			<h1 className="text-xl font-semibold text-heading">Connections</h1>
-		</div>
-	);
 
 	if (error) {
 		return (

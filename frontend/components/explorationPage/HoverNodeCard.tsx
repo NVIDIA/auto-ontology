@@ -8,8 +8,6 @@ import { Icon, IconName } from '@/common/icons';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { ExplorationLayer } from '@/enums/exploration';
 import type { ExplorationNode } from '@/types/exploration';
-import { ZonesRow } from '@/common/SinglePageComposer';
-
 type HoverNodeCardProps = {
 	node: ExplorationNode;
 	x: number;
@@ -104,8 +102,6 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 					))}
 				</dl>
 			)}
-
-			<ZonesRow zones={node.zones} />
 		</aside>
 	);
 };

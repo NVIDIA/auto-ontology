@@ -24,7 +24,7 @@ const TYPE_ICON: Record<ExpansionEntityKind, IconName> = {
 	column: IconName.Column,
 	term: IconName.Terms,
 	table: IconName.Table,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 	sqlAttribute: IconName.ChartLine,
 	sql: IconName.CodeBracket,
 	customAnalysis: IconName.ChartBar,
@@ -46,13 +46,13 @@ const TYPE_LABEL: Record<ExpansionEntityKind, string> = {
 const TYPE_ICON_COLOR: Record<ExpansionEntityKind, string> = {
 	schema: 'text-obj-schema',
 	column: 'text-obj-column',
-	term: 'text-action',
+	term: 'text-action-text',
 	table: 'text-obj-table',
 	columnAttribute: 'text-obj-visualization',
 	sqlAttribute: 'text-obj-metric',
 	sql: 'text-obj-project',
 	customAnalysis: 'text-obj-analysis',
-	connection: 'text-action',
+	connection: 'text-action-text',
 };
 
 // The graph id `ExplorationView.tsx` gives most expansion node kinds is
@@ -98,11 +98,11 @@ const PATH_NODE_ICON: Record<string, IconName> = {
 	term: IconName.Terms,
 	table: IconName.Table,
 	column: IconName.Column,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 };
 
 const PATH_NODE_ICON_COLOR: Record<string, string> = {
-	term: 'text-action',
+	term: 'text-action-text',
 	table: 'text-obj-table',
 	column: 'text-obj-column',
 	columnAttribute: 'text-obj-visualization',

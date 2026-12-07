@@ -90,6 +90,13 @@ export const auth = betterAuth({
 	// Credential accounts come from the bootstrap admin (see seed-admin.ts) or
 	// from an admin invite link. Further users can also be provisioned via SSO.
 	emailAndPassword: { enabled: true, disableSignUp: true },
+	// Profile fields beyond Better Auth's own (name, image), set by the user on
+	// the My Profile page.
+	user: {
+		additionalFields: {
+			birthday: { type: 'string', required: false, input: true },
+		},
+	},
 	// MCP clients (Cursor, the Python SDK) register loopback HTTP and
 	// `cursor://` redirect URIs. Better Auth 1.7 defaults an omitted
 	// `application_type` to `web`, and Cursor sometimes sends `web` itself —
