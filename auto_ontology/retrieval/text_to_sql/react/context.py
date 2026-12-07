@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from auto_ontology.connectors.base import SQLDatabase
@@ -137,8 +138,12 @@ class ToolContext:
     recorded, as the first conversation search stated it. It holds for the
     rest of the episode: a later search that leaves it out is still limited,
     and one stating a different day is refused, because the question named one
-    limit and a second can only be a misreading of it. ``cutoff_refused`` holds
-    the citations ``submit`` refused once for naming turns outside it.
+    limit and a second can only be a misreading of it. ``recorded_anchors`` and
+    ``recorded_bounds`` are the memory's stored dates and the latest day each
+    turn can have been said on, read once when the cutoff is accepted: the
+    dates do not change within an episode, and every search, read and
+    citation check under the cutoff judges turns by them. ``cutoff_refused``
+    holds the citations ``submit`` refused once for naming turns outside it.
     ``note_within_cutoff`` is whether a note was shown while the cutoff held:
     one shown before it was stated may carry later turns, and ``note`` names
     no turn the check could place.
@@ -190,6 +195,8 @@ class ToolContext:
     citations: Citations | None = None
     unread_refused: tuple[str, ...] = ()
     recorded_cutoff: RecordedCutoff | None = None
+    recorded_anchors: dict[tuple[str, int], str | None] = field(default_factory=dict)
+    recorded_bounds: dict[tuple[str, int], date | None] = field(default_factory=dict)
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
 

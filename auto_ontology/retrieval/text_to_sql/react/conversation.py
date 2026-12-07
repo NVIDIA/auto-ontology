@@ -26,6 +26,7 @@ import html
 import re
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import date
 
 from auto_ontology.conversations.store import fetch_turns, turn_anchors
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
@@ -180,15 +181,30 @@ def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
     return set(chosen)
 
 
+def _cutoff_dates(
+    ctx: ToolContext,
+) -> tuple[dict[tuple[str, int], str | None], dict[tuple[str, int], date | None]]:
+    """The memory's stored dates and their bounds, read once an episode.
+
+    ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
+    was not the one that set it.
+    """
+    if not ctx.recorded_anchors and ctx.database_name:
+        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    return ctx.recorded_anchors, ctx.recorded_bounds
+
+
 def _within_cutoff(
     hits: SemanticHits,
     cutoff: RecordedCutoff,
     anchors: dict[tuple[str, int], str | None],
+    bounds: dict[tuple[str, int], date | None],
 ) -> tuple[SemanticHits, str]:
     """*hits* without the turns *cutoff* excludes, and a line saying so.
 
-    *anchors* is every turn's stored date. A turn is judged by the latest day
-    it can have been said on (see
+    *anchors* is every turn's stored date and *bounds* the latest day each
+    can have been said on (see
     :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`), so an
     undated turn followed by one dated in time is kept. One that nothing
     bounds in time is left out and counted apart from the later ones: nothing
@@ -202,7 +218,6 @@ def _within_cutoff(
     once however many routes reached it, and the graph entries it took out of
     the note.
     """
-    bounds = recorded_by(anchors)
     kept: list[TurnHit] = []
     excluded = set(hits.withheld_turns)
     for hit in hits.turns:
@@ -255,15 +270,20 @@ def conversation(ctx: ToolContext, query: str) -> str:
     if not ctx.database_name:
         return "No database selected, so there are no conversations to search."
 
-    hits = search_semantic(
-        query, database_name=ctx.database_name, cutoff=ctx.recorded_cutoff
-    )
+    if ctx.recorded_cutoff is None:
+        hits = search_semantic(query, database_name=ctx.database_name, cutoff=None)
+    else:
+        anchors, bounds = _cutoff_dates(ctx)
+        hits = search_semantic(
+            query,
+            database_name=ctx.database_name,
+            cutoff=ctx.recorded_cutoff,
+            bounds=bounds,
+        )
     ctx.conversation_retrieved = True
     limited = ""
     if ctx.recorded_cutoff is not None:
-        hits, limited = _within_cutoff(
-            hits, ctx.recorded_cutoff, turn_anchors(ctx.database_name)
-        )
+        hits, limited = _within_cutoff(hits, ctx.recorded_cutoff, anchors, bounds)
     if not hits.note and not hits.turns:
         nothing = (
             f"Nothing was said about {query!r} in this database's past "
@@ -465,9 +485,9 @@ def _outside_cutoff(ctx: ToolContext, conversation_id: str, index: int) -> str |
     cutoff = ctx.recorded_cutoff
     if cutoff is None or not ctx.database_name:
         return None
-    anchors = turn_anchors(ctx.database_name)
+    anchors, bounds = _cutoff_dates(ctx)
     key = (str(conversation_id), int(index))
-    if cutoff.admits(recorded_by(anchors).get(key)):
+    if cutoff.admits(bounds.get(key)):
         return None
     said_on = anchors.get(key)
     when = (

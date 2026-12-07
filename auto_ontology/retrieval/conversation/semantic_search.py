@@ -36,7 +36,9 @@ union is strictly better than either -- the cost is context, not recall.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from itertools import zip_longest
 from typing import Any
 
@@ -236,12 +238,16 @@ def search_semantic(
     node_turns: int = 10,
     hybrid: bool = True,
     cutoff: RecordedCutoff | None = None,
+    bounds: Mapping[tuple[str, int], date | None] | None = None,
 ) -> SemanticHits:
     """Find turns for *query* through the ontology, optionally with vector hits.
 
     *cutoff* limits the graph to what had been said by then (see
     :func:`_within_cutoff`), before the note is rendered from it and before
-    the nodes' turns are picked. The turns themselves are not filtered here:
+    the nodes' turns are picked. *bounds* is the memory's
+    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`, read
+    here when not given; a caller searching more than once under one cutoff
+    passes it to read the memory's dates once. The turns themselves are not filtered here:
     the vector route and widening add turns of their own, and the caller,
     which says how many it left out, filters all of them in one place.
 
@@ -339,11 +345,12 @@ def search_semantic(
     withheld_turns: list[tuple[str, int]] = []
     withheld_entries = 0
     if cutoff is not None and nodes:
-        anchors = turn_anchors(database_name)
-        to_read = _admitted_turns(nodes, anchors, cutoff)
-        withheld_turns = _excluded_turns(nodes, edges, anchors, cutoff)
+        if bounds is None:
+            bounds = recorded_by(turn_anchors(database_name))
+        to_read = _admitted_turns(nodes, bounds, cutoff)
+        withheld_turns = _excluded_turns(nodes, edges, bounds, cutoff)
         entries = len(nodes) + len(edges)
-        nodes, edges = _within_cutoff(nodes, edges, anchors, cutoff)
+        nodes, edges = _within_cutoff(nodes, edges, bounds, cutoff)
         withheld_entries = entries - len(nodes) - len(edges)
         # The far end of a half-edge was never retrieved, so nothing says when
         # it was said, and a name first mentioned after the cutoff would be
@@ -457,7 +464,7 @@ def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
 
 def _admitted_turns(
     nodes: list[dict[str, Any]],
-    anchors: dict[tuple[str, int], str | None],
+    bounds: Mapping[tuple[str, int], date | None],
     cutoff: RecordedCutoff,
 ) -> list[dict[str, Any]]:
     """*nodes* citing only their turns *cutoff* admits, in the same order.
@@ -466,7 +473,6 @@ def _admitted_turns(
     drops for its description still matched the question, and its early turns
     are raw text from before the cutoff.
     """
-    bounds = recorded_by(anchors)
     trimmed = []
     for node in nodes:
         conversation_id = str(node.get("conversation_id") or "")
@@ -483,11 +489,10 @@ def _admitted_turns(
 def _excluded_turns(
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
-    anchors: dict[tuple[str, int], str | None],
+    bounds: Mapping[tuple[str, int], date | None],
     cutoff: RecordedCutoff,
 ) -> list[tuple[str, int]]:
     """The turns *nodes* and *edges* cite that *cutoff* excludes, once each."""
-    bounds = recorded_by(anchors)
     conversation_of = {
         str(node["id"]): str(node.get("conversation_id") or "") for node in nodes
     }
@@ -507,7 +512,7 @@ def _excluded_turns(
 def _within_cutoff(
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
-    anchors: dict[tuple[str, int], str | None],
+    bounds: Mapping[tuple[str, int], date | None],
     cutoff: RecordedCutoff,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The subgraph whose every source was recorded by *cutoff*.
@@ -525,12 +530,12 @@ def _within_cutoff(
     and derive cite their ends' turns; an edge citing none is one extraction
     could not attribute, and nothing then says when it was stated.
 
-    A turn with no readable date is judged by the dated turns after it (see
-    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`); one
+    *bounds* is the latest day each turn can have been said on (see
+    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`), so a
+    turn with no readable date is judged by the dated turns after it; one
     nothing bounds is not admitted, so a node citing it is dropped like a late
     one.
     """
-    bounds = recorded_by(anchors)
 
     def all_admitted(conversation_id: str, indexes: Any) -> bool:
         return all(

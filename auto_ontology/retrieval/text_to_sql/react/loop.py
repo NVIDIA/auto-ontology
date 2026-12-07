@@ -273,11 +273,15 @@ def _set_cutoff(
             f"{ctx.recorded_cutoff.phrase()}, and that limit holds for every "
             "search. Search again without a different one."
         )
-    if ctx.recorded_cutoff is None and ctx.database_name:
-        empty = admits_nothing(cutoff, recorded_by(turn_anchors(ctx.database_name)))
-        if empty is not None:
-            return empty
+    if ctx.recorded_cutoff is not None:
+        return None
+    anchors = turn_anchors(ctx.database_name) if ctx.database_name else {}
+    bounds = recorded_by(anchors)
+    if (empty := admits_nothing(cutoff, bounds)) is not None:
+        return empty
     ctx.recorded_cutoff = cutoff
+    ctx.recorded_anchors = anchors
+    ctx.recorded_bounds = bounds
     return None
 
 

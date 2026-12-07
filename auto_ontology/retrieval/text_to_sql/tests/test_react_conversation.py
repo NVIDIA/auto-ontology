@@ -1119,6 +1119,27 @@ def test_citations_inside_the_cutoff_or_without_one_pass(
     assert conv_module.cutoff_refusal(limited) is None
 
 
+def test_the_memory_s_dates_are_read_once_under_a_cutoff(
+    limited: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits())
+    reads: list[str] = []
+
+    def anchors(database_name: str) -> dict:
+        reads.append(database_name)
+        return _MAY_DATES
+
+    monkeypatch.setattr(conv_module, "turn_anchors", anchors)
+
+    conversation(limited, "reservations")
+    conversation(limited, "hotel")
+    read_turn(limited, "h2h", 1)
+    limited.citations = citations(limited, ["h2h#1", "h2h#3"])
+    conv_module.cutoff_refusal(limited)
+
+    assert reads == ["shop"]
+
+
 def _note_search(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
     _found(
         monkeypatch,
