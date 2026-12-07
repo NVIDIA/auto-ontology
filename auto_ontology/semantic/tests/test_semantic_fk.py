@@ -708,6 +708,37 @@ def test_a_capped_shifted_count_is_written_in_the_dialect() -> None:
     assert "f.v - 3 IN (SELECT" in sql
 
 
+def test_a_capped_count_is_written_in_oracle_syntax() -> None:
+    connector = MagicMock()
+    connector.dialect = "oracle"
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    target = {"table_name": "collisions", "column_name": "case_id"}
+
+    sql = semantic_fk._containment_sql(
+        connector, column, target, as_text=False, limit=1000
+    )
+
+    assert "FETCH FIRST 1000 ROWS ONLY" in sql and "LIMIT" not in sql
+
+
+def test_a_capped_count_keeps_limit_dialect_sql_as_built() -> None:
+    connector = MagicMock()
+    connector.dialect = "postgres"
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    target = {"table_name": "collisions", "column_name": "case_id"}
+
+    uncapped = semantic_fk._containment_sql(connector, column, target, as_text=False)
+    capped = semantic_fk._containment_sql(
+        connector, column, target, as_text=False, limit=1000
+    )
+
+    values = 'SELECT DISTINCT "case_id" AS v FROM "parties" WHERE "case_id" IS NOT NULL'
+    assert f"({values}) f" in uncapped
+    assert f"({values} LIMIT 1000) f" in capped
+
+
 _PADDED_SCRIPT = (
     "CREATE TABLE person (pid TEXT);"
     "INSERT INTO person VALUES ('nm0000288'), ('nm0000305'), ('nm0000412');"
@@ -936,8 +967,8 @@ def test_key_index_remembers_a_failed_probe() -> None:
     store.assert_not_called()
 
 
-def _join_keys(*results: object) -> semantic_fk._KeyIndex:
-    connector = MagicMock(dialect="postgres")
+def _join_keys(*results: object, dialect: str = "postgres") -> semantic_fk._KeyIndex:
+    connector = MagicMock(dialect=dialect)
     connector.qualify.side_effect = lambda schema, table: f'"{schema}"."{table}"'
     connector.supports_statement_timeout = False
     connector.execute.side_effect = list(results)
@@ -952,6 +983,19 @@ def test_join_validation_accepts_a_returned_row() -> None:
     assert sql == (
         'SELECT 1 AS hit FROM "public"."orders" s JOIN "public"."target_table" t '
         'ON s."customer_ref" = t."id" LIMIT 1'
+    )
+
+
+def test_join_validation_uses_the_dialect_row_limit() -> None:
+    # A LIMIT the engine rejects reads as "the join could not run", so every
+    # inferred link on that engine would be dropped.
+    keys = _join_keys(pd.DataFrame({"hit": [1]}), dialect="oracle")
+
+    assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    sql = keys.connector.execute.call_args.args[0]
+    assert sql == (
+        'SELECT 1 AS hit FROM "public"."orders" s JOIN "public"."target_table" t '
+        'ON s."customer_ref" = t."id" FETCH FIRST 1 ROWS ONLY'
     )
 
 

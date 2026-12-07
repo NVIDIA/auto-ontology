@@ -62,6 +62,7 @@ from auto_ontology.server.sql_attributes.service import (
     create_sql_attribute,
 )
 from auto_ontology.utils.sql_identifiers import quoted_identifier
+from auto_ontology.utils.sql_limits import with_row_limit
 
 if TYPE_CHECKING:
     from auto_ontology.connectors.base import SQLDatabase
@@ -399,13 +400,23 @@ def _distinct_values_if_low_cardinality(
     most-common-values behaviour. The ``LIMIT`` keeps the probe cheap even on
     huge, high-cardinality columns (the scan stops after cap + 1 distinct rows).
     """
-    quoted = quoted_identifier(col_name, getattr(connector, "dialect", None))
+    dialect = getattr(connector, "dialect", None)
+    quoted = quoted_identifier(col_name, dialect)
+    # Built outside the ``try``: a query sqlglot cannot rewrite says nothing
+    # about the warehouse, so it must not reach the sampling breaker.
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT DISTINCT {quoted} FROM {qualified} "
-            f"WHERE {quoted} IS NOT NULL LIMIT {cap + 1}",
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL",
+            cap + 1,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Distinct-value probe on %s.%s skipped: %s", qualified, col_name, exc
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         # Falling back to the row sample's top-N is a fine outcome, but a probe
         # that times out is not free: it is a full column scan per text column,
@@ -444,14 +455,26 @@ def probe_ascending_distinct_values(
     """
     if _sampling_breaker.is_open(connector):
         return None
-    quoted = quoted_identifier(column_name, getattr(connector, "dialect", None))
+    dialect = getattr(connector, "dialect", None)
+    quoted = quoted_identifier(column_name, dialect)
     qualified = connector.qualify(schema_name, table_name)
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL "
-            f"ORDER BY {quoted} LIMIT {KEY_DISTINCT_VALUES_LIMIT}",
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} "
+            f"WHERE {quoted} IS NOT NULL ORDER BY {quoted}",
+            KEY_DISTINCT_VALUES_LIMIT,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Ascending distinct-value probe on %s.%s skipped: %s",
+            qualified,
+            column_name,
+            exc,
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -644,10 +667,16 @@ def calculate_columns_profiling(
         select_list = "*"
 
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT {select_list} FROM {qualified} LIMIT {_PROFILING_SAMPLE_LIMIT}",
+        sql = with_row_limit(
+            f"SELECT {select_list} FROM {qualified}",
+            _PROFILING_SAMPLE_LIMIT,
+            getattr(connector, "dialect", None),
         )
+    except ValueError as exc:
+        logger.warning("[%s] column profiling skipped: %s", table_name, exc)
+        return {}
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(

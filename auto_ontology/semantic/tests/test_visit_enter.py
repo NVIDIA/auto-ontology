@@ -1356,6 +1356,35 @@ def test_one_success_clears_the_failure_streak(*_mocks) -> None:
     assert not _sampling_breaker.is_open(failing)
 
 
+@pytest.mark.parametrize(
+    ("probe", "skipped"),
+    [
+        (lambda c: _profile(TABLE, COLUMNS, c), {}),
+        (lambda c: probe_ascending_distinct_values(c, "raw", "elk_log", "id"), None),
+        (lambda c: _distinct_values_if_low_cardinality(c, "t", "id", 5), None),
+    ],
+    ids=["profiling", "ascending", "low-cardinality"],
+)
+def test_a_row_limit_that_cannot_be_written_skips_without_the_breaker(
+    probe: Any, skipped: Any
+) -> None:
+    """A query sqlglot cannot rewrite says nothing about the warehouse.
+
+    The message quotes the SQL, so it can carry a connectivity phrase; the
+    breaker must not see it either way.
+    """
+    connector = _CappedConnector()
+    error = ValueError("Cannot add a oracle row limit: near 'connection refused'")
+    with (
+        patch("auto_ontology.semantic.visit_enter.with_row_limit", side_effect=error),
+        patch.object(_sampling_breaker, "record_failure") as record_failure,
+    ):
+        assert probe(connector) == skipped
+
+    record_failure.assert_not_called()
+    assert connector.calls == []
+
+
 def test_resetting_one_database_leaves_another_run_alone() -> None:
     """Compilations for two datasources overlap; one must not re-arm the other."""
     dead = _CappedConnector(TimeoutError("cancelled"))
@@ -1453,6 +1482,48 @@ def test_key_value_probe_reads_the_lowest_distinct_values() -> None:
     assert connector.execute.call_args.args[0] == (
         'SELECT DISTINCT "Order Id" FROM "raw"."orders" WHERE "Order Id" IS NOT NULL '
         'ORDER BY "Order Id" LIMIT 20'
+    )
+
+
+def test_row_sample_uses_the_dialect_row_limit() -> None:
+    # Oracle has no LIMIT. Hard-coding it failed the sample, which the caller
+    # treats as "no profile", so every table compiled without sample values.
+    connector = _mock_connector("oracle")
+    connector.supports_statement_timeout = False
+    connector.execute.return_value = pd.DataFrame()
+    table = {"id": "t1", "name": "ORDERS", "schema_name": "SALES"}
+
+    calculate_columns_profiling(
+        table,
+        [{"name": "STATUS", "data_type": "VARCHAR2"}],
+        connector,
+        probe_distinct_values=False,
+    )
+
+    assert connector.execute.call_args_list[0][0][0] == (
+        'SELECT * FROM "SALES"."ORDERS" FETCH FIRST 1000 ROWS ONLY'
+    )
+
+
+def test_distinct_probe_uses_the_dialect_row_limit() -> None:
+    connector = _mock_connector("oracle")
+    connector.supports_statement_timeout = False
+    connector.execute.return_value = pd.DataFrame({"STATUS": ["open"]})
+
+    _distinct_values_if_low_cardinality(connector, '"SALES"."ORDERS"', "STATUS", 25)
+
+    assert connector.execute.call_args.args[0].endswith("FETCH FIRST 26 ROWS ONLY")
+
+
+def test_key_value_probe_uses_the_dialect_row_limit() -> None:
+    connector = _mock_connector("oracle")
+    connector.supports_statement_timeout = False
+    connector.execute.return_value = pd.DataFrame({"ID": [1]})
+
+    probe_ascending_distinct_values(connector, "SALES", "ORDERS", "ID")
+
+    assert connector.execute.call_args.args[0].endswith(
+        'ORDER BY "ID" FETCH FIRST 20 ROWS ONLY'
     )
 
 
