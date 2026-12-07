@@ -63,6 +63,10 @@ from auto_ontology.retrieval.text_to_sql.react.empty_result import (
 from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
+from auto_ontology.retrieval.text_to_sql.react.median import (
+    median_requires_sql,
+    median_submission_problem,
+)
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
 from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
 from auto_ontology.retrieval.text_to_sql.react.requirements import (
@@ -165,6 +169,11 @@ def submit(
             return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
+        if ctx.calculation_answers and median_requires_sql(ctx.question):
+            return (
+                "Not accepted. A dated median requires a SQL calculation, not a prose answer.",
+                None,
+            )
         if not prompts.prose_answers_offered(
             ctx.information_answers, ctx.conversation_answers
         ):
@@ -189,6 +198,10 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
+    if problem := median_submission_problem(
+        ctx.question, check.statement, getattr(connector, "dialect", None)
+    ):
+        return problem, None
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
