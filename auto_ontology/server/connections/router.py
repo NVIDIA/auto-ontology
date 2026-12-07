@@ -13,12 +13,17 @@ from typing import Any, TypedDict
 from fastapi import APIRouter, HTTPException, Path
 from pydantic import BaseModel
 
+from auto_ontology.connectors.registry import (
+    parse_connection_strings,
+    redact_connection_string,
+)
 from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.server.connections import service
 from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionResponse,
     ConnectionTestResponse,
+    EnvConnectionListResponse,
     SsoFederationResponse,
 )
 
@@ -56,11 +61,23 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
 @router.get("/connections/source", response_model=bool)
 def is_env_source() -> bool:
     """Report whether connections are managed via the ``CONNECTION_STRINGS`` env."""
-    connection_strings = os.environ.get("CONNECTION_STRINGS", "")
-    connection_strings_exists = [
-        cs.strip() for cs in connection_strings.split(",") if cs.strip()
+    return bool(parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")))
+
+
+@router.get("/connections/env", response_model=EnvConnectionListResponse)
+def list_env_connections() -> dict:
+    """List the ``CONNECTION_STRINGS`` entries with every credential masked.
+
+    These connections are fixed by deployment config, so the UI can show them
+    but not edit or remove them. Passwords and secret query parameters (keys,
+    tokens, passphrases) are replaced with ``***`` before they leave the server.
+    Empty when the env var is unset.
+    """
+    rows = [
+        redact_connection_string(cs)
+        for cs in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", ""))
     ]
-    return bool(connection_strings_exists)
+    return {"data": rows, "count": len(rows)}
 
 
 @router.get("/connections", response_model=ConnectionListResponse)

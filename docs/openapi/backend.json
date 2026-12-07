@@ -2870,6 +2870,28 @@
         "title": "ListResponse[Zone]",
         "type": "object"
       },
+      "ListResponse_str_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[str]",
+        "type": "object"
+      },
       "ModelFormat": {
         "description": "Serialisation dialect of an exchanged model document.",
         "enum": [
@@ -6743,6 +6765,28 @@
           }
         },
         "summary": "Create Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/env": {
+      "get": {
+        "description": "List the ``CONNECTION_STRINGS`` entries with every credential masked.\n\nThese connections are fixed by deployment config, so the UI can show them\nbut not edit or remove them. Passwords and secret query parameters (keys,\ntokens, passphrases) are replaced with ``***`` before they leave the server.\nEmpty when the env var is unset.",
+        "operationId": "list_env_connections_api_connections_env_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_str_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Env Connections",
         "tags": [
           "connections"
         ]
