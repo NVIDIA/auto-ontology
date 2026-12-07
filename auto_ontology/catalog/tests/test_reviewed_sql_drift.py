@@ -446,6 +446,43 @@ def test_a_reset_definition_recertifies_without_editing_its_sql(
     _answer(ctx, original, shop.execute(original).to_dict("records"))
 
 
+def test_certifying_refuses_sql_that_names_a_table_the_catalog_lacks(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    shop = _sqlite_copy(
+        None,
+        tmp_path / f"{world.prefix}_shop.sqlite",
+        "shop",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
+    """,
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    partial = world.create(
+        shop, "orders", "Partial", "SELECT COUNT(*) FROM orders CROSS JOIN missing"
+    )
+    with pytest.raises(service.SqlAttributeSqlError, match="missing"):
+        service.update_sql_attribute(attr_id=partial, certified=True)
+    assert _status(partial) == "pending"
+    assert not store().query_read(
+        select(s.sql_attribute_review).where(
+            s.sql_attribute_review.c.attribute_id == partial
+        )
+    )
+
+    with_cte = world.create(
+        shop,
+        "orders",
+        "Active CTE",
+        "WITH active AS (SELECT id FROM orders WHERE status = 'Active') "
+        "SELECT COUNT(*) FROM active",
+    )
+    world.approve(with_cte)
+    assert {b["table_name"] for b in _last_review(with_cte)["bindings"]} == {"orders"}
+
+
 def test_postgres_retype_reports_conflict_before_warehouse_error(
     world: ReviewWorld, datasets: Path | None
 ) -> None:

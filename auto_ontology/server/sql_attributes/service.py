@@ -222,6 +222,14 @@ def _validate_for_review(attr_id: str, expression: str | None) -> tuple[str, Any
         [dialect] if dialect else get_dialects(database_name),
         get_schemas(database_name),
     )
+    # A review records every table the SQL reads, so one the catalog lacks
+    # would leave the bindings incomplete.
+    if query.unresolved_tables:
+        raise SqlAttributeSqlError(
+            "SQL references tables the catalog does not have: "
+            f"{', '.join(query.unresolved_tables)}. Use the tables of its source; "
+            "if the source schema changed, re-ingest it first."
+        )
     return expression, query
 
 
