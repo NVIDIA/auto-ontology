@@ -1420,7 +1420,7 @@ class _LobConnector(_CappedConnector):
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 @patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
-def test_large_object_columns_stay_out_of_the_sample(*_mocks) -> None:
+def test_large_object_columns_stay_out_of_the_sample(*_mocks: MagicMock) -> None:
     connector = _LobConnector()
     columns = [
         {"name": "id", "data_type": "NUMBER"},
@@ -1439,7 +1439,22 @@ def test_large_object_columns_stay_out_of_the_sample(*_mocks) -> None:
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 @patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
-def test_a_table_of_only_large_objects_is_not_sampled(*_mocks) -> None:
+def test_an_opted_in_connector_never_samples_with_a_wildcard(
+    *_mocks: MagicMock,
+) -> None:
+    # No catalog column is a LOB, but one added since ingestion would come
+    # back with SELECT *, so the projection lists the catalog columns.
+    connector = _LobConnector()
+
+    _profile(TABLE, [{"name": "id", "data_type": "NUMBER"}], connector)
+
+    assert connector.calls[0][0].startswith("SELECT `id` FROM")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_table_of_only_large_objects_is_not_sampled(*_mocks: MagicMock) -> None:
     connector = _LobConnector()
 
     assert _profile(TABLE, [{"name": "photo", "data_type": "BLOB"}], connector) == {}
@@ -1449,7 +1464,9 @@ def test_a_table_of_only_large_objects_is_not_sampled(*_mocks) -> None:
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 @patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
-def test_connectors_without_unsampled_types_sample_every_column(*_mocks) -> None:
+def test_connectors_without_unsampled_types_sample_every_column(
+    *_mocks: MagicMock,
+) -> None:
     connector = _CappedConnector()
 
     _profile(TABLE, [{"name": "photo", "data_type": "BLOB"}], connector)
