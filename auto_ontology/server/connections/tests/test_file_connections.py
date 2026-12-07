@@ -150,6 +150,89 @@ def test_borrowed_file_survives_cache_refresh_until_released(
     assert int(replacement.execute("SELECT id FROM orders").iloc[0, 0]) == 1
 
 
+@pytest.mark.parametrize("managed", [False, True], ids=["legacy-url", "managed-url"])
+def test_refresh_after_atomic_file_replacement(
+    file_source: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    managed: bool,
+) -> None:
+    from auto_ontology.dal import connections
+
+    root = tmp_path / "sources"
+    path = root / file_source["file_path"]
+    kind = file_source["type"]
+    if not managed:
+        path = path.rename(root / path.name)
+    replacement = path.with_stem("replacement")
+    connect = duckdb.connect if kind == "duckdb" else sqlite3.connect
+    with closing(connect(str(replacement))) as db:
+        db.execute("CREATE TABLE orders (id INTEGER)")
+        db.execute("INSERT INTO orders VALUES (2)")
+        db.commit()
+    healthy = root / "healthy.sqlite"
+    with closing(sqlite3.connect(healthy)) as db:
+        db.execute("CREATE TABLE keep (id INTEGER)")
+    url = build_connection_string(file_source) if managed else f"{kind}://{path}"
+    monkeypatch.setattr(
+        registry, "configured_connection_strings", lambda: [url, f"sqlite://{healthy}"]
+    )
+    monkeypatch.setattr(connections, "list_connections", lambda: [])
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "monotonic", lambda: 100.0)
+    borrowed = registry.get_ingestion_connectors()[0]
+    assert int(borrowed.execute("SELECT id FROM orders").iloc[0, 0]) == 1
+    replacement.replace(path)
+    refreshed = registry.get_ingestion_connectors(refresh=True)
+    assert "healthy" in [c.database_name for c in refreshed]
+    if kind == "duckdb":
+        # DuckDB shares its in-process instance by path until the last handle closes.
+        assert [c.database_name for c in refreshed] == ["healthy"]
+    if managed:
+        with pytest.raises(ValueError, match="changed"):
+            borrowed.execute("SELECT id FROM orders")
+    else:
+        assert int(borrowed.execute("SELECT id FROM orders").iloc[0, 0]) == 1
+    if kind == "sqlite":
+        assert int(refreshed[0].execute("SELECT id FROM orders").iloc[0, 0]) == 2
+    del borrowed
+    monkeypatch.setattr(registry, "monotonic", lambda: 102.0)
+    reopened = registry.get_ingestion_connectors()[0]
+    assert reopened.database_name == "orders"
+    assert int(reopened.execute("SELECT id FROM orders").iloc[0, 0]) == 2
+
+
+def test_query_refresh_can_open_replaced_file_without_borrowers(
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal import connections
+
+    path = tmp_path / "sources" / file_source["file_path"]
+    replacement = path.with_stem("replacement")
+    replacement.write_bytes(path.read_bytes())
+    connect = duckdb.connect if file_source["type"] == "duckdb" else sqlite3.connect
+    with closing(connect(str(replacement))) as db:
+        db.execute("UPDATE orders SET id = 2")
+        db.commit()
+    monkeypatch.setattr(
+        registry,
+        "configured_connection_strings",
+        lambda: [build_connection_string(file_source)],
+    )
+    monkeypatch.setattr(connections, "list_connections", lambda: [])
+    monkeypatch.setattr(connections, "file_ingestion_revisions", lambda: {})
+    monkeypatch.setattr(registry, "_connectors", None)
+    assert (
+        int(registry.get_connectors()[0].execute("SELECT id FROM orders").iloc[0, 0])
+        == 1
+    )
+    replacement.replace(path)
+    assert (
+        int(registry.get_connectors()[0].execute("SELECT id FROM orders").iloc[0, 0])
+        == 2
+    )
+
+
 def test_test_save_reopen_and_edit_file(
     file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

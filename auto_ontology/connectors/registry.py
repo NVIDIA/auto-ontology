@@ -34,7 +34,7 @@ from auto_ontology.connectors.connection_string_factory import build_connection_
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
 from auto_ontology.connectors.databricks import DatabricksDatabase
-from auto_ontology.connectors.duckdb import DuckDBDatabase
+from auto_ontology.connectors.duckdb import DuckDBDatabase, DuckDBFileReplaced
 from auto_ontology.connectors.heavydb import HeavyDBDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
@@ -96,8 +96,10 @@ class _CachedSource:
                 connector = create_connector(
                     url, schemas=list(schemas) or None, table_filter=table_filter
                 )
-            except Exception:
-                if not _managed_file_url(url):
+            except Exception as exc:
+                if not _managed_file_url(url) and not isinstance(
+                    exc, DuckDBFileReplaced
+                ):
                     raise
                 self.retry_at = monotonic() + self.delay
                 self.delay = min(60.0, self.delay * 2)
@@ -442,6 +444,8 @@ def get_connectors() -> list[SQLDatabase]:
         if cached != {saved for saved, _ in revisions.values()} or any(
             _shared_source_changed(c) for c in connectors
         ):
+            # Release this lookup's references before opening replacements.
+            del connectors
             connectors = _load_connectors(refresh=True)
         saved_names = {name.casefold() for name in revisions}
         return [c for c in connectors if _published_source(c, revisions, saved_names)]
@@ -546,13 +550,25 @@ def open_notified_connector(
     yield None
 
 
+def _reusable_source(entry: _CachedSource) -> bool:
+    connector = entry.connector
+    if (
+        isinstance(connector, (SQLiteDatabase, DuckDBDatabase))
+        and connector.shared_file is None
+    ):
+        # Legacy file URLs have no revision. Reopen on a scheduler refresh so
+        # a previously used thread cannot keep ingesting a replaced file.
+        return False
+    return connector is None or not _shared_source_changed(connector)
+
+
 def _load_connectors(*, refresh: bool = False) -> list[SQLDatabase]:
     global _connectors
     if _connectors is None or refresh:
         previous = {
             entry.spec: entry
             for entry in (_connectors or ())
-            if entry.connector is None or not _shared_source_changed(entry.connector)
+            if _reusable_source(entry)
         }
         # If a refreshed configuration fails to open, retry it on the next
         # read instead of serving the previous credentials or source list.
