@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_batch: which templates print row and column codes, the per-insurer config, and a batch run
 # ABOUTME: of the whole chain for one insurer (when its downloaded report is on disk).
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

@@ -1,5 +1,6 @@
 # ABOUTME: Turns the EIOPA Solvency II DPM SQLite database into value-level units for map_values.
 # ABOUTME: Code lists (domains, hierarchies), metrics, measure groups per basic concept, and S.* templates.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python dpm_units.py <EIOPA_Solvency_II_DPM_SQL_Database.db> [out/eiopa/units.json]
        python dpm_units.py --sql out/eiopa/units.json out/eiopa/eiopa_dpm.sql     (Postgres DDL + rows for the clone)
 

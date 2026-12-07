@@ -1,5 +1,6 @@
 # ABOUTME: Live check of map_standards.retrieve on the :3011 clone: a query whose nearest neighbours are all filtered-out
 # ABOUTME: proposals must still return Verum attributes and terms (the HNSW scan must keep going past filtered rows).
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import os

@@ -1,5 +1,6 @@
 # ABOUTME: Tests for policycenter_to_ddl: parsing a PolicyCenter data-dictionary page and emitting Postgres DDL.
 # ABOUTME: The fixture is a real generated page (AsyncQuoteIssue, table pc_asyncquoteissue).
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

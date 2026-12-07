@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_report: person-check notes behind non-pass results, the pipeline view of each binding, the
 # ABOUTME: report.json shape, the page's copy guard, and (integration) the report built from the committed experiment files.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

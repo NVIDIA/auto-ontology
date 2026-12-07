@@ -1,5 +1,6 @@
 # ABOUTME: Tests for extend_verum: the high-confidence selection rule, the SSSOM-style proposal rows, and the attribute ids
 # ABOUTME: used to certify proposals on the :3011 clone.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

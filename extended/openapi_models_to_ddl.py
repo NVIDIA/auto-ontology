@@ -1,5 +1,6 @@
 # ABOUTME: Turns plain OpenAPI/Swagger model schemas (InsuranceNow, Socotra, BriteCore) into a Postgres schema plus lineage.
 # ABOUTME: Request/Response/Data/Ref/-def/_N variants fold into one entity; list, error, search and operation payloads drop.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python openapi_models_to_ddl.py <database> <prefix> <out dir> <api name>=<spec.json> ...
 
 Unlike Guidewire's Cloud API (openapi_to_ddl.py), these specs have no packaging convention, so an entity is the

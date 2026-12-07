@@ -1,5 +1,6 @@
 # ABOUTME: Tests for productmodel_to_rows: PolicyCenter product-model XML becomes rows in PolicyCenter's own pattern tables.
 # ABOUTME: Fixtures copy the real shapes: a coverage pattern with an option term, its lookups, display names, an exclusion.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,6 @@
 # ABOUTME: Predicate conventions decided by Serge on 24 Nov 2026, applied to reconciled rows after the second judge: Socotra
 # ABOUTME: locators, timestamp against date, generic tables capped at narrowMatch, one verdict per field across OPIN line tables.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 conventions.py <source> [<source> ...]

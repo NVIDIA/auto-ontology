@@ -225,6 +225,7 @@ no report.
 
 ## License, notice, security
 
-Apache License 2.0: [LICENSE](LICENSE). NVIDIA's notice and disclaimer, security policy and third-party notices
+Apache License 2.0: [LICENSE](LICENSE). This covers the whole repository, including the code in `extended/`; each new
+file carries `SPDX-License-Identifier: Apache-2.0`. NVIDIA's notice and disclaimer, security policy and third-party notices
 apply to the upstream code: [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md#notice-and-disclaimer),
 [SECURITY.md](SECURITY.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

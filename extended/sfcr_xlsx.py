@@ -1,5 +1,6 @@
 # ABOUTME: Reads QRT cells from an SFCR annex published as a workbook (one sheet per template, a header row of column
 # ABOUTME: codes, rows carrying their row code), and names each sheet by the dictionary template its row codes fit best.
+# SPDX-License-Identifier: Apache-2.0
 """The cells come from the workbook's own values, so there is one reader and no second one to agree with: the status is
 "structured". Values keep the precision the workbook holds; the unit comes from the sheet's own unit line."""
 

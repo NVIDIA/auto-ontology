@@ -1,5 +1,6 @@
 # ABOUTME: Clone of the local Auto-Ontology web env; defaults serve the Verum incubator ontology on :3011.
 # ABOUTME: Reuses the nvidia stack's images, Postgres and .env; STACK/APP_DB/SOURCE_CONNECTIONS/PORT make further clones.
+# SPDX-License-Identifier: Apache-2.0
 #
 # Service names are neutral on purpose: on the shared network every service name becomes a DNS alias, so
 # stack-prefixed service names would collide across clones. URLs use the unique ${STACK}- container names.

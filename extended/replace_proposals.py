@@ -1,5 +1,6 @@
 # ABOUTME: Replaces the pending mapping proposals of the schema sources on the :3011 clone: backs up the model, deletes the
 # ABOUTME: old proposal attributes (and their vectors) by name prefix, then imports the current mapping.tsv of every source.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python replace_proposals.py [source ...]

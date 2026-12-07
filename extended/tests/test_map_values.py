@@ -1,5 +1,6 @@
 # ABOUTME: Tests for map_values: typelists and product-model clause patterns as value-level units mapped onto Verum.
 # ABOUTME: Covers unit text, hints from the column run, candidate pools, decision resolution and lineage rows.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

@@ -1,5 +1,6 @@
 # ABOUTME: Runs Verum data-quality rules on figures read from a public SFCR: each rule's own SQL from the pinned model,
 # ABOUTME: in DuckDB, on one-row tables built from reviewed bindings. A missing input means "not evaluated", never "pass".
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. python sfcr_rules.py sfcr_bindings.yaml out/sfcr/<slug>/cells.json \\

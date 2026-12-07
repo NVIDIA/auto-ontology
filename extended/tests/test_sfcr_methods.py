@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_methods: hit rates of each mapping stage (retrieval A and B, judged passes, reconciled, second
 # ABOUTME: judge) against the reviewed bindings, and the agreement between the two passes.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

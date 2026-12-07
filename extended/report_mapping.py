@@ -1,5 +1,6 @@
 # ABOUTME: Analyses a WCIO/IAIABC -> Verum mapping run: coverage, collapse, gaps both ways, agreement with prior run.
 # ABOUTME: Writes out/report/analysis.json and rows.json for the HTML report.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python report_mapping.py <mapping-framework dir> <run dir> <out dir>"""
 
 from __future__ import annotations

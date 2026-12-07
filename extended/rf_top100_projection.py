@@ -1,5 +1,6 @@
 # ABOUTME: Builds the RF-solvency top-100 inputs: a group projection and overlay derived from the solo projection, the
 # ABOUTME: reverse-feed overlay and the FF group projection, plus the before/after run files for solo and group reports.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 rf_top100_projection.py ../../ff-top100/rf

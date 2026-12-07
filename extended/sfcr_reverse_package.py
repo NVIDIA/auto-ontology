@@ -1,5 +1,6 @@
 # ABOUTME: Builds the reverse-feed package for review: evidence copies, one Markdown file per insurer, the ontology
 # ABOUTME: findings with the run's observed evidence, a proposed-changes YAML, and the data file the review page reads.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_reverse_package.py <narrative dir> <ontology-review findings.json> <slice dump .md>

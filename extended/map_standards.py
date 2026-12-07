@@ -1,5 +1,6 @@
 # ABOUTME: Maps WCIO/IAIABC elements onto the Verum ontology with Auto-Ontology's own embedding, vector store and LLM.
 # ABOUTME: Retrieval from :3011's pgvector semantic layer, SKOS judging per the mapping spec, SSSOM rows + run comparison.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/, env from .env + .env.verum so embeddings match :3011):
 
     uv run --project .. --env-file .env --env-file .env.verum \

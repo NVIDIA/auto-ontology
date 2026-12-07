@@ -1,5 +1,6 @@
 # ABOUTME: Measures pass-B retrieval on a known-hard set: the baseline rows whose Sonnet judge found the target only by
 # ABOUTME: searching the full target list. Reports how many of those targets the new BM25 shortlist now contains (recall@k).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python retrieval_recall.py <source> [<source> ...]

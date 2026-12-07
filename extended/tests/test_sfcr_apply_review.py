@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_apply_review: the review items exported for the hand check (one per figure, disputed flag),
 # ABOUTME: and applying a person's decisions to the gold set and the bindings file with a change log.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import csv

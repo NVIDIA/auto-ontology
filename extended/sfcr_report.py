@@ -1,5 +1,6 @@
 # ABOUTME: Builds report.json and one self-contained HTML page (plus PDF and screenshot) per insurer from the extracted
 # ABOUTME: SFCR cells, the reviewed bindings, the rule results and the pipeline proposals; every figure carries its trace.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --with playwright==1.58.0 python sfcr_report.py out/sfcr/<slug> sfcr_bindings.yaml

@@ -1,5 +1,6 @@
 # ABOUTME: Tests for dpm_measures: which EIOPA units become ReportingMeasure instances, which become code-list proposals,
 # ABOUTME: and the shape of the provisional instance record attached to the unit's source_id column.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

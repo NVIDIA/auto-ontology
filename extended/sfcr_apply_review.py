@@ -1,5 +1,6 @@
 # ABOUTME: Round trip for the hand check of an SFCR page: exports one review item per figure (value, cells, PDF page,
 # ABOUTME: draft binding, pipeline proposal, disputed flag) and applies a person's decisions to the gold set and bindings.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_apply_review.py export out/sfcr/<slug>                      -> out/sfcr/<slug>/review-items.json

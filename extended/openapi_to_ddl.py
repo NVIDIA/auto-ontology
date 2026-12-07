@@ -1,5 +1,6 @@
 # ABOUTME: Turns Guidewire Cloud API OpenAPI specs (ClaimCenter, BillingCenter) into a Postgres schema plus a lineage CSV.
 # ABOUTME: One table per business entity; references become FK columns, typekeys coded columns, money amount+currency.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python openapi_to_ddl.py <database> <prefix> <out dir> <spec.json> [spec.json ...]
 
 Follows the GW catalog recipe: drop packaging schemas (*Data, *Response, *Request..., list wrappers),

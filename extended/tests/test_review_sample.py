@@ -1,5 +1,6 @@
 # ABOUTME: Tests for review_sample: stratified draw by tier and source, the reviewer packet without judge verdicts, and the
 # ABOUTME: precision and agreement computed from two reviewers' answers.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

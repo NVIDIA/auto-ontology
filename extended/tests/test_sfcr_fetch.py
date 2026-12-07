@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_fetch: the profile of a downloaded SFCR (templates printed, the unit and currency of the
 # ABOUTME: annex in several languages, the number format) that the batch config needs before extraction.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

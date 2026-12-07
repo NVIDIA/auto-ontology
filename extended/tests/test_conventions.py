@@ -1,5 +1,6 @@
 # ABOUTME: Tests for conventions: the two predicate rules Serge decided on 24 Nov 2026 (Socotra locators, timestamp-vs-date),
 # ABOUTME: applied to reconciled rows after the second judge.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,6 @@
 # ABOUTME: Downloads the SFCRs of an insurer roster (direct links, or links found on reports pages), checks each file,
 # ABOUTME: profiles its QRT annex (templates, unit and currency, number format, language) and writes the batch config.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_fetch.py <roster.tsv> <found dir> <pdf dir> <status.json> [slug ...] [--force]

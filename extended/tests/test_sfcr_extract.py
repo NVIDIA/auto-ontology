@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_extract: number parsing, the ruled-table reader, the text-layout reader, reader agreement,
 # ABOUTME: the gold-set comparison, and (when the downloaded SFCR is on disk) extraction accuracy against the gold set.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 import os
 

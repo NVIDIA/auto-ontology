@@ -1,5 +1,6 @@
 # ABOUTME: Turns Guidewire entity metadata (.eti entities and subtypes, .etx extensions) into a Postgres schema plus lineage.
 # ABOUTME: Used for ContactManager 10 (TrainingApp); subtypes and extensions fold into their supertype's table.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python eti_to_ddl.py <configuration module dir> <database> <out dir>
 
 Reads <dir>/config/**/entity/*.eti and *.etx. Persistent entities (with a table) become tables;

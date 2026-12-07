@@ -1,5 +1,6 @@
 # ABOUTME: Sums up the RF-solvency top-100 run: rule and identity results before and after the patches, per rule, per
 # ABOUTME: report and per unhomed cell, from out/rf100-{solo,group}-{before,after}/<slug>/reverse.json.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 rf_top100_summary.py ../../ff-top100/run5.json ../../ff-top100/rf

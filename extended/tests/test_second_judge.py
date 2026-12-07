@@ -1,5 +1,6 @@
 # ABOUTME: Tests for second_judge: packet building for tiers T2 and T3 with pass identity hidden and candidates shuffled,
 # ABOUTME: verdict merging into the reconciled rows, and the status assigned per tier and verdict.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

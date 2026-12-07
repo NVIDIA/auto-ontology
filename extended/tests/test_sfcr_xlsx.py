@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_xlsx: QRT cells read from a workbook with one sheet per template, a header row of column
 # ABOUTME: codes and rows that carry their row code, resolved to the dictionary's template codes.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

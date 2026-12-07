@@ -1,5 +1,6 @@
 # ABOUTME: Tests for typelists_to_ddl: Guidewire typelists (.tti plus .ttx extensions) become code tables with rows.
 # ABOUTME: Fixtures copy the real shapes: base typelist, extension adding codes, typekey columns that reference them.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

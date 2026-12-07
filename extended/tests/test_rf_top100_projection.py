@@ -1,5 +1,6 @@
 # ABOUTME: Tests for rf_top100_projection: the SFCRReport facts that come from the report text and national audit law.
 # ABOUTME: Covers the printed and the missing publication date, the approval date precision and the audit status rules.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

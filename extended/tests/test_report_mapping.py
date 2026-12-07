@@ -1,5 +1,6 @@
 # ABOUTME: Tests for report_mapping's pure measures — confidence bands, target collapse, known-gap detection.
 # ABOUTME: The full analysis is verified against the live run's outputs.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

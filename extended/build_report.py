@@ -1,5 +1,6 @@
 # ABOUTME: Builds the WCIO/IAIABC -> Verum mapping report page from the run's own output files.
 # ABOUTME: Injects analysis, mapping rows, judge-pilot scores and a UI screenshot into report/template.html.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python build_report.py <screenshot.png> > out/report/index.html"""
 
 from __future__ import annotations

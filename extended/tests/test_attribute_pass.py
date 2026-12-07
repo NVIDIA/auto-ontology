@@ -1,5 +1,6 @@
 # ABOUTME: Tests for attribute_pass (lesson L09): which data points it takes, the candidate attributes it offers, and how
 # ABOUTME: a judge decision maps back to an attribute or to no attribute.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

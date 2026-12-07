@@ -1,5 +1,6 @@
 # ABOUTME: Tests for openapi_models_to_ddl: plain OpenAPI/Swagger model schemas (InsuranceNow, Socotra, BriteCore) as tables.
 # ABOUTME: Fixtures copy each vendor's naming: Response/Request/Data variants, _2 copies, -def models, operation payloads.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,6 @@
 # ABOUTME: Builds the report page for the value-level run: typelists and product-model clause patterns mapped onto Verum.
 # ABOUTME: Also compares the earlier PolicyCenter and ClaimCenter compiles with the joint ones that include the new tables.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python report_values.py   ->  out/values-report/index.html
 
 Reads out/policycenter-values/mapping.tsv and out/claimcenter-values/mapping.tsv (from map_values.py reconcile) and

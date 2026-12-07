@@ -1,5 +1,6 @@
 # ABOUTME: Hand-reviewed bindings from Solvency II public-disclosure cells (DPM 2.8.2) to Verum attributes, and the
 # ABOUTME: Verum rules each binding feeds. The pipeline proposes links per data point; this file decides what a page shows.
+# SPDX-License-Identifier: Apache-2.0
 #
 # A binding names one Verum attribute (Term.attribute, as in the pinned model) and the cells whose printed values make
 # its value: one cell, or several cells that are added (for example Tier 1 = unrestricted + restricted). "reason"

@@ -1,5 +1,6 @@
 # ABOUTME: Enriches retrieval text once and caches it: expanded name, synonyms and a one-line definition for every Verum
 # ABOUTME: term and attribute (out/verum-enriched.json) and for every source table and column (out/<source>/columns-enriched.json).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python enrich.py verum

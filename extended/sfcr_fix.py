@@ -1,5 +1,6 @@
 # ABOUTME: Applies a reviewable ontology patch (rule, attribute and relationship edits, grouped by proposal id) to a
 # ABOUTME: copy of the monolith and writes the copy and a log with the old value of every edit. Never data/ontology/.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_fix.py <patch.yaml> <patched monolith out.json> <log out.json> [--skip-pending]

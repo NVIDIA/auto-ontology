@@ -1,5 +1,6 @@
 # ABOUTME: Channel A of the Verum extension: selects the high-confidence mappings, writes the SSSOM-style proposal pack,
 # ABOUTME: and certifies the matching proposal attributes on the :3011 clone through its API (nothing touches Verum's source).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python extend_verum.py pack              # out/extension/mappings.sssom.tsv

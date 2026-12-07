@@ -1,5 +1,6 @@
 # ABOUTME: Tests for standards_to_ddl — WCIO/IAIABC element dictionaries modelled as Postgres record-layout tables.
 # ABOUTME: Covers format-to-type mapping, column naming, table grouping, and that the real dictionaries load.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import os

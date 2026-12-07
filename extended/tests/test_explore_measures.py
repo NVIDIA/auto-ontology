@@ -1,5 +1,6 @@
 # ABOUTME: Tests for explore_measures: which Explore columns are measures, the candidate list each gets, parsing the model's
 # ABOUTME: classification, and the provisional ReportingMeasure attribute rows for the :3011 clone.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,6 @@
 # ABOUTME: Compares the reverse feed before and after the proposed ontology patch: per proposal and insurer, the outcome
 # ABOUTME: of each rule it touches, the identities that prove it, and how many projected rows fill each attribute it adds.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_fix_compare.py <patch.yaml> <before dir> <after dir> <out.json> <slug>...

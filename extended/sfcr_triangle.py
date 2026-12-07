@@ -1,5 +1,6 @@
 # ABOUTME: Extra readers for the S.19.01 claims triangle of an SFCR (pdftotext -bbox words; tesseract OCR words as a
 # ABOUTME: cross-check only) and a comparison of every reading method with a hand-keyed triangle sample.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --with pdfplumber python sfcr_triangle.py <sfcr.pdf> out/sfcr/<slug>/gold-triangle.tsv \\

@@ -1,5 +1,6 @@
 # ABOUTME: Joint re-judging of many-to-one targets after reconcile: one model call per Verum attribute that more than
 # ABOUTME: two source columns map to, with all those columns in the prompt, so near-duplicates are told apart (the N-to-1 shape).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python rejudge_shared.py <source> [--min 3] [--chunk 60]

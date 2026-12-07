@@ -1,5 +1,6 @@
 # ABOUTME: Tests for mapping_tables: the full-row Markdown rendering of a source's mapping.tsv with the certified flag and
 # ABOUTME: pipe/newline escaping so every judge sentence survives in a table cell.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,6 @@
 # ABOUTME: Small OpenRouter chat client for the mapping pipeline: JSON replies, retries with backoff, parallel calls,
 # ABOUTME: and a usage log. The model defaults to DeepSeek flash; the key comes from OPENROUTER_API_KEY.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

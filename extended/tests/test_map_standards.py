@@ -1,5 +1,6 @@
 # ABOUTME: Tests for map_standards — evidence text, candidate prompts, decision-to-SSSOM rows, run comparison.
 # ABOUTME: Pure functions only; the live run is verified by its outputs against the prior agent run.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,6 @@
 # ABOUTME: The review sample for the promotion rule: a stratified draw of mappings by tier and source, reviewer packets that
 # ABOUTME: show no judge verdict, and the precision per tier and agreement rate computed from two reviewers' answers.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python review_sample.py export [--seed 1]

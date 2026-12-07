@@ -1,5 +1,6 @@
 # ABOUTME: Tests for pass_a_audit: counting the elements whose pass-A attribute retrieval came back empty or short
 # ABOUTME: with the plain index scan, against the fixed (iterative) scan, and the stored pools of value runs.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

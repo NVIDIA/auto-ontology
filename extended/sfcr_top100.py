@@ -1,5 +1,6 @@
 # ABOUTME: Forward feed at scale: for every downloaded SFCR of a roster, extract the QRT cells (solo and group modules),
 # ABOUTME: run the Verum rules through solo or group bindings, and measure extraction, link coverage and rule reach.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project $P --with pdfplumber python sfcr_top100.py <roster.tsv> <out.json> [slug ...]

@@ -1,5 +1,6 @@
 # ABOUTME: End-to-end test of the SFCR page: extract the downloaded report, run the rules, measure, build the page, then
 # ABOUTME: open it in headless Chromium, open one trace and check its link goes to the insurer's PDF at the right page.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 import os
 

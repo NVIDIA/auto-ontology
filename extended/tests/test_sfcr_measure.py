@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_measure: the go / no-go numbers of one SFCR (extraction on the gold set, link coverage of the
 # ABOUTME: gold cells through the metric-level and the cell-level mappings, rules run) against the plan's thresholds.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

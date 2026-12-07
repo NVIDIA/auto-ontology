@@ -1,5 +1,6 @@
 # ABOUTME: Second judge for the uncertain tiers (T2, T3): exports packets for Claude sub-agents with pass identity hidden
 # ABOUTME: and candidates shuffled, then merges their structured verdicts and writes tier and status onto every row.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python second_judge.py <source> export [--size 160] [--seed 1]

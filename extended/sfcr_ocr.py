@@ -1,5 +1,6 @@
 # ABOUTME: Reads QRT cells from annex pages printed as images: renders each page, runs tesseract (sparse text mode) and
 # ABOUTME: feeds the word positions to the same line, template and column logic as the two text readers.
+# SPDX-License-Identifier: Apache-2.0
 """One engine reads these pages, so a cell has status "ocr", never "agreed". The template comes from the page's row
 codes (the titles of image annexes are often text outside the image, or absent)."""
 

@@ -1,6 +1,7 @@
 #!/bin/zsh
 # ABOUTME: Completes a source after run_source.sh: judges any packets that failed (the judge resumes by key), then
 # ABOUTME: assembles, reconciles, re-judges shared targets and exports the second-judge packets again.
+# SPDX-License-Identifier: Apache-2.0
 set -e
 setopt null_glob
 cd "$(dirname "$0")"

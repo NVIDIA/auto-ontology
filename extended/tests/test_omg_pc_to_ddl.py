@@ -1,5 +1,6 @@
 # ABOUTME: Tests for omg_pc_to_ddl: the OMG P&C SQL Server DDL plus XMI definitions become Postgres DDL and lineage.
 # ABOUTME: Fixtures are excerpts in the shape of the real E-OMG-PC-SQLServer.ddl and E-OMG-PC-LogicalDataModel.xmi.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

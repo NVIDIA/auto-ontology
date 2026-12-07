@@ -1,5 +1,6 @@
 # ABOUTME: The three-question checklist (same extension, same granularity, same code list) on tier-1 rows that the second
 # ABOUTME: judge did not see, answered by the API model; exactMatch rows that fail any question are downgraded to relatedMatch.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python checklist.py <source> [--workers 8]

@@ -1,5 +1,6 @@
 # ABOUTME: Go / no-go numbers for one SFCR: extraction accuracy on the hand-keyed gold set, link coverage of the gold
 # ABOUTME: cells (metric-level EIOPA mapping and cell-level pipeline mapping), and rules run, against the plan's thresholds.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_measure.py out/sfcr/<slug>  [out/eiopa-aps/mapping.tsv]

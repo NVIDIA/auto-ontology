@@ -1,5 +1,6 @@
 # ABOUTME: Loads the PolicyCenter product model (coverage, exclusion and condition patterns, terms, options, lookups) as rows.
 # ABOUTME: Rows go into PolicyCenter's own pattern and lookup tables in guidewire_pc, which the schema already has empty.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python productmodel_to_rows.py <productmodel dir> <productmodel.display.properties> <columns.csv> <out.sql>
 
 Each pattern file under policylinepatterns/**/coveragepatterns becomes one pc_etlclausepattern row, its cov term

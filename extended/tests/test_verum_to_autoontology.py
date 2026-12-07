@@ -1,5 +1,6 @@
 # ABOUTME: Tests for verum_to_autoontology — Iceberg DDL parsing, Postgres DDL emission, Ossie flattening.
 # ABOUTME: Integration tests run the real incubator files through the Apache converter and a scratch Postgres.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import os

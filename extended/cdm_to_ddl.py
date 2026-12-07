@@ -1,5 +1,6 @@
 # ABOUTME: Turns the Microsoft CDM Property and Casualty entity files into a Postgres schema, option-set code tables and lineage.
 # ABOUTME: Option sets (listLookup with default values) become code tables; polymorphic references stay plain uuid columns.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python cdm_to_ddl.py <database> <out dir> <CDM entity folder>
 
 The folder holds the unversioned <Entity>.cdm.json files and the *.manifest.cdm.json that lists them. Each entity

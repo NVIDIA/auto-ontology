@@ -1,5 +1,6 @@
 # ABOUTME: Turns a source's mapping gaps into proposed Verum extensions: new terms for unmatched tables, new attributes for unmapped columns.
 # ABOUTME: Names come from Auto-Ontology's own compile of the source; each proposal says which pass (or both) found the gap.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/, after map_schema.py <source> reconcile):
 
     uv run --project .. --env-file .env python extension_candidates.py <source>

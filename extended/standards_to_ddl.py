@@ -1,5 +1,6 @@
 # ABOUTME: Models the WCIO and IAIABC element dictionaries as Postgres record-layout tables (empty, commented).
 # ABOUTME: WCIO: one table per product; IAIABC: FROI and SROI tables. Each column remembers its source element id.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python standards_to_ddl.py <mapping-framework dir> <out dir>
 
 Writes wcio.sql, iaiabc.sql and columns.csv (database, table, column, source_id, element name)

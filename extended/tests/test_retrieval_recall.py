@@ -1,5 +1,6 @@
 # ABOUTME: Tests for retrieval_recall: the hard set (baseline pass-B rows rescued from the full target list) and recall@k
 # ABOUTME: of a ranker against those accepted targets.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

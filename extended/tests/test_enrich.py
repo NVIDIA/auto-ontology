@@ -1,5 +1,6 @@
 # ABOUTME: Tests for enrich: batching of items, parsing of the model reply into the cache shape, and idempotent merging.
 # ABOUTME: No live calls; the model is replaced by a function that returns a canned reply.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

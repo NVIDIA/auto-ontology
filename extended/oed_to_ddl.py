@@ -1,5 +1,6 @@
 # ABOUTME: Turns Oasis LMF Open Exposure Data (input fields, code lists) and Open Results Data (result tables) into Postgres plus lineage.
 # ABOUTME: One table per OED file and ORD result table, one code table per list; fields link to their code table by name rule.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python oed_to_ddl.py <OpenExposureData dir> <OpenResultsData Schema dir> <out dir>
 
 OED: OEDInputFields.csv names the files each field belongs to ("Acc; Loc"); each file (Acc, Loc, ReinsInfo, ReinsScope)

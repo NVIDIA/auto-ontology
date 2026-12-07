@@ -1,5 +1,6 @@
 # ABOUTME: Recomputes every vector in the Verum clone's semantic vector store with the embedding model set in .env.verum,
 # ABOUTME: so that stored passages and later query vectors come from the same model (needed after a model retirement).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env --env-file .env.verum python reembed.py [--batch 32]

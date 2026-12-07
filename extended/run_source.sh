@@ -1,6 +1,7 @@
 #!/bin/zsh
 # ABOUTME: Runs the two mapping passes for one source end to end with the DeepSeek judge: exports, judging, assemble,
 # ABOUTME: reconcile with the predicate guard, joint re-judge of shared targets, second-judge packet export.
+# SPDX-License-Identifier: Apache-2.0
 set -e
 setopt null_glob
 cd "$(dirname "$0")"

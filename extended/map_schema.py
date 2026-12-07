@@ -1,5 +1,6 @@
 # ABOUTME: Maps a source schema (PolicyCenter 10, OMG P&C) onto Verum in two stages: tables -> terms, then columns -> attributes.
 # ABOUTME: Pass A retrieves with Auto-Ontology's embeddings; pass B with BM25 over enriched text. judge.py or sub-agents judge.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env --env-file .env.verum \\

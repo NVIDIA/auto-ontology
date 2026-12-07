@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_rules: model loading by rule id, binding values from extracted cells with unit scaling, and
 # ABOUTME: the DuckDB runner (violation-select and predicate rules, one passing and one failing row each, missing inputs).
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 import os
 

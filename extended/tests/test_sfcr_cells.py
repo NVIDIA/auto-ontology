@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_cells: the public-disclosure (aps) cell dictionary, per-DPS value units and the release diff.
 # ABOUTME: Runs against a tiny in-memory SQLite database in the EIOPA DPM layout.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

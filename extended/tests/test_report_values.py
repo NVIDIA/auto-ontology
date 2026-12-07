@@ -1,5 +1,6 @@
 # ABOUTME: Tests for report_values: the per-kind summary of the value-level mapping run.
 # ABOUTME: Rows are reconciled mapping.tsv rows (agreement, role, target) for typelists and clause patterns.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

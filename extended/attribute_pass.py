@@ -1,5 +1,6 @@
 # ABOUTME: Lesson L09: for data points whose kept target is only an entity, a judge (DeepSeek on OpenRouter) picks one
 # ABOUTME: attribute of that entity, from the accepted copy of the model, or none; the output goes to a second judge.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
     python3 attribute_pass.py <mapping.tsv> <model.json> <cells-dictionary.json> <out.jsonl> <template prefix>...
 Reads the rows of the given templates whose kept target (status machine-agreed or judge-confirmed) is an entity with no

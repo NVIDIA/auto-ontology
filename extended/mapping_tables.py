@@ -1,5 +1,6 @@
 # ABOUTME: Renders every judged row of a source as one Markdown table for the handover: element, target, predicate, confidence,
 # ABOUTME: tier, status, what each pass chose, the second judge's verdict, checklist, convention, certified flag and the reasoning.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 mapping_tables.py <dest-folder> [source ...]

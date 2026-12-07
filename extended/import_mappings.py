@@ -1,5 +1,6 @@
 # ABOUTME: Imports proposed WCIO/IAIABC -> Verum mappings into the :3011 clone as attributes on Verum terms.
 # ABOUTME: Each mapped source column becomes an uncertified attribute of its target term; NONE rows stay gaps.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/, after map_standards.py):
 
     uv run --project .. --env-file .env python import_mappings.py out/mapping-sonnet/mapping.tsv

@@ -1,5 +1,6 @@
 # ABOUTME: Reads QRT rows that an annex prints without row and column codes, by matching each row's label to the DPM row
 # ABOUTME: labels of the template in the order the template prints them (English labels only: the DPM has no others).
+# SPDX-License-Identifier: Apache-2.0
 """A label can repeat inside a template ("Best estimate" once per block), so a row is matched only after the last row
 matched before it, within a short window: the order of the printed table decides between equal labels. The values are
 read only when their count is the count of data columns of that row; "-" counts as a column with no value. One reader

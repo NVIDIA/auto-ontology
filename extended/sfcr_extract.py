@@ -1,5 +1,6 @@
 # ABOUTME: Reads the public QRT annex of an SFCR PDF into cells (template, row, column, printed value, page) with two
 # ABOUTME: independent text engines that must agree: pdfplumber words (pdfminer) and pdftotext -layout text (poppler).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --with pdfplumber python sfcr_extract.py <sfcr.pdf> out/sfcr/<slug>/cells.json \\

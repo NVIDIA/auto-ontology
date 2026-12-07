@@ -1,5 +1,6 @@
 # ABOUTME: Tests for explore_to_ddl: Guidewire Explore model data dictionaries become Postgres tables and lineage.
 # ABOUTME: Fixtures copy the real dictionary shapes: banner header cell, swapped table/column, Formula and Parameter rows.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import csv

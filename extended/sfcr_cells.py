@@ -1,5 +1,6 @@
 # ABOUTME: Cell dictionary of the Solvency II public-disclosure modules (solo aps, group apg) from an EIOPA DPM database,
 # ABOUTME: one value unit per distinct data point (DPS) for map_values, and a cell-level diff between two DPM releases.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_cells.py dictionary <DPM.db> out/sfcr/cells-2.8.2.json [module ...]   (default: aps; group: apg)

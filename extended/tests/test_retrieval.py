@@ -1,5 +1,6 @@
 # ABOUTME: Tests for the pass-B retrieval changes: BM25 ranking over enriched text, enrichment text assembly,
 # ABOUTME: packets for unmatched tables, second-chance pools, shortlist rank in assemble, and the predicate guard.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

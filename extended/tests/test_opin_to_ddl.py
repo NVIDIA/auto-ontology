@@ -1,5 +1,6 @@
 # ABOUTME: Tests for opin_to_ddl: Open Insurance Brasil spec selection, code tables from enums, and Portuguese-to-English translation.
 # ABOUTME: Runs the conversion on small YAML specs in a temp folder; the translation client is a recorded stand-in for the LLM.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import csv

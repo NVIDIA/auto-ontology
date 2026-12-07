@@ -1,5 +1,6 @@
 # ABOUTME: Turns Guidewire typelists (.tti plus .ttx extensions) into code tables with their rows, keyed by typecode.
 # ABOUTME: Typekey columns of the source schema get foreign keys to the code table of the typelist they use.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python typelists_to_ddl.py <database> <prefix> <lineage columns.csv> <out dir> <config root...> [--used-only]
 
 Roots are searched in order: the first root holding a typelist with codes provides it, later roots only fill gaps

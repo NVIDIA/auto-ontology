@@ -1,5 +1,6 @@
 # ABOUTME: Tests for draft_extension: grouping gap columns per Verum term across sources, parsing the model's drafts,
 # ABOUTME: and the provisional term and attribute records that go to the :3011 clone and the proposal pack.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

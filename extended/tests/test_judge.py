@@ -1,5 +1,6 @@
 # ABOUTME: Tests for judge: packet chunking, candidate shuffling with index mapping back, decision validation,
 # ABOUTME: and the exact jsonl shapes that map_schema.assemble and read_decisions expect. No live calls.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

@@ -1,4 +1,5 @@
 # ABOUTME: Tests for checklist: which rows need the three-question check and how the model's answers are written back.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

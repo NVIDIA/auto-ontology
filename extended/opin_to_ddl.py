@@ -1,5 +1,6 @@
 # ABOUTME: Converts the Open Insurance Brasil API specs (phase 1 products, phase 2 customers and insurance data) to a schema.
 # ABOUTME: Enum value sets become code tables; --translate adds English descriptions beside the Portuguese ones.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python opin_to_ddl.py <spec dir> [--translate] [--model <openrouter model>]
 
 Reads the OpenAPI YAML files named in SPEC_NAMES from <spec dir> (docs/specs/current of

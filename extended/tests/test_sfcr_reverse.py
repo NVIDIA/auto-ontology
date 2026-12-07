@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_reverse: the Solvency II slice, ill-formed rule references, projection of SFCR cells onto
 # ABOUTME: ontology instances, rule outcomes (pass, fail, rounding only, not evaluable), identities and relationship cycles.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 import os
 

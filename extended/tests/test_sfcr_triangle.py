@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_triangle: extra readers for the S.19.01 claims triangle (pdftotext -bbox words, tesseract OCR
 # ABOUTME: words as a cross-check only) and the comparison of every method with the hand-keyed triangle sample.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 import os
 

@@ -1,5 +1,6 @@
 # ABOUTME: Loads the judged EIOPA DPM value units onto the :3011 clone: metrics, measure groups and templates become instances
 # ABOUTME: of PROVISIONAL ReportingMeasure; code lists become value-set proposals on the Verum term they map to.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/, after second_judge.py eiopa merge and checklist.py eiopa):
 
     uv run --project .. --env-file .env python dpm_measures.py load

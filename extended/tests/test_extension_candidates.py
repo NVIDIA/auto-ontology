@@ -1,5 +1,6 @@
 # ABOUTME: Tests for extension_candidates: turning mapping gaps into proposed new Verum terms and attributes.
 # ABOUTME: Uses small in-memory tables; the live run reads the passes' TSVs and the compiled clone.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

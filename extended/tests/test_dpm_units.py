@@ -1,5 +1,6 @@
 # ABOUTME: Tests for dpm_units: EIOPA DPM code lists, metrics, measure groups and templates as value-level units.
 # ABOUTME: Runs against a tiny in-memory SQLite database in the EBA DPM layout.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import json

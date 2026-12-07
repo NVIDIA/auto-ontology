@@ -1,5 +1,6 @@
 # ABOUTME: Cross-source statistics over the reconciled mapping TSVs: mapped shares, agreement, predicates, confidence bands,
 # ABOUTME: promotion tiers from the two passes, and targets that recur across sources. Writes out/programme-stats.json.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import csv

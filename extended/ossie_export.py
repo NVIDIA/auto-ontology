@@ -1,5 +1,6 @@
 # ABOUTME: Writes the Guidewire-only model (Auto-Ontology's compile of guidewire_pc on :3013) as Apache Ossie documents.
 # ABOUTME: Folds tables compiled into several terms into one term, optionally notes the Verum mappings, then runs Auto-Ontology's converter.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. python ossie_export.py <native export yaml> <out dir> [mapping.tsv tables.tsv]

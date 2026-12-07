@@ -1,5 +1,6 @@
 # ABOUTME: Tests for cdm_to_ddl: Microsoft CDM Property and Casualty entity files become Postgres tables, code tables and lineage.
 # ABOUTME: Fixtures copy the real shapes: listLookup option sets, simple and polymorphic entity references, Dynamics system columns.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import csv

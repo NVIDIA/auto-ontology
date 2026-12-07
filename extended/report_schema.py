@@ -1,5 +1,6 @@
 # ABOUTME: Analyses a source -> Verum mapping: Verum coverage by domain, source gaps by table bucket, pass agreement.
 # ABOUTME: Writes out/<source>/report/analysis.json, rows.json and index.html (from report/schema.html).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/, after map_schema.py <source> reconcile):
 
     uv run --project .. --env-file .env python report_schema.py <source>

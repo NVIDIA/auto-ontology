@@ -1,5 +1,6 @@
 # ABOUTME: Tests for oed_to_ddl: Oasis Open Exposure Data and Open Results Data become Postgres tables, code tables and lineage.
 # ABOUTME: Fixtures copy the real CSV shapes: ';' separated file names, preamble before the ORD field list header, wide ORD type grid.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import csv

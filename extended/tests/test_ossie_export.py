@@ -1,5 +1,6 @@
 # ABOUTME: Tests for ossie_export: folding several compiled terms of one table into one, and annotating Verum mappings.
 # ABOUTME: The Ossie conversion itself is Auto-Ontology's converter, exercised on the real export.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

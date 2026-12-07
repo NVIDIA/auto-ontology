@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_fix: a reviewable patch (rule, attribute and relationship edits keyed by proposal id)
 # ABOUTME: applied to a copy of the ontology, with the old value of every edit kept in the log.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import copy

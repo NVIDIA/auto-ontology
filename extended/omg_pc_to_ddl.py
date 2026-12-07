@@ -1,5 +1,6 @@
 # ABOUTME: Turns the OMG P&C logical data model 1.0 (SQL Server DDL plus CWM XMI definitions) into a Postgres schema.
 # ABOUTME: Also writes a lineage CSV: one row per column with entity, attribute, kind, FK target, definition and subject area.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python omg_pc_to_ddl.py <E-OMG-PC-SQLServer.ddl> <E-OMG-PC-LogicalDataModel.xmi> <out dir>
 
 The DDL gives tables, columns, types and keys; the XMI gives a definition for every entity and

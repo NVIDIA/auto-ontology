@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_ocr: tesseract's word table turned into the word positions the shared line, template and
 # ABOUTME: column logic reads, and cells from OCR words marked as read by one engine.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

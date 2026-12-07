@@ -1,5 +1,6 @@
 # ABOUTME: Audits which mapping runs lost pass-A attribute candidates to the HNSW filter gap: the plain
 # ABOUTME: index scan against the fixed iterative scan on the same texts, and the stored candidate pools of value runs.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env --env-file .env.verum python pass_a_audit.py out/pass-a-audit.json \\

@@ -1,6 +1,7 @@
 #!/bin/zsh
 # ABOUTME: Runs the two mapping passes for one value-unit source (pass A = Auto Ontology vectors on :3011, pass B = BM25),
 # ABOUTME: judges both with the DeepSeek judge, assembles, reconciles and exports the second-judge packets.
+# SPDX-License-Identifier: Apache-2.0
 set -e
 cd "$(dirname "$0")"
 SRC=$1; WORKERS=${2:-8}

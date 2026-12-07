@@ -1,5 +1,6 @@
 # ABOUTME: Tests for openapi_to_ddl: Guidewire Cloud API OpenAPI schemas become Postgres tables and lineage.
 # ABOUTME: The fixture mirrors the real ClaimCenter 202603 shapes (packaging, references, typekeys, money, variants).
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

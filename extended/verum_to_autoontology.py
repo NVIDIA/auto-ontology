@@ -1,5 +1,6 @@
 # ABOUTME: Converts the Verum incubator ontology (Iceberg DDL + Ossie model projections) into Auto-Ontology inputs.
 # ABOUTME: Emits a Postgres schema of empty tables with comments/keys and a flat Ossie 0.2 YAML bound to it.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python verum_to_autoontology.py <incubator/projections dir> <out dir> [database]
 
 The Iceberg projection supplies the physical shape (tables, column types, descriptions);

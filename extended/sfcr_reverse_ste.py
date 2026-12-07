@@ -1,5 +1,6 @@
 # ABOUTME: Puts the ASD-STE100 (Simplified Technical English) rewrites of the reverse-feed texts over the page data,
 # ABOUTME: field by field, and writes the review page. The original texts stay in evidence/ and page-data.json.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 sfcr_reverse_ste.py <ste dir> <page template> <page out>

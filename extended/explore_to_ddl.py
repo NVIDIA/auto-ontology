@@ -1,5 +1,6 @@
 # ABOUTME: Turns Guidewire Explore model data dictionaries (one CSV per analytics model) into a Postgres schema plus lineage.
 # ABOUTME: Columns group by source table across models; formula and parameter rows are dropped, swapped table/column fixed.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python explore_to_ddl.py <database> <out dir> <dictionary csv...>
 
 Each dictionary row is one model column: business label, description, attribute or measure, data type, source table

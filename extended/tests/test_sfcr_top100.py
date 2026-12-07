@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_top100: group bindings built from the solo bindings through shared data points, and the
 # ABOUTME: link coverage of extracted cells.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

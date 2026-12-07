@@ -1,5 +1,6 @@
 # ABOUTME: Builds the data files of the FF-solvency top-100 dashboard from the run outputs: one row per insurer, the gold
 # ABOUTME: comparison, the group-module mapping of Method A against Method B, and each rule's results across reports.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 ff_top100_report.py <ff-top100 dir> <run.json> <out dir>

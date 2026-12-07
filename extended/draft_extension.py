@@ -1,5 +1,6 @@
 # ABOUTME: Channels B and C of the Verum extension: drafts new attributes on existing terms and new terms from the gap
 # ABOUTME: columns that both passes left unmapped, with the API model as drafter, and loads them as provisional on :3011.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/, after extension_candidates.py for every source):
 
     uv run --project .. --env-file .env python draft_extension.py attributes   # out/extension/new-attributes.tsv

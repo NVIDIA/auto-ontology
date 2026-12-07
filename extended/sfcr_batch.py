@@ -1,5 +1,6 @@
 # ABOUTME: Runs the SFCR experiment for one or more insurers from one config file each (out/sfcr/<slug>/source.json):
 # ABOUTME: extract, rules, measurements, triangle check, report and page, review items. Same code for every insurer.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --with pdfplumber --with playwright==1.58.0 python sfcr_batch.py [slug ...]

@@ -1,6 +1,7 @@
 #!/bin/zsh
 # ABOUTME: Brings up one clone stack, waits for its ingest, runs the Nemotron semantic compile once, turns compile off,
 # ABOUTME: prints the counts and stops the stack again (Docker memory is small; compile one or two clones at a time).
+# SPDX-License-Identifier: Apache-2.0
 set -e
 cd "$(dirname "$0")"
 stack=$1; port=$2

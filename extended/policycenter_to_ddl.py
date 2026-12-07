@@ -1,5 +1,6 @@
 # ABOUTME: Turns the PolicyCenter 10 generated data dictionary into a Postgres schema (empty tables, real keys, comments).
 # ABOUTME: Also writes a lineage CSV: one row per column with entity, field, kind, FK target, typelist and platform flag.
+# SPDX-License-Identifier: Apache-2.0
 """Usage: python policycenter_to_ddl.py <Policycenter clone dir> <out dir>
 
 Reads build/dictionary/data/data/db/*.html (one page per entity and table) and the typelist

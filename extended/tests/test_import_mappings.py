@@ -1,5 +1,6 @@
 # ABOUTME: Tests for import_mappings — proposed WCIO/IAIABC mappings become attributes on Verum terms.
 # ABOUTME: Checks attachment to every layout an element appears in, NONE rows left out, idempotent ids.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import copy

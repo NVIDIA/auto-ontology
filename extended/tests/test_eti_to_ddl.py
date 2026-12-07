@@ -1,5 +1,6 @@
 # ABOUTME: Tests for eti_to_ddl: Guidewire entity metadata (.eti/.etx) becomes Postgres tables and lineage.
 # ABOUTME: Fixtures are small entity files in the shape of ContactManager 10 (entity, subtype, extension).
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

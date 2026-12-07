@@ -1,5 +1,6 @@
 # ABOUTME: Reverse feed for a published SFCR: projects the Solvency II slice of a pinned Verum ontology onto the report's
 # ABOUTME: QRT cells, runs every rule of the projected entities, checks cross-template identities and relationship shape.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project <nvidia project> python sfcr_reverse.py sfcr_projection.yaml <slug> [<slug> ...]

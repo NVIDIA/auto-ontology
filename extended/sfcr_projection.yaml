@@ -1,5 +1,6 @@
 # ABOUTME: Reverse feed projection: which public SFCR cells (DPM 2.8.2) fill which attribute of the pinned Verum ontology,
 # ABOUTME: and the cross-template identities that the ontology's relationships imply. Read by sfcr_reverse.py.
+# SPDX-License-Identifier: Apache-2.0
 #
 # Direction: ontology first. Each instance is what one ontology entity would hold if it were filled from the report.
 # An attribute is filled only when its definition in the ontology says the same thing as the cell's DPM label; where

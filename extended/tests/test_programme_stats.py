@@ -1,5 +1,6 @@
 # ABOUTME: Tests for programme_stats: per-source summaries, promotion tiers from the two passes, cross-source target recurrence.
 # ABOUTME: Uses small in-memory row sets shaped like out/<src>/mapping.tsv and out/<src>/pass-{a,b}/mapping.tsv.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

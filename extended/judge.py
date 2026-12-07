@@ -1,5 +1,6 @@
 # ABOUTME: Judges the stage-1 (table) and stage-2 (column) packets of a pass with an API model (DeepSeek on OpenRouter),
 # ABOUTME: writing decisions in the same jsonl shapes the Sonnet sub-agents wrote, so map_schema.assemble reads them unchanged.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     python3 judge.py <source> <a|b> <stage1|stage2> [--workers 8] [--chunk 40] [--seed 1]

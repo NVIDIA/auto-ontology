@@ -1,5 +1,6 @@
 # ABOUTME: Tests for map_schema's pure parts: column filter, word-overlap ranking, stage-1 match parsing, stage-2 pools.
 # ABOUTME: The live export/assemble commands are exercised against the running stacks.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

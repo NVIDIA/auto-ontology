@@ -1,5 +1,6 @@
 # ABOUTME: Tests for rejudge_shared: grouping mapped columns by target, chunking large groups, and applying the joint
 # ABOUTME: verdict back onto the reconciled rows (keep, change predicate, drop).
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

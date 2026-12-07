@@ -1,5 +1,6 @@
 # ABOUTME: Maps Guidewire Explore measures (period aggregates) onto the provisional ReportingMeasure term: the API model names
 # ABOUTME: the record-level Verum attribute each measure aggregates, its grain, basis and aggregation; results load onto :3011.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env python explore_measures.py classify   # out/explore/measures.tsv

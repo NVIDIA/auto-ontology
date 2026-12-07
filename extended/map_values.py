@@ -1,5 +1,6 @@
 # ABOUTME: Maps value-level content onto Verum: typelists (code lists) and PolicyCenter product-model clause patterns.
 # ABOUTME: A third stage after tables and columns, with the same two passes (Auto-Ontology retrieval, mapping framework).
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env --env-file .env.verum \\

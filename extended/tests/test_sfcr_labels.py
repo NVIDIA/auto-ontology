@@ -1,5 +1,6 @@
 # ABOUTME: Tests for sfcr_labels: QRT rows printed without codes, matched to the DPM row labels of the template in the
 # ABOUTME: order the template prints them, with the template taken from the title or from the labels themselves.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,6 @@
 # ABOUTME: Compares the stages of the public-cell mapping against the reviewed SFCR bindings: pure retrieval of pass A
 # ABOUTME: (vectors on the :3011 Auto Ontology stack, as run and re-queried) and pass B (BM25), judged passes, reconcile, second judge.
+# SPDX-License-Identifier: Apache-2.0
 """Usage (from nvidia-verum/):
 
     uv run --project .. --env-file .env --env-file .env.verum python sfcr_methods.py \\

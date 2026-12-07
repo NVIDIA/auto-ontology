@@ -1,5 +1,6 @@
 # ABOUTME: Tests for llm_client's pure parts: JSON extraction from a model reply, retry decisions, usage accounting.
 # ABOUTME: The live OpenRouter call is probed only when OPENROUTER_API_KEY is set.
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import os
