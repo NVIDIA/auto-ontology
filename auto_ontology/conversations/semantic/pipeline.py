@@ -671,7 +671,7 @@ def _forget_vectors(
         if not stale:
             continue
         try:
-            vdb = factory(database_name=database_name)
+            vdb = factory()
             for vector_id in stale:
                 vdb.delete_by_id(vector_id)
         except Exception:

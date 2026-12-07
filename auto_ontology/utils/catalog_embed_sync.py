@@ -170,6 +170,10 @@ def sync_catalog_embeddings(database_name: str, params: EmbedParams) -> int:
         diff.unchanged,
     )
 
+    # Nodes that are gone need no replacement, so they are dropped up front: a
+    # run interrupted mid-embed would otherwise leave their vectors matching.
+    vdb.delete_by_ids(sorted(diff.removed))
+
     written = 0
     for chunk in batch_embed_chunks(diff.to_embed, params, label=database_name):
         records = to_vdb_records(chunk)
@@ -187,5 +191,4 @@ def sync_catalog_embeddings(database_name: str, params: EmbedParams) -> int:
             ]
         )
 
-    vdb.delete_by_ids(sorted(diff.removed))
     return written

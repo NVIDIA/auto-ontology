@@ -1482,10 +1482,16 @@ def _fetch_embedding_frames(
                     column_description_expr().label("description"),
                     s.catalog_column.c.sample_values,
                     s.catalog_database.c.name.label("database_name"),
+                    # Selected because DISTINCT requires it for the ORDER BY.
+                    s.catalog_column.c.ordinal_position,
                 )
                 .select_from(_catalog_join())
                 .where(columns_where)
                 .distinct()
+                # A table's embedded text lists its columns in this order. Left
+                # to the planner it can differ between two reads of the same
+                # catalog, which would read as a changed table and re-embed it.
+                .order_by(s.catalog_column.c.ordinal_position, s.catalog_column.c.id)
             )
         ]
     )

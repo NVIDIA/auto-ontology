@@ -193,7 +193,28 @@ def test_dropped_nodes_are_deleted(
 
     mod.sync_catalog_embeddings("db", _params())
 
-    assert vdb.deleted[-1] == ["gone"]
+    assert vdb.deleted[0] == ["gone"]
+
+
+def test_dropped_nodes_are_deleted_before_anything_is_embedded(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run interrupted mid-embed must not leave vectors of gone nodes behind."""
+    catalog["gone"] = [("x", MODEL)]
+    catalog["c1"] = [("old", MODEL)]
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+
+    def embed(rows: Any, params: Any, label: str = "") -> Any:
+        assert vdb.deleted == [["gone"]], "removal must come before the embed"
+        raise RuntimeError("endpoint died")
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", embed)
+
+    with pytest.raises(RuntimeError):
+        mod.sync_catalog_embeddings("db", _params())
+
+    assert vdb.deleted == [["gone"]]
 
 
 def test_a_failed_embed_leaves_the_old_rows(
