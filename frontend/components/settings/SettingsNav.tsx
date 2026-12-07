@@ -7,6 +7,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
+import { ZONES_UI_ENABLED } from '@/lib/zonesUi';
 
 type NavItem = { label: string; href: string; icon: IconName };
 type NavSection = { title: string; items: NavItem[] };
@@ -85,7 +86,10 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 	const pathname = usePathname();
 
 	const sections: NavSection[] = [
-		{ title: 'Settings', items: [ZONES_NAV_ITEM, TAGS_NAV_ITEM, RULES_NAV_ITEM] },
+		{
+			title: 'Settings',
+			items: [...(ZONES_UI_ENABLED ? [ZONES_NAV_ITEM] : []), TAGS_NAV_ITEM, RULES_NAV_ITEM],
+		},
 		{
 			title: 'System Configurations',
 			items: [
