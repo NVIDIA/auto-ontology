@@ -82,6 +82,24 @@ def test_column_text_is_exact() -> None:
     )
 
 
+def test_column_text_sorts_sample_values_as_whole_values() -> None:
+    """Sample values render sorted, so the sync's exact comparison is order-free.
+
+    Whole values are sorted, not the rendered pieces: "Austin, TX" stays one
+    value rather than splitting into "Austin" and "TX".
+    """
+    text = build_column_text(
+        column_name="city",
+        column_description="",
+        data_type="text",
+        sample_values=["Boston, MA", "Austin, TX"],
+        table_name="t",
+        schema_name="s",
+        database_name="d",
+    )
+    assert text.endswith(", sample_values: Austin, TX, Boston, MA")
+
+
 def test_column_text_drops_empty_optional_parts() -> None:
     text = build_column_text(
         column_name="c",
@@ -355,7 +373,8 @@ def test_stored_samples_in_embeddings_are_values_not_characters() -> None:
         ]
     )
     out = _op().process((tables, columns))
-    assert out.iloc[1]["text"].endswith("sample_values: paid, open")
+    # Values, not characters -- and in the builder's sorted order.
+    assert out.iloc[1]["text"].endswith("sample_values: open, paid")
     assert "sample_values:" not in out.iloc[2]["text"]
 
 

@@ -15,7 +15,7 @@ import pytest
 
 import auto_ontology.utils.catalog_embed_sync as mod
 from auto_ontology.utils.catalog_embed_sync import diff_rows
-from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
+from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp, build_column_text
 
 MODEL = "embed-v1"
 
@@ -75,10 +75,27 @@ def test_unstamped_rows_count_as_current() -> None:
     assert diff.unchanged == 1
 
 
+def _column_text(sample_values: list, *, column_description: str = "") -> str:
+    """A column's text as the builder renders it, samples included."""
+    return build_column_text(
+        column_name="c",
+        column_description=column_description,
+        data_type="text",
+        sample_values=sample_values,
+        table_name="t",
+        schema_name="s",
+        database_name="db",
+    )
+
+
 def test_sample_values_in_another_order_do_not_re_embed() -> None:
-    """Sample values are refreshed per ingest; their order is not a change."""
-    wanted = "database_name: db, column_name: c, sample_values: 3, 1, 2"
-    stored = "database_name: db, column_name: c, sample_values: 1, 2, 3"
+    """Sample values are refreshed per ingest; their order is not a change.
+
+    The order-insensitivity lives in the builder, which renders the values
+    sorted -- so the texts compared here are built, not hand-written.
+    """
+    wanted = _column_text([3, 1, 2])
+    stored = _column_text([1, 2, 3])
 
     diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
 
@@ -86,9 +103,34 @@ def test_sample_values_in_another_order_do_not_re_embed() -> None:
     assert diff.unchanged == 1
 
 
+def test_sample_values_whose_boundaries_shift_still_re_embed() -> None:
+    """Values containing ", " keep their boundaries when compared.
+
+    ["Austin, TX", "Boston, MA"] and ["Austin, MA", "Boston, TX"] split on
+    ", " into the same pieces, so comparing the rendered pieces would have
+    called them unchanged and kept a stale vector.
+    """
+    wanted = _column_text(["Austin, MA", "Boston, TX"])
+    stored = _column_text(["Austin, TX", "Boston, MA"])
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
+
+
+def test_description_containing_the_sample_marker_is_compared_exactly() -> None:
+    """A description holding ", sample_values: " is text, not the sample field."""
+    wanted = _column_text([], column_description="see, sample_values: 2, 1")
+    stored = _column_text([], column_description="see, sample_values: 1, 2")
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
+
+
 def test_different_sample_values_still_re_embed() -> None:
-    wanted = "database_name: db, column_name: c, sample_values: 1, 2, 4"
-    stored = "database_name: db, column_name: c, sample_values: 1, 2, 3"
+    wanted = _column_text([1, 2, 4])
+    stored = _column_text([1, 2, 3])
 
     diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
 

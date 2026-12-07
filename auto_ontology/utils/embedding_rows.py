@@ -218,8 +218,14 @@ def build_column_text(
 ) -> str:
     """Build the embedding text for a column.
 
-    Returns just the text string; the caller is responsible for wrapping it
-    in an embed-row dict via :func:`build_embed_row`.
+    Sample values are rendered in sorted order, as whole values: the sync
+    compares texts exactly, so a source that returns the same values in a
+    different order must not change the text, while values that contain
+    ", " must keep their boundaries -- sorting the rendered pieces after
+    the fact could not tell ["Austin, TX", "Boston, MA"] reordered from
+    ["Austin, MA", "Boston, TX"]. Returns just the text string; the caller
+    is responsible for wrapping it in an embed-row dict via
+    :func:`build_embed_row`.
     """
     text = (
         f"database_name: {database_name}"
@@ -231,7 +237,8 @@ def build_column_text(
     if column_description:
         text += f", column_description: {column_description}"
     if len(sample_values) > 0:
-        text += f", sample_values: {', '.join(str(x) for x in sample_values)}"
+        values = ", ".join(str(x) for x in sorted(sample_values, key=str))
+        text += f", sample_values: {values}"
     return text
 
 
