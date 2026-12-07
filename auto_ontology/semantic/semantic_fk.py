@@ -62,7 +62,6 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
-import sqlglot
 from sqlglot import exp
 
 from auto_ontology.connectors import get_connectors
@@ -1376,16 +1375,16 @@ def _full_counts(
     limits = (None, _CAPPED_FK_VALUES) if capped else (None,)
     for as_text in (True,) if trim else (False, True):
         for limit in limits:
-            sql = _containment_sql(
-                keys.connector,
-                col,
-                target,
-                as_text=as_text,
-                trim=trim,
-                offset=offset,
-                limit=limit,
-            )
             try:
+                sql = _containment_sql(
+                    keys.connector,
+                    col,
+                    target,
+                    as_text=as_text,
+                    trim=trim,
+                    offset=offset,
+                    limit=limit,
+                )
                 df = execute_capped(keys.connector, sql)
             except Exception as exc:
                 logger.info(
@@ -1484,7 +1483,7 @@ def _containment_sql(
         f"WHERE {render(exp.column(str(col['name']), quoted=True))} IS NOT NULL"
     )
     if limit:
-        values = _limited(values, limit, dialect)
+        values = with_row_limit(values, limit, dialect)
     shifted = f"f.v {'-' if offset < 0 else '+'} {abs(offset)}" if offset else "f.v"
     return (
         # The membership test sits below the aggregate: SQL Server refuses a
@@ -1494,14 +1493,6 @@ def _containment_sql(
         f"(SELECT {render(key)} FROM {target_table}) THEN 1 ELSE 0 END AS held FROM "
         f"({values}) f) m"
     )
-
-
-def _limited(sql: str, limit: int, dialect: str | None) -> str:
-    """*sql* returning at most *limit* rows, in the dialect's own syntax."""
-    try:
-        return sqlglot.parse_one(sql, read=dialect).limit(limit).sql(dialect=dialect)
-    except (sqlglot.errors.SqlglotError, ValueError):
-        return f"{sql} LIMIT {limit}"
 
 
 def _join_probe_sql(

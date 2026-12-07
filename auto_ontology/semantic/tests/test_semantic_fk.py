@@ -708,6 +708,37 @@ def test_a_capped_shifted_count_is_written_in_the_dialect() -> None:
     assert "f.v - 3 IN (SELECT" in sql
 
 
+def test_a_capped_count_is_written_in_oracle_syntax() -> None:
+    connector = MagicMock()
+    connector.dialect = "oracle"
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    target = {"table_name": "collisions", "column_name": "case_id"}
+
+    sql = semantic_fk._containment_sql(
+        connector, column, target, as_text=False, limit=1000
+    )
+
+    assert "FETCH FIRST 1000 ROWS ONLY" in sql and "LIMIT" not in sql
+
+
+def test_a_capped_count_keeps_limit_dialect_sql_as_built() -> None:
+    connector = MagicMock()
+    connector.dialect = "postgres"
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    target = {"table_name": "collisions", "column_name": "case_id"}
+
+    uncapped = semantic_fk._containment_sql(connector, column, target, as_text=False)
+    capped = semantic_fk._containment_sql(
+        connector, column, target, as_text=False, limit=1000
+    )
+
+    values = 'SELECT DISTINCT "case_id" AS v FROM "parties" WHERE "case_id" IS NOT NULL'
+    assert f"({values}) f" in uncapped
+    assert f"({values} LIMIT 1000) f" in capped
+
+
 _PADDED_SCRIPT = (
     "CREATE TABLE person (pid TEXT);"
     "INSERT INTO person VALUES ('nm0000288'), ('nm0000305'), ('nm0000412');"
