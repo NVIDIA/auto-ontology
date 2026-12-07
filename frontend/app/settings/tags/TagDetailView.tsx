@@ -213,15 +213,14 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		setPanelHeight(panel.clientHeight);
 		return () => observer.disconnect();
 	}, []);
+	// A short panel gets fewer rows rather than a clipped page: only the rows that
+	// fit are read, down to one.
 	const pageSize =
 		panelHeight == null
 			? MIN_TAG_PAGE_SIZE
 			: Math.min(
 					MAX_TAG_PAGE_SIZE,
-					Math.max(
-						MIN_TAG_PAGE_SIZE,
-						Math.floor((panelHeight - TAG_PAGE_CHROME) / TAG_ROW_HEIGHT),
-					),
+					Math.max(1, Math.floor((panelHeight - TAG_PAGE_CHROME) / TAG_ROW_HEIGHT)),
 				);
 
 	// Another tag or page size starts it over at page one.
