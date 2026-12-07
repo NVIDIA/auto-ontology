@@ -68,6 +68,19 @@ def _row_count(frame: Any) -> int:
         return 0
 
 
+def _first_embedding_dim(records: list) -> int | None:
+    """Return the vector width of the first embedded record in *records*."""
+    for item in records:
+        entries = item if isinstance(item, list) else [item]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            embedding = (entry.get("metadata") or {}).get("embedding")
+            if embedding:
+                return len(embedding)
+    return None
+
+
 def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     """Enrich persisted columns without making catalog ingestion depend on it."""
 
@@ -137,8 +150,13 @@ def run_ingest(connector: SQLDatabase) -> None:
             # write. Resetting up front would delete the live catalog and then
             # spend minutes embedding, so a failed embed — a bad key, a dead
             # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
+            # previous run's rows. Pass the actual embedding width so a
+            # dimension mismatch fails before the reset deletes prior rows.
+            data_vdb = get_data_vdb(
+                database_name=database_name,
+                reset=True,
+                expected_vector_size=_first_embedding_dim(records),
+            )
         rows_written += data_vdb.run(records)
 
     if rows_written:

@@ -58,6 +58,7 @@ def get_vdb(
     database_name: str | None = None,
     collection_name: str = DATA_VDB_COLLECTION,
     reset: bool = False,
+    expected_vector_size: int | None = None,
 ) -> PostgresVDB:
     """Build a PostgresVDB pointed at the local pgvector-enabled Postgres.
 
@@ -71,6 +72,8 @@ def get_vdb(
     }
     if database_name:
         kwargs["database_name"] = database_name
+    if expected_vector_size is not None:
+        kwargs["expected_vector_size"] = expected_vector_size
     return PostgresVDB(reset=reset, **kwargs)
 
 
@@ -87,10 +90,17 @@ def shared_vdb(collection_name: str) -> PostgresVDB:
 
 
 def get_data_vdb(
-    *, database_name: str | None = None, reset: bool = False
+    *,
+    database_name: str | None = None,
+    reset: bool = False,
+    expected_vector_size: int | None = None,
 ) -> PostgresVDB:
     """Backward-compatible alias for :func:`get_vdb` (tabular / data layer)."""
-    return get_vdb(database_name=database_name, reset=reset)
+    return get_vdb(
+        database_name=database_name,
+        reset=reset,
+        expected_vector_size=expected_vector_size,
+    )
 
 
 def get_semantic_vdb(
