@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
+    _schema_filter,
     configured_connection_strings,
     create_connector,
     invalidate_connectors_cache,
@@ -122,8 +123,11 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     An Oracle connection with no allowlist ingests the connecting user's own
     schema, so there the user is part of the scope too. Oracle reads an
     unquoted user name as upper case, so ``hr`` and ``HR`` are the same scope.
+
+    The allowlist is read the way the connector receives it, blank names
+    dropped, so ``[" "]`` is no allowlist here either.
     """
-    schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
+    schemas = sorted(_schema_filter(connection) or [])
     scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
     # Read the type the way ``build_connection_string`` does: the create path
     # stores it as sent, so ``"Oracle"`` is a valid Oracle connection too.

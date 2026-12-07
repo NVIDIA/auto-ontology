@@ -319,6 +319,10 @@ def _oracle_connection(**overrides: object) -> dict[str, object]:
         ({"type": "Oracle"}, {"user": "SALES"}, True),
         # With an allowlist the user no longer decides what is ingested.
         ({"schemas": ["HR"]}, {"user": "SALES"}, False),
+        # The connector drops blank names, so a blank-only list is no
+        # allowlist and the user's schema is what gets ingested.
+        ({"schemas": [" "]}, {"user": "SALES"}, True),
+        ({"schemas": ["HR", " "]}, {"user": "SALES"}, False),
     ],
 )
 def test_update_connection_reingests_when_the_oracle_default_schema_changes(
