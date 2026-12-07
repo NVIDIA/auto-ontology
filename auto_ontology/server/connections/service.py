@@ -189,6 +189,18 @@ def test_connection(
         connector.close()
 
 
+def _validate_required_fields(connection: dict[str, Any]) -> None:
+    """Refuse to save a Fabric record its connection string cannot be built from.
+
+    Saved connections are loaded as one list, and a record the factory rejects
+    fails that whole load, so the registry falls back to environment settings
+    and drops every other saved connection. Checking at save time turns that
+    into a 422 on the form instead. Raises ValueError for a missing field.
+    """
+    if str(connection.get("type") or "").strip().lower() == "fabric":
+        build_connection_string(connection)
+
+
 def create_connection(
     *,
     connection: dict[str, Any],
@@ -207,6 +219,7 @@ def create_connection(
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
     from_connection(connection)
+    _validate_required_fields(connection)
 
     if _database_already_connected(database_name):
         raise ValueError(f"A connection for database {database_name!r} already exists")
@@ -269,6 +282,7 @@ def update_connection(
         },
         stored,
     )
+    _validate_required_fields(updated)
 
     if is_vault_configured():
         write_secret(database_name, updated)

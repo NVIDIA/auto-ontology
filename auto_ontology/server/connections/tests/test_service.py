@@ -21,6 +21,16 @@ def _snowflake_connection() -> dict[str, object]:
     }
 
 
+def _fabric_connection() -> dict[str, object]:
+    return {
+        "type": "fabric",
+        "host": "abc.datawarehouse.fabric.microsoft.com",
+        "user": "client-id",
+        "password": "secret",
+        "database": "database",
+    }
+
+
 def _kyuubi_connection() -> dict[str, object]:
     return {
         "type": "kyuubi",
@@ -383,3 +393,61 @@ def test_create_connection_drops_the_schema_shorthand() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert "schema" not in stored
     assert stored["schemas"] == ["sales"]
+
+
+def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
+    """A record the factory rejects would fail the load of every saved
+    connection, so it is refused at save time instead."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        try:
+            service.create_connection(connection={**_fabric_connection(), "host": ""})
+        except ValueError as exc:
+            assert "'host'" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the missing host")
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        try:
+            service.update_connection(
+                database_name="database",
+                connection={**_fabric_connection(), "token_auth": True},
+            )
+        except ValueError as exc:
+            assert "'tenant_id'" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the missing tenant_id")
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> None:
+    """A blank secret means "unchanged", so the stored one satisfies the check."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="database",
+            connection={**_fabric_connection(), "password": ""},
+        )
+
+    updated = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert updated["password"] == "secret"

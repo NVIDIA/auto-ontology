@@ -610,7 +610,7 @@ def test_limit_rewrite_leaves_marker_shaped_literals_alone() -> None:
         (
             "SELECT a FROM t UNION SELECT a FROM u ORDER BY a LIMIT 5",
             "SELECT TOP 5 * FROM (SELECT a FROM t UNION SELECT a FROM u) "
-            "AS _ao_set1([a]) ORDER BY a",
+            "AS _ao_set1([a]) ORDER BY [a]",
         ),
         (
             "WITH c AS (SELECT a FROM t EXCEPT SELECT a FROM u LIMIT 3) SELECT * FROM c",
@@ -663,7 +663,7 @@ def test_native_top_on_a_union_arm_stays_on_that_arm() -> None:
             "SELECT t.a, u.a FROM t JOIN u ON t.id = u.id "
             "UNION ALL SELECT x, y FROM w ORDER BY t.a LIMIT 3",
             "SELECT TOP 3 * FROM (SELECT t.a, u.a FROM t JOIN u ON t.id = u.id "
-            "UNION ALL SELECT x, y FROM w) AS _ao_set1([a], [a_2]) ORDER BY a",
+            "UNION ALL SELECT x, y FROM w) AS _ao_set1([a], [a_2]) ORDER BY [a]",
         ),
         (
             "SELECT 1 AS n, a, a + 1 UNION ALL SELECT 2, b, c FROM u LIMIT 1",
@@ -679,6 +679,91 @@ def test_native_top_on_a_union_arm_stays_on_that_arm() -> None:
 )
 def test_set_operation_cap_names_every_output_column(sql: str, expected: str) -> None:
     """A derived table needs unique column names, or the server rejects it."""
+    assert prepare_read_only(sql) == expected
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            # A generated name never takes one the query spells out later.
+            "SELECT 1 AS a, 2 AS a_3, 3 AS a UNION ALL SELECT 4, 5, 6 LIMIT 1",
+            "SELECT TOP 1 * FROM (SELECT 1 AS a, 2 AS a_3, 3 AS a "
+            "UNION ALL SELECT 4, 5, 6) AS _ao_set1([a], [a_3], [a_3_2])",
+        ),
+        (
+            # ...so ORDER BY a_2 still sorts the column the query named a_2.
+            "SELECT a, a, a_2 FROM t UNION ALL SELECT 1, 2, 3 ORDER BY a_2 LIMIT 1",
+            "SELECT TOP 1 * FROM (SELECT a, a, a_2 FROM t UNION ALL "
+            "SELECT 1, 2, 3) AS _ao_set1([a], [a_2_2], [a_2]) ORDER BY [a_2]",
+        ),
+    ],
+)
+def test_set_operation_cap_reserves_explicit_column_names(
+    sql: str, expected: str
+) -> None:
+    assert prepare_read_only(sql) == expected
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            # A qualified key sorts the column it qualifies, not the first a.
+            "SELECT t.a, s.a FROM t JOIN s ON t.id = s.id "
+            "UNION ALL SELECT 1, 2 ORDER BY s.a LIMIT 3",
+            "SELECT TOP 3 * FROM (SELECT t.a, s.a FROM t JOIN s ON t.id = s.id "
+            "UNION ALL SELECT 1, 2) AS _ao_set1([a], [a_2]) ORDER BY [a_2]",
+        ),
+        (
+            # Names differing only in case: the sort follows the renamed column.
+            "SELECT a AS X, b AS x FROM t UNION ALL SELECT 1, 2 ORDER BY x LIMIT 3",
+            "SELECT TOP 3 * FROM (SELECT a AS X, b AS x FROM t UNION ALL "
+            "SELECT 1, 2) AS _ao_set1([X], [x_2]) ORDER BY [x_2]",
+        ),
+        (
+            "SELECT a + 1, b FROM t UNION ALL SELECT 1, 2 ORDER BY a + 1 DESC LIMIT 3",
+            "SELECT TOP 3 * FROM (SELECT a + 1, b FROM t UNION ALL SELECT 1, 2) "
+            "AS _ao_set1([_col1], [b]) ORDER BY [_col1] DESC",
+        ),
+        (
+            "SELECT a, b FROM t UNION ALL SELECT a, b FROM u ORDER BY 2 LIMIT 3",
+            "SELECT TOP 3 * FROM (SELECT a, b FROM t UNION ALL SELECT a, b FROM u) "
+            "AS _ao_set1([a], [b]) ORDER BY 2",
+        ),
+    ],
+)
+def test_set_operation_cap_keeps_the_sort_column(sql: str, expected: str) -> None:
+    assert prepare_read_only(sql) == expected
+
+
+def test_set_operation_cap_refuses_an_unresolvable_sort_key() -> None:
+    with pytest.raises(ReadOnlyViolation, match="ORDER BY zz"):
+        prepare_read_only(
+            "SELECT a FROM t UNION ALL SELECT a FROM u ORDER BY zz LIMIT 5"
+        )
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            "SELECT a FROM t UNION ALL SELECT a FROM u ORDER BY a LIMIT 5 OFFSET 2",
+            "SELECT * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) "
+            "AS _ao_set1([a]) ORDER BY [a] OFFSET 2 ROWS FETCH FIRST 5 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 5 OFFSET 2",
+            "SELECT * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) "
+            "AS _ao_set1([a]) ORDER BY (SELECT NULL) "
+            "OFFSET 2 ROWS FETCH FIRST 5 ROWS ONLY",
+        ),
+    ],
+)
+def test_set_operation_cap_moves_the_offset_with_the_limit(
+    sql: str, expected: str
+) -> None:
+    """OFFSET skips rows of the whole result, as the LIMIT caps it."""
     assert prepare_read_only(sql) == expected
 
 

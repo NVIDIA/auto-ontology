@@ -413,23 +413,82 @@ def _set_output_names(node: exp.SetOperation) -> list[exp.Identifier] | None:
         if len(first.expressions) == 1 and not first.args.get("joins"):
             return None
         raise refusal
+    # Every name the query spells out is reserved first, so a generated name
+    # can never take one that appears later in the list (``a, a, a_2`` must
+    # not hand ``a_2`` to the second ``a``). Names compare case-insensitively,
+    # as on the default Fabric collation.
+    own = [_projection_name(e) for e in first.expressions]
+    reserved = {name.lower() for name in own if name}
+    taken: set[str] = set()
     names: list[exp.Identifier] = []
-    seen: set[str] = set()
-    for position, expression in enumerate(first.expressions, start=1):
-        # T-SQL names a column by its alias or, for a bare column reference,
-        # the column's own name; any other expression is unnamed.
-        if isinstance(expression, exp.Alias):
-            name = expression.alias
-        elif isinstance(expression, exp.Column):
-            name = expression.name
-        else:
-            name = ""
-        name = name or f"_col{position}"
-        if name.lower() in seen:
-            name = f"{name}_{position}"
-        seen.add(name.lower())
+    for position, name in enumerate(own, start=1):
+        if not name or name.lower() in taken:
+            base = f"{name}_{position}" if name else f"_col{position}"
+            name, attempt = base, 1
+            while name.lower() in reserved or name.lower() in taken:
+                attempt += 1
+                name = f"{base}_{attempt}"
+        taken.add(name.lower())
         names.append(exp.to_identifier(name, quoted=True))
     return names
+
+
+def _projection_name(expression: exp.Expression) -> str:
+    """The name T-SQL gives a SELECT-list item: its alias, a bare column's own
+    name, or ``""`` for any other expression."""
+    if isinstance(expression, exp.Alias):
+        return expression.alias
+    if isinstance(expression, exp.Column):
+        return expression.name
+    return ""
+
+
+def _sort_reference(
+    key: exp.Expression, first: exp.Select, names: list[exp.Identifier]
+) -> exp.Expression:
+    """What an outer query over the wrapped set operation sorts by for *key*.
+
+    *key* is one ORDER BY item of the set operation, which T-SQL binds to the
+    first SELECT's columns: by position, by output name, by a (qualified)
+    column reference, or by repeating a selected expression. It is resolved to
+    the output column it binds to and returned as that column's derived-table
+    name, so renaming or dropping a table qualifier can never move the sort to
+    another column.
+
+    Raises:
+        ReadOnlyViolation: *key* does not bind to exactly one output column.
+    """
+    if isinstance(key, exp.Literal) and key.is_int:
+        return key.copy()
+    projections = first.expressions
+    if isinstance(key, exp.Column):
+        # An exact match wins over one that differs only in case, so the sort
+        # binds the same column on case-sensitive and -insensitive endpoints.
+        for fold in (str, str.lower):
+            name, table = fold(key.name), fold(key.table)
+            for i, projection in enumerate(projections):
+                if isinstance(projection, exp.Alias):
+                    bound = not table and fold(projection.alias) == name
+                else:
+                    bound = (
+                        isinstance(projection, exp.Column)
+                        and fold(projection.name) == name
+                        and (not table or fold(projection.table) == table)
+                    )
+                if bound:
+                    return exp.column(names[i].copy())
+    else:
+        for i, projection in enumerate(projections):
+            selected = (
+                projection.this if isinstance(projection, exp.Alias) else projection
+            )
+            if selected == key:
+                return exp.column(names[i].copy())
+    raise ReadOnlyViolation(
+        "Fabric connector cannot apply a LIMIT to this UNION/INTERSECT/EXCEPT: "
+        f"ORDER BY {key.sql(dialect=_DIALECT)} does not name a column of the "
+        "first SELECT; order by a selected column, its alias or its position"
+    )
 
 
 def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
@@ -451,12 +510,23 @@ def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
             continue
         names = _set_output_names(node)
         limit = arm.args["limit"].pop()
+        # The parser puts ORDER BY on the last arm but OFFSET on the set
+        # operation; both belong to the whole result, as the LIMIT does.
+        offset = node.args.get("offset") or arm.args.get("offset")
+        if offset is not None:
+            offset.pop()
         order = arm.args.get("order")
         if order is not None:
             order.pop()
             # The outer query sees only the derived table's columns.
-            for column in order.find_all(exp.Column):
-                column.set("table", None)
+            if names is None:
+                # A lone ``*``: the output columns are the table's own.
+                for column in order.find_all(exp.Column):
+                    column.set("table", None)
+            else:
+                first = _leftmost_select(node)
+                for ordered in order.expressions:
+                    ordered.set("this", _sort_reference(ordered.this, first, names))
         wrapped += 1
         alias = exp.TableAlias(this=exp.to_identifier(f"_ao_set{wrapped}"))
         if names is not None:
@@ -465,6 +535,8 @@ def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
         if order is not None:
             outer.set("order", order)
         outer.set("limit", limit)
+        if offset is not None:
+            outer.set("offset", offset)
         if node is tree:
             tree = outer
         else:
