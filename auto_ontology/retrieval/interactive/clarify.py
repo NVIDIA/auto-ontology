@@ -257,6 +257,7 @@ def should_clarify(
             relevant_knowledge=session._grounded_knowledge,
             current_gaps=[],
             llm=llm,
+            db_schema=_schema_overview(session),
         )
         if gaps:
             session.incomplete_formula_terms = gaps

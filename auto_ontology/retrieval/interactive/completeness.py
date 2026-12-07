@@ -10,6 +10,17 @@ from auto_ontology.utils.llm_invoke import safe_invoke_text
 
 logger = logging.getLogger(__name__)
 
+_UNGROUNDED_RULE = (
+    "A term the external knowledge defines through data the schema does not hold: "
+    "its definition rests on an event, record or value (for example a ranking in a "
+    "kind of event, or a status) that no table or column stores, so the SQL would "
+    "have to guess what stands in for it. Name the records the schema does hold "
+    "that could stand in, described by what they record rather than by table name"
+)
+_UNGROUNDED_RANK = (
+    "List a term whose definition the schema does not hold before every other gap"
+)
+
 _COMPLETENESS_PROMPT = """\
 You are managing a list of formulas and conditions that are still incompletely specified \
 for SQL generation purposes.
@@ -26,6 +37,9 @@ A: {last_a}
 
 Relevant external knowledge (may contain partial or ambiguous definitions):
 {relevant_knowledge}
+
+Database schema (the only data the SQL can read):
+{db_schema}
 
 Your task — produce a FRESH updated list:
 1. DROP any prior gap that is now fully resolved by the user's answer above \
@@ -48,16 +62,18 @@ Your task — produce a FRESH updated list:
      e.g. "adjusted by X", "modified with Y", "compensated for Z" where different \
      placements of the adjustment (inside a fraction vs. outside, numerator vs. denominator) \
      produce different values; include the user's exact phrase in the description
+   - {ungrounded_rule}
  
 Do NOT flag:
 - Business context or motivation that does not affect SQL structure
-- Terms fully defined by an explicit formula in the answer or KB
+- Terms fully defined by an explicit formula in the answer or KB whose inputs the \
+  schema holds
 - Minor stylistic ambiguities a SQL generator can resolve on its own (e.g. sign \
   handling, boundary operators)
 
 Output one line per remaining gap, ordered from most to least critical for SQL correctness, \
 by considering the working question (e.g. a missing core formula blocks SQL entirely; a missing \
-secondary threshold is lower priority):
+secondary threshold is lower priority). {ungrounded_rank}:
   INCOMPLETE: <term> | <what is still missing>
 
 If no gaps remain, output:
@@ -73,7 +89,10 @@ Working question (for context on what SQL operations are needed):
 Relevant external knowledge:
 {relevant_knowledge}
 
-Identify gaps in either of the following categories:
+Database schema (the only data the SQL can read):
+{db_schema}
+
+Identify gaps in any of the following categories:
 1. Terms in the external knowledge that are ambiguously defined:
    - Expressed with hedged language ("typically", "often", "approximately", "things like")
    - Reference sub-conditions not mapped to specific column values
@@ -81,15 +100,17 @@ Identify gaps in either of the following categories:
 2. Terms the working question asks to CALCULATE using a specific formula, where no \
    formula exists in the external knowledge — flag only if a SQL generator \
    would have to invent the computation. Standard aggregations (SUM, AVG, COUNT) do NOT count.
+3. {ungrounded_rule}
 
 A gap is only significant if it would prevent writing correct SQL.
 
 Do NOT flag:
-- Terms fully defined with exact operators and all relevant column names.
+- Terms fully defined with exact operators and all relevant column names that the \
+  schema holds.
 - Business context that does not affect SQL structure
 - Minor ambiguities a SQL generator can resolve on its own
 
-Output one line per gap found, ordered from most to least critical:
+Output one line per gap found, ordered from most to least critical. {ungrounded_rank}:
   INCOMPLETE: <term> | <what is still missing>
 
 If everything is clearly defined for SQL generation, output:
@@ -132,6 +153,7 @@ def detect_incomplete_formulas(
     relevant_knowledge: str,
     current_gaps: list[tuple[str, str]],
     llm,
+    db_schema: str = "",
 ) -> list[tuple[str, str]]:
     """Return an updated (term, what_is_missing) gap list.
 
@@ -139,11 +161,15 @@ def detect_incomplete_formulas(
     formulas — no user answer to evaluate.
     When last_turn is provided: evaluates the answer against prior gaps and KB,
     dropping resolved terms, keeping unresolved ones, adding new gaps.
+    *db_schema* lets it flag KB definitions that rest on data no table holds.
     """
     if last_turn is None:
         prompt = _COMPLETENESS_PROMPT_KB_ONLY.format(
             working_question=working_question,
             relevant_knowledge=relevant_knowledge or "None",
+            db_schema=db_schema or "None",
+            ungrounded_rule=_UNGROUNDED_RULE,
+            ungrounded_rank=_UNGROUNDED_RANK,
         )
     else:
         prior_text = (
@@ -157,6 +183,9 @@ def detect_incomplete_formulas(
             last_q=last_turn["q"],
             last_a=last_turn["a"],
             relevant_knowledge=relevant_knowledge or "None",
+            db_schema=db_schema or "None",
+            ungrounded_rule=_UNGROUNDED_RULE,
+            ungrounded_rank=_UNGROUNDED_RANK,
         )
 
     response = safe_invoke_text(llm, prompt).strip()

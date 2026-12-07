@@ -18,6 +18,7 @@ from .clarify import (
     _STUCK_PHRASES,
     should_inject_default_sort,
     _DEFAULT_SORT_HINT,
+    _schema_overview,
 )
 from .kb_coverage import expand_kb_with_children
 from .output_type import (
@@ -919,6 +920,7 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
                 relevant_knowledge,
                 list(session.incomplete_formula_terms),
                 _get_llm(),
+                db_schema=_schema_overview(session),
             )
             merged = merge_future.result()
             gaps = completeness_future.result()
