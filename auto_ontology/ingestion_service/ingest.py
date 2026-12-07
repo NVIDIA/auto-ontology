@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 from contextlib import ExitStack, contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 import pandas as pd
 
@@ -88,20 +88,25 @@ def _row_count(frame: Any) -> int:
 
 
 def _apply_pii_policy(
-    columns_df: Any, database_name: str, *, required: bool = False, detect: bool = True
+    columns_df: Any,
+    database_name: str,
+    *,
+    file_phase: Literal["publication", "catch_up"] | None = None,
+    detect: bool = True,
 ) -> None:
-    """Classify columns and apply standing rules before publishing a saved file."""
+    """Keep file policy source-scoped and require completion for publication."""
+    publishing = file_phase == "publication"
     try:
         if detect:
             result = detect_and_tag_pii(columns_df)
-            if required and result.processed != result.scanned:
+            if publishing and result.processed != result.scanned:
                 raise RuntimeError(
                     f"PII detection is incomplete for file {database_name!r}."
                 )
-        if required:
+        if publishing:
             apply_file_pii_rules(database_name)
     except Exception:
-        if required:
+        if publishing:
             raise
         logger.exception(
             "PII detection failed for database %s; catalog ingestion will "
@@ -110,13 +115,13 @@ def _apply_pii_policy(
         )
         return
     finally:
-        if required:
+        if file_phase is not None:
             propagated = run_pii_propagation(
                 database_name, required_database=database_name
             )
         else:
             propagated = run_pii_propagation(database_name)
-    if required and not propagated:
+    if publishing and not propagated:
         raise RuntimeError(
             f"PII detection or propagation is incomplete for file {database_name!r}."
         )
@@ -138,7 +143,9 @@ def _refresh_published_file_policy(name: str, revision: str) -> bool:
         if stale:
             return reopen_file_ingest(name, revision)
     if detect:
-        _apply_pii_policy(pd.DataFrame.from_records(columns), name)
+        _apply_pii_policy(
+            pd.DataFrame.from_records(columns), name, file_phase="catch_up"
+        )
     return False
 
 
@@ -208,7 +215,12 @@ def _run_ingest(connector: SQLDatabase) -> None:
 
     detect = is_flag_enabled(PII_DETECTION_ENABLED_KEY)
     if managed or detect:
-        _apply_pii_policy(columns_df, database_name, required=managed, detect=detect)
+        _apply_pii_policy(
+            columns_df,
+            database_name,
+            file_phase="publication" if managed else None,
+            detect=detect,
+        )
     if not detect:
         logger.info(
             "PII detection skipped for database %s (disabled in settings)",

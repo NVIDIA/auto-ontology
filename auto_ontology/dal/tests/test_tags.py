@@ -2472,10 +2472,18 @@ def test_a_failed_pii_cleanup_does_not_delete_the_table(
     assert tagged.column in {row["id"] for row in list_tag_targets(pii)}
 
 
+@pytest.mark.parametrize("published", [False, True], ids=["publication", "catch-up"])
 def test_file_pii_pass_finishes_while_another_sources_rows_are_locked(
-    tagged: Tagged, sql_query_cleanup: list[str], monkeypatch: pytest.MonkeyPatch
+    tagged: Tagged,
+    sql_query_cleanup: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    published: bool,
 ) -> None:
+    import json
+    from types import SimpleNamespace
     from unittest.mock import Mock
+    from auto_ontology.dal import connections
+    from auto_ontology.ingestion_service import ingest
     from auto_ontology.dal.session import get_engine, write_transaction
     from auto_ontology.ingestion_service.pii import run_pii_propagation
     from auto_ontology.semantic.embed import SAMPLE_VALUES_MARKER
@@ -2495,6 +2503,26 @@ def test_file_pii_pass_finishes_while_another_sources_rows_are_locked(
                 .where(s.catalog_column.c.id == source.column)
                 .values(sample_values="[1]")
             )
+        if published:
+            settings = {
+                "database": tagged.prefix,
+                "type": "sqlite",
+                "file_path": "orders.sqlite",
+            }
+            revision = connections.insert_connection(
+                database_name=tagged.prefix, connection=json.dumps(settings)
+            )["file_revision"]
+            connections.finish_file_ingest(tagged.prefix, revision)
+            source = SimpleNamespace(
+                database_name=tagged.prefix, file_revision=revision
+            )
+            monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: True)
+            monkeypatch.setattr(
+                ingest,
+                "get_data_vdb",
+                lambda: Mock(ids_with_content_containing=lambda ids, marker: []),
+            )
+            monkeypatch.setattr(ingest, "detect_and_tag_pii", Mock())
         with get_engine().begin() as locked, write_transaction():
             for table, key in (
                 (s.catalog_column, other.column),
@@ -2505,7 +2533,16 @@ def test_file_pii_pass_finishes_while_another_sources_rows_are_locked(
                     select(table.c.id).where(table.c.id == key).with_for_update()
                 ).all()
             store().query_write("SET LOCAL lock_timeout = '750ms'")
-            assert run_pii_propagation(tagged.prefix, required_database=tagged.prefix)
+            if published:
+                assert not ingest.run_ingest(source, scheduled=True)
+                assert connections.file_ingestion_revisions()[tagged.prefix] == (
+                    revision,
+                    revision,
+                )
+            else:
+                assert run_pii_propagation(
+                    tagged.prefix, required_database=tagged.prefix
+                )
         vector_store.ids_with_content_containing.assert_called_once_with(
             [tagged.column_attribute], SAMPLE_VALUES_MARKER
         )

@@ -17,6 +17,7 @@ import json
 
 import os
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,24 @@ def world():
         store().query_write(table.delete().where(table.c.name.like(f"{w.prefix}%")))
     for query_id in w.queries:
         store().query_write(s.sql_query.delete().where(s.sql_query.c.id == query_id))
+
+
+@pytest.fixture
+def reset_queue(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[set[str]]:
+    """Run scheduler retries only for the test's own pending records."""
+    from auto_ontology.ingestion_service import ingest
+
+    names = {world.prefix}
+    monkeypatch.setattr(
+        ingest,
+        "pending_connection_resets",
+        lambda: [name for name in conn.pending_connection_resets() if name in names],
+    )
+    yield names
+    for name in names - {world.prefix}:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.name == name)
+        )
 
 
 def _mine(rows, world):
@@ -789,6 +808,7 @@ def test_interrupted_vault_removal_is_completed_before_name_reuse(
     retry.assert_called_once_with(world.prefix)
 
 
+@pytest.mark.usefixtures("reset_queue")
 def test_upgraded_scheduler_retries_vault_before_finishing_a_deferred_removal(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -820,11 +840,6 @@ def test_upgraded_scheduler_retries_vault_before_finishing_a_deferred_removal(
     }
     assert legacy.call_args.args[0].endswith("/ingest/cleanup-detached")
     # A failed retry must preserve both the credential and its cleanup record.
-    monkeypatch.setattr(
-        ingest,
-        "pending_connection_resets",
-        lambda: [key for key in conn.pending_connection_resets() if key == name],
-    )
     ingest.retry_detached_resets()
     assert name in credentials
     assert conn.connection_removal_state(name) == "credential_cleanup_pending"
@@ -973,8 +988,9 @@ def test_network_ingestion_is_fenced_from_a_managed_successor(
     late.assert_not_called()
 
 
+@pytest.mark.usefixtures("reset_queue")
 def test_failed_vector_reset_is_retried_without_vault_or_a_live_connection(
-    world, monkeypatch
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import Mock
     from auto_ontology.dal import reset
@@ -1015,7 +1031,8 @@ def test_pending_reset_leaves_a_recreated_vault_only_connection_alone(
 
 
 def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
-    world,
+    world: World,
+    reset_queue: set[str],
 ) -> None:
     from auto_ontology.infra.connection_work import (
         try_connection_work_lock,
@@ -1025,7 +1042,9 @@ def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
 
     other = world.prefix + "-other"
 
-    def save(name, path):
+    reset_queue.add(other)
+
+    def save(name: str, path: str) -> dict:
         return conn.insert_connection(
             connection=json.dumps(
                 {"type": "sqlite", "database": name, "file_path": path}
@@ -1276,9 +1295,11 @@ def test_enabled_pii_pass_must_finish_before_a_file_is_published(
     assert ingest.run_ingest(source, scheduled=True)
     assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
     detect.reset_mock()
+    propagate.reset_mock()
     assert not ingest.run_ingest(source)
     detect.assert_not_called()
     assert not ingest.run_ingest(source, scheduled=True)
+    propagate.assert_called_once_with(world.prefix, required_database=world.prefix)
     (retry_frame,) = detect.call_args.args
     assert retry_frame["column_name"].tolist() == ["contact_email"]
     assert set(retry_frame.columns) == {
