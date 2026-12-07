@@ -402,15 +402,21 @@ def _distinct_values_if_low_cardinality(
     """
     dialect = getattr(connector, "dialect", None)
     quoted = quoted_identifier(col_name, dialect)
+    # Built outside the ``try``: a query sqlglot cannot rewrite says nothing
+    # about the warehouse, so it must not reach the sampling breaker.
     try:
-        df = execute_capped(
-            connector,
-            with_row_limit(
-                f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL",
-                cap + 1,
-                dialect,
-            ),
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL",
+            cap + 1,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Distinct-value probe on %s.%s skipped: %s", qualified, col_name, exc
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         # Falling back to the row sample's top-N is a fine outcome, but a probe
         # that times out is not free: it is a full column scan per text column,
@@ -453,15 +459,22 @@ def probe_ascending_distinct_values(
     quoted = quoted_identifier(column_name, dialect)
     qualified = connector.qualify(schema_name, table_name)
     try:
-        df = execute_capped(
-            connector,
-            with_row_limit(
-                f"SELECT DISTINCT {quoted} FROM {qualified} "
-                f"WHERE {quoted} IS NOT NULL ORDER BY {quoted}",
-                KEY_DISTINCT_VALUES_LIMIT,
-                dialect,
-            ),
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} "
+            f"WHERE {quoted} IS NOT NULL ORDER BY {quoted}",
+            KEY_DISTINCT_VALUES_LIMIT,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Ascending distinct-value probe on %s.%s skipped: %s",
+            qualified,
+            column_name,
+            exc,
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -654,14 +667,16 @@ def calculate_columns_profiling(
         select_list = "*"
 
     try:
-        df = execute_capped(
-            connector,
-            with_row_limit(
-                f"SELECT {select_list} FROM {qualified}",
-                _PROFILING_SAMPLE_LIMIT,
-                getattr(connector, "dialect", None),
-            ),
+        sql = with_row_limit(
+            f"SELECT {select_list} FROM {qualified}",
+            _PROFILING_SAMPLE_LIMIT,
+            getattr(connector, "dialect", None),
         )
+    except ValueError as exc:
+        logger.warning("[%s] column profiling skipped: %s", table_name, exc)
+        return {}
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(

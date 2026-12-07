@@ -1356,6 +1356,35 @@ def test_one_success_clears_the_failure_streak(*_mocks) -> None:
     assert not _sampling_breaker.is_open(failing)
 
 
+@pytest.mark.parametrize(
+    ("probe", "skipped"),
+    [
+        (lambda c: _profile(TABLE, COLUMNS, c), {}),
+        (lambda c: probe_ascending_distinct_values(c, "raw", "elk_log", "id"), None),
+        (lambda c: _distinct_values_if_low_cardinality(c, "t", "id", 5), None),
+    ],
+    ids=["profiling", "ascending", "low-cardinality"],
+)
+def test_a_row_limit_that_cannot_be_written_skips_without_the_breaker(
+    probe: Any, skipped: Any
+) -> None:
+    """A query sqlglot cannot rewrite says nothing about the warehouse.
+
+    The message quotes the SQL, so it can carry a connectivity phrase; the
+    breaker must not see it either way.
+    """
+    connector = _CappedConnector()
+    error = ValueError("Cannot add a oracle row limit: near 'connection refused'")
+    with (
+        patch("auto_ontology.semantic.visit_enter.with_row_limit", side_effect=error),
+        patch.object(_sampling_breaker, "record_failure") as record_failure,
+    ):
+        assert probe(connector) == skipped
+
+    record_failure.assert_not_called()
+    assert connector.calls == []
+
+
 def test_resetting_one_database_leaves_another_run_alone() -> None:
     """Compilations for two datasources overlap; one must not re-arm the other."""
     dead = _CappedConnector(TimeoutError("cancelled"))
