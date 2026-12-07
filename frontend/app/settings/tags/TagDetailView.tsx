@@ -435,11 +435,12 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 
 	return (
 		<>
-			{/* Paged, so the list never scrolls: the pagination below moves between
-		    pages, and the panel is clipped rather than scrolled. */}
+			{/* Paged, so the list does not scroll: the pagination below moves between
+		    pages. Only a panel too short for even one row scrolls, so every row and
+		    the pagination stay reachable. */}
 			<div
 				ref={panelRef}
-				className={`flex min-h-0 flex-1 flex-col overflow-hidden ${TAGS_PANEL_PADDING}`}
+				className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${TAGS_PANEL_PADDING}`}
 			>
 				<div className="flex w-full flex-1 flex-col gap-5">
 					<div className="flex items-center gap-2">
