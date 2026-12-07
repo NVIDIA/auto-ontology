@@ -47,7 +47,6 @@ import { columnTypeIcon } from '@/lib/data/column-type-icon';
 import { datasources } from '@/api/datasources';
 import type { NodePatch } from '@/api/types';
 import type { TermZone } from '@/types/terms';
-import { ZONES_UI_ENABLED } from '@/lib/zonesUi';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import { ownerChoices } from '@/lib/owners';
@@ -85,19 +84,18 @@ export const LabelList = ({ values }: { values: string[] }) => {
 	);
 };
 
-export const ZonesRow = ({ zones }: { zones: TermZone[] }) =>
-	!ZONES_UI_ENABLED ? null : (
-		<div className="mt-2 flex flex-wrap items-center gap-1.5">
-			<span className="text-xs text-secondary">Zones:</span>
-			{zones.length > 0 ? (
-				zones.map((zone) => (
-					<Tag key={zone.id} label={zone.name} color={zone.color} muted={!zone.enabled} />
-				))
-			) : (
-				<span className="text-xs text-secondary">-</span>
-			)}
-		</div>
-	);
+export const ZonesRow = ({ zones }: { zones: TermZone[] }) => (
+	<div className="mt-2 flex flex-wrap items-center gap-1.5">
+		<span className="text-xs text-secondary">Zones:</span>
+		{zones.length > 0 ? (
+			zones.map((zone) => (
+				<Tag key={zone.id} label={zone.name} color={zone.color} muted={!zone.enabled} />
+			))
+		) : (
+			<span className="text-xs text-secondary">-</span>
+		)}
+	</div>
+);
 
 export type ComposerPageHeader = {
 	/** Rendered as the page title. Every composed page names the entity it shows. */
@@ -1246,7 +1244,7 @@ function renderComposerSection(
 				</div>
 			);
 		case ComposerSectionKind.ZONES_CHIPS:
-			return ZONES_UI_ENABLED ? <ZonesSection section={section} /> : null;
+			return <ZonesSection section={section} />;
 		case ComposerSectionKind.ENTITY_TAGS:
 			return <EntityTagsSection section={section} />;
 		case ComposerSectionKind.OWNER:
