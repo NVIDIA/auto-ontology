@@ -28,10 +28,13 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 
-from auto_ontology.conversations.embedding_rows import parse_anchor
 from auto_ontology.conversations.store import fetch_turns, turn_anchors
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
-from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
+from auto_ontology.retrieval.conversation.cutoff import (
+    RecordedCutoff,
+    read_recorded,
+    recorded_by,
+)
 from auto_ontology.retrieval.evidence import (
     READERS,
     Citations,
@@ -201,7 +204,7 @@ def _within_cutoff(
     for hit in hits.turns:
         if cutoff.admits(bounds.get((hit.conversation_id, hit.turn_index))):
             kept.append(hit)
-        elif parse_anchor(hit.time_anchor) is None:
+        elif read_recorded(hit.time_anchor) is None:
             undated += 1
         else:
             later += 1
@@ -458,7 +461,7 @@ def _outside_cutoff(ctx: ToolContext, conversation_id: str, index: int) -> str |
     said_on = anchors.get(key)
     when = (
         f"was recorded on {said_on}"
-        if parse_anchor(said_on) is not None
+        if read_recorded(said_on) is not None
         else "has no recorded date that places it inside it"
     )
     return f"turn {index} of {conversation_id} {when}"

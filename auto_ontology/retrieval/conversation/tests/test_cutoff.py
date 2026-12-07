@@ -14,6 +14,7 @@ from auto_ontology.retrieval.conversation.cutoff import (
     RecordedCutoff,
     admits_nothing,
     parse_cutoff,
+    read_recorded,
     recorded_by,
 )
 
@@ -84,7 +85,26 @@ class TestAdmits:
         assert RecordedCutoff(MAY_19, False).phrase() == "recorded before 2024-05-19"
 
 
+class TestReadRecorded:
+    @pytest.mark.parametrize(
+        "value", ["May-19-2024", "May-19-2024 ", "May 19, 2024", "2024-05-19"]
+    )
+    def test_a_stored_date_naming_one_day_is_read(self, value: str) -> None:
+        assert read_recorded(value) == MAY_19
+
+    @pytest.mark.parametrize("value", ["05/06/2024", "19/05/2024", "", None])
+    def test_a_slash_date_is_not_trusted(self, value: str | None) -> None:
+        assert read_recorded(value) is None
+
+
 class TestRecordedBy:
+    def test_a_slash_date_counts_as_undated_and_is_placed_by_a_later_turn(
+        self,
+    ) -> None:
+        bounds = recorded_by({("1", 0): "05/06/2024", ("1", 1): "May-20-2024"})
+
+        assert bounds[("1", 0)] == MAY_20
+
     def test_a_dated_turn_is_bounded_by_its_own_date(self) -> None:
         assert recorded_by({("1", 0): "May-18-2024"}) == {("1", 0): MAY_18}
 

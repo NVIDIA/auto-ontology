@@ -30,14 +30,34 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from auto_ontology.conversations.embedding_rows import parse_anchor
-
-__all__ = ["RecordedCutoff", "admits_nothing", "parse_cutoff", "recorded_by"]
+__all__ = [
+    "RecordedCutoff",
+    "admits_nothing",
+    "parse_cutoff",
+    "read_recorded",
+    "recorded_by",
+]
 
 #: ISO, and the style stored turns are dated in, which the model reads in every
 #: turn it is shown and may copy back. Both name one day; "05/06/2024" and
 #: "May 19" do not, and are refused rather than guessed.
 _FORMATS = ("%Y-%m-%d", "%B-%d-%Y")
+
+#: The stored dates a cutoff trusts. The embedding text also reads
+#: "05/06/2024", as May 6; a source writing day first means June 5, and
+#: under a cutoff that reading would admit a turn from after it.
+_RECORDED_FORMATS = ("%B-%d-%Y", "%b-%d-%Y", "%B %d, %Y", "%Y-%m-%d")
+
+
+def read_recorded(value: str | None) -> date | None:
+    """A turn's stored ``time_anchor`` as a day, or ``None`` if it names no one day."""
+    text = (value or "").strip()
+    for fmt in _RECORDED_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 @dataclass(frozen=True)
@@ -80,7 +100,7 @@ def recorded_by(
     later: dict[str, date | None] = {}
     for key in sorted(anchors, key=lambda k: (k[0], k[1]), reverse=True):
         conversation_id = key[0]
-        own = parse_anchor(anchors[key])
+        own = read_recorded(anchors[key])
         bound = later.get(conversation_id)
         bounds[key] = own if own is not None else bound
         if own is not None and (bound is None or own < bound):

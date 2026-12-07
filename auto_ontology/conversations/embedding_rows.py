@@ -31,7 +31,7 @@ from auto_ontology.utils.embedding_rows import build_embed_row
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ConversationEmbeddingRowsOp", "build_turn_text", "parse_anchor"]
+__all__ = ["ConversationEmbeddingRowsOp", "build_turn_text"]
 
 
 class ConversationEmbeddingRowsOp:
@@ -93,7 +93,7 @@ class ConversationEmbeddingRowsOp:
                 session_index=session_index,
                 session_count=session_count,
                 time_anchor=time_anchor,
-                days_since_start=_days_between(opened_on, parse_anchor(time_anchor)),
+                days_since_start=_days_between(opened_on, _parse_anchor(time_anchor)),
                 database_name=self._database_name,
             )
             yield build_embed_row(
@@ -152,7 +152,7 @@ def _extent(turns_df: pd.DataFrame, column: str) -> int | None:
 _ANCHOR_FORMATS = ("%B-%d-%Y", "%b-%d-%Y", "%B %d, %Y", "%Y-%m-%d", "%m/%d/%Y")
 
 
-def parse_anchor(value: str | None) -> date | None:
+def _parse_anchor(value: str | None) -> date | None:
     if not value:
         return None
     for fmt in _ANCHOR_FORMATS:
@@ -169,7 +169,7 @@ def _opening_date(turns_df: pd.DataFrame) -> date | None:
         return None
     ordered = turns_df.sort_values("turn_index")
     for value in ordered["time_anchor"]:
-        parsed = parse_anchor(_as_text(value))
+        parsed = _parse_anchor(_as_text(value))
         if parsed is not None:
             return parsed
     return None
