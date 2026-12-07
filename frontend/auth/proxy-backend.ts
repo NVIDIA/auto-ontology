@@ -23,16 +23,17 @@ const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 export async function fileGrantHeaders(
 	userId: string,
 	method: string,
-	resource: string,
+	pathname: string,
+	conversationId?: string,
 ): Promise<Record<string, string>> {
 	const secret = process.env.AUTH_SECRET ?? '';
 	if (Buffer.byteLength(secret) < 32) return {};
 	const key = createHmac('sha256', secret).update('auto-ontology:connection-uploads:v1').digest();
-	const token = await new SignJWT({})
+	const token = await new SignJWT(conversationId ? { conversation_id: conversationId } : {})
 		.setProtectedHeader({ alg: 'HS256' })
 		.setSubject(userId)
 		.setIssuer('auto-ontology-frontend')
-		.setAudience(method + ' ' + decodeURIComponent(resource).replace(/\/$/, ''))
+		.setAudience(method + ' ' + decodeURIComponent(pathname).replace(/\/$/, ''))
 		.setIssuedAt()
 		.setExpirationTime('60s')
 		.sign(key);

@@ -53,11 +53,16 @@ def test_stateless_request_without_identity_remains_supported() -> None:
     assert resolve_internal_user(_request({}), required=False) is None
 
 
-def _grant(subject: str, audience: str) -> str:
+def _grant(subject: str, audience: str, conversation_id: str | None = None) -> str:
     return jwt.encode(
         {
             "iss": "auto-ontology-frontend",
             "sub": subject,
+            **(
+                {"conversation_id": conversation_id}
+                if conversation_id is not None
+                else {}
+            ),
             "aud": audience,
             "iat": int(time()),
             "exp": int(time()) + 60,
@@ -91,23 +96,16 @@ def test_chat_grant_is_bound_to_user_and_route(
 
 
 @pytest.mark.parametrize(
-    ("file_access", "grant", "allowed"),
-    [
-        (True, "owner", True),
-        (True, "another conversation", False),
-        (True, "another reader", False),
-        (True, None, False),
-        (False, None, True),
-    ],
+    "grant", ["owner", "another conversation", "another reader", None]
 )
 def test_watch_authorizes_the_conversation_before_streaming(
-    monkeypatch: pytest.MonkeyPatch, file_access: bool, grant: str | None, allowed: bool
+    monkeypatch: pytest.MonkeyPatch, grant: str | None
 ) -> None:
     from auto_ontology.server.chat import router
 
     monkeypatch.setenv("AUTH_SECRET", "fixture-secret-32-bytes-long-for-test")
     conversation_id = uuid4()
-    slot = Mock(file_access=file_access)
+    slot = Mock()
     stream = Mock(return_value=iter(()))
     monkeypatch.setattr(router, "_active_slots", {f"reader:{conversation_id}": slot})
     monkeypatch.setattr(router, "_stream_slot", stream)
@@ -116,10 +114,10 @@ def test_watch_authorizes_the_conversation_before_streaming(
         selected = uuid4() if grant == "another conversation" else conversation_id
         subject = "different-reader" if grant == "another reader" else "reader"
         headers["x-auto-ontology-upload-grant"] = _grant(
-            subject, f"GET /api/chat/watch?conversation_id={selected}"
+            subject, "GET /api/chat/watch", str(selected).upper()
         )
     request = _request(headers, "GET", "/api/chat/watch")
-    if allowed:
+    if grant == "owner":
         assert (
             asyncio.run(router.chat_watch(conversation_id, request)).status_code == 200
         )
@@ -129,3 +127,39 @@ def test_watch_authorizes_the_conversation_before_streaming(
             asyncio.run(router.chat_watch(conversation_id, request))
         assert denied.value.status_code == 403
         stream.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "proof", [None, "stateless", "different conversation", "watch", "invalid id"]
+)
+def test_persistent_turn_requires_write_grant_before_loading_history(
+    monkeypatch: pytest.MonkeyPatch, proof: str | None
+) -> None:
+    from auto_ontology.server.chat import router
+
+    monkeypatch.setenv("AUTH_SECRET", "fixture-secret-32-bytes-long-for-test")
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    pool, prepare = Mock(), Mock()
+    monkeypatch.setattr(router, "get_pool", pool)
+    monkeypatch.setattr(router, "prepare_conversation", prepare)
+    conversation_id = uuid4()
+    headers = {"x-auto-ontology-user-id": "reader"}
+    if proof:
+        selected = {
+            "stateless": None,
+            "different conversation": str(uuid4()),
+            "watch": str(conversation_id),
+            "invalid id": "invalid",
+        }[proof]
+        audience = (
+            "GET /api/chat/watch" if proof == "watch" else "POST /api/chat/completions"
+        )
+        headers["x-auto-ontology-upload-grant"] = _grant("reader", audience, selected)
+    followup = router.ChatRequest(
+        question="Continue the example", conversation_id=conversation_id
+    )
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(router.chat_completions(followup, _request(headers)))
+    assert denied.value.status_code == 403
+    pool.assert_not_called()
+    prepare.assert_not_called()

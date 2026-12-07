@@ -10,6 +10,7 @@
 // failed/dropped watch connection here has no effect on the underlying run or
 // on what eventually gets saved.
 
+import { requests } from '@/api/requests';
 import { fileGrantHeaders } from '@/auth/proxy-backend';
 import { withPermission } from '@/auth/with-auth';
 import { findOwnedConversation } from '@/lib/chatConversations';
@@ -38,11 +39,10 @@ export const GET = withPermission({ conversation: ['read'] })(async (req, { user
 	}
 
 	const query = new URLSearchParams({ conversation_id: conversation.id });
-	const upstream = await fetch(`${PYTHON_API_URL}/api/chat/watch?${query}`, {
+	const upstream = await requests.stream(`${PYTHON_API_URL}/api/chat/watch?${query}`, {
 		headers: {
-			Accept: 'text/event-stream',
 			...buildInternalIdentityHeaders(user.id),
-			...(await fileGrantHeaders(user.id, 'GET', `/api/chat/watch?${query}`)),
+			...(await fileGrantHeaders(user.id, 'GET', '/api/chat/watch', conversation.id)),
 		},
 	});
 

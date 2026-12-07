@@ -105,7 +105,7 @@ from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
 from auto_ontology.server.identity import (
     require_file_grant,
     resolve_internal_user,
-    verify_file_grant,
+    require_conversation_grant,
 )
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
 from auto_ontology.server.responses import ChatCancelResponse
@@ -221,9 +221,6 @@ class _Slot:
     # Latches the moment any path (watchdog or pump) has called back into
     # the pool, so the second path doesn't double-release.
     released: threading.Event
-    # The worker may use a managed snapshot when the submitting request carried
-    # a valid grant. Every reconnect must then prove ownership of this conversation.
-    file_access: bool = False
     # Append-only log of every SSE event this run has produced so far,
     # filled by ``_pump`` independently of any HTTP connection. Any number
     # of ``_stream_slot`` consumers (the original submitter, plus any
@@ -593,13 +590,15 @@ async def chat_completions(
     if not semantic_layer_calculated():
         raise HTTPException(status_code=409, detail=_SEMANTIC_MISSING_MSG)
 
+    if request.conversation_id is not None:
+        # Authentication must precede claiming the slot or reading stored turns.
+        # History can contain managed-file results regardless of today's target.
+        user_id = require_conversation_grant(http_request, request.conversation_id)
+        file_access = True
+    else:
+        user_id = resolve_internal_user(http_request, required=False)
+        file_access = _has_file_access(http_request, user_id)
     target_db = await asyncio.to_thread(_resolve_chat_target_db, request.target_db)
-
-    # Conversation persistence trusts identity forwarded by the private Next.js
-    # gateway; only calls that persist (i.e. carry a conversation_id) need it.
-    user_id = resolve_internal_user(
-        http_request, required=request.conversation_id is not None
-    )
     key = (
         f"{user_id}:{request.conversation_id}"
         if request.conversation_id is not None
@@ -607,7 +606,6 @@ async def chat_completions(
     )
 
     subject_token = _subject_token(http_request)
-    file_access = _has_file_access(http_request, user_id)
 
     pool = get_pool()
     worker = await asyncio.to_thread(pool.acquire)
@@ -617,7 +615,6 @@ async def chat_completions(
         user_id=user_id,
         conversation_id=request.conversation_id,
         analytics_id=None,
-        file_access=file_access,
         question=request.question,
         client_alive=threading.Event(),
         cancelled=threading.Event(),
@@ -722,7 +719,7 @@ async def chat_watch(conversation_id: UUID, request: Request) -> StreamingRespon
     needed.
     """
 
-    user_id = resolve_internal_user(request, required=True)
+    user_id = require_conversation_grant(request, conversation_id)
     key = f"{user_id}:{conversation_id}"
     with _slot_lock:
         slot = _active_slots.get(key)
@@ -733,13 +730,6 @@ async def chat_watch(conversation_id: UUID, request: Request) -> StreamingRespon
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )
-
-    if slot.file_access:
-        resource = f"{request.url.path.rstrip('/')}?conversation_id={conversation_id}"
-        if verify_file_grant(request, resource=resource) != user_id:
-            raise HTTPException(
-                403, "A conversation owner grant is required to reconnect."
-            )
 
     return StreamingResponse(
         _stream_slot(slot),

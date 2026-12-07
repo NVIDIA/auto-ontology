@@ -76,6 +76,13 @@ const normalizeQueryParams = (params: QueryParams): QueryParams => {
 };
 
 export const requests = {
+	/** Return the SSE response immediately so callers can consume events as they arrive. */
+	stream: (url: string, init: RequestInit): Promise<Response> => {
+		const headers = new Headers(init.headers);
+		headers.set('Accept', 'text/event-stream');
+		return fetch(url, { ...init, headers });
+	},
+
 	get: <OutputType>(
 		url: string,
 		params: QueryParams = {},

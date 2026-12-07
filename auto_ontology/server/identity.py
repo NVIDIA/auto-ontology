@@ -12,6 +12,8 @@ created and last renamed one.
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import jwt
 from fastapi import HTTPException, Request
 
@@ -39,27 +41,21 @@ def resolve_internal_user(request: Request, *, required: bool) -> str | None:
     return None
 
 
-def require_file_grant(request: Request) -> str:
-    """Verify the frontend checked permission for this exact method and route."""
-    return verify_file_grant(request, resource=request.url.path.rstrip("/"))
-
-
-def verify_file_grant(request: Request, *, resource: str) -> str:
-    """Return the subject of a frontend grant for the method and expected resource."""
+def _verified_grant(request: Request) -> dict:
+    """Verify the frontend assertion for this request's method and route."""
     try:
         key = signing_key(b"auto-ontology:connection-uploads:v1")
     except ValueError as exc:
         raise HTTPException(503, str(exc)) from exc
     try:
-        claims = jwt.decode(
+        return jwt.decode(
             request.headers.get("x-auto-ontology-upload-grant", ""),
             key,
             algorithms=["HS256"],
             issuer="auto-ontology-frontend",
-            audience=f"{request.method} {resource}",
+            audience=f"{request.method} {request.url.path.rstrip('/')}",
             options={"require": ["exp", "iat", "sub", "aud", "iss"]},
         )
-        return claims["sub"]
     except jwt.InvalidTokenError as exc:
         raise HTTPException(
             403,
@@ -68,9 +64,28 @@ def verify_file_grant(request: Request, *, resource: str) -> str:
         ) from exc
 
 
+def require_file_grant(request: Request) -> str:
+    """Verify the frontend checked permission for this exact method and route."""
+    return _verified_grant(request)["sub"]
+
+
+def require_conversation_grant(request: Request, conversation_id: UUID) -> str:
+    """Verify the gateway authorized this user to act on this conversation."""
+    user_id = resolve_internal_user(request, required=True)
+    claims = _verified_grant(request)
+    granted = claims.get("conversation_id")
+    try:
+        matches = isinstance(granted, str) and UUID(granted) == conversation_id
+    except ValueError:
+        matches = False
+    if not matches or claims["sub"] != user_id:
+        raise HTTPException(403, "A grant for this user and conversation is required.")
+    return claims["sub"]
+
+
 __all__ = [
     "require_file_grant",
-    "verify_file_grant",
+    "require_conversation_grant",
     "INTERNAL_USER_HEADER",
     "resolve_internal_user",
 ]

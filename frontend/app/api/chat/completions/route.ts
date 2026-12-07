@@ -14,6 +14,7 @@
 // Auto Ontology user identity over the private upstream hop, and otherwise preserves SSE.
 
 import { after } from 'next/server';
+import { requests } from '@/api/requests';
 import { withPermission } from '@/auth/with-auth';
 import { fileGrantHeaders } from '@/auth/proxy-backend';
 import { userCan } from '@/auth/permissions';
@@ -49,9 +50,9 @@ const parseBody = (rawBody: string): Record<string, unknown> => {
 // statelessly, with no history and no chart step.
 export const POST = withPermission({ chat: ['use'] })(async (req, { user }) => {
 	const payload = parseBody(await req.text());
-	const hasConversationId =
-		typeof payload.conversation_id === 'string' && payload.conversation_id.trim() !== '';
-	if (hasConversationId && !userCan(user, { conversation: ['write'] })) {
+	const conversationId =
+		typeof payload.conversation_id === 'string' ? payload.conversation_id : undefined;
+	if (conversationId?.trim() && !userCan(user, { conversation: ['write'] })) {
 		return new Response('Forbidden', { status: 403 });
 	}
 
@@ -64,7 +65,6 @@ export const POST = withPermission({ chat: ['use'] })(async (req, { user }) => {
 	// it owns the fail-closed decision; sending the token is a no-op otherwise.
 	const upstreamHeaders: Record<string, string> = {
 		'Content-Type': 'application/json',
-		Accept: 'text/event-stream',
 		[SOURCE_HEADER]: req.headers.get(SOURCE_HEADER) ?? 'api',
 		...buildInternalIdentityHeaders(user.id),
 	};
@@ -73,12 +73,12 @@ export const POST = withPermission({ chat: ['use'] })(async (req, { user }) => {
 	if (subjectToken) upstreamHeaders.Authorization = `Bearer ${subjectToken}`;
 	Object.assign(
 		upstreamHeaders,
-		await fileGrantHeaders(user.id, 'POST', '/api/chat/completions'),
+		await fileGrantHeaders(user.id, 'POST', '/api/chat/completions', conversationId),
 	);
 
 	let upstream: Response;
 	try {
-		upstream = await fetch(`${PYTHON_API_URL}/api/chat/completions`, {
+		upstream = await requests.stream(`${PYTHON_API_URL}/api/chat/completions`, {
 			method: 'POST',
 			headers: upstreamHeaders,
 			body,
