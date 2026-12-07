@@ -4,6 +4,11 @@
 
 import { SkeletonVariant } from '@/enums/skeleton';
 
+/**
+ * Skeleton blocks follow the design system's "Skeleton" loaders: pill-shaped bars (20px radius)
+ * filled with the system surface (`--color-surface-system`, #f5f7f9 light / #121214 dark), set on
+ * cards that use the default surface and the backdrop shadow.
+ */
 type SkeletonBlockProps = {
 	className?: string;
 	variant?: SkeletonVariant;
@@ -15,12 +20,12 @@ export const SkeletonBlock = ({
 }: SkeletonBlockProps) => (
 	<div
 		aria-hidden
-		className={`animate-pulse bg-zinc-100 dark:bg-zinc-800/70 ${
+		className={`animate-pulse bg-surface-system ${
 			variant === SkeletonVariant.CIRCLE
 				? 'rounded-full'
 				: variant === SkeletonVariant.RECTANGLE
 					? 'rounded-lg'
-					: 'rounded-md'
+					: 'rounded-[20px]'
 		} ${className}`}
 	/>
 );
@@ -33,7 +38,7 @@ type SkeletonCardProps = {
 export const SkeletonCard = ({ className = '', rows = 3 }: SkeletonCardProps) => (
 	<div
 		aria-hidden
-		className={`rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-700 dark:bg-zinc-900/50 ${className}`}
+		className={`rounded-lg bg-surface-default p-5 shadow-[0_0_6px_0_var(--color-shadow-backdrop)] ${className}`}
 	>
 		<div className="flex items-center gap-3">
 			<SkeletonBlock variant={SkeletonVariant.CIRCLE} className="h-10 w-10 shrink-0" />
@@ -76,7 +81,7 @@ type SkeletonTableProps = {
 export const SkeletonTable = ({ columns = 4, rows = 8 }: SkeletonTableProps) => (
 	<div
 		aria-hidden
-		className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-700"
+		className="overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
 	>
 		<div className="grid grid-flow-col auto-cols-fr gap-4 bg-zinc-100 px-4 py-3 dark:bg-zinc-800">
 			{Array.from({ length: columns }).map((_, index) => (

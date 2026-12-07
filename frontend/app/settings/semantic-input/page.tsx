@@ -7,7 +7,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
-import { TABLE_THEAD_CLASSNAME } from '@/common/Table';
+import { ProductSpinner } from '@/common/Spinner';
+import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import type { TableColumn } from '@/types/table';
 import { Button } from '@/common/Button';
 import { EmptyState } from '@/common/EmptyState';
 import { Size, ButtonTheme } from '@/enums/button';
@@ -45,8 +47,8 @@ const PromptEditor = ({
 
 	return (
 		<div className="space-y-3 p-4">
-			<div className="rounded-lg border border-zinc-200/90 bg-white p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
-				<span className="mb-2 block text-xs font-semibold uppercase tracking-wide text-secondary">
+			<div className="rounded-lg border border-zinc-200/90 bg-surface-default p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
+				<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
 					Prompt
 				</span>
 				<div className="space-y-2">
@@ -56,7 +58,7 @@ const PromptEditor = ({
 						onChange={(e) => setValue(e.target.value)}
 						rows={3}
 						placeholder="Enter Your Custom Prompt Prefix…"
-						className="w-full resize-y rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm leading-relaxed text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-600"
+						className="w-full resize-y rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900 dark:placeholder:text-disabled"
 					/>
 					<div className="flex justify-end gap-2">
 						<Button
@@ -82,31 +84,39 @@ const PromptEditor = ({
 	);
 };
 
-const AcronymRow = ({
-	acronym,
-	onEdit,
-	onDelete,
-}: {
-	acronym: Acronym;
-	onEdit: (a: Acronym) => void;
-	onDelete: (a: Acronym) => void;
-}) => (
-	<tr className="border-b border-zinc-100 transition-colors last:border-b-0 hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50">
-		<td className="px-3 py-2 font-medium text-heading dark:text-zinc-200">{acronym.name}</td>
-		<td className="px-3 py-2 wrap-anywhere text-heading dark:text-zinc-200">
-			{acronym.description}
-		</td>
-		<td className="relative px-2 py-2 text-right">
+const acronymColumns = (
+	onEdit: (a: Acronym) => void,
+	onDelete: (a: Acronym) => void,
+): TableColumn<Acronym>[] => [
+	{
+		key: 'name',
+		header: 'Name',
+		width: 'w-56',
+		className: 'font-semibold',
+		cell: (acronym) => acronym.name,
+	},
+	{
+		key: 'description',
+		header: 'Description',
+		className: 'wrap-anywhere',
+		cell: (acronym) => acronym.description,
+	},
+	{
+		key: 'actions',
+		header: '',
+		width: 'w-14',
+		className: 'text-right',
+		cell: (acronym) => (
 			<PopoverMenu
 				items={[
 					{
 						label: 'Edit',
-						icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 						onClick: () => onEdit(acronym),
 					},
 					{
 						label: 'Delete',
-						icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 						onClick: () => onDelete(acronym),
 						danger: true,
 					},
@@ -119,15 +129,15 @@ const AcronymRow = ({
 						type="button"
 						onClick={toggle}
 					>
-						<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+						<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 					</Button>
 				)}
 			/>
-		</td>
-	</tr>
-);
+		),
+	},
+];
 
-const AcronymsSection = () => {
+const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 	const [acronyms, setAcronyms] = useState<Acronym[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [modalOpen, setModalOpen] = useState(false);
@@ -135,11 +145,20 @@ const AcronymsSection = () => {
 	const [confirmDelete, setConfirmDelete] = useState<Acronym | null>(null);
 	const [name, setName] = useState('');
 	const [description, setDescription] = useState('');
-	const [nameExists, setNameExists] = useState(false);
-	const [checkingName, setCheckingName] = useState(false);
-	const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	// The last answer from the name check, keyed by the name it was asked about.
+	const [nameCheck, setNameCheck] = useState<{ name: string; exists: boolean } | null>(null);
 
 	const isEditing = editingAcronym !== null;
+
+	// A name is only checked when there is one and it is not the acronym's own.
+	const trimmedName = name.trim();
+	const needsNameCheck =
+		trimmedName !== '' && !(isEditing && trimmedName === editingAcronym.name);
+	// Checking is whatever has no answer yet for the name now typed, so it
+	// needs no state of its own and cannot be left stuck on by a stale reply.
+	const nameCheckSettled = nameCheck?.name === trimmedName;
+	const nameExists = needsNameCheck && nameCheckSettled && nameCheck.exists;
+	const checkingName = needsNameCheck && !nameCheckSettled;
 
 	const fetchAcronyms = useCallback(async () => {
 		setLoading(true);
@@ -153,36 +172,42 @@ const AcronymsSection = () => {
 		}
 	}, []);
 
+	// First load. `loading` already starts true, so nothing is set up front.
 	useEffect(() => {
-		fetchAcronyms();
-	}, [fetchAcronyms]);
+		let cancelled = false;
+		acronymsApi
+			.get()
+			.then((data) => {
+				if (!cancelled) setAcronyms(data);
+			})
+			.catch(() => {
+				if (!cancelled) setAcronyms([]);
+			})
+			.finally(() => {
+				if (cancelled) return;
+				setLoading(false);
+				onLoaded();
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [onLoaded]);
 
 	useEffect(() => {
-		const trimmed = name.trim();
-		if (!trimmed || (isEditing && trimmed === editingAcronym.name)) {
-			setNameExists(false);
-			setCheckingName(false);
-			return;
-		}
+		if (!needsNameCheck) return;
 
-		setCheckingName(true);
-		if (debounceRef.current) clearTimeout(debounceRef.current);
-
-		debounceRef.current = setTimeout(async () => {
+		const timer = setTimeout(async () => {
+			let exists = false;
 			try {
-				const { exists } = await acronymsApi.checkName(trimmed);
-				setNameExists(exists);
+				({ exists } = await acronymsApi.checkName(trimmedName));
 			} catch {
-				setNameExists(false);
-			} finally {
-				setCheckingName(false);
+				exists = false;
 			}
+			setNameCheck({ name: trimmedName, exists });
 		}, 1000);
 
-		return () => {
-			if (debounceRef.current) clearTimeout(debounceRef.current);
-		};
-	}, [name, isEditing, editingAcronym]);
+		return () => clearTimeout(timer);
+	}, [trimmedName, needsNameCheck]);
 
 	const openAddModal = () => {
 		setEditingAcronym(null);
@@ -203,9 +228,7 @@ const AcronymsSection = () => {
 		setEditingAcronym(null);
 		setName('');
 		setDescription('');
-		setNameExists(false);
-		setCheckingName(false);
-		if (debounceRef.current) clearTimeout(debounceRef.current);
+		setNameCheck(null);
 	};
 
 	const canSubmit = name.trim() && description.trim() && !nameExists && !checkingName;
@@ -234,13 +257,11 @@ const AcronymsSection = () => {
 	const hasAcronyms = acronyms.length > 0;
 
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-white/90 p-5 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]">
+		<div className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] p-5">
 			<div className="flex items-center justify-between">
-				<div className="flex items-baseline gap-2">
-					<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-						Glossary
-					</h2>
-					<span className="text-sm text-secondary dark:text-zinc-400">
+				<div className="flex items-center gap-2">
+					<h2 className="text-sm font-semibold text-heading">Glossary</h2>
+					<span className="text-sm text-secondary">
 						Define definitions for your account, department, or database context
 					</span>
 				</div>
@@ -252,7 +273,7 @@ const AcronymsSection = () => {
 						onClick={openAddModal}
 						iconPosition="left"
 					>
-						<Icon name={IconName.ChatBubble} className="h-3.5 w-3.5" />
+						<Icon name={IconName.ChatBubble} className="h-6 w-6" />
 						Add
 					</Button>
 				)}
@@ -263,37 +284,24 @@ const AcronymsSection = () => {
 					<SkeletonTable columns={3} rows={5} />
 				</div>
 			) : hasAcronyms ? (
-				<div className="mt-4 overflow-visible rounded-md border border-zinc-200/90 dark:border-zinc-700">
-					<table className="w-full min-w-[28rem] text-left text-sm">
-						<thead>
-							<tr className={TABLE_THEAD_CLASSNAME}>
-								<th className="px-3 py-2">Name</th>
-								<th className="px-3 py-2">Description</th>
-								<th className="w-10" />
-							</tr>
-						</thead>
-						<tbody>
-							{acronyms.map((a) => (
-								<AcronymRow
-									key={a.id}
-									acronym={a}
-									onEdit={openEditModal}
-									onDelete={setConfirmDelete}
-								/>
-							))}
-						</tbody>
-					</table>
-				</div>
+				<Table
+					className="mt-4"
+					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+					columns={acronymColumns(openEditModal, setConfirmDelete)}
+					rows={acronyms}
+					rowKey={(a) => a.id}
+				/>
 			) : (
 				<EmptyState
 					variant={EmptyStateVariant.Inline}
 					title="No Glossary Definitions Created Yet"
 					action={{
 						label: 'Add Definition',
+						shadow: false,
 						icon: IconName.ChatBubble,
 						onClick: openAddModal,
 					}}
-					className="mt-4 rounded-lg border border-dashed border-zinc-300/90 bg-white/70 dark:border-zinc-600 dark:bg-zinc-900/30"
+					className="mt-4 rounded-lg border border-dashed border-zinc-200 bg-surface-default/70 dark:border-zinc-700 dark:bg-zinc-900/30"
 				/>
 			)}
 
@@ -306,29 +314,25 @@ const AcronymsSection = () => {
 				canSubmit={Boolean(canSubmit)}
 			>
 				<div>
-					<label className="mb-1.5 block text-sm font-medium text-heading dark:text-zinc-100">
-						Name
-					</label>
+					<label className="mb-1.5 block text-sm font-semibold text-heading">Name</label>
 					<input
 						type="text"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
 						placeholder="Name"
-						className={`w-full rounded-lg border bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500 ${nameExists ? 'border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-500/30 dark:border-red-500 dark:focus:border-red-400 dark:focus:ring-red-400/30' : 'border-zinc-300 focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:focus:border-[#a3d63a] dark:focus:ring-[#a3d63a]/30'}`}
+						className={`w-full rounded-lg border bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${nameExists ? 'border-error focus:border-error focus:ring-2 focus:ring-error/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30' : 'border-zinc-200 focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:focus:border-action dark:focus:ring-action/30'}`}
 					/>
 					{nameExists && (
-						<p className="mt-1 text-xs text-red-500 dark:text-red-400">
+						<p className="mt-1 text-xs text-error-text">
 							An acronym with this name already exists
 						</p>
 					)}
 					{checkingName && name.trim() && (
-						<p className="mt-1 text-xs text-secondary dark:text-zinc-500">
-							Checking name…
-						</p>
+						<p className="mt-1 text-xs text-secondary">Checking name…</p>
 					)}
 				</div>
 				<div>
-					<label className="mb-1.5 block text-sm font-medium text-heading dark:text-zinc-100">
+					<label className="mb-1.5 block text-sm font-semibold text-heading">
 						Description
 					</label>
 					<textarea
@@ -336,7 +340,7 @@ const AcronymsSection = () => {
 						onChange={(e) => setDescription(e.target.value)}
 						placeholder="Add Short Description"
 						rows={4}
-						className="w-full resize-y rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500 dark:focus:border-[#a3d63a] dark:focus:ring-[#a3d63a]/30"
+						className="w-full resize-y rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-action dark:focus:ring-action/30"
 					/>
 				</div>
 			</ModalCreateNewItem>
@@ -387,13 +391,11 @@ const SettingsSection = ({
 	};
 
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-white/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]">
+		<div className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
 			<div className="flex items-center justify-between border-b border-zinc-200/90 px-5 py-3.5 dark:border-zinc-700/90">
-				<div className="flex items-baseline gap-2">
-					<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-						{title}
-					</h2>
-					<span className="text-sm text-secondary dark:text-zinc-400">{subtitle}</span>
+				<div className="flex items-center gap-2">
+					<h2 className="text-sm font-semibold text-heading">{title}</h2>
+					<span className="text-sm text-secondary">{subtitle}</span>
 				</div>
 				<Button
 					theme={ButtonTheme.Outline}
@@ -402,7 +404,7 @@ const SettingsSection = ({
 					onClick={handleButtonClick}
 					iconPosition="left"
 				>
-					<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+					<Icon name={IconName.Pencil} className="h-6 w-6" />
 					{hasPrompts ? 'Edit' : 'Add'}
 				</Button>
 			</div>
@@ -415,11 +417,11 @@ const SettingsSection = ({
 				/>
 			) : hasPrompts ? (
 				<div className="space-y-3 p-4">
-					<div className="rounded-lg border border-zinc-200/90 bg-white p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
-						<span className="mb-2 block text-xs font-semibold uppercase tracking-wide text-secondary">
+					<div className="rounded-lg border border-zinc-200/90 bg-surface-default p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
+						<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
 							Prompt
 						</span>
-						<p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-body dark:text-zinc-300">
+						<p className="whitespace-pre-wrap wrap-anywhere text-sm text-body">
 							{prompts[0].content}
 						</p>
 					</div>
@@ -449,22 +451,30 @@ export default function SemanticInputSettingsPage() {
 	const [prompts, setPrompts] = useState<Prompt[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	// Each section reads its own list, so the page is shown once both have arrived.
+	const [acronymsLoaded, setAcronymsLoaded] = useState(false);
+	const markAcronymsLoaded = useCallback(() => setAcronymsLoaded(true), []);
+	const ready = !loading && acronymsLoaded;
 
-	const fetchPrompts = useCallback(async () => {
-		try {
-			setError(null);
-			const data = await promptsApi.get();
-			setPrompts(data);
-		} catch {
-			setError('Failed to load custom prompts.');
-		} finally {
-			setLoading(false);
-		}
-	}, []);
-
+	// First load. `loading` starts true and `error` starts null, so nothing is
+	// set up front.
 	useEffect(() => {
-		fetchPrompts();
-	}, [fetchPrompts]);
+		let cancelled = false;
+		promptsApi
+			.get()
+			.then((data) => {
+				if (!cancelled) setPrompts(data);
+			})
+			.catch(() => {
+				if (!cancelled) setError('Failed to load custom prompts.');
+			})
+			.finally(() => {
+				if (!cancelled) setLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 
 	const handleCreate = async (content: string) => {
 		try {
@@ -499,13 +509,28 @@ export default function SemanticInputSettingsPage() {
 	return (
 		<>
 			{error ? (
-				<div className="shrink-0 border-b border-red-200/90 bg-red-50 px-7 py-3 text-sm text-red-800 sm:px-10 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200">
+				<div className="shrink-0 border-b border-error-bg bg-error-bg px-7 py-3 text-sm text-error-text sm:px-10 dark:border-error-bg dark:bg-error-bg">
 					{error}
 				</div>
 			) : null}
 
-			<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
-				<div className="w-full space-y-5">
+			<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+				{/* Nothing of the page is shown until both lists are known, so the
+				    title and empty sections do not flash before the data replaces
+				    them. The sections stay mounted, hidden, because they do the loading. */}
+				{!ready && (
+					<div className="flex flex-1 items-center justify-center">
+						<ProductSpinner aria-label="Loading semantic input" />
+					</div>
+				)}
+				<div className={`mx-auto w-full max-w-[900px] space-y-5 ${ready ? '' : 'hidden'}`}>
+					<div className="flex items-center gap-3">
+						<Icon
+							name={IconName.SemanticFabric}
+							className="h-6 w-6 shrink-0 text-body"
+						/>
+						<h1 className="text-xl font-semibold text-heading">Semantic Input</h1>
+					</div>
 					<SettingsSection
 						title="Custom Prompts"
 						subtitle="Default prompt prefixes automatically applied to all user prompts in this account"
@@ -515,7 +540,7 @@ export default function SemanticInputSettingsPage() {
 						onUpdate={handleUpdate}
 						onDelete={handleDelete}
 					/>
-					<AcronymsSection />
+					<AcronymsSection onLoaded={markAcronymsLoaded} />
 				</div>
 			</main>
 		</>

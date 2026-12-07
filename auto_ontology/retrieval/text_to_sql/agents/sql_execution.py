@@ -2,59 +2,23 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""
-SQL Execution Agent
-
-Executes validated SQL via the injected DB connector.
-"""
+"""Run SQL through an injected DB connector and package the result."""
 
 import logging
-import re
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
-from auto_ontology.connectors.db_errors import is_infrastructure_error
-from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
-from auto_ontology.retrieval.text_to_sql.connector_routing import (
-    resolve_connector_from_tables,
-)
+import sqlglot
+from sqlglot import exp
+
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.numeric_types import (
-    SQL_CORRECTION_ERROR,
     cast_jsonb_numeric_projections,
     numeric_column_kinds,
     result_values_digest,
 )
-from auto_ontology.retrieval.text_to_sql.state import AgentState
 from auto_ontology.connectors.base import SQLDatabase
 
 logger = logging.getLogger(__name__)
-
-# Shown when the database could not be reached. The user cannot act on a driver
-# stack trace, but "the question was fine, the connection was not" tells them
-# retrying is worthwhile and that nothing is wrong with how they asked.
-_INFRASTRUCTURE_MESSAGE = (
-    "I couldn't reach the database, so the query never ran. This is a "
-    "connection problem, not a problem with your question — please try again "
-    "in a moment. If it keeps happening, the database connection needs "
-    "attention."
-)
-
-# This agent's node name in the graph. ``stream_agent_response`` matches
-# ``record_thought`` entries against the *graph* node name, not the agent's,
-# so a thought filed under "sql_execution" would never reach the client.
-_GRAPH_NODE_NAME = "execute_sql_query"
-
-# Execution errors go into a step message. Drivers can return very long ones
-# (echoed query text, stack traces), so cap what gets surfaced.
-_MAX_ERROR_CHARS = 300
-
-
-def _short_error(error: str) -> str:
-    """One-line, length-capped form of a driver error for a step message."""
-    collapsed = " ".join(str(error).split())
-    if len(collapsed) <= _MAX_ERROR_CHARS:
-        return collapsed
-    return collapsed[:_MAX_ERROR_CHARS].rstrip() + "…"
 
 
 class QueryResponse:
@@ -81,14 +45,91 @@ class QueryResponse:
         # the statement the driver echoed, so it has to be this text.
         self.statement = statement
         # Set when the statement that should be submitted is not the statement
-        # that was generated. Execution reports it; reconstruction installs it.
+        # that was generated.
         self.sql_correction = sql_correction
 
 
+def _is_word_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _find_qualifier_dot(sql: str, pos: int) -> Optional[int]:
+    """Index of the ``.`` separator at or after ``pos``, skipping whitespace and comments."""
+    n = len(sql)
+    while pos < n:
+        if sql[pos].isspace():
+            pos += 1
+        elif sql.startswith("/*", pos):
+            close = sql.find("*/", pos + 2)
+            if close == -1:
+                return None
+            pos = close + 2
+        elif sql.startswith("--", pos):
+            newline = sql.find("\n", pos)
+            if newline == -1:
+                return None
+            pos = newline + 1
+        else:
+            return pos if sql[pos] == "." else None
+    return None
+
+
 def _sanitize_sql_for_dialect(sql: str, dialect: str) -> str:
-    """Strip invalid schema qualifiers for dialects that don't use them."""
-    if (dialect or "").lower() == "sqlite":
-        return re.sub(r"\bPUBLIC\.", "", sql, flags=re.IGNORECASE)
+    """Strip invalid schema qualifiers for dialects that don't use them.
+
+    For sqlite, sqlglot only *locates* a ``public`` schema on table and column
+    references; that span is cut out of the original text, which is never
+    regenerated. So a string literal such as ``'Public. Library'`` is left
+    alone, and so is everything else in the statement: regenerating it would
+    also rewrite expressions (sqlite's generator turns ``CAST(x AS DATE)`` into
+    ``DATE(x)``, which returns a different value). A statement sqlglot cannot
+    parse, or parses only as an opaque command, is returned as written: the
+    qualifier left in place makes sqlite report an error, where a text
+    substitution could rewrite a literal and silently return other rows.
+    """
+    if (dialect or "").lower() != "sqlite":
+        return sql
+
+    try:
+        statements = sqlglot.parse(sql, read="sqlite")
+    except sqlglot.errors.SqlglotError:
+        return sql
+    if any(s is None or isinstance(s, exp.Command) for s in statements):
+        return sql
+    cuts: set[tuple[int, int, bool]] = set()
+    for statement in statements:
+        for node in statement.find_all(exp.Table, exp.Column):
+            for part in ("catalog", "db"):
+                qualifier = node.args.get(part)
+                if not isinstance(qualifier, exp.Identifier):
+                    continue
+                if qualifier.name.lower() != "public":
+                    continue
+                start, end = qualifier.meta.get("start"), qualifier.meta.get("end")
+                if start is None or end is None:
+                    return sql
+                # Cut the qualifier and its dot as separate spans so a comment
+                # between them survives, and any whitespace after the dot:
+                # ``public . t`` becomes ``t``.
+                dot = _find_qualifier_dot(sql, end + 1)
+                if dot is None:
+                    return sql
+                stop = dot + 1
+                while stop < len(sql) and sql[stop].isspace():
+                    stop += 1
+                qualifier_stop = end + 1
+                while sql[qualifier_stop].isspace():
+                    qualifier_stop += 1
+                cuts.add((start, qualifier_stop, True))
+                cuts.add((dot, stop, False))
+    for start, stop, qualifier_span in sorted(cuts, reverse=True):
+        # Cutting a quoted qualifier can join the previous keyword to the next
+        # token (``FROM"public".t``); keep a space between them.
+        glue = ""
+        if qualifier_span and 0 < start and stop < len(sql):
+            if _is_word_char(sql[start - 1]) and _is_word_char(sql[stop]):
+                glue = " "
+        sql = sql[:start] + glue + sql[stop:]
     return sql
 
 
@@ -99,12 +140,12 @@ def _sql_correction_for(
     frame: Any,
     record_numeric_kinds: bool,
 ) -> Optional[str]:
-    """The statement reconstruction should run, or None when *original_sql* is fine.
+    """The statement that should be submitted, or None when *original_sql* is fine.
 
     A bare JSON numeric projection comes back as text, and a sqlite schema
     qualifier is stripped before execution. Either way the generated SQL is
-    not what ran. The corrected text is reported as ``SQL_CORRECTION_ERROR``
-    rather than submitted from here.
+    not what ran. The corrected text is reported back rather than submitted
+    from here.
     """
     if not record_numeric_kinds:
         return None
@@ -165,154 +206,51 @@ def _run_sql(
         return QueryResponse(
             result=None, sliced=False, error="No connector available to execute SQL."
         )
+    dialect = getattr(connector, "dialect", "")
+    executed_sql = _sanitize_sql_for_dialect(sql, dialect)
     try:
-        original_sql = sql
-        dialect = getattr(connector, "dialect", "")
-        sql = _sanitize_sql_for_dialect(sql, dialect)
-        df = execute_chat_sql(connector, sql)
-        sql_correction = _sql_correction_for(
-            original_sql, sql, dialect, df, record_numeric_kinds
-        )
-        df = _deduplicate_result_columns(df)
-        numeric_kinds = numeric_column_kinds(df) if record_numeric_kinds else []
-        values_digest = result_values_digest(df) if record_numeric_kinds else None
-        payload = (
-            df.to_json(orient="records", date_format="iso", default_handler=str)
-            if len(df)
-            else "[]"
+        df = execute_chat_sql(connector, executed_sql)
+        return response_for_frame(
+            sql, connector, df, record_numeric_kinds=record_numeric_kinds
         )
     except Exception as e:
         logger.exception("SQL execution failed (injected connector)")
-        return QueryResponse(result=None, sliced=False, error=str(e), statement=sql)
+        return QueryResponse(
+            result=None, sliced=False, error=str(e), statement=executed_sql
+        )
+
+
+def response_for_frame(
+    sql: str,
+    connector: SQLDatabase,
+    df: Any,
+    *,
+    record_numeric_kinds: bool = False,
+) -> QueryResponse:
+    """The :class:`QueryResponse` for *sql*, given the frame running it on *connector* returned.
+
+    *df* is the frame as the connector returned it, before its columns are
+    deduplicated: the numeric-projection rewrite reads its original labels.
+    """
+    dialect = getattr(connector, "dialect", "")
+    executed_sql = _sanitize_sql_for_dialect(sql, dialect)
+    sql_correction = _sql_correction_for(
+        sql, executed_sql, dialect, df, record_numeric_kinds
+    )
+    df = _deduplicate_result_columns(df)
+    numeric_kinds = numeric_column_kinds(df) if record_numeric_kinds else []
+    values_digest = result_values_digest(df) if record_numeric_kinds else None
+    payload = (
+        df.to_json(orient="records", date_format="iso", default_handler=str)
+        if len(df)
+        else "[]"
+    )
     return QueryResponse(
         result=[payload],
         sliced=False,
         error=None,
-        statement=sql,
+        statement=executed_sql,
         numeric_kinds=numeric_kinds,
         values_digest=values_digest,
         sql_correction=sql_correction,
     )
-
-
-class SQLExecutionAgent(BaseAgent):
-    """
-    Agent that executes SQL.
-
-    Input:
-    - ``path_state["sql_code"]`` (from validation) or ``sql_generation_result.sql_code``
-    - ``connectors``: list of injected DB connectors (the first is used to execute).
-
-    Output:
-    - ``path_state["sql_response_from_db"]``: :class:`QueryResponse`
-    """
-
-    def __init__(self):
-        # Any execution exception or missing SQL must route to reconstruction.
-        # Without an explicit failure decision, the generic wrapper can preserve
-        # the preceding valid_sql value when execution itself fails.
-        super().__init__("sql_execution", failure_decision="invalid_sql")
-
-    def validate_input(self, state: AgentState) -> bool:
-        path_state = state.get("path_state", {})
-        sql_code = path_state.get("sql_code")
-        if not sql_code or not str(sql_code).strip():
-            llm = path_state.get("sql_generation_result")
-            sql_code = getattr(llm, "sql_code", None) if llm else None
-        if not sql_code or not str(sql_code).strip():
-            self.logger.warning("No SQL code found for execution")
-            return False
-        return True
-
-    def execute(self, state: AgentState) -> Dict[str, Any]:
-        path_state = state.get("path_state", {})
-        sql_code = path_state.get("sql_code")
-        if not sql_code or not str(sql_code).strip():
-            llm = path_state.get("sql_generation_result")
-            sql_code = getattr(llm, "sql_code", "") if llm else ""
-
-        connectors = state.get("connectors") or []
-        relevant_tables = path_state.get("relevant_tables", [])
-        connector = resolve_connector_from_tables(relevant_tables, connectors)
-
-        # Only for callers that asked for numeric-type alignment (BIRD-Interact's
-        # coordinator); every other caller keeps the exact call and result shape
-        # it had before.
-        record_kinds = bool(state.get("numeric_type_alignment"))
-        if record_kinds:
-            response_from_db = _run_sql(sql_code, connector, record_numeric_kinds=True)
-        else:
-            response_from_db = _run_sql(sql_code, connector)
-
-        if response_from_db.sql_correction:
-            # The query ran, but not as generated: a JSON numeric came back as
-            # text, or the dialect rewrote a qualifier. Reconstruction installs
-            # the corrected statement. Doing it here would submit SQL the
-            # generator never produced.
-            path_state["error"] = SQL_CORRECTION_ERROR
-            path_state["sql_correction"] = response_from_db.sql_correction
-            record_thought(
-                path_state,
-                _GRAPH_NODE_NAME,
-                "Query needs a rewrite before its result can be submitted.",
-            )
-            return {"decision": "invalid_sql", "path_state": path_state}
-
-        if response_from_db.error:
-            self.logger.info(
-                "SQL execution failed\n  SQL: %s\n  Error: %s",
-                sql_code[:300],
-                response_from_db.error,
-            )
-            path_state["error"] = response_from_db.error
-            if is_infrastructure_error(
-                response_from_db.error, response_from_db.statement or sql_code
-            ):
-                # Rewriting the query cannot reach an unreachable database, so
-                # the reconstruction loop would spend every one of its attempts
-                # re-issuing statements that fail identically and then give up
-                # anyway. Stop now and say what actually happened. This has to
-                # come before the thought below, which promises a rewrite that
-                # this path deliberately does not do.
-                self.logger.error(
-                    "SQL execution failed for infrastructure reasons; "
-                    "not attempting reconstruction: %s",
-                    response_from_db.error,
-                )
-                record_thought(
-                    path_state,
-                    _GRAPH_NODE_NAME,
-                    f"Couldn't reach the database: "
-                    f"{_short_error(response_from_db.error)}",
-                )
-                return {
-                    "decision": "unconstructable",
-                    "path_state": {
-                        **path_state,
-                        "unconstructable_explanation": _INFRASTRUCTURE_MESSAGE,
-                    },
-                }
-            # Without this the retry is invisible: the graph loops back to
-            # reconstruction and the user just watches the step list bounce
-            # between "Generating SQL" and "Running query" with no reason
-            # given. The driver's message is already user-facing text.
-            record_thought(
-                path_state,
-                _GRAPH_NODE_NAME,
-                f"Query failed, rewriting it: {_short_error(response_from_db.error)}",
-            )
-            return {"decision": "invalid_sql", "path_state": path_state}
-
-        updated_path_state = {
-            **path_state,
-            "sql_response_from_db": response_from_db.result,
-        }
-        if record_kinds:
-            # Numeric types of what just ran, tagged with that SQL so a reader
-            # can tell when they are stale. A statement that differs from the
-            # generated one never reaches here: it fails over above.
-            executed_sql = (response_from_db.statement or sql_code).strip()
-            updated_path_state["result_numeric_kinds"] = response_from_db.numeric_kinds
-            updated_path_state["result_numeric_kinds_sql"] = executed_sql
-            updated_path_state["result_values_digest"] = response_from_db.values_digest
-        return {"decision": "valid_sql", "path_state": updated_path_state}

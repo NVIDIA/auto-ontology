@@ -90,12 +90,25 @@ class _StubVdb:
         return ["a", "b", "c"]
 
 
+#: The data-tier collections besides the catalog's: a reset that leaves one
+#: out keeps answering searches for rows the cascade removed.
+CONVERSATION_VDBS = (
+    "get_conversation_vdb",
+    "get_conversation_semantic_vdb",
+    "get_one_hop_path_vdb",
+)
+
+
 @pytest.fixture(autouse=True)
 def stub_vdbs(monkeypatch):
     data, semantic = _StubVdb(), _StubVdb()
     monkeypatch.setattr(r, "get_data_vdb", lambda: data)
     monkeypatch.setattr(r, "get_semantic_vdb", lambda: semantic)
-    return {"data": data, "semantic": semantic}
+    stubs = {"data": data, "semantic": semantic}
+    for factory in CONVERSATION_VDBS:
+        stub = stubs[factory] = _StubVdb()
+        monkeypatch.setattr(r, factory, lambda stub=stub: stub)
+    return stubs
 
 
 def _add(table, **values) -> str:
@@ -282,6 +295,20 @@ def test_a_sql_attribute_is_scoped_the_same_way(world) -> None:
     assert _exists(s.sql_attribute, crossing)
 
 
+def test_a_term_family_goes_with_its_database(world) -> None:
+    """Deleting the Terms would only cascade the links, leaving empty families."""
+    _, make = world
+    shop, warehouse = make("shop"), make("warehouse")
+    ours = _add(s.term_family, schema_id=shop.schema, prefix="OLD")
+    _link(s.term__term_family, term_id=shop.term("Room"), family_id=ours, base_name="R")
+    theirs = _add(s.term_family, schema_id=warehouse.schema, prefix="OLD")
+
+    r.delete_semantic_layer(shop.name)
+
+    assert not _exists(s.term_family, ours)
+    assert _exists(s.term_family, theirs)
+
+
 def test_a_column_attribute_goes_with_its_table(world) -> None:
     """Owned outright by one table, so no all-or-nothing question arises."""
     _, make = world
@@ -373,10 +400,14 @@ def test_the_result_reports_pgvector_rows_from_both_layers(world, stub_vdbs) -> 
 
     result = r.delete_all_data(shop.name)
 
-    assert result.data_rows == 3
+    # Three from each data-tier collection: the catalog's and the three
+    # conversation ones.
+    assert result.data_rows == 3 * 4
     assert result.semantic_rows == 3
     assert stub_vdbs["data"].deleted_databases == [shop.name]
     assert stub_vdbs["semantic"].deleted_databases == [shop.name]
+    for factory in CONVERSATION_VDBS:
+        assert stub_vdbs[factory].deleted_databases == [shop.name], factory
 
 
 def test_an_unscoped_reset_clears_both_collections(world, stub_vdbs) -> None:
@@ -390,11 +421,13 @@ def test_an_unscoped_reset_clears_both_collections(world, stub_vdbs) -> None:
 
     with _rolled_back():
         result = r.delete_all_data(None)
-        assert result.data_rows == 7
+        assert result.data_rows == 7 * 4
 
     assert stub_vdbs["data"].deleted_all == 1
     assert stub_vdbs["semantic"].deleted_all == 1
     assert stub_vdbs["data"].deleted_databases == []
+    for factory in CONVERSATION_VDBS:
+        assert stub_vdbs[factory].deleted_all == 1, factory
 
 
 def test_resetting_a_database_that_does_not_exist_is_harmless(world) -> None:

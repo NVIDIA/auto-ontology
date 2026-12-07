@@ -10,6 +10,7 @@ import { Button } from '@/common/Button';
 import { Spinner } from '@/common/Spinner';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
+import { Icon, IconName } from '@/common/icons';
 
 type ToastProps = {
 	open: boolean;
@@ -25,52 +26,24 @@ type ToastProps = {
 // the viewport (matches `Snackbar` from omnichat's Alert/styled.tsx).
 
 const iconColorClass: Record<ToastVariant, string> = {
-	[ToastVariant.Error]: 'text-red-600 dark:text-red-400',
-	[ToastVariant.Success]: 'text-emerald-600 dark:text-emerald-400',
-	[ToastVariant.Info]: 'text-sky-600 dark:text-sky-400',
-	[ToastVariant.Loading]: 'text-[#76b900]',
+	[ToastVariant.Error]: 'text-error-text',
+	[ToastVariant.Success]: 'text-success dark:text-success',
+	[ToastVariant.Info]: 'text-link dark:text-link',
+	[ToastVariant.Loading]: 'text-action',
 };
 
 const VariantIcon = ({ variant }: { variant: ToastVariant }) => {
 	const className = `h-5 w-5 shrink-0 ${iconColorClass[variant]}`;
-	const stroke = {
-		viewBox: '0 0 24 24',
-		fill: 'none',
-		stroke: 'currentColor',
-		strokeWidth: 2,
-		strokeLinecap: 'round' as const,
-		strokeLinejoin: 'round' as const,
-		'aria-hidden': true,
-		className,
-	};
-
-	if (variant === ToastVariant.Success) {
-		return (
-			<svg {...stroke}>
-				<circle cx="12" cy="12" r="10" />
-				<path d="M8 12l2.5 2.5L16 9" />
-			</svg>
-		);
-	}
-	if (variant === ToastVariant.Info) {
-		return (
-			<svg {...stroke}>
-				<circle cx="12" cy="12" r="10" />
-				<line x1="12" y1="16" x2="12" y2="12" />
-				<line x1="12" y1="8" x2="12.01" y2="8" />
-			</svg>
-		);
-	}
 	if (variant === ToastVariant.Loading) {
 		return <Spinner className={className} />;
 	}
-	return (
-		<svg {...stroke}>
-			<circle cx="12" cy="12" r="10" />
-			<line x1="12" y1="8" x2="12" y2="12" />
-			<line x1="12" y1="16" x2="12.01" y2="16" />
-		</svg>
-	);
+	if (variant === ToastVariant.Success) {
+		return <Icon name={IconName.StatusSuccess} className="h-6 w-6 shrink-0" aria-hidden />;
+	}
+	if (variant === ToastVariant.Error) {
+		return <Icon name={IconName.StatusError} className="h-6 w-6 shrink-0" aria-hidden />;
+	}
+	return <Icon name={IconName.Info} className={className} aria-hidden />;
 };
 
 const defaultTitle: Record<ToastVariant, string | undefined> = {
@@ -112,16 +85,12 @@ export const Toast = ({
 			aria-live="polite"
 			className="pointer-events-none fixed inset-x-0 bottom-[3%] z-[100] flex justify-center px-4"
 		>
-			<div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
+			<div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
 				<VariantIcon variant={variant} />
 				{resolvedTitle ? (
-					<span className="text-sm font-semibold text-heading dark:text-zinc-100">
-						{resolvedTitle}
-					</span>
+					<span className="text-sm font-semibold text-heading">{resolvedTitle}</span>
 				) : null}
-				<span className="text-sm text-heading dark:text-zinc-200">
-					{capitalizeFirst(message)}
-				</span>
+				<span className="text-sm text-heading">{capitalizeFirst(message)}</span>
 				<Button
 					theme={ButtonTheme.IconNeutral}
 					size={Size.SMALL}
@@ -130,18 +99,7 @@ export const Toast = ({
 					onClick={onClose}
 					aria-label="Dismiss notification"
 				>
-					<svg
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth={2}
-						strokeLinecap="round"
-						strokeLinejoin="round"
-						className="h-4 w-4"
-					>
-						<line x1="18" y1="6" x2="6" y2="18" />
-						<line x1="6" y1="6" x2="18" y2="18" />
-					</svg>
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</div>
 		</div>,

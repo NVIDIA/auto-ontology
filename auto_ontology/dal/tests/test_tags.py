@@ -60,7 +60,10 @@ from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.pii import (  # noqa: E402
+    clear_values_of_pii_columns,
+    fetch_attributes_of_pii_columns,
     mark_columns_pii_processed,
+    pii_tagged_column_ids,
     realign_sql_attribute_pii,
     tag_attributes_of_tagged_columns,
     untag_attributes_of_column,
@@ -187,6 +190,38 @@ def test_the_listing_is_ordered_case_insensitively(prefix) -> None:
 
     names = [row["name"] for row in list_tags() if prefix in row["name"]]
     assert names == [f"{prefix}-Alpha", f"{prefix}-beta", f"{prefix}-gamma"]
+
+
+def test_the_listing_can_be_reversed_and_ordered_by_date(prefix) -> None:
+    for name in (f"{prefix}-a", f"{prefix}-b", f"{prefix}-c"):
+        create_tag(name=name)
+
+    descending = [
+        row["name"] for row in list_tags(search=prefix, sort_by="name", descending=True)
+    ]
+    assert descending == [f"{prefix}-c", f"{prefix}-b", f"{prefix}-a"]
+
+    newest_first = [
+        row["name"]
+        for row in list_tags(search=prefix, sort_by="created", descending=True)
+    ]
+    assert sorted(newest_first) == [f"{prefix}-a", f"{prefix}-b", f"{prefix}-c"]
+    assert len(newest_first) == 3
+
+
+def test_an_unknown_sort_field_is_refused(prefix) -> None:
+    with pytest.raises(ValueError):
+        list_tags(sort_by="nonsense")
+
+
+def test_the_listing_filters_by_who_created_a_tag(prefix) -> None:
+    create_tag(name=f"{prefix}-mine", created_by=f"{prefix}-alice")
+    create_tag(name=f"{prefix}-theirs", created_by=f"{prefix}-bob")
+
+    mine = list_tags(search=prefix, created_by=f"{prefix}-alice")
+    assert [row["name"] for row in mine] == [f"{prefix}-mine"]
+    assert count_tags(search=prefix, created_by=f"{prefix}-alice") == 1
+    assert list_tags(search=prefix, modified_by=f"{prefix}-alice") == []
 
 
 def test_a_page_of_tags_is_a_window_on_one_order(prefix) -> None:
@@ -961,6 +996,108 @@ def test_mark_columns_pii_processed_chunks_id_lists_past_the_bind_batch(
 
 def test_mark_columns_pii_processed_is_a_no_op_on_an_empty_list() -> None:
     assert mark_columns_pii_processed([]) == 0
+
+
+def test_pii_tagged_column_ids_returns_only_labelled_columns(
+    tagged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.dal.pii.get_tag_by_name", lambda _name: {"id": tagged.tag}
+    )
+    monkeypatch.setattr("auto_ontology.dal.pii.IN_QUERY_BATCH", 2)
+    extras = [
+        _add(s.catalog_column, table_id=tagged.table, name=f"col{i}") for i in range(3)
+    ]
+    tagged.label(column_id=tagged.column)
+
+    assert pii_tagged_column_ids([*extras, tagged.column]) == {tagged.column}
+
+
+def test_clear_values_of_pii_columns_clears_tagged_columns_once(
+    tagged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.dal.pii.get_tag_by_name", lambda _name: {"id": tagged.tag}
+    )
+    profile = {
+        "sample_values": '["a@b.c"]',
+        "distinct_values": '["a@b.c"]',
+        "is_unique": True,
+        "distinct_ratio": 1.0,
+        "format": "YYYY",
+    }
+    email = _add(s.catalog_column, table_id=tagged.table, name="email", **profile)
+    status = _add(s.catalog_column, table_id=tagged.table, name="status", **profile)
+    tagged.label(column_id=email)
+
+    assert clear_values_of_pii_columns() == 1
+
+    rows = {
+        row["id"]: row
+        for row in store().query_read(
+            select(s.catalog_column).where(s.catalog_column.c.id.in_([email, status]))
+        )
+    }
+    assert all(rows[email][name] is None for name in profile)
+    assert all(rows[status][name] == value for name, value in profile.items())
+    assert clear_values_of_pii_columns() == 0
+
+
+def test_clear_values_of_pii_columns_keeps_to_the_given_ids(
+    tagged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.dal.pii.get_tag_by_name", lambda _name: {"id": tagged.tag}
+    )
+    first = _add(s.catalog_column, table_id=tagged.table, name="a", sample_values="[1]")
+    second = _add(
+        s.catalog_column, table_id=tagged.table, name="b", sample_values="[2]"
+    )
+    tagged.label(column_id=first)
+    tagged.label(column_id=second)
+
+    assert clear_values_of_pii_columns([second]) == 1
+    assert clear_values_of_pii_columns([]) == 0
+    (row,) = store().query_read(
+        select(s.catalog_column.c.sample_values).where(s.catalog_column.c.id == first)
+    )
+    assert row["sample_values"] == "[1]"
+
+
+def test_fetch_attributes_of_pii_columns_ignores_the_profile(
+    tagged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cleared column still names its attributes: their vectors may not be."""
+    monkeypatch.setattr(
+        "auto_ontology.dal.pii.get_tag_by_name", lambda _name: {"id": tagged.tag}
+    )
+    tagged.link(
+        s.column__has_attribute,
+        column_id=tagged.column,
+        attribute_id=tagged.column_attribute,
+    )
+
+    assert fetch_attributes_of_pii_columns([tagged.column]) == []
+
+    tagged.label(column_id=tagged.column)
+
+    assert fetch_attributes_of_pii_columns([tagged.column]) == [
+        {
+            "attribute_id": tagged.column_attribute,
+            "table_id": tagged.table,
+            "database_name": tagged.prefix,
+        }
+    ]
+    assert fetch_attributes_of_pii_columns([]) == []
+
+
+def test_pii_tagged_column_ids_is_empty_without_the_pii_tag(
+    tagged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("auto_ontology.dal.pii.get_tag_by_name", lambda _name: None)
+    tagged.label(column_id=tagged.column)
+
+    assert pii_tagged_column_ids([tagged.column]) == set()
 
 
 # --------------------------------------------------------------------------

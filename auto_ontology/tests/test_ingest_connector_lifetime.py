@@ -48,7 +48,7 @@ def connector_pool(
     monkeypatch.setattr(registry, "create_connector", create)
     monkeypatch.setattr(connections, "list_connections", lambda: [])
     monkeypatch.setenv("CONNECTION_STRINGS", "sqlite:///first")
-    monkeypatch.setattr(data_scheduler, "is_semantic_compilation_enabled", lambda: True)
+    monkeypatch.setattr(data_scheduler, "is_flag_enabled", lambda key: True)
     try:
         yield shared, owned
     finally:

@@ -7,6 +7,7 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
+import { Spinner } from '@/common/Spinner';
 import { ButtonTheme, Size } from '@/enums/button';
 
 export type FileUploadProps = {
@@ -17,6 +18,8 @@ export type FileUploadProps = {
 	/** Forwarded to the underlying `<input type="file" accept="...">`. */
 	accept?: string;
 	disabled?: boolean;
+	/** Shows the design system's inline spinner in place of the upload icon and locks the zone while the chosen file is being sent. */
+	uploading?: boolean;
 	/** Leading label, e.g. "Click to upload". */
 	label?: string;
 	/** Caption under the label, e.g. "YAML files (.yaml, .yml)". */
@@ -33,7 +36,8 @@ export const FileUpload = ({
 	value,
 	onChange,
 	accept,
-	disabled = false,
+	disabled: disabledProp = false,
+	uploading = false,
 	label = 'Click to upload',
 	description,
 	validate,
@@ -41,6 +45,7 @@ export const FileUpload = ({
 	'aria-label': ariaLabel = 'Upload a file',
 	className = '',
 }: FileUploadProps) => {
+	const disabled = disabledProp || uploading;
 	const [isDragOver, setIsDragOver] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -99,23 +104,26 @@ export const FileUpload = ({
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}
 			aria-disabled={disabled || undefined}
+			aria-busy={uploading || undefined}
 			aria-label={ariaLabel}
-			className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors focus-visible:ring-2 focus-visible:ring-[#76b900]/40 focus-visible:outline-none ${
+			className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 				disabled
-					? 'cursor-default border-zinc-200 opacity-60 dark:border-zinc-800'
+					? `cursor-default border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#18181b] ${uploading ? '' : 'opacity-60'}`
 					: `cursor-pointer ${
 							isDragOver
-								? 'border-[#76b900] bg-[#76b900]/5'
-								: 'border-zinc-300 hover:border-zinc-400 dark:border-zinc-600 dark:hover:border-zinc-500'
+								? 'border-action bg-action-light-hover'
+								: 'border-zinc-200 bg-white hover:border-secondary dark:border-zinc-700 dark:bg-[#18181b] dark:hover:border-secondary'
 						}`
 			} ${className}`}
 		>
-			<Icon name={IconName.Upload} className="h-6 w-6 text-secondary dark:text-zinc-500" />
+			{uploading ? (
+				<Spinner aria-label="Uploading" />
+			) : (
+				<Icon name={IconName.Upload} className="h-6 w-6 text-secondary" />
+			)}
 			{value ? (
 				<div className="flex items-center gap-2">
-					<span className="text-sm font-medium text-heading dark:text-zinc-200">
-						{value.name}
-					</span>
+					<span className="text-sm font-semibold text-heading">{value.name}</span>
 					<Button
 						theme={ButtonTheme.IconNeutral}
 						size={Size.SMALL}
@@ -128,13 +136,13 @@ export const FileUpload = ({
 						}}
 						aria-label="Remove selected file"
 					>
-						<Icon name={IconName.Close} className="h-3.5 w-3.5" />
+						<Icon name={IconName.Close} className="h-6 w-6" />
 					</Button>
 				</div>
 			) : (
 				<>
-					<p className="text-sm text-body dark:text-zinc-300">
-						<span className="font-medium text-[#5e9400] dark:text-[#a3d63a]">
+					<p className="text-sm text-body">
+						<span className="font-semibold text-action-fill dark:text-action">
 							{label}
 						</span>{' '}
 						or drag and drop

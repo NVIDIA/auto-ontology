@@ -98,10 +98,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 		<Modal open={term != null} onClose={onClose} className="w-full max-w-2xl">
 			<header className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
 				<div className="flex min-w-0 items-center gap-2">
-					<Icon
-						name={IconName.Column}
-						className="h-5 w-5 shrink-0 text-body dark:text-zinc-300"
-					/>
+					<Icon name={IconName.Column} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h2" variant={TextVariant.Heading}>
 						{term?.name} — Attribute Columns ({total})
 					</Text>
@@ -114,7 +111,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 					onClick={onClose}
 					aria-label="Close attribute columns"
 				>
-					<Icon name={IconName.Close} className="h-4 w-4" />
+					<Icon name={IconName.Close} className="h-6 w-6" />
 				</Button>
 			</header>
 			<div className="max-h-[70dvh] overflow-y-auto p-5">
@@ -123,7 +120,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
 					</div>
 				) : error != null ? (
-					<p className="text-sm text-red-600 dark:text-red-300">{error}</p>
+					<p className="text-sm text-error-text">{error}</p>
 				) : (
 					<Table
 						columns={columns}

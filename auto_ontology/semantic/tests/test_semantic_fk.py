@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Iterator
+from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -15,6 +19,21 @@ import pytest
 from auto_ontology.semantic import semantic_fk
 from auto_ontology.semantic.embed import _build_rows
 from auto_ontology.semantic.models import SemanticFkJoinDefaultSelection
+
+
+@pytest.fixture(autouse=True)
+def _no_pii_tags() -> Iterator[None]:
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.pii_tagged_column_ids",
+            return_value=set(),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.not_useful_column_ids",
+            return_value=set(),
+        ),
+    ):
+        yield
 
 
 def _hit(
@@ -52,87 +71,1112 @@ def test_format_sample_values_handles_legacy_json_string_and_native_list() -> No
     )
 
 
-def test_distinct_samples_drops_none_and_preserves_order() -> None:
-    assert semantic_fk._distinct_samples(["a", None, "b", "a"]) == ["a", "b"]
-    assert semantic_fk._distinct_samples('["a", null, "b", "a"]') == ["a", "b"]
+def _key_row(
+    attr_id: str,
+    table_id: str,
+    values: list | None,
+    *,
+    table_name: str = "target_table",
+    column_name: str = "id",
+) -> dict:
+    return {
+        "attribute_id": attr_id,
+        "column_id": f"{attr_id}-column",
+        "column_name": column_name,
+        "data_type": "integer",
+        "distinct_values": json.dumps(values) if values is not None else None,
+        "table_id": table_id,
+        "table_name": table_name,
+        "schema_name": "public",
+    }
 
 
-@patch("auto_ontology.semantic.semantic_fk._match_hit_by_sample_values")
-@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="other-attr")
-def test_vdb_resolution_excludes_same_table_candidates(
-    mock_llm_pick: MagicMock,
-    mock_sql_fallback: MagicMock,
-) -> None:
+def _keys(
+    rows: list[dict], connector: MagicMock | None = None
+) -> semantic_fk._KeyIndex:
+    with patch(
+        "auto_ontology.semantic.semantic_fk.fetch_value_key_candidates",
+        return_value=rows,
+    ):
+        return semantic_fk._KeyIndex("database", connector or MagicMock())
+
+
+def _fk_column(values: list | None, *, name: str = "customer_ref") -> dict:
+    return {
+        "id": "source-column",
+        "name": name,
+        "table_id": "table-1",
+        "table_name": "orders",
+        "schema_name": "public",
+        "distinct_values": json.dumps(values) if values is not None else None,
+    }
+
+
+def _retriever(*hits: dict) -> MagicMock:
     retriever = MagicMock()
-    retriever.query.side_effect = [
-        [_hit("same-attr", "table-1"), _hit("other-attr", "table-2")],
-        [_hit("same-attr", "table-1")],
-    ]
+    retriever.query.side_effect = [list(hits), []]
+    return retriever
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="own-key")
+def test_vdb_resolution_offers_own_table_keys_but_not_the_column_itself(
+    mock_llm_pick: MagicMock,
+) -> None:
+    itself = _hit("itself", "table-1", source_column="parent_id")
+    own_key = _hit("own-key", "table-1", source_column="id")
+    other = _hit("other-attr", "table-2")
+    retriever = MagicMock()
+    retriever.query.side_effect = [[itself, own_key, other], [itself]]
     column = {
         "id": "source-column",
-        "name": "id",
+        "name": "parent_id",
         "table_id": "table-1",
-        "table_name": "tags",
+        "table_name": "posts",
     }
 
     selected = semantic_fk._resolve_via_vdb(column, retriever, "database")
 
-    assert selected == "other-attr"
-    assert mock_llm_pick.call_args.args[1] == [_hit("other-attr", "table-2")]
+    assert selected == "own-key"
+    assert mock_llm_pick.call_args.args[1] == [own_key, other]
     assert all(
         call.kwargs["vdb_kwargs"]["where"]["is_unique"] is True
         for call in retriever.query.call_args_list
     )
-    mock_sql_fallback.assert_not_called()
 
 
-@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit")
-def test_vdb_resolution_skips_llm_when_only_same_table_candidate_exists(
-    mock_llm_pick: MagicMock,
-) -> None:
-    retriever = MagicMock()
-    retriever.query.side_effect = [[_hit("same-attr", "table-1")], []]
-    column = {
-        "id": "source-column",
-        "name": "id",
-        "table_id": "table-1",
-        "table_name": "tags",
-    }
+def test_own_table_candidates_are_marked_for_the_llm() -> None:
+    column = {"id": "source-column", "name": "parent_id", "table_id": "table-1"}
+    with (
+        patch("auto_ontology.semantic.semantic_fk.get_llm_client"),
+        patch(
+            "auto_ontology.semantic.semantic_fk.invoke_with_structured_output",
+            return_value=None,
+        ) as invoke,
+    ):
+        semantic_fk._llm_pick_hit(
+            column, [_hit("own-key", "table-1"), _hit("other", "table-2")]
+        )
 
-    assert semantic_fk._resolve_via_vdb(column, retriever, "database") is None
-    mock_llm_pick.assert_not_called()
+    prompt = invoke.call_args.args[1][1].content
+    assert "column_id=own-key [same table] |" in prompt
+    assert "column_id=other |" in prompt
 
 
-@patch(
-    "auto_ontology.semantic.semantic_fk._match_hit_by_sample_values",
-    return_value="target-attr",
-)
-@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value=None)
-def test_vdb_resolution_uses_sql_fallback_when_llm_abstains(
+def test_self_reference_needs_the_llms_pick_to_be_confirmed() -> None:
+    """A table's own dense id holds nearly any integer FK's values."""
+    keys = _keys([_key_row("own-key", "table-1", [100, 101, 102])])
+    hits = [_hit("own-key", "table-1", score=0.1)]
+
+    assert (
+        semantic_fk._confirm_by_values(
+            _fk_column([100, 101]), [100, 101], hits, None, keys
+        )
+        is None
+    )
+    assert (
+        semantic_fk._confirm_by_values(
+            _fk_column([100, 101]), [100, 101], hits, "own-key", keys
+        )
+        == "own-key"
+    )
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="picked")
+def test_pick_stands_unconfirmed_when_fk_column_has_no_values(
     _mock_llm_pick: MagicMock,
-    mock_sql_fallback: MagicMock,
 ) -> None:
-    retriever = MagicMock()
-    hit = _hit("target-attr", "table-2")
-    retriever.query.side_effect = [[hit], []]
-    column = {
-        "id": "source-column",
-        "name": "id",
-        "table_id": "table-1",
-        "table_name": "tags",
-        "sample_values": '["72", "35"]',
-    }
-    connector = MagicMock()
+    keys = _keys([_key_row("picked", "table-2", [999])])
 
     selected = semantic_fk._resolve_via_vdb(
-        column,
-        retriever,
+        _fk_column(None), _retriever(_hit("picked", "table-2")), "database", keys
+    )
+
+    assert selected == "picked"
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="picked")
+def test_llm_pick_is_confirmed_by_values(_mock_llm_pick: MagicMock) -> None:
+    keys = _keys(
+        [
+            _key_row("picked", "table-2", [100, 101, 102]),
+            _key_row("closer", "table-3", [100, 101, 102]),
+        ]
+    )
+
+    selected = semantic_fk._resolve_via_vdb(
+        _fk_column([100, 102]),
+        _retriever(_hit("closer", "table-3", score=0.1), _hit("picked", "table-2")),
         "database",
+        keys,
+    )
+
+    assert selected == "picked"
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="picked")
+def test_unconfirmed_pick_falls_to_next_hit_by_distance(
+    _mock_llm_pick: MagicMock,
+) -> None:
+    keys = _keys(
+        [
+            _key_row("picked", "table-2", [900, 901]),
+            _key_row("far", "table-3", [100, 101, 102]),
+            _key_row("near", "table-4", [100, 101, 102]),
+        ]
+    )
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        return_value=semantic_fk._Counts(10, 10),
+    ) as full:
+        selected = semantic_fk._resolve_via_vdb(
+            _fk_column([100, 101]),
+            _retriever(
+                _hit("picked", "table-2", score=0.1),
+                _hit("far", "table-3", score=0.9),
+                _hit("near", "table-4", score=0.3),
+            ),
+            "database",
+            keys,
+        )
+
+    assert selected == "near"
+    assert full.call_args.args[2] == "near"
+
+
+def test_a_hit_overruling_the_llm_needs_the_full_columns() -> None:
+    """``Cards.table_id`` 1, 11, 21… sits inside ``Events.id``'s lowest 1..20."""
+    keys = _keys(
+        [
+            _key_row("events-id", "table-2", list(range(1, 21))),
+            _key_row("tables-id", "table-3", list(range(1, 200, 10))),
+        ]
+    )
+    values = list(range(1, 200, 10))
+    hits = [
+        _hit("events-id", "table-2", score=0.1),
+        _hit("tables-id", "table-3", score=0.2),
+    ]
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        side_effect=lambda _keys, _col, attr, **_: {
+            "events-id": semantic_fk._Counts(39, 100),
+            "tables-id": semantic_fk._Counts(100, 100),
+        }[attr],
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column(values, name="table_id"), values, hits, None, keys
+        )
+
+    assert selected == "tables-id"
+
+
+def test_a_hit_the_full_columns_reject_is_not_offered_again_by_values() -> None:
+    """``Events.id`` holds ``Cards.table_id``'s lowest values but 39% of all of them."""
+    keys = _keys(
+        [
+            _key_row("events-id", "table-2", list(range(1, 21))),
+            _key_row("tables-id", "table-3", list(range(1, 200, 10))),
+        ]
+    )
+    offered: list[list[str]] = []
+
+    def pick(_col: dict, candidates: list[dict], **kwargs: str) -> str | None:
+        if kwargs.get("source") != "matched by values":
+            return None
+        offered.append([c["metadata"]["id"] for c in candidates])
+        return candidates[0]["metadata"]["id"]
+
+    with (
+        patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", side_effect=pick),
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            side_effect=lambda _keys, _col, attr, **_: {
+                "events-id": semantic_fk._Counts(39, 100)
+            }[attr],
+        ),
+    ):
+        selected = semantic_fk._resolve_via_vdb(
+            _fk_column(list(range(1, 200, 10)), name="table_id"),
+            _retriever(_hit("events-id", "table-2")),
+            "database",
+            keys,
+        )
+
+    assert offered == [["tables-id"]]
+    assert selected == "tables-id"
+
+
+def test_a_capped_count_cannot_let_a_hit_overrule_the_llm() -> None:
+    """The first 1,000 FK values may be exactly the ones the key holds."""
+    keys = _keys([_key_row("events-id", "table-2", list(range(1, 21)))])
+    keys.connector.supports_statement_timeout = False
+
+    def execute(sql: str) -> pd.DataFrame:
+        if "LIMIT" in sql:
+            return pd.DataFrame({"total": [1000], "matched": [1000]})
+        raise TimeoutError("statement timeout")
+
+    keys.connector.execute.side_effect = execute
+    values = list(range(1, 200, 10))
+
+    selected = semantic_fk._confirm_by_values(
+        _fk_column(values, name="table_id"),
+        values,
+        [_hit("events-id", "table-2")],
+        None,
+        keys,
+    )
+
+    assert selected is None
+    assert keys.connector.execute.call_count == 1
+
+
+@pytest.mark.parametrize(("matched", "taken"), [(950, True), (100, False)])
+def test_a_capped_count_backs_the_pick_but_not_its_chance_check(
+    matched: int, taken: bool
+) -> None:
+    keys = _keys([_key_row("player-id", "table-2", [f"aa{i:02d}" for i in range(20)])])
+    values = ["actama99", "adairbi99"]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(matched, 1000, complete=False),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk._beats_chance", return_value=True
+        ) as beats,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column(values),
+            values,
+            [_hit("player-id", "table-2")],
+            "player-id",
+            keys,
+        )
+
+    assert selected == ("player-id" if taken else None)
+    beats.assert_not_called()
+
+
+def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
+    """``manager.player_id`` starts after ``player.player_id``'s 20 lowest ids."""
+    key_values = [f"aa{i:02d}" for i in range(20)]
+    keys = _keys([_key_row("player-id", "table-2", key_values)])
+    values = ["actama99", "adairbi99"]
+    hits = [_hit("player-id", "table-2")]
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        return_value=semantic_fk._Counts(99, 100),
+    ):
+        assert (
+            semantic_fk._confirm_by_values(
+                _fk_column(values), values, hits, "player-id", keys
+            )
+            == "player-id"
+        )
+    with patch("auto_ontology.semantic.semantic_fk._full_counts", return_value=None):
+        assert (
+            semantic_fk._confirm_by_values(
+                _fk_column(values), values, hits, "player-id", keys
+            )
+            is None
+        )
+
+
+def test_full_containment_counts_distinct_values_over_both_columns() -> None:
+    import sqlite3
+
+    import pandas as pd
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE cards (table_id INTEGER);"
+        "INSERT INTO cards VALUES (1), (11), (11), (21), (31), (NULL);"
+        "CREATE TABLE events (id INTEGER);"
+        "INSERT INTO events VALUES (1), (2), (11);"
+    )
+    connector = MagicMock()
+    connector.dialect = "sqlite"
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    connector.execute.side_effect = lambda sql: pd.read_sql_query(sql, conn)
+    keys = _keys(
+        [_key_row("events-id", "table-2", [1, 2, 11], table_name="events")],
+        connector,
+    )
+    column = {**_fk_column(None, name="table_id"), "table_name": "cards"}
+
+    assert semantic_fk._full_containment(keys, column, "events-id") == 0.5
+
+
+def test_full_containment_tests_membership_without_a_left_join() -> None:
+    """ClickHouse fills an unmatched LEFT JOIN row with 0, not NULL."""
+    connector = MagicMock()
+    connector.dialect = "clickhouse"
+    connector.qualify.side_effect = lambda _schema, table: table
+    column = {**_fk_column(None, name="table_id"), "table_name": "cards"}
+    target = {"table_name": "events", "column_name": "id"}
+
+    sql = semantic_fk._containment_sql(connector, column, target, as_text=False)
+
+    assert "LEFT JOIN" not in sql.upper()
+    assert " IN (SELECT" in sql
+
+
+def test_short_values_cannot_confirm_a_hit_the_llm_did_not_pick() -> None:
+    """`votes.VoteTypeId` in 1..16 is contained in `comments.Id` by coincidence."""
+    keys = _keys([_key_row("comments-id", "table-2", list(range(1, 21)))])
+    column = _fk_column([1, 2, 3, 5, 8], name="VoteTypeId")
+    hits = [_hit("comments-id", "table-2", score=0.1)]
+
+    assert (
+        semantic_fk._confirm_by_values(column, [1, 2, 3, 5, 8], hits, None, keys)
+        is None
+    )
+    assert (
+        semantic_fk._confirm_by_values(
+            column, [1, 2, 3, 5, 8], hits, "comments-id", keys
+        )
+        == "comments-id"
+    )
+
+
+def _sqlite_keys(
+    script: str, key_row: dict | list[dict]
+) -> tuple[semantic_fk._KeyIndex, MagicMock]:
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(script)
+    connector = MagicMock()
+    connector.dialect = "sqlite"
+    connector.supports_statement_timeout = False
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    connector.execute.side_effect = lambda sql: pd.read_sql_query(sql, conn)
+    rows = key_row if isinstance(key_row, list) else [key_row]
+    return _keys(rows, connector), connector
+
+
+def _rows(table: str, values: list) -> str:
+    return "".join(f"INSERT INTO {table} VALUES ({v!r});" for v in values)
+
+
+def test_pick_held_far_more_often_than_chance_stands_below_the_threshold() -> None:
+    """Sampled ``parties.case_id`` finds 1-3% of its values in ``collisions``."""
+    held = [10**12 * i for i in range(1, 31)]
+    orphans = [10**12 * i + 7 for i in range(1, 971)]
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE collisions (case_id INTEGER);"
+        + _rows("collisions", held + [10**12 * i for i in range(31, 41)])
+        + "CREATE TABLE parties (case_id INTEGER);"
+        + _rows("parties", held + orphans),
+        _key_row(
+            "case-id",
+            "table-2",
+            held[:20],
+            table_name="collisions",
+            column_name="case_id",
+        ),
+    )
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    values = sorted(held + orphans)[:20]
+    hits = [_hit("case-id", "table-2")]
+
+    selected = semantic_fk._confirm_by_values(column, values, hits, "case-id", keys)
+
+    assert selected == "case-id"
+
+
+def test_pick_held_as_often_as_chance_is_not_taken() -> None:
+    """``skills_job_dim.skill_id`` holds 10% of ``skills_dim``'s range, and 10% match."""
+    key_values = list(range(0, 260, 10))
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE skills_dim (skill_id INTEGER);"
+        + _rows("skills_dim", key_values)
+        + "CREATE TABLE skills_job_dim (skill_id INTEGER);"
+        + _rows("skills_job_dim", list(range(260))),
+        _key_row(
+            "skill-id",
+            "table-2",
+            key_values[:20],
+            table_name="skills_dim",
+            column_name="skill_id",
+        ),
+    )
+    column = {**_fk_column(None, name="skill_id"), "table_name": "skills_job_dim"}
+
+    assert (
+        semantic_fk._confirm_by_values(
+            column, list(range(20)), [_hit("skill-id", "table-2")], "skill-id", keys
+        )
+        is None
+    )
+
+
+def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
+    keys = _keys([_key_row("case-id", "table-2", list(range(100, 120)))])
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(500, 1000),
+        ),
+        patch("auto_ontology.semantic.semantic_fk._beats_chance") as beats,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column([5000], name="case_id"),
+            [5000],
+            [_hit("case-id", "table-2")],
+            None,
+            keys,
+        )
+
+    assert selected is None
+    beats.assert_not_called()
+
+
+def _text_key_row(attr_id: str, table: str, column: str, values: list) -> dict:
+    return {
+        **_key_row(
+            attr_id, f"{table}-id", values, table_name=table, column_name=column
+        ),
+        "data_type": "TEXT",
+    }
+
+
+_SELLERS = [f"S{i:07d}" for i in range(100)]
+
+
+def _seller_keys(decoy_values: list) -> tuple[semantic_fk._KeyIndex, MagicMock]:
+    """`orders.seller_id` finds 40 of its 100 values in `sellers.seller_id`.
+
+    None of them among its lowest, so the stored values cannot decide.
+    """
+    return _sqlite_keys(
+        "CREATE TABLE sellers (seller_id TEXT);"
+        + _rows("sellers", _SELLERS[50:90])
+        + "CREATE TABLE orders (seller_id TEXT);"
+        + _rows("orders", _SELLERS)
+        + "CREATE TABLE products (sku TEXT);"
+        + _rows("products", decoy_values),
+        [
+            _text_key_row("seller-id", "sellers", "seller_id", _SELLERS[50:70]),
+            _text_key_row("sku", "products", "sku", sorted(decoy_values)[:20]),
+        ],
+    )
+
+
+def _seller_pick(keys: semantic_fk._KeyIndex) -> str | None:
+    column = {
+        **_fk_column(None, name="seller_id"),
+        "table_id": "orders-id",
+        "table_name": "orders",
+    }
+    return semantic_fk._confirm_by_values(
+        column, _SELLERS[:20], [_hit("seller-id", "sellers-id")], "seller-id", keys
+    )
+
+
+def test_text_pick_held_far_more_often_than_an_unrelated_column_stands() -> None:
+    keys, _ = _seller_keys([f"P{i:07d}" for i in range(100)])
+
+    assert _seller_pick(keys) == "seller-id"
+
+
+def test_text_pick_held_as_often_as_an_unrelated_column_is_not_taken() -> None:
+    keys, _ = _seller_keys(_SELLERS[:40])
+
+    assert _seller_pick(keys) is None
+
+
+def test_text_pick_without_an_unrelated_column_to_compare_is_not_taken() -> None:
+    keys, _ = _seller_keys(["short"])
+
+    assert _seller_pick(keys) is None
+
+
+def test_a_timed_out_count_is_retried_capped_and_never_as_text() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    connector = keys.connector
+    connector.supports_statement_timeout = False
+    answer = pd.DataFrame({"total": [1000], "matched": [990]})
+    connector.execute.side_effect = [TimeoutError("statement timeout"), answer]
+
+    counts = semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
+
+    assert counts == semantic_fk._Counts(990, 1000, complete=False)
+    capped = connector.execute.call_args_list[1].args[0]
+    assert "LIMIT 1000" in capped and "CAST" not in capped
+
+
+def test_a_count_that_times_out_capped_gives_up() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = TimeoutError("statement timeout")
+
+    assert (
+        semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
+        is None
+    )
+    assert keys.connector.execute.call_count == 2
+
+
+def test_a_capped_retry_that_fails_otherwise_is_not_followed_by_a_text_count() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = [
+        TimeoutError("statement timeout"),
+        ValueError("syntax error at or near LIMIT"),
+    ]
+
+    assert (
+        semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
+        is None
+    )
+    assert keys.connector.execute.call_count == 2
+
+
+def test_an_uncapped_count_that_times_out_gives_up() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = TimeoutError("statement timeout")
+
+    assert (
+        semantic_fk._full_counts(
+            keys, _fk_column([1], name="case_id"), "case-id", capped=False
+        )
+        is None
+    )
+    assert keys.connector.execute.call_count == 1
+
+
+def test_a_chance_comparison_that_times_out_is_not_counted_capped() -> None:
+    """A capped 5 of 1,000 would set chance at 0.5% against the pick's 40%."""
+    keys, connector = _seller_keys(_SELLERS[:40])
+    full = connector.execute.side_effect
+
+    def execute(sql: str) -> pd.DataFrame:
+        if '"products"' not in sql:
+            return full(sql)
+        if "LIMIT" in sql:
+            return pd.DataFrame({"total": [1000], "matched": [5]})
+        raise TimeoutError("statement timeout")
+
+    connector.execute.side_effect = execute
+
+    assert _seller_pick(keys) is None
+
+
+def test_a_type_mismatch_is_retried_as_text() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    answer = pd.DataFrame({"total": [10], "matched": [10]})
+    keys.connector.execute.side_effect = [
+        ValueError("operator does not exist: integer = text"),
+        answer,
+    ]
+
+    assert semantic_fk._full_counts(
+        keys, _fk_column([1], name="case_id"), "case-id"
+    ) == semantic_fk._Counts(10, 10)
+    assert "CAST" in keys.connector.execute.call_args_list[1].args[0]
+
+
+def test_a_timed_out_join_check_is_not_retried_as_text() -> None:
+    keys = _keys([_key_row("case-id", "table-2", [1])])
+    keys.connector.supports_statement_timeout = False
+    keys.connector.execute.side_effect = TimeoutError("statement timeout")
+
+    assert not semantic_fk._join_returns_rows(
+        keys, _fk_column([1], name="case_id"), "case-id"
+    )
+    assert keys.connector.execute.call_count == 1
+
+
+def test_a_capped_shifted_count_is_written_in_the_dialect() -> None:
+    connector = MagicMock()
+    connector.dialect = "tsql"
+    connector.qualify.side_effect = lambda _schema, table: table
+    column = {**_fk_column(None, name="case_id"), "table_name": "parties"}
+    target = {"table_name": "collisions", "column_name": "case_id"}
+
+    sql = semantic_fk._containment_sql(
+        connector, column, target, as_text=False, offset=-3, limit=1000
+    )
+
+    assert "TOP 1000" in sql and "LIMIT" not in sql
+    assert "f.v - 3 IN (SELECT" in sql
+
+
+_PADDED_SCRIPT = (
+    "CREATE TABLE person (pid TEXT);"
+    "INSERT INTO person VALUES ('nm0000288'), ('nm0000305'), ('nm0000412');"
+    "CREATE TABLE m_cast (pid TEXT);"
+    "INSERT INTO m_cast VALUES (' nm0000288'), (' nm0000305'), (' nm0000305');"
+)
+
+
+def _padded_keys() -> tuple[semantic_fk._KeyIndex, MagicMock]:
+    return _sqlite_keys(
+        _PADDED_SCRIPT,
+        _key_row(
+            "person-pid",
+            "table-2",
+            ["nm0000288", "nm0000305", "nm0000412"],
+            table_name="person",
+            column_name="pid",
+        ),
+    )
+
+
+def _padded_column() -> dict:
+    return {
+        **_fk_column([" nm0000288", " nm0000305"], name="pid"),
+        "table_name": "m_cast",
+    }
+
+
+def test_padded_text_is_contained_and_joined_trimmed() -> None:
+    keys, connector = _padded_keys()
+
+    assert semantic_fk._full_containment(keys, _padded_column(), "person-pid") == 0.0
+    assert (
+        semantic_fk._full_containment(keys, _padded_column(), "person-pid", trim=True)
+        == 1.0
+    )
+    assert semantic_fk._join_returns_rows(keys, _padded_column(), "person-pid")
+    join_sql = connector.execute.call_args.args[0]
+    assert 'TRIM(CAST(s."pid" AS TEXT)) = TRIM(CAST(t."pid" AS TEXT))' in join_sql
+
+
+def test_unpadded_join_is_not_trimmed() -> None:
+    keys, connector = _padded_keys()
+    column = {**_fk_column(["nm0000288"], name="pid"), "table_name": "m_cast"}
+
+    assert not semantic_fk._join_returns_rows(keys, column, "person-pid")
+    assert "TRIM" not in connector.execute.call_args.args[0]
+
+
+def test_value_only_search_shortlists_containing_keys_for_the_llm() -> None:
+    keys = _keys(
+        [
+            _key_row("vector-hit", "table-2", [900, 901]),
+            _key_row("holder", "table-3", [1000, 1001, 1002], table_name="clients"),
+            _key_row("stranger", "table-4", [5000, 5001]),
+            _key_row("own-key", "table-1", [1000, 1001, 1002], table_name="orders"),
+            _key_row("source", "table-1", [1000, 1001, 1002], table_name="orders"),
+        ]
+    )
+    with patch(
+        "auto_ontology.semantic.semantic_fk._llm_pick_hit",
+        side_effect=[None, "holder"],
+    ) as pick:
+        selected = semantic_fk._resolve_via_vdb(
+            _fk_column([1000, 1002]),
+            _retriever(_hit("vector-hit", "table-2")),
+            "database",
+            keys,
+        )
+
+    assert selected == "holder"
+    fallback = pick.call_args_list[1]
+    assert [hit["metadata"]["id"] for hit in fallback.args[1]] == ["holder", "own-key"]
+    assert fallback.kwargs["system_prompt"] == semantic_fk._VALUE_SYSTEM_PROMPT
+    assert "public.clients.id" in fallback.args[1][0]["text"]
+
+
+def test_value_only_search_runs_without_vector_hits() -> None:
+    keys = _keys([_key_row("holder", "table-3", [1000, 1001])])
+    with patch(
+        "auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="holder"
+    ) as pick:
+        selected = semantic_fk._resolve_via_vdb(
+            _fk_column([1000, 1001]), _retriever(), "database", keys
+        )
+
+    assert selected == "holder"
+    pick.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("name", "values"),
+    [("customer_ref", [1, 2, 3]), ("customer_name", ["Alice", "Bob"])],
+    ids=["short-values", "label-column"],
+)
+def test_value_only_search_skips_ambiguous_columns(name: str, values: list) -> None:
+    keys = _keys([_key_row("holder", "table-3", values)])
+    with patch("auto_ontology.semantic.semantic_fk._llm_pick_hit") as pick:
+        selected = semantic_fk._resolve_via_vdb(
+            _fk_column(values, name=name), _retriever(), "database", keys
+        )
+
+    assert selected is None
+    pick.assert_not_called()
+
+
+def _families(*members: tuple[str, str, str]) -> semantic_fk._Families:
+    return semantic_fk._Families(
+        [
+            {"table_id": table, "family_id": family, "base_name": base}
+            for table, family, base in members
+        ]
+    )
+
+
+# table-1 OLD_ROOMS, table-2 NEW_HOTELS, table-3 OLD_HOTELS, table-4 NEW_SPA
+_FAMILIES = _families(
+    ("table-1", "old", "ROOMS"),
+    ("table-2", "new", "HOTELS"),
+    ("table-3", "old", "HOTELS"),
+    ("table-4", "new", "SPA"),
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "crosses"),
+    [
+        ("table-1", "table-2", True),
+        ("table-1", "table-3", False),
+        ("table-1", "table-4", False),
+        ("table-1", "shared-dimension", False),
+        ("standalone", "table-2", False),
+    ],
+    ids=[
+        "own-family-has-a-copy",
+        "same-family",
+        "own-family-has-no-copy",
+        "target-in-no-family",
+        "source-in-no-family",
+    ],
+)
+def test_family_crossing(source: str, target: str, crosses: bool) -> None:
+    assert _FAMILIES.crosses(source, target) is crosses
+
+
+def test_a_target_sharing_any_family_is_not_crossing() -> None:
+    families = _families(
+        ("table-1", "old", "ROOMS"),
+        ("table-2", "new", "HOTELS"),
+        ("table-2", "old", "HOTELS"),
+    )
+
+    assert not families.crosses("table-1", "table-2")
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="same-family")
+def test_vector_hits_from_another_family_are_never_offered(
+    mock_llm_pick: MagicMock,
+) -> None:
+    retriever = _retriever(
+        _hit("other-family", "table-2", score=0.1),
+        _hit("same-family", "table-3", score=0.5),
+    )
+
+    selected = semantic_fk._resolve_via_vdb(
+        _fk_column(None), retriever, "database", families=_FAMILIES
+    )
+
+    assert selected == "same-family"
+    assert [h["metadata"]["id"] for h in mock_llm_pick.call_args.args[1]] == [
+        "same-family"
+    ]
+
+
+def test_value_only_search_skips_keys_from_another_family() -> None:
+    keys = _keys(
+        [
+            _key_row("other-family", "table-2", [1000, 1001]),
+            _key_row("same-family", "table-3", [1000, 1001]),
+        ]
+    )
+    with patch(
+        "auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="same-family"
+    ) as pick:
+        semantic_fk._resolve_via_vdb(
+            _fk_column([1000, 1001]), _retriever(), "database", keys, _FAMILIES
+        )
+
+    assert [h["metadata"]["id"] for h in pick.call_args.args[1]] == ["same-family"]
+
+
+def test_key_index_probes_missing_values_once_and_stores_them() -> None:
+    keys = _keys([_key_row("attr", "table-2", None, column_name="code")])
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.probe_ascending_distinct_values",
+            return_value=["A01", "A02"],
+        ) as probe,
+        patch(
+            "auto_ontology.semantic.semantic_fk.store_column_distinct_values"
+        ) as store,
+    ):
+        assert keys.values("attr") == ["A01", "A02"]
+        assert keys.values("attr") == ["A01", "A02"]
+
+    probe.assert_called_once_with(keys.connector, "public", "target_table", "code")
+    store.assert_called_once_with("table-2", {"code": ["A01", "A02"]})
+    assert keys.stored()[0][1] == ["A01", "A02"]
+
+
+def test_key_index_remembers_a_failed_probe() -> None:
+    keys = _keys([_key_row("attr", "table-2", None)])
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.probe_ascending_distinct_values",
+            return_value=None,
+        ) as probe,
+        patch(
+            "auto_ontology.semantic.semantic_fk.store_column_distinct_values"
+        ) as store,
+    ):
+        assert keys.values("attr") is None
+        assert keys.values("attr") is None
+
+    probe.assert_called_once()
+    store.assert_not_called()
+
+
+def _join_keys(*results: object) -> semantic_fk._KeyIndex:
+    connector = MagicMock(dialect="postgres")
+    connector.qualify.side_effect = lambda schema, table: f'"{schema}"."{table}"'
+    connector.supports_statement_timeout = False
+    connector.execute.side_effect = list(results)
+    return _keys([_key_row("attr", "table-2", [1])], connector)
+
+
+def test_join_validation_accepts_a_returned_row() -> None:
+    keys = _join_keys(pd.DataFrame({"hit": [1]}))
+
+    assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    sql = keys.connector.execute.call_args.args[0]
+    assert sql == (
+        'SELECT 1 AS hit FROM "public"."orders" s JOIN "public"."target_table" t '
+        'ON s."customer_ref" = t."id" LIMIT 1'
+    )
+
+
+def test_join_validation_rejects_an_empty_join_without_retrying() -> None:
+    keys = _join_keys(pd.DataFrame({"hit": []}))
+
+    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert keys.connector.execute.call_count == 1
+
+
+def test_join_validation_retries_as_text_after_a_type_error() -> None:
+    keys = _join_keys(
+        RuntimeError("operator does not exist"), pd.DataFrame({"hit": [1]})
+    )
+
+    assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    retry = keys.connector.execute.call_args.args[0]
+    assert 'CAST(s."customer_ref" AS TEXT) = CAST(t."id" AS TEXT)' in retry
+
+
+def test_join_validation_rejects_when_both_attempts_fail() -> None:
+    keys = _join_keys(RuntimeError("bad"), RuntimeError("still bad"))
+
+    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+
+
+def test_join_validation_rejects_an_unknown_target() -> None:
+    keys = _join_keys()
+
+    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "missing")
+    keys.connector.execute.assert_not_called()
+
+
+def _guard_keys(
+    *results: object, column_name: str = "cust_id"
+) -> semantic_fk._KeyIndex:
+    connector = MagicMock(dialect="postgres")
+    connector.qualify.side_effect = lambda schema, table: f'"{schema}"."{table}"'
+    connector.supports_statement_timeout = False
+    connector.execute.side_effect = list(results)
+    return _keys(
+        [
+            _key_row(
+                "attr", "table-2", [1], table_name="customers", column_name=column_name
+            )
+        ],
         connector,
     )
 
-    assert selected == "target-attr"
-    mock_sql_fallback.assert_called_once_with(column, [hit], connector)
+
+@pytest.mark.parametrize(
+    ("fk_name", "key_name", "table_name", "shared"),
+    [
+        ("customer_ref", "cust_id", "customers", True),
+        ("CaptainID", "BowlerID", "Bowlers", False),
+        ("prod_category_id", "cust_id", "customers", False),
+        ("category_id", "id", "categories", True),
+        ("item_code", "item_code", "veg_cat", True),
+        ("category_keys", "customer_keys", "customers", False),
+        ("category_keys", "id", "categories", True),
+    ],
+)
+def test_names_share_a_word(
+    fk_name: str, key_name: str, table_name: str, shared: bool
+) -> None:
+    assert semantic_fk._names_share_a_word(fk_name, key_name, table_name) is shared
+
+
+def test_guard_passes_names_that_share_a_word_without_a_query() -> None:
+    keys = _guard_keys()
+
+    assert semantic_fk._passes_coincidence_guard(keys, _fk_column([1]), "attr")
+    keys.connector.execute.assert_not_called()
+
+
+def test_guard_passes_a_key_that_leaves_gaps_in_the_range() -> None:
+    keys = _guard_keys(
+        pd.DataFrame({"low": [1], "high": [100]}), pd.DataFrame({"held": [40]})
+    )
+    col = _fk_column([1], name="prod_category_id")
+
+    with patch("auto_ontology.semantic.semantic_fk._judge_by_meaning") as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_not_called()
+
+
+def test_guard_passes_values_that_are_not_integers() -> None:
+    keys = _guard_keys(pd.DataFrame({"low": ["A1"], "high": ["Z9"]}))
+    col = _fk_column(["A1"], name="prod_category_id")
+
+    with patch("auto_ontology.semantic.semantic_fk._judge_by_meaning") as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_not_called()
+    assert keys.connector.execute.call_count == 1
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_guard_never_reads_a_pii_fks_range(accepted: bool) -> None:
+    keys = _guard_keys()
+    col = {**_fk_column(None, name="prod_category_id"), "is_pii": True}
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "rationale"),
+    ):
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is accepted
+    keys.connector.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_guard_leaves_a_dense_key_with_unrelated_names_to_the_judge(
+    accepted: bool,
+) -> None:
+    keys = _guard_keys(
+        pd.DataFrame({"low": [203], "high": [205]}), pd.DataFrame({"held": [3]})
+    )
+    col = _fk_column([203, 205], name="prod_category_id")
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "reason"),
+    ) as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is accepted
+    judge.assert_called_once_with(col, "attr", keys.target("attr"))
+    range_sql, count_sql = (c.args[0] for c in keys.connector.execute.call_args_list)
+    assert range_sql == (
+        'SELECT MIN("prod_category_id") AS low, MAX("prod_category_id") AS high '
+        'FROM "public"."orders" WHERE "prod_category_id" IS NOT NULL'
+    )
+    assert count_sql == (
+        'SELECT COUNT(DISTINCT "cust_id") AS held FROM "public"."customers" '
+        'WHERE "cust_id" BETWEEN 203 AND 205'
+    )
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "judged"),
+    [
+        (Decimal("203"), Decimal("205"), True),
+        (Decimal("203.0"), Decimal("205"), True),
+        (Decimal("1.5"), Decimal("205"), False),
+        (Decimal("203.0000000000000000001"), Decimal("205"), False),
+        (Decimal("NaN"), Decimal("205"), False),
+    ],
+)
+def test_guard_reads_the_range_of_a_numeric_fk(
+    low: Decimal, high: Decimal, judged: bool
+) -> None:
+    keys = _guard_keys(
+        pd.DataFrame({"low": [low], "high": [high]}), pd.DataFrame({"held": [3]})
+    )
+    col = _fk_column([203, 205], name="prod_category_id")
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(False, "reason"),
+    ) as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is not judged
+    assert judge.called is judged
+
+
+def test_guard_passes_when_the_range_query_fails() -> None:
+    keys = _guard_keys(RuntimeError("bad"))
+    col = _fk_column([1], name="prod_category_id")
+
+    with patch("auto_ontology.semantic.semantic_fk._judge_by_meaning") as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_not_called()
+
+
+def test_judgement_shows_descriptions_but_no_values() -> None:
+    context = {
+        "attr": {
+            "attr_name": "Customer ID",
+            "attr_description": "Identifies a customer.",
+            "table_description": "One row per customer.",
+            "term_name": "Customer",
+        }
+    }
+    col = {
+        **_fk_column([203, 205], name="prod_category_id"),
+        "description": "Category of the product.",
+        "sample_values": ["203", "205"],
+    }
+    target = {"table_name": "customers", "column_name": "cust_id"}
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_attr_column_contexts",
+            return_value=context,
+        ),
+        patch("auto_ontology.semantic.semantic_fk.get_llm_client"),
+        patch(
+            "auto_ontology.semantic.semantic_fk.invoke_with_structured_output",
+            return_value=semantic_fk.FkMeaningJudgement(
+                references=False, rationale="a category is not a customer"
+            ),
+        ) as invoke,
+    ):
+        assert semantic_fk._judge_by_meaning(col, "attr", target) == (
+            False,
+            "a category is not a customer",
+        )
+    prompt = invoke.call_args.args[1][1].content
+    assert "orders.prod_category_id: Category of the product." in prompt
+    assert "Table customers (Customer): One row per customer." in prompt
+    assert "Key column cust_id: Customer ID: Identifies a customer." in prompt
+    assert "203" not in prompt
+
+
+def test_a_failed_judgement_rejects_the_edge() -> None:
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_attr_column_contexts",
+            return_value={},
+        ),
+        patch("auto_ontology.semantic.semantic_fk.get_llm_client"),
+        patch(
+            "auto_ontology.semantic.semantic_fk.invoke_with_structured_output",
+            side_effect=RuntimeError("429"),
+        ),
+    ):
+        accepted, _ = semantic_fk._judge_by_meaning(
+            _fk_column([1]), "attr", {"table_name": "customers", "column_name": "id"}
+        )
+    assert not accepted
 
 
 def test_column_attribute_embedding_includes_physical_table() -> None:
@@ -160,151 +1204,6 @@ def test_column_attribute_embedding_includes_physical_table() -> None:
     assert rows[0]["metadata"]["content_metadata"]["is_unique"] is True
 
 
-def _probe_result(*values: object, ok: bool = True) -> dict:
-    return {
-        "ok": ok,
-        "rows": [{"matched_value": value} for value in values],
-    }
-
-
-def _run_sample_fallback(
-    column: dict,
-    hits: list[dict],
-    *probe_results: dict,
-) -> tuple[str | None, MagicMock]:
-    executor = MagicMock()
-    executor.__enter__.return_value = executor
-    executor.run.side_effect = list(probe_results)
-    with patch(
-        "auto_ontology.semantic.semantic_fk.ProbeExecutor",
-        return_value=executor,
-    ):
-        selected = semantic_fk._match_hit_by_sample_values(
-            column,
-            hits,
-            MagicMock(dialect="postgresql"),
-        )
-    return selected, executor
-
-
-def test_sql_fallback_selects_candidate_containing_all_samples() -> None:
-    column = {"name": "id", "table_name": "tags", "sample_values": '["72", "35"]'}
-
-    selected, executor = _run_sample_fallback(
-        column,
-        [_hit("torrent-id", "torrent-table", source_column="ID")],
-        _probe_result(72, 35),
-    )
-
-    assert selected == "torrent-id"
-    assert executor.run.call_count == 1
-
-
-def test_sql_fallback_rejects_partial_or_missing_matches() -> None:
-    column = {"name": "id", "table_name": "tags", "sample_values": '["72", "35"]'}
-
-    selected, _executor = _run_sample_fallback(
-        column,
-        [
-            _hit("partial", "table-2"),
-            _hit("missing", "table-3"),
-        ],
-        _probe_result(72),
-        _probe_result(),
-    )
-
-    assert selected is None
-
-
-def test_sql_fallback_uses_best_vdb_score_when_multiple_candidates_match() -> None:
-    column = {"name": "id", "table_name": "tags", "sample_values": '["72", "35"]'}
-
-    selected, _executor = _run_sample_fallback(
-        column,
-        [
-            _hit("weaker", "table-2", score=0.4),
-            _hit("stronger", "table-3", score=0.1),
-        ],
-        _probe_result(72, 35),
-        _probe_result(72, 35),
-    )
-
-    assert selected == "stronger"
-
-
-def test_sql_fallback_continues_after_probe_failure() -> None:
-    column = {"name": "id", "table_name": "tags", "sample_values": '["72", "35"]'}
-
-    selected, _executor = _run_sample_fallback(
-        column,
-        [
-            _hit("failed", "table-2"),
-            _hit("matched", "table-3"),
-        ],
-        _probe_result(ok=False),
-        _probe_result(72, 35),
-    )
-
-    assert selected == "matched"
-
-
-@patch("auto_ontology.semantic.semantic_fk.ProbeExecutor")
-def test_sql_fallback_skips_without_samples_or_connector(
-    mock_executor: MagicMock,
-) -> None:
-    hit = _hit("target", "table-2")
-
-    assert (
-        semantic_fk._match_hit_by_sample_values(
-            {"sample_values": None}, [hit], MagicMock()
-        )
-        is None
-    )
-    assert (
-        semantic_fk._match_hit_by_sample_values(
-            {"sample_values": '["72"]'}, [hit], None
-        )
-        is None
-    )
-    mock_executor.assert_not_called()
-
-
-@patch("auto_ontology.semantic.semantic_fk.ProbeExecutor")
-def test_sql_fallback_skips_candidates_with_different_column_names(
-    mock_executor: MagicMock,
-) -> None:
-    column = {
-        "name": "id",
-        "table_name": "tags",
-        "sample_values": '["1"]',
-    }
-    hit = _hit(
-        "timestamp-attr",
-        "table-2",
-        source_column="lasteditedwhen",
-    )
-
-    assert semantic_fk._match_hit_by_sample_values(column, [hit], MagicMock()) is None
-    mock_executor.assert_not_called()
-
-
-def test_sample_match_sql_quotes_location_and_compares_as_text() -> None:
-    sql = semantic_fk._sample_match_sql(
-        {
-            "schema_name": "music",
-            "table_name": "torrents",
-            "source_column": "id",
-        },
-        ["72", "35"],
-        "postgresql",
-    )
-
-    assert sql is not None
-    assert 'FROM "music"."torrents"' in sql
-    assert "CAST(\"id\" AS TEXT) IN ('72', '35')" in sql
-    assert sql.endswith("LIMIT 2")
-
-
 def test_resolution_logs_candidate_progress(caplog: pytest.LogCaptureFixture) -> None:
     candidates = [
         {"id": "col-1", "name": "customer_id", "table_name": "orders"},
@@ -320,6 +1219,10 @@ def test_resolution_logs_candidate_progress(caplog: pytest.LogCaptureFixture) ->
         patch(
             "auto_ontology.semantic.semantic_fk._build_retriever",
             return_value=MagicMock(),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_table_families",
+            return_value={},
         ),
         patch(
             "auto_ontology.semantic.semantic_fk._resolve_connector", return_value=None
@@ -366,7 +1269,7 @@ def test_single_semantic_fk_is_default_without_llm() -> None:
             return_value=group,
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
         patch("auto_ontology.semantic.semantic_fk.get_llm_client") as get_llm_client,
     ):
@@ -374,9 +1277,8 @@ def test_single_semantic_fk_is_default_without_llm() -> None:
 
     get_llm_client.assert_not_called()
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "customer-id-column",
+        [("customer-id-column", "customer-attribute")],
+        {("customer-id-column", "customer-attribute")},
     )
 
 
@@ -386,7 +1288,7 @@ def test_llm_selects_default_from_parallel_semantic_fks() -> None:
         _join_group_row("customer-column", "customer_id"),
     ]
     result = SemanticFkJoinDefaultSelection(
-        selected_column_id="customer-column",
+        selected_relationship_id="r2",
         rationale="The unqualified customer relationship.",
     )
     with (
@@ -403,15 +1305,17 @@ def test_llm_selects_default_from_parallel_semantic_fks() -> None:
             return_value=result,
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
     ):
         semantic_fk.select_semantic_fk_join_defaults("database")
 
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "customer-column",
+        [
+            ("billing-column", "customer-attribute"),
+            ("customer-column", "customer-attribute"),
+        ],
+        {("customer-column", "customer-attribute")},
     )
 
 
@@ -421,7 +1325,7 @@ def test_invalid_llm_selection_uses_deterministic_default() -> None:
         _join_group_row("a-column", "a_customer_id"),
     ]
     result = SemanticFkJoinDefaultSelection(
-        selected_column_id="invented-column",
+        selected_relationship_id="r9",
         rationale="Invalid.",
     )
     with (
@@ -438,15 +1342,17 @@ def test_invalid_llm_selection_uses_deterministic_default() -> None:
             return_value=result,
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
     ):
         semantic_fk.select_semantic_fk_join_defaults("database")
 
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "a-column",
+        [
+            ("z-column", "customer-attribute"),
+            ("a-column", "customer-attribute"),
+        ],
+        {("a-column", "customer-attribute")},
     )
 
 
@@ -465,16 +1371,133 @@ def test_missing_llm_uses_deterministic_default() -> None:
             side_effect=EnvironmentError("not configured"),
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_default"
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
         ) as set_default,
     ):
         semantic_fk.select_semantic_fk_join_defaults("database")
 
     set_default.assert_called_once_with(
-        "orders-table",
-        "customer-attribute",
-        "a-column",
+        [
+            ("z-column", "customer-attribute"),
+            ("a-column", "customer-attribute"),
+        ],
+        {("a-column", "customer-attribute")},
     )
+
+
+def _pair_row(
+    source: str, target: str, *, declared: bool = False, attribute: str | None = None
+) -> dict:
+    source_table, source_column = source.split(".")
+    target_table, target_column = target.split(".")
+    return {
+        "source_table_id": f"{source_table}-table",
+        "source_table_name": source_table,
+        "source_table_description": None,
+        "source_column_id": f"{source}-column",
+        "source_column_name": source_column,
+        "source_column_description": None,
+        "target_attribute_id": attribute or f"{target}-attribute",
+        "target_attribute_name": target,
+        "target_table_id": f"{target_table}-table",
+        "target_table_name": target_table,
+        "target_table_description": None,
+        "target_column_id": f"{target}-column",
+        "target_column_name": target_column,
+        "target_column_description": None,
+        "use_in_join_paths": True,
+        "is_declared_fk": declared,
+    }
+
+
+def test_declared_fk_wins_over_an_inferred_one_in_the_other_direction() -> None:
+    rows = [
+        _pair_row("cards.tcgplayerProductId", "foreign_data.id"),
+        _pair_row("foreign_data.uuid", "cards.uuid", declared=True),
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=rows,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
+        ) as set_defaults,
+        patch("auto_ontology.semantic.semantic_fk.get_llm_client") as get_llm_client,
+    ):
+        assert semantic_fk.select_semantic_fk_join_defaults("database") == 1
+
+    get_llm_client.assert_not_called()
+    set_defaults.assert_called_once_with(
+        [
+            ("cards.tcgplayerProductId-column", "foreign_data.id-attribute"),
+            ("foreign_data.uuid-column", "cards.uuid-attribute"),
+        ],
+        {("foreign_data.uuid-column", "cards.uuid-attribute")},
+    )
+
+
+def test_each_table_pair_gets_its_own_default() -> None:
+    rows = [
+        _pair_row("orders.customer_id", "customers.id"),
+        _pair_row("orders.customer_email", "customers.email"),
+        _pair_row("orders.product_id", "products.id"),
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=rows,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.get_llm_client",
+            side_effect=EnvironmentError("not configured"),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
+        ) as set_defaults,
+    ):
+        assert semantic_fk.select_semantic_fk_join_defaults("database") == 2
+
+    _edges, enabled = set_defaults.call_args.args
+    assert enabled == {
+        ("orders.customer_email-column", "customers.email-attribute"),
+        ("orders.product_id-column", "products.id-attribute"),
+    }
+
+
+def test_llm_chooses_only_among_declared_fks_when_several_are_declared() -> None:
+    rows = [
+        _pair_row("matches.home_team_id", "teams.id", declared=True, attribute="team"),
+        _pair_row("matches.away_team_id", "teams.id", declared=True, attribute="team"),
+        _pair_row("matches.winner_ref", "teams.id", attribute="team"),
+    ]
+    result = SemanticFkJoinDefaultSelection(
+        selected_relationship_id="r1", rationale="Home team."
+    )
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=rows,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.get_llm_client",
+            return_value=object(),
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.invoke_with_structured_output",
+            return_value=result,
+        ) as invoke,
+        patch(
+            "auto_ontology.semantic.semantic_fk.set_semantic_fk_join_defaults"
+        ) as set_defaults,
+    ):
+        semantic_fk.select_semantic_fk_join_defaults("database")
+
+    prompt = invoke.call_args.args[1][1].content
+    assert "home_team_id" in prompt and "away_team_id" in prompt
+    assert "winner_ref" not in prompt
+    _edges, enabled = set_defaults.call_args.args
+    assert enabled == {("matches.home_team_id-column", "team")}
 
 
 def test_resolution_always_normalizes_join_defaults() -> None:
@@ -492,36 +1515,215 @@ def test_resolution_always_normalizes_join_defaults() -> None:
     select_defaults.assert_called_once_with("database")
 
 
-@pytest.mark.parametrize(
-    ("present", "shared", "pruned"),
-    [(1, 1, False), (1, 0, True), (0, 0, True)],
-    ids=["shared", "disjoint", "empty-source"],
-)
-def test_prune_removes_disjoint_and_empty_source_fks(
-    present: int, shared: int, pruned: bool
-) -> None:
-    connector = MagicMock(dialect="mysql")
-    connector.qualify.side_effect = lambda schema, table: table
-    connector.execute.return_value = pd.DataFrame({"n": [present, shared]})
-    row = {
-        "source_column_id": "col",
-        "target_attribute_id": "attr",
-        "source_table_name": "orders",
-        "source_column_name": "customer_id",
-        "target_table_name": "customers",
-        "target_column_name": "id",
-    }
+def _run_inferred_resolution(
+    *, join_ok: bool, prevented: bool = False, guard_ok: bool = True
+) -> tuple[int, MagicMock, MagicMock, MagicMock]:
+    candidates = [{"id": "col-1", "name": "customer_ref", "table_name": "orders"}]
     with (
         patch(
-            "auto_ontology.semantic.semantic_fk._resolve_connector",
-            return_value=connector,
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=candidates,
         ),
         patch(
-            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
-            return_value=[row],
+            "auto_ontology.semantic.semantic_fk._build_retriever",
+            return_value=MagicMock(),
         ),
-        patch("auto_ontology.semantic.semantic_fk.delete_semantic_fk") as delete,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_table_families",
+            return_value={},
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.is_flag_enabled",
+            side_effect=lambda key: not prevented,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk._resolve_connector",
+            return_value=MagicMock(),
+        ) as resolve_connector,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_value_key_candidates",
+            return_value=[],
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk._resolve_via_vdb", return_value="attr"
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk._join_returns_rows",
+            return_value=join_ok,
+        ) as join,
+        patch(
+            "auto_ontology.semantic.semantic_fk._passes_coincidence_guard",
+            return_value=guard_ok,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.merge_semantic_fk", return_value=True
+        ) as merge,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=[],
+        ),
     ):
-        assert semantic_fk.prune_disjoint_semantic_fks("database") == int(pruned)
+        created = semantic_fk.resolve_semantic_fks("database")
+    return created, resolve_connector, join, merge
 
-    assert delete.called is pruned
+
+def test_inferred_fk_is_stored_when_the_join_returns_rows() -> None:
+    created, _connector, join, merge = _run_inferred_resolution(join_ok=True)
+
+    assert created == 1
+    join.assert_called_once()
+    merge.assert_called_once_with("col-1", "attr")
+
+
+def test_inferred_fk_is_dropped_when_the_join_returns_nothing() -> None:
+    created, _connector, _join, merge = _run_inferred_resolution(join_ok=False)
+
+    assert created == 0
+    merge.assert_not_called()
+
+
+def test_inferred_fk_is_dropped_when_the_coincidence_guard_rejects_it() -> None:
+    created, _connector, _join, merge = _run_inferred_resolution(
+        join_ok=True, guard_ok=False
+    )
+
+    assert created == 0
+    merge.assert_not_called()
+
+
+def test_prevented_db_queries_store_the_pick_without_validation() -> None:
+    created, resolve_connector, join, merge = _run_inferred_resolution(
+        join_ok=False, prevented=True
+    )
+
+    assert created == 1
+    resolve_connector.assert_not_called()
+    join.assert_not_called()
+    merge.assert_called_once_with("col-1", "attr")
+
+
+@pytest.mark.parametrize(
+    ("name", "target"),
+    [("customer_id", "customers-id"), ("parent_id", "orders-id")],
+    ids=["other-table", "self-reference"],
+)
+def test_declared_fk_is_trusted_without_a_join(name: str, target: str) -> None:
+    candidates = [
+        {
+            "id": "col-1",
+            "name": name,
+            "table_name": "orders",
+            "table_id": "orders-table",
+            "fk_target_col_id": target,
+        }
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=candidates,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_column_attribute_by_column_id",
+            return_value="attr",
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.merge_semantic_fk", return_value=True
+        ) as merge,
+        patch("auto_ontology.semantic.semantic_fk._join_returns_rows") as join,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=[],
+        ),
+    ):
+        assert semantic_fk.resolve_semantic_fks("database") == 1
+
+    merge.assert_called_once_with("col-1", "attr")
+    join.assert_not_called()
+
+
+def test_declared_fk_onto_the_column_itself_is_rejected() -> None:
+    candidates = [
+        {
+            "id": "col-1",
+            "name": "id",
+            "table_name": "orders",
+            "table_id": "orders-table",
+            "fk_target_col_id": "col-1",
+        }
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=candidates,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.merge_semantic_fk", return_value=True
+        ) as merge,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=[],
+        ),
+    ):
+        assert semantic_fk.resolve_semantic_fks("database") == 0
+
+    merge.assert_not_called()
+
+
+def test_declared_fk_into_a_not_useful_column_is_not_inferred_elsewhere() -> None:
+    candidates = [
+        {
+            "id": "orders-customer-id",
+            "name": "customer_id",
+            "table_name": "orders",
+            "table_id": "orders-table",
+            "fk_target_col_id": "customers-id",
+        }
+    ]
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=candidates,
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.not_useful_column_ids",
+            return_value={"customers-id"},
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk.find_column_attribute_by_column_id"
+        ) as find_attr,
+        patch("auto_ontology.semantic.semantic_fk._build_retriever") as retriever,
+        patch("auto_ontology.semantic.semantic_fk.merge_semantic_fk") as merge,
+        patch(
+            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
+            return_value=[],
+        ),
+    ):
+        assert semantic_fk.resolve_semantic_fks("database") == 0
+
+    find_attr.assert_not_called()
+    retriever.assert_not_called()
+    merge.assert_not_called()
+
+
+def test_build_retriever_reads_embed_settings_when_called(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Settings resolve per call, not at import (`python -m` loads `.env` after)."""
+    monkeypatch.setattr(semantic_fk, "get_semantic_vdb", lambda: MagicMock())
+    monkeypatch.setattr(
+        semantic_fk,
+        "get_embed_params",
+        lambda: SimpleNamespace(
+            model_name="m", embed_invoke_url="http://e", api_key=""
+        ),
+    )
+    assert semantic_fk._build_retriever("db") is None
+
+    monkeypatch.setattr(
+        semantic_fk,
+        "get_embed_params",
+        lambda: SimpleNamespace(
+            model_name="m", embed_invoke_url="http://e", api_key="k"
+        ),
+    )
+    assert semantic_fk._build_retriever("db") is not None

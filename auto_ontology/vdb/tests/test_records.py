@@ -158,7 +158,7 @@ def test_written_rows_come_back_from_a_search(
         "who buys", top_k=5, vdb_kwargs={"where": {"database_name": "shop"}}
     )
 
-    # The caller's _query_with_retry is the only retry on this path, and each
+    # Retriever.query's own retry is the only one on this path, and each
     # attempt is bounded, so a dead endpoint cannot hold a question for long.
     assert sent == [(["who buys"], "query", {"timeout": 60.0, "retries": 0})]
     assert [hit["metadata"]["id"] for hit in hits] == ["customers", "orders"]
@@ -171,3 +171,130 @@ def test_written_rows_come_back_from_a_search(
     assert (
         retriever.query("who buys", vdb_kwargs={"where": {"database_name": "x"}}) == []
     )
+
+
+def _turn(node_id: str, conversation_id: str, axis: int) -> dict:
+    row = build_embed_row(
+        text=f"turn {node_id}",
+        node_id=node_id,
+        label="Conversation",
+        name=node_id,
+        schema_name="",
+        database_name="shared",
+        extra={"conversation_id": conversation_id},
+    )
+    row["metadata"]["embedding"] = _unit(axis)
+    return row
+
+
+def _count(vdb: Any) -> int:
+    with psycopg.connect(vdb.connection_string) as conn:
+        return conn.execute(
+            f"SELECT count(*) FROM vdb.{vdb.collection_name}"
+        ).fetchone()[0]
+
+
+def test_an_upsert_replaces_the_vector_rather_than_adding_a_copy(vdb: Any) -> None:
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]), upsert=True)
+    vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
+
+    assert _count(vdb) == 1
+    with psycopg.connect(vdb.connection_string) as conn:
+        content, vector = conn.execute(
+            f"SELECT langchain_metadata ->> 'id', embedding::text "
+            f"FROM vdb.{vdb.collection_name}"
+        ).fetchone()
+    assert content == "t1"
+    # The second vector, not the first. One row with the right id is also what
+    # a write that did nothing on conflict would leave behind.
+    assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
+
+
+def _row_ids(vdb: Any, node_id: str) -> list[str]:
+    with psycopg.connect(vdb.connection_string) as conn:
+        return [
+            row[0]
+            for row in conn.execute(
+                f"SELECT langchain_id::text FROM vdb.{vdb.collection_name} "
+                "WHERE langchain_metadata ->> 'id' = %s",
+                (node_id,),
+            )
+        ]
+
+
+def test_superseding_spares_a_row_another_writer_added_in_the_meantime(
+    vdb: Any,
+) -> None:
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]))
+    read = _row_ids(vdb, "t1")
+    # Another writer's own vector for the node, appended after the read.
+    vdb.run(to_vdb_records([_turn("t1", "c1", 2)]))
+    vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
+
+    vdb.delete_superseded({"t1": read})
+
+    # The old row is gone; the other writer's and the upserted rows are not.
+    assert len(_row_ids(vdb, "t1")) == 2
+    assert not set(read) & set(_row_ids(vdb, "t1"))
+
+
+def test_superseding_keeps_a_row_that_is_both_read_and_the_upserted_one(
+    vdb: Any,
+) -> None:
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]), upsert=True)
+    read = _row_ids(vdb, "t1")
+    vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
+
+    assert vdb.delete_superseded({"t1": read}) == 0
+
+    assert _row_ids(vdb, "t1") == read
+
+
+def test_superseding_deletes_the_rows_that_were_read_and_spares_the_upserted_one(
+    vdb: Any,
+) -> None:
+    # An old row (random id, written before upserts), its replacement, and a
+    # bystander that is not being replaced.
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0), _turn("t2", "c1", 0)]))
+    read = _row_ids(vdb, "t1")
+    vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
+    assert _count(vdb) == 3
+
+    assert vdb.delete_superseded({"t1": read}) == 1
+
+    assert _count(vdb) == 2
+    with psycopg.connect(vdb.connection_string) as conn:
+        vector = conn.execute(
+            f"SELECT embedding::text FROM vdb.{vdb.collection_name} "
+            "WHERE langchain_metadata ->> 'id' = 't1'"
+        ).fetchone()[0]
+    # The replacement survived, not the old row.
+    assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
+
+
+def test_an_id_is_hashed_as_given(vdb: Any) -> None:
+    """Padding is part of the id everywhere else that reads this metadata, so
+    folding it away here would have one record replace the other."""
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]), upsert=True)
+    vdb.run(to_vdb_records([_turn(" t1", "c1", 1)]), upsert=True)
+
+    assert _count(vdb) == 2
+
+
+def test_a_plain_write_still_appends(vdb: Any) -> None:
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]))
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]))
+
+    assert _count(vdb) == 2
+
+
+def test_clearing_one_conversation_leaves_the_others(vdb: Any) -> None:
+    vdb.run(to_vdb_records([_turn("a", "c1", 0), _turn("b", "c2", 1)]), upsert=True)
+
+    assert vdb.delete_by_conversation("shared", "c1") == 1
+    with psycopg.connect(vdb.connection_string) as conn:
+        left = conn.execute(
+            f"SELECT langchain_metadata ->> 'conversation_id' "
+            f"FROM vdb.{vdb.collection_name}"
+        ).fetchall()
+    assert left == [("c2",)]

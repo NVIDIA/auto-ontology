@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 # JSONB, not a blanket loosening.
 _MAX_EMBEDDED_SAMPLE_LEN = 30
 
+#: Opens the sample values in a ColumnAttribute's vector text. Searched for by
+#: ``auto_ontology.semantic.pii_values`` to find vectors still holding values.
+SAMPLE_VALUES_MARKER = "Sample values:"
+
 # Same idea, but for JSONB columns specifically: their sample_values entries
 # are visit_enter.py's formatted `key [e.g. 'value']` strings (brackets and
 # quotes included), which need more headroom than a bare value does — using
@@ -51,21 +55,33 @@ class SemanticEmbedder:
 
         ``term`` entries: ``{"name", "description", "id"}``.
         ``attrs`` entries include ``name``, ``term_name``, ``source_column``,
-        ``description``, ``id``, and the owning table metadata.
+        ``column_description``, ``family_prefix``, ``id``, and the owning table
+        metadata.
         ``id`` is the catalog ``id`` (UUID) and, when present, lands
         in the embedded row's metadata.
         Returns the number of rows actually written to the VDB.
         """
+        with_embeddings = self.embed_term_rows(term, attrs)
+        if with_embeddings:
+            write_embedded_rows(self.vdb, with_embeddings)
+        return len(with_embeddings)
+
+    def embed_term_rows(
+        self,
+        term: dict[str, Any],
+        attrs: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The rows :meth:`embed_term` would write, embedded but not written."""
         rows = _build_rows(self.database_name, term, attrs)
         if not rows:
-            return 0
+            return []
 
         embedded_df = batch_embed(rows, self.embed_params)
         if embedded_df is None or embedded_df.empty:
             logger.warning(
                 "Inline embed produced no rows for Term %s", term.get("name")
             )
-            return 0
+            return []
 
         with_embeddings = [
             row
@@ -78,10 +94,7 @@ class SemanticEmbedder:
                 len(rows),
                 term.get("name"),
             )
-            return 0
-
-        write_embedded_rows(self.vdb, with_embeddings)
-        return len(with_embeddings)
+        return with_embeddings
 
     def embed_column_attributes(self, attrs: list[dict[str, Any]]) -> int:
         """Embed only ColumnAttribute rows, without rewriting the parent Term row."""
@@ -90,8 +103,6 @@ class SemanticEmbedder:
 
 def build_semantic_embedder(
     database_name: str,
-    *,
-    reset: bool,
 ) -> SemanticEmbedder | None:
     """Construct an embedder bound to the semantic VDB, or None when disabled."""
     api_key = resolve("EMBED", "API_KEY")
@@ -107,7 +118,7 @@ def build_semantic_embedder(
         model_name=resolve("EMBED", "MODEL"),
         api_key=api_key,
     )
-    vdb = get_semantic_vdb(database_name=database_name, reset=reset)
+    vdb = get_semantic_vdb()
     return SemanticEmbedder(
         database_name=database_name,
         embed_params=embed_params,
@@ -200,7 +211,7 @@ def _format_sample_values(raw: Any, data_type: str | None = None) -> str:
     values = stringify_sample_values(raw, max_len=max_len)
     if not values:
         return ""
-    return " Sample values: " + ", ".join(values) + "."
+    return f" {SAMPLE_VALUES_MARKER} " + ", ".join(values) + "."
 
 
 def _build_rows(
@@ -242,10 +253,16 @@ def _build_rows(
         if not attr_name:
             continue
         owner = a.get("term_name") or term_name or ""
+        family = a.get("family_prefix")
+        family_suffix = f", family {family}" if family else ""
         sample_block = _format_sample_values(a.get("sample_values"), a.get("datatype"))
+        # The column's description, never the attribute's: the attribute's is
+        # written after FK resolution from its links, and editing it must not
+        # move the vector.
         text = (
-            f"ColumnAttribute: {attr_name} of Term {owner}{synonym_suffix}. "
-            f"{a.get('description') or ''}"
+            f"ColumnAttribute: {attr_name} of Term {owner}{synonym_suffix}"
+            f"{family_suffix}. "
+            f"{a.get('column_description') or ''}"
             f"{sample_block}"
         ).strip()
         path = (

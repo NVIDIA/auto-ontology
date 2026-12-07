@@ -14,7 +14,9 @@ import {
 	type ClipboardEvent,
 	type KeyboardEvent,
 } from 'react';
+import { Icon, IconName } from '@/common/icons';
 import { Text } from '@/common/Text';
+import { isImeComposing } from '@/lib/imeComposition';
 
 export type TagInputHandle = {
 	/** Forces any pending text in the input to be committed as a tag. */
@@ -41,6 +43,8 @@ export type TagInputProps = {
 	/** Optional custom validator; return false to reject the tag. */
 	validate?: (tag: string) => boolean;
 	autoFocus?: boolean;
+	/** Draw the tags and field in the design system's catalog style. */
+	catalog?: boolean;
 };
 
 const DEFAULT_COMMIT_KEYS = ['Enter', ',', ';', 'Tab'] as const;
@@ -73,6 +77,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 		maxTags,
 		validate,
 		autoFocus = false,
+		catalog = false,
 	},
 	ref,
 ) {
@@ -133,6 +138,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 	);
 
 	const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+		if (isImeComposing(e)) return;
 		if (commitKeySet.has(e.key)) {
 			// Tab should only commit when there is a pending draft, otherwise let it
 			// move focus naturally so the user can leave the field.
@@ -168,45 +174,64 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 	return (
 		<div
 			className={[
-				'flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-md border bg-white px-2 py-1.5 text-sm transition-colors dark:bg-zinc-900',
+				catalog
+					? 'flex flex-wrap items-center gap-1 text-sm'
+					: 'flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-md border bg-surface-default px-2 py-1.5 text-sm transition-colors dark:bg-zinc-900',
 				disabled
 					? 'cursor-not-allowed border-zinc-200 bg-zinc-50 opacity-70 dark:border-zinc-700 dark:bg-zinc-900/60'
-					: 'border-zinc-300 focus-within:border-[#76b900] focus-within:ring-2 focus-within:ring-[#76b900]/30 dark:border-zinc-600',
+					: catalog
+						? ''
+						: 'border-zinc-300 focus-within:border-action focus-within:ring-2 focus-within:ring-action/30 dark:border-zinc-600',
 			].join(' ')}
 			onClick={() => inputRef.current?.focus()}
 			role="group"
 			aria-label={ariaLabel}
 		>
-			{value.map((tag, idx) => (
-				<span
-					// Tags must allow duplicates conceptually, but we dedup. Use `tag-idx`
-					// as a stable-ish key while still tolerating repeated text content.
-					key={`${tag}-${idx}`}
-					className="inline-flex max-w-[min(24rem,100%)] items-center gap-1 rounded-md border border-[#76b900]/40 bg-[#76b900]/10 px-2 py-0.5 text-xs font-medium text-[#3f6b00] dark:border-[#76b900]/40 dark:bg-[#76b900]/15 dark:text-[#cdeb86]"
-				>
-					<Text text={tag} />
-					{!disabled && (
+			{value.map((tag, idx) =>
+				catalog ? (
+					// "AO-IL Tags" with "Close X small": an unclickable chip, removed by its X.
+					<span
+						key={`${tag}-${idx}`}
+						className="inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] pl-2 text-sm text-action transition-colors hover:bg-action-fill hover:text-on-action"
+					>
+						<Text text={tag} />
 						<button
 							type="button"
+							disabled={disabled}
+							aria-label={`Remove ${tag}`}
 							onClick={(ev) => {
 								ev.stopPropagation();
 								removeAt(idx);
 							}}
-							aria-label={`Remove ${tag}`}
-							className="-mr-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-[#3f6b00] transition-colors hover:bg-[#76b900]/25 hover:text-[#2c4d00] dark:text-[#cdeb86] dark:hover:bg-[#76b900]/30"
+							className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center"
 						>
-							<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
-								<path
-									d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5"
-									stroke="currentColor"
-									strokeWidth="1.5"
-									strokeLinecap="round"
-								/>
-							</svg>
+							<Icon name={IconName.CloseXSmall} className="h-6 w-6" />
 						</button>
-					)}
-				</span>
-			))}
+					</span>
+				) : (
+					<span
+						// Tags must allow duplicates conceptually, but we dedup. Use `tag-idx`
+						// as a stable-ish key while still tolerating repeated text content.
+						key={`${tag}-${idx}`}
+						className="inline-flex max-w-[min(24rem,100%)] items-center gap-1 rounded-md border border-action/40 bg-action/10 px-2 py-0.5 text-xs font-medium text-action-fill-hover dark:bg-action/15"
+					>
+						<Text text={tag} />
+						{!disabled && (
+							<button
+								type="button"
+								onClick={(ev) => {
+									ev.stopPropagation();
+									removeAt(idx);
+								}}
+								aria-label={`Remove ${tag}`}
+								className="-mr-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-action-fill-hover transition-colors hover:bg-action/25 dark:hover:bg-action/30"
+							>
+								<Icon name={IconName.CloseXSmall} className="h-6 w-6" aria-hidden />
+							</button>
+						)}
+					</span>
+				),
+			)}
 			<input
 				ref={inputRef}
 				id={id}
@@ -220,7 +245,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 				onBlur={handleBlur}
 				placeholder={value.length === 0 ? placeholder : ''}
 				aria-label={ariaLabel ?? 'Add tag'}
-				className="min-w-[6rem] flex-1 border-0 bg-transparent px-1 py-0.5 text-sm text-heading outline-none placeholder:text-secondary disabled:cursor-not-allowed dark:text-zinc-100"
+				className="min-w-[6rem] flex-1 border-0 bg-transparent px-1 py-0.5 text-sm text-heading outline-none placeholder:text-secondary disabled:cursor-not-allowed"
 			/>
 		</div>
 	);

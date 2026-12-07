@@ -7,6 +7,7 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
+import { Icon, IconName } from '@/common/icons';
 
 export type BackPanelLayoutProps = {
 	panel: ReactNode;
@@ -39,53 +40,11 @@ const PanelCollapseToggle = ({
 		onClick={onToggle}
 		aria-label={collapsed ? expandAriaLabel : collapseAriaLabel}
 	>
-		<svg
-			width="16"
-			height="16"
-			viewBox="0 0 16 16"
-			fill="none"
-			xmlns="http://www.w3.org/2000/svg"
-		>
-			{collapsed ? (
-				<>
-					<path
-						d="M6 3L11 8L6 13"
-						stroke="currentColor"
-						strokeWidth="1.5"
-						strokeLinecap="round"
-						strokeLinejoin="round"
-					/>
-					<line
-						x1="13.25"
-						y1="3"
-						x2="13.25"
-						y2="13"
-						stroke="currentColor"
-						strokeWidth="1.5"
-						strokeLinecap="round"
-					/>
-				</>
-			) : (
-				<>
-					<path
-						d="M10 3L5 8L10 13"
-						stroke="currentColor"
-						strokeWidth="1.5"
-						strokeLinecap="round"
-						strokeLinejoin="round"
-					/>
-					<line
-						x1="2.75"
-						y1="3"
-						x2="2.75"
-						y2="13"
-						stroke="currentColor"
-						strokeWidth="1.5"
-						strokeLinecap="round"
-					/>
-				</>
-			)}
-		</svg>
+		<Icon
+			name={collapsed ? IconName.CollapseRight : IconName.CollapseLeft}
+			className="h-6 w-6"
+			aria-hidden
+		/>
 	</Button>
 );
 
@@ -104,9 +63,9 @@ export const BackPanelLayout = ({
 	const toggleCollapsed = useCallback(() => setCollapsed((c) => !c), []);
 
 	return (
-		<div className={`flex h-full w-full bg-white dark:bg-zinc-950 ${className}`}>
+		<div className={`flex h-full w-full bg-surface-default dark:bg-[#0b0b0d] ${className}`}>
 			<aside
-				className={`flex h-full shrink-0 flex-col border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 ${collapsed ? collapsedWidthClass : expandedWidthClass}`}
+				className={`flex h-full shrink-0 flex-col border-r border-zinc-200 bg-surface-default dark:border-zinc-800 dark:bg-zinc-950 ${collapsed ? collapsedWidthClass : expandedWidthClass}`}
 			>
 				{collapsed ? (
 					<div className="flex h-full w-8 min-w-[32px] flex-col items-center bg-transparent pt-1">

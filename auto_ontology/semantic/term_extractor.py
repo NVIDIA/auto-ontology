@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
-import re
+import logging
+import unicodedata
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from auto_ontology.semantic.deterministic import to_term_name
+from auto_ontology.semantic.deterministic import _is_word_char, to_term_name
 from auto_ontology.semantic.domain import DomainSummary
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
@@ -27,8 +28,27 @@ from auto_ontology.semantic.models import (
     TermProposal,
 )
 
+logger = logging.getLogger(__name__)
+
 _INVALID = {"unnamed", "unknown", "none", ""}
-_LABEL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*(?: [A-Za-z][A-Za-z0-9]*)*$")
+
+
+def _is_display_label(label: str) -> bool:
+    """Words of letters, digits and marks in any script, single-spaced, each
+    starting with a letter, and the first not lowercase.
+
+    For ASCII this is the old ``^[A-Z][A-Za-z0-9]*( [A-Za-z][A-Za-z0-9]*)*$``.
+    It also accepts ``Numéro Client`` and ``受注``, which that pattern threw
+    away. Scripts without letter case pass the capitalisation rule because
+    their letters are never lowercase.
+    """
+    words = label.split(" ")
+    return (
+        all(word and word[0].isalpha() for word in words)
+        and all(_is_word_char(char) for word in words for char in word)
+        and not words[0][0].islower()
+    )
+
 
 _SYSTEM = """\
 You propose business Terms for a relational table and assign candidate columns \
@@ -79,14 +99,14 @@ Do NOT infer, guess, or add any name that is not directly written in the descrip
 
 
 def _normalize_label(name: str, *, fallback: str) -> str:
-    cleaned = name.strip()
-    if cleaned.lower() in _INVALID or not _LABEL_RE.match(cleaned):
+    cleaned = unicodedata.normalize("NFC", name.strip())
+    if cleaned.lower() in _INVALID or not _is_display_label(cleaned):
         return fallback
     return to_term_name(cleaned)
 
 
 def _format_spec_line(spec: ColumnAttributeSpec) -> str:
-    desc = f" — {spec.description}" if spec.description else ""
+    desc = f" — {spec.column_description}" if spec.column_description else ""
     return f"  - source_column={spec.source_column} ({spec.datatype}){desc}"
 
 
@@ -109,7 +129,18 @@ def apply_display_names_to_specs(
 def _fallback_result(
     table: dict[str, Any],
     specs: list[ColumnAttributeSpec],
+    reason: str,
 ) -> TableTermsResult:
+    """One Term named after the table, holding every candidate column.
+
+    A placeholder, not meaning: the result carries *reason* so the Term is
+    stored as a fallback rather than passed off as the model's proposal.
+    """
+    logger.warning(
+        "Term extraction for table %s fell back to a placeholder Term: %s",
+        table["name"],
+        reason,
+    )
     name = to_term_name(table["name"])
     attributes = [
         TermAttributeAssignment(
@@ -125,7 +156,8 @@ def _fallback_result(
                 description=f"Business entity represented by table {table['name']}",
                 attributes=attributes,
             )
-        ]
+        ],
+        fallback_reason=reason,
     )
     apply_display_names_to_specs(result, specs)
     return result
@@ -181,7 +213,7 @@ def _sanitize_result(
         )
 
     if not sanitized_terms:
-        return _fallback_result(table, specs)
+        return _fallback_result(table, specs, "no proposed Term survived validation")
 
     # Any unassigned columns fall back to the first Term.
     primary = sanitized_terms[0]
@@ -205,7 +237,7 @@ def _extract_synonyms(description: str) -> list[str]:
     if not description:
         return []
     result = invoke_with_structured_output(
-        get_llm_client(temperature=0.0, max_tokens=1024),
+        get_llm_client(temperature=0.0, max_tokens=4096),
         [
             SystemMessage(content=_SYNONYM_SYSTEM),
             HumanMessage(content=f"Description: {description}"),
@@ -226,7 +258,7 @@ def extract_term(
 ) -> TableTermsResult:
     """Propose one or more Terms and assign candidate column attributes to each."""
     if not specs:
-        return _fallback_result(table, specs)
+        return _fallback_result(table, specs, "no candidate columns")
 
     description = table.get("description") or ""
 
@@ -250,7 +282,7 @@ def extract_term(
         RawTableTermsResult,
     )
     if result is None:
-        return _fallback_result(table, specs)
+        return _fallback_result(table, specs, "the model returned no structured result")
 
     table_result = _sanitize_result(result, table=table, specs=specs)
 

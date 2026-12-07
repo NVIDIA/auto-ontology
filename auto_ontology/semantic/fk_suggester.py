@@ -26,7 +26,7 @@ from auto_ontology.semantic.models import (
 logger = logging.getLogger(__name__)
 
 _SYSTEM = """\
-You review relational table metadata and produce three outputs:
+You review relational table metadata and produce four outputs:
 
 1. fk_suggestions — columns that are likely foreign keys but are not already declared as
    FOREIGN_KEY or primary-key columns.
@@ -67,6 +67,12 @@ You review relational table metadata and produce three outputs:
 
    Be conservative. Multiple foreign keys alone do not make a table a junction table.
 
+4. not_useful_column_names — columns from "All table columns" whose provided description
+   explicitly states that the column carries no useful information, in any wording: for
+   example "not useful", "useless", "irrelevant", "meaningless", "no meaning", "ignore this
+   column". Decide from the description text only — never from the column name, type, or
+   sample values, and never because a description is short, vague, or missing. Usually empty.
+
 The is_unique marker comes from sampled column profiling. A column marked is_unique: false
 contains repeated values, so it cannot be the table's own primary key. Never include it in
 pk_column_names. If it is identifier-like, including a bare "id", evaluate it as a possible
@@ -74,7 +80,7 @@ foreign key using its name, type, description, and samples. Non-uniqueness alone
 that a non-identifier attribute is a foreign key."""
 
 
-def _pk_column_names(table: dict[str, Any]) -> set[str]:
+def declared_pk_column_names(table: dict[str, Any]) -> set[str]:
     pk = table.get("pk") or []
     if isinstance(pk, str):
         return {pk} if pk else set()
@@ -128,7 +134,7 @@ def suggest_potential_foreign_keys(
     """
     columns = ctx.get("columns", [])
     fks = ctx.get("fks", [])
-    pk_names = _pk_column_names(table)
+    pk_names = declared_pk_column_names(table)
     known_fk_names = fk_source_columns(fks)
     excluded = pk_names | known_fk_names
     candidates = _candidate_columns(columns, excluded=excluded)
@@ -188,13 +194,26 @@ def suggest_potential_foreign_keys(
     if result is None:
         return PotentialFkResult()
 
+    column_names = {col.get("name") for col in columns}
+    # A declared key is a join the catalog already knows; flagging it would
+    # cut every table that references it off from this one.
+    declared_keys = (
+        pk_names
+        | known_fk_names
+        | {col.get("name") for col in columns if col.get("is_foreign_key_target")}
+    )
+    not_useful = {
+        name
+        for raw_name in result.not_useful_column_names
+        if (name := raw_name.strip()) in column_names and name not in declared_keys
+    }
     llm_pk_names = {
         name
         for raw_name in result.pk_column_names
         if (name := raw_name.strip())
         and (profiling.get(name) or {}).get("is_unique") is not False
-    }
-    allowed = {col["name"] for col in candidates}
+    } - not_useful
+    allowed = {col["name"] for col in candidates} - not_useful
     filtered: list[PotentialFkSuggestion] = []
     seen: set[str] = set()
     for item in result.fk_suggestions:
@@ -207,7 +226,7 @@ def suggest_potential_foreign_keys(
         )
     for col in candidates:
         name = col.get("name", "")
-        if name in seen:
+        if name in seen or name in not_useful:
             continue
         is_unique = (profiling.get(name) or {}).get("is_unique")
         if (
@@ -228,6 +247,10 @@ def suggest_potential_foreign_keys(
 
     return PotentialFkResult(
         suggestions=filtered,
+        pk_column_names=sorted(
+            name for name in llm_pk_names if name in column_names and name not in seen
+        ),
         is_junction_table=result.is_junction_table,
         junction_table_rationale=result.junction_table_rationale.strip(),
+        not_useful_column_names=sorted(not_useful),
     )

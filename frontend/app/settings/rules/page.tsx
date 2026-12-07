@@ -16,8 +16,9 @@ import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import { SkeletonRows } from '@/common/Skeleton';
+import { ProductSpinner } from '@/common/Spinner';
 import { ButtonTheme, Size } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -32,7 +33,7 @@ import { RuleAuthor } from './RuleAuthor';
 const SEARCH_DEBOUNCE_MS = 1000;
 
 /** The radio the export form draws, which these are the only others of. */
-const RADIO_CLASSNAME = 'mt-0.5 h-4 w-4 border-zinc-300 text-[#76b900] focus:ring-[#76b900]/30';
+const RADIO_CLASSNAME = 'mt-0.5 h-4 w-4 border-zinc-200 text-action focus:ring-action/30';
 
 // What a delete does about the labels the rule applied. Two answers, both
 // defensible, which is why it is asked rather than decided here: the labels are
@@ -130,6 +131,11 @@ export default function RulesSettingsPage() {
 		reload,
 	} = useInfiniteList(fetchRulesPage, { itemKey: (rule) => rule.id });
 
+	// True until the first page has landed (or failed), and never again after.
+	const [firstLoadDone, setFirstLoadDone] = useState(false);
+	if (!firstLoadDone && !loading && (hasLoaded || error != null)) setFirstLoadDone(true);
+	const initialLoading = !firstLoadDone;
+
 	// A rule is created in the search dialog, and the answer is an id alone — so
 	// the card it added is read back from the first page rather than assembled
 	// from what was posted.
@@ -200,9 +206,9 @@ export default function RulesSettingsPage() {
 	};
 
 	return (
-		<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
+		<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-system ">
 			<InfiniteScroll
-				className="flex-1 px-7 py-6 sm:px-10 sm:py-7"
+				className="flex flex-1 flex-col p-10"
 				onLoadMore={loadMore}
 				isLoading={isLoadingMore}
 				hasMore={hasMore}
@@ -210,157 +216,173 @@ export default function RulesSettingsPage() {
 				// keeps the cards already loaded and gets its own retry control.
 				error={rules.length > 0 ? error : null}
 			>
-				<div className="w-full space-y-5">
-					<h1 className="text-base font-semibold text-heading dark:text-zinc-100">
-						Rules
-					</h1>
+				<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col gap-5">
+					{initialLoading ? (
+						// Nothing of the page is shown until the first list is known: the
+						// title, search and cards, or the empty state, would flash and then
+						// be swapped out. Later reloads (search) keep the page.
+						<div className="flex flex-1 items-center justify-center">
+							<ProductSpinner aria-label="Loading rules" />
+						</div>
+					) : (
+						<>
+							<div className="flex items-center gap-3">
+								<Icon
+									name={IconName.Lightning}
+									className="h-6 w-6 shrink-0 text-body"
+								/>
+								<h1 className="text-xl font-semibold text-heading">Rules</h1>
+							</div>
 
-					{/* A box for narrowing a list, so there is none until there is a
+							{/* A box for narrowing a list, so there is none until there is a
 					    list: the empty state is a page about making the first rule,
 					    and a search over nothing is one more control to read past.
 					    It survives a query that matches nothing, though — that list
 					    is empty *because* of the box, and taking it away would leave
 					    no way to clear the query and get the rules back. */}
-					{hasLoaded && (rules.length > 0 || debouncedQuery !== '') ? (
-						<SearchInput
-							value={query}
-							onChange={setQuery}
-							placeholder="Search Rules…"
-							aria-label="Search rules"
-							className="w-full"
-						/>
-					) : null}
+							{hasLoaded && (rules.length > 0 || debouncedQuery !== '') ? (
+								<InputsSearch
+									value={query}
+									onChange={setQuery}
+									placeholder="Search Rules…"
+									aria-label="Search rules"
+									className="w-full"
+								/>
+							) : null}
 
-					{!loading && error != null && rules.length === 0 ? (
-						<div className="rounded-lg border border-red-200/90 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200">
-							{error}
-						</div>
-					) : null}
+							{!loading && error != null && rules.length === 0 ? (
+								<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+									{error}
+								</div>
+							) : null}
 
-					{loading ? (
-						<div className="py-2" role="status" aria-label="Loading rules">
-							<SkeletonRows rows={4} />
-						</div>
-					) : null}
+							{loading ? (
+								<div className="py-2" role="status" aria-label="Loading rules">
+									<SkeletonRows rows={4} />
+								</div>
+							) : null}
 
-					{!loading && error == null && rules.length === 0 ? (
-						<EmptyState
-							variant={EmptyStateVariant.Dashed}
-							illustration={<Placeholders.NoRules />}
-							title={
-								debouncedQuery
-									? 'No Rules Match Your Search'
-									: 'No Rules Created Yet'
-							}
-							description={
-								debouncedQuery
-									? undefined
-									: 'Rules are created on the Discovery page. Search for the items you would like to tag, then create a new rule from the results.'
-							}
-							action={
-								debouncedQuery
-									? undefined
-									: {
-											label: 'Go to Discovery',
-											onClick: () => router.push('/discovery'),
-										}
-							}
-						/>
-					) : null}
+							{!loading && error == null && rules.length === 0 ? (
+								<EmptyState
+									variant={EmptyStateVariant.Dashed}
+									illustration={<Placeholders.NoRules />}
+									title={
+										debouncedQuery
+											? 'No Rules Match Your Search'
+											: 'No Rules Created Yet'
+									}
+									description={
+										debouncedQuery
+											? undefined
+											: 'Rules are created on the Discovery page. Search for the items you would like to tag, then create a new rule from the results.'
+									}
+									action={
+										debouncedQuery
+											? undefined
+											: {
+													label: 'Go to Discovery',
+													shadow: false,
+													onClick: () => router.push('/discovery'),
+												}
+									}
+								/>
+							) : null}
 
-					{rules.length > 0 ? (
-						<ul className="space-y-3">
-							{rules.map((rule) => (
-								<li
-									key={rule.id}
-									className="rounded-lg border border-zinc-200/90 bg-white/90 shadow-sm ring-1 ring-zinc-950/[0.04] dark:border-zinc-700/90 dark:bg-zinc-950/50 dark:ring-white/[0.06]"
-								>
-									<div className="flex items-center gap-2 px-4 py-3">
-										<Icon
-											name={IconName.Lightning}
-											className="h-4 w-4 shrink-0 text-body dark:text-zinc-300"
-										/>
-										<span className="min-w-0 flex-1 truncate text-sm font-semibold text-heading dark:text-zinc-100">
-											{rule.name}
-										</span>
-										<div className="relative w-[26px] shrink-0">
-											<PopoverMenu
-												items={[
-													{
-														label: 'Information',
-														icon: (
-															<Icon
-																name={IconName.Exploration}
-																className="h-3.5 w-3.5"
-															/>
-														),
-														onClick: () => setInformation(rule),
-													},
-													{
-														label: 'Rename Rule',
-														icon: (
-															<Icon
-																name={IconName.Pencil}
-																className="h-3.5 w-3.5"
-															/>
-														),
-														onClick: () => openRename(rule),
-													},
-													{
-														label: 'Delete Rule',
-														icon: (
-															<Icon
-																name={IconName.Trash}
-																className="h-3.5 w-3.5"
-															/>
-														),
-														onClick: () => {
-															setDeleteError(null);
-															// Back to the default, so the
-															// choice made about one rule is
-															// not inherited by the next.
-															setKeepTags(false);
-															setConfirmDelete(rule);
-														},
-														danger: true,
-													},
-												]}
-												trigger={({ toggle }) => (
-													<Button
-														theme={ButtonTheme.IconNeutral}
-														size={Size.SMALL}
-														iconOnly
-														type="button"
-														onClick={toggle}
-														aria-label={`Actions for ${rule.name}`}
-													>
-														<Icon
-															name={IconName.DotsVertical}
-															className="h-4 w-4"
-														/>
-													</Button>
-												)}
-											/>
-										</div>
-									</div>
-									<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-200/90 px-4 py-2.5 text-xs text-secondary dark:border-zinc-700/90 dark:text-zinc-400">
-										<Icon
-											name={IconName.Users}
-											className="h-3.5 w-3.5 shrink-0"
-										/>
-										<span>Created By</span>
-										<RuleAuthor author={rule.created_by_user} />
-										<span className="ml-auto flex items-center gap-3">
-											<span>Last Modified</span>
-											<span className="text-body dark:text-zinc-300">
-												{formatDate(rule.modified)}
-											</span>
-										</span>
-									</div>
-								</li>
-							))}
-						</ul>
-					) : null}
+							{rules.length > 0 ? (
+								<ul className="space-y-3">
+									{rules.map((rule) => (
+										<li
+											key={rule.id}
+											className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+										>
+											<div className="flex items-center gap-2 px-4 py-3">
+												<Icon
+													name={IconName.Lightning}
+													className="h-6 w-6 shrink-0 text-body"
+												/>
+												<span className="min-w-0 flex-1 truncate text-sm font-semibold text-heading">
+													{rule.name}
+												</span>
+												<div className="relative w-[26px] shrink-0">
+													<PopoverMenu
+														items={[
+															{
+																label: 'Information',
+																icon: (
+																	<Icon
+																		name={IconName.Exploration}
+																		className="h-6 w-6"
+																	/>
+																),
+																onClick: () => setInformation(rule),
+															},
+															{
+																label: 'Rename Rule',
+																icon: (
+																	<Icon
+																		name={IconName.Pencil}
+																		className="h-6 w-6"
+																	/>
+																),
+																onClick: () => openRename(rule),
+															},
+															{
+																label: 'Delete Rule',
+																icon: (
+																	<Icon
+																		name={IconName.Trash}
+																		className="h-6 w-6"
+																	/>
+																),
+																onClick: () => {
+																	setDeleteError(null);
+																	// Back to the default, so the
+																	// choice made about one rule is
+																	// not inherited by the next.
+																	setKeepTags(false);
+																	setConfirmDelete(rule);
+																},
+																danger: true,
+															},
+														]}
+														trigger={({ toggle }) => (
+															<Button
+																theme={ButtonTheme.IconNeutral}
+																size={Size.SMALL}
+																iconOnly
+																type="button"
+																onClick={toggle}
+																aria-label={`Actions for ${rule.name}`}
+															>
+																<Icon
+																	name={IconName.DotsVertical}
+																	className="h-6 w-6"
+																/>
+															</Button>
+														)}
+													/>
+												</div>
+											</div>
+											<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-200/90 px-4 py-2.5 text-xs text-secondary dark:border-zinc-700/90">
+												<Icon
+													name={IconName.Users}
+													className="h-6 w-6 shrink-0"
+												/>
+												<span>Created By</span>
+												<RuleAuthor author={rule.created_by_user} />
+												<span className="ml-auto flex items-center gap-3">
+													<span>Last Modified</span>
+													<span className="text-body">
+														{formatDate(rule.modified)}
+													</span>
+												</span>
+											</div>
+										</li>
+									))}
+								</ul>
+							) : null}
+						</>
+					)}
 				</div>
 			</InfiniteScroll>
 
@@ -381,12 +403,9 @@ export default function RulesSettingsPage() {
 				<div>
 					<label
 						htmlFor="rule-name"
-						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading dark:text-zinc-100"
+						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading"
 					>
-						<Icon
-							name={IconName.Lightning}
-							className="h-4 w-4 text-secondary dark:text-zinc-400"
-						/>
+						<Icon name={IconName.Lightning} className="h-6 w-6 text-secondary" />
 						Rule Name
 					</label>
 					<input
@@ -395,18 +414,18 @@ export default function RulesSettingsPage() {
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 						placeholder="Type Rule Name"
-						className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500"
+						className="w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 					/>
 					{/* The tags and the search are on the information card, and are not
 					    editable — worth saying inside the dialog that changes the one
 					    thing about a rule that is. */}
-					<p className="mt-1.5 text-xs text-secondary dark:text-zinc-400">
+					<p className="mt-1.5 text-xs text-secondary">
 						Renaming does not change what the rule matches or the tags it applies.
 					</p>
 				</div>
 
 				{renameError ? (
-					<div className="rounded-lg border border-red-200/90 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
 						{renameError}
 					</div>
 				) : null}
@@ -432,7 +451,7 @@ export default function RulesSettingsPage() {
 						<>
 							<p>{`Are you sure you want to delete "${confirmDelete.name}"? This action cannot be undone.`}</p>
 							<fieldset className="mt-4">
-								<legend className="text-xs font-medium text-heading dark:text-zinc-200">
+								<legend className="text-xs font-semibold text-heading">
 									The tags this rule applied
 								</legend>
 								<div className="mt-2 space-y-2">
@@ -450,10 +469,10 @@ export default function RulesSettingsPage() {
 												className={RADIO_CLASSNAME}
 											/>
 											<span>
-												<span className="block text-sm font-medium text-heading dark:text-zinc-100">
+												<span className="block text-sm font-semibold text-heading">
 													{option.label}
 												</span>
-												<span className="block text-xs text-secondary dark:text-zinc-400">
+												<span className="block text-xs text-secondary">
 													{option.description}
 												</span>
 											</span>
