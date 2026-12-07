@@ -30,13 +30,33 @@ FROM $BASE_IMG:$BASE_IMG_TAG AS base-node
 ARG NODE_MAJOR
 # The pinned base image predates later Ubuntu security fixes (libssl3, ...),
 # so apply them first; every later stage builds on this one.
-RUN apt-get update \
+RUN --mount=type=secret,id=build_ca,required=false \
+    apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && if [ -f /run/secrets/build_ca ]; then \
+      cp /run/secrets/build_ca /usr/local/share/ca-certificates/build-ca.crt; \
+      update-ca-certificates; \
+    fi \
  && curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
  && apt-get install -y --no-install-recommends nodejs \
+ # Node is installed, so the package repository is not needed by the image.
+ # Leaving it configured would make every later apt-get update depend on
+ # NodeSource TLS, including stages that only install OS packages.
+ && rm -f /etc/apt/sources.list.d/nodesource.list \
+          /etc/apt/sources.list.d/nodesource.sources \
+          /etc/apt/preferences.d/nodejs \
+          /etc/apt/preferences.d/nsolid \
+          /usr/share/keyrings/nodesource.gpg \
+ && sed -i '/deb\.nodesource\.com/d' /etc/apt/sources.list \
  && apt-get purge -y --auto-remove curl gnupg \
  && rm -rf /var/lib/apt/lists/*
+
+# Package postinstall hooks such as Prisma download native tools with Node's
+# HTTPS client. Trust the operating system's CA bundle as well as Node's
+# bundled roots so corporate TLS interception and newer certificate chains work
+# without disabling certificate verification.
+ENV NODE_USE_SYSTEM_CA=1
 
 ############################
 # Stage 1: deps
@@ -59,7 +79,12 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY prisma ./prisma
 
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
-    pnpm install --frozen-lockfile
+    --mount=type=secret,id=build_ca,required=false \
+    if [ -f /run/secrets/build_ca ]; then \
+      NODE_EXTRA_CA_CERTS=/run/secrets/build_ca pnpm install --frozen-lockfile; \
+    else \
+      pnpm install --frozen-lockfile; \
+    fi
 
 ############################
 # Stage 2: builder

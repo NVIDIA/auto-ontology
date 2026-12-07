@@ -11,6 +11,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	columns_sample_values_enabled: true,
 	distinct_value_probing_enabled: true,
 	description_generation_enabled: true,
+	clickhouse_query_history_enabled: true,
 	date_time_format_detection_enabled: true,
 	pii_detection_enabled: false,
 	table_sql_attributes_enabled: false,
@@ -27,6 +28,27 @@ export const FEATURE_FLAG_DEFAULTS = {
 };
 
 export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;
+
+export const FEATURE_FLAG_ENV_ALIASES = {
+	data_profiling_enabled: null,
+	columns_sample_values_enabled: null,
+	distinct_value_probing_enabled: null,
+	description_generation_enabled: null,
+	clickhouse_query_history_enabled: "CLICKHOUSE_QUERY_HISTORY",
+	date_time_format_detection_enabled: null,
+	pii_detection_enabled: null,
+	table_sql_attributes_enabled: null,
+	sql_attributes_from_history_enabled: null,
+	junction_tables_enabled: null,
+	bridge_tables_enabled: null,
+	term_families_enabled: null,
+	semantic_fk_validation_enabled: null,
+	custom_analysis_enabled: null,
+	semantic_compilation_enabled: null,
+	visualization_enabled: null,
+	kumo_prediction_enabled: null,
+	conversation_verify_enabled: null,
+} satisfies Record<FeatureFlagKey, string | null>;
 
 export interface FeatureFlagDetails {
 	name: string;
@@ -59,6 +81,12 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Catalog Ingest",
 		category: "Structured - population",
 		description: "LLM writes descriptions for tables and columns.",
+	},
+	clickhouse_query_history_enabled: {
+		name: "ClickHouse Query History",
+		group: "Catalog Ingest",
+		category: "Structured - population",
+		description: "Reads recent successful ClickHouse queries from system.query_log to suggest SQL attributes.",
 	},
 	date_time_format_detection_enabled: {
 		name: "Date Time Fields - Date Format",

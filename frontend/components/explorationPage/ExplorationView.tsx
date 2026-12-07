@@ -20,6 +20,7 @@ import { Icon, IconName } from '@/common/icons';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { InputsSearch } from '@/common/InputsSearch';
 import { Text } from '@/common/Text';
+import { Toggle } from '@/common/Toggle';
 import {
 	ColumnAttributesModal,
 	DataDetailsModal,
@@ -55,6 +56,12 @@ import { ExplorationLoader } from './ExplorationLoader';
 import { ActiveTermCard, buildSemanticGraph } from './ExplorationSemantic';
 
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
+
+const GRAPH_LOAD_ATTEMPTS = 3;
+
+const isTransientGraphFailure = (message: string | undefined): boolean =>
+	message == null ||
+	/status code (429|5\d\d)|fetch failed|ECONNRESET|socket|network error/i.test(message);
 
 // Prefix for the "origin" id under which a clicked semantic edge's
 // transient Table/Column/ColumnAttribute hop nodes are grafted onto the
@@ -191,10 +198,20 @@ export const ExplorationView = () => {
 	const searchParams = useSearchParams();
 	const semanticId = searchParams.get('semanticId');
 	const dataId = searchParams.get('dataId');
-	const layer: ExplorationLayer =
+	const layerFromUrl: ExplorationLayer =
 		dataId != null || searchParams.get('view') === 'data'
 			? ExplorationLayer.Data
 			: ExplorationLayer.Semantic;
+	// Layer switches update this immediately. The URL remains the source for
+	// deep links and back/forward navigation, but the graph must not wait for
+	// a Next.js route transition before it can start loading Data Objects.
+	const [layerOverride, setLayerOverride] = useState<ExplorationLayer | null>(null);
+	const [syncedLayerFromUrl, setSyncedLayerFromUrl] = useState(layerFromUrl);
+	if (syncedLayerFromUrl !== layerFromUrl) {
+		setSyncedLayerFromUrl(layerFromUrl);
+		setLayerOverride(null);
+	}
+	const layer = layerOverride ?? layerFromUrl;
 	const activeNodeIdFromUrl = layer === ExplorationLayer.Semantic ? semanticId : dataId;
 	const [semanticGraph, setSemanticGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
 	const [dataGraph, setDataGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
@@ -203,6 +220,7 @@ export const ExplorationView = () => {
 	const [semanticError, setSemanticError] = useState<string | null>(null);
 	const [dataError, setDataError] = useState<string | null>(null);
 	const [search, setSearch] = useState('');
+	const [connectedOnly, setConnectedOnly] = useState(false);
 	/** One database id, or null for the unfiltered (500-node) graphs. */
 	const [selectedDatabaseId, setSelectedDatabaseId] = useState<string | null>(null);
 	const [activeNodeId, setActiveNodeId] = useState<string | null>(activeNodeIdFromUrl);
@@ -381,10 +399,18 @@ export const ExplorationView = () => {
 			setDataLoading(true);
 			setDataError(null);
 			try {
-				const response = await explorationApi.getDataExplorationGraph(
-					selectedDatabaseId ?? undefined,
-				);
-				if (cancelled) return;
+				let response: Awaited<ReturnType<typeof explorationApi.getDataExplorationGraph>> | null =
+					null;
+				for (let attempt = 0; attempt < GRAPH_LOAD_ATTEMPTS; attempt++) {
+					response = await explorationApi.getDataExplorationGraph(
+						selectedDatabaseId ?? undefined,
+					);
+					if (!response.error || !isTransientGraphFailure(response.message)) break;
+					if (attempt + 1 < GRAPH_LOAD_ATTEMPTS) {
+						await new Promise((resolve) => window.setTimeout(resolve, 250 * 2 ** attempt));
+					}
+				}
+				if (cancelled || response == null) return;
 				if (response.error) {
 					throw new Error(response.message ?? 'Failed to load data objects');
 				}
@@ -1931,22 +1957,47 @@ export const ExplorationView = () => {
 	const handleToggleLayer = useCallback(() => {
 		setSearch('');
 		clearGraphInteraction();
-		router.replace(
-			layer === ExplorationLayer.Semantic ? '/exploration?view=data' : '/exploration',
-			{ scroll: false },
-		);
+		const nextLayer =
+			layer === ExplorationLayer.Semantic ? ExplorationLayer.Data : ExplorationLayer.Semantic;
+		setLayerOverride(nextLayer);
+		router.replace(nextLayer === ExplorationLayer.Data ? '/exploration?view=data' : '/exploration', {
+			scroll: false,
+		});
 	}, [clearGraphInteraction, layer, router]);
+
+	const handleConnectedOnlyToggle = useCallback(() => {
+		clearGraphInteraction();
+		setConnectedOnly((current) => !current);
+	}, [clearGraphInteraction]);
 
 	const handleDatabaseFilterChange = useCallback(
 		(next: string | null) => {
+			const previousDatabaseId = selectedDatabaseId;
 			setSelectedDatabaseId(next);
 			clearGraphInteraction();
-			router.replace(
-				layer === ExplorationLayer.Data ? '/exploration?view=data' : '/exploration',
-				{ scroll: false },
+			const params = new URLSearchParams(
+				layer === ExplorationLayer.Data ? 'view=data' : '',
 			);
+			if (next !== null) params.set('database', next);
+			const query = params.toString();
+			router.replace(query ? `/exploration?${query}` : '/exploration', { scroll: false });
+			// The database picker controls the active graph. Replacing the URL
+			// can suspend the route while it re-renders; resetting the loaded
+			// key here starts the new graph request without waiting for that
+			// transition. Restoring the prior selection restores its cached key.
+			if (next !== previousDatabaseId) {
+				if (layer === ExplorationLayer.Data) loadedDatabaseIdRef.current = undefined;
+				else loadedSemanticDatabaseIdRef.current = undefined;
+			}
 		},
-		[clearGraphInteraction, layer, router],
+		[
+			clearGraphInteraction,
+			layer,
+			loadedDatabaseIdRef,
+			loadedSemanticDatabaseIdRef,
+			router,
+			selectedDatabaseId,
+		],
 	);
 
 	const handleControllerChange = useCallback((nextController: GraphController | null) => {
@@ -1957,7 +2008,26 @@ export const ExplorationView = () => {
 		setHoveredNodePosition(hoveredNode);
 	}, []);
 
-	const graph = layer === ExplorationLayer.Semantic ? semanticGraph : dataGraph;
+	const graphFromLayer = layer === ExplorationLayer.Semantic ? semanticGraph : dataGraph;
+	const graph = useMemo(() => {
+		if (!connectedOnly) return graphFromLayer;
+		const connectedIds = new Set<string>();
+		graphFromLayer.nodes.forEach((node) => {
+			if (node.relationshipCount > 0) connectedIds.add(node.id);
+		});
+		for (const link of graphFromLayer.links) {
+			connectedIds.add(link.source);
+			connectedIds.add(link.target);
+		}
+		const nodes = graphFromLayer.nodes.filter((node) => connectedIds.has(node.id));
+		const visibleIds = new Set(nodes.map((node) => node.id));
+		return {
+			nodes,
+			links: graphFromLayer.links.filter(
+				(link) => visibleIds.has(link.source) && visibleIds.has(link.target),
+			),
+		};
+	}, [connectedOnly, graphFromLayer]);
 	const loading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
 
@@ -2175,6 +2245,14 @@ export const ExplorationView = () => {
 						)}
 					</div>
 					<ViewToggle layer={layer} onToggle={handleToggleLayer} />
+					<label className="pointer-events-auto flex h-9 items-center gap-2 rounded-lg border border-zinc-200 bg-surface-default px-3 text-xs font-semibold text-body shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+						<Toggle
+							checked={connectedOnly}
+							aria-label="Show only connected objects"
+							onChange={handleConnectedOnlyToggle}
+						/>
+						Connected only
+					</label>
 				</div>
 				<div className="pointer-events-auto flex items-start gap-2">
 					<DatabaseFilter

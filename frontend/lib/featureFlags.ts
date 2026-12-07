@@ -11,9 +11,17 @@
  * OpenAPI generator can import it.
  */
 
-import { FEATURE_FLAG_DEFAULTS, type FeatureFlagKey } from '@/lib/featureFlags.generated';
+import {
+	FEATURE_FLAG_DEFAULTS,
+	FEATURE_FLAG_ENV_ALIASES,
+	type FeatureFlagKey,
+} from '@/lib/featureFlags.generated';
 
-export { FEATURE_FLAG_DEFAULTS, FEATURE_FLAG_DETAILS } from '@/lib/featureFlags.generated';
+export {
+	FEATURE_FLAG_DEFAULTS,
+	FEATURE_FLAG_DETAILS,
+	FEATURE_FLAG_ENV_ALIASES,
+} from '@/lib/featureFlags.generated';
 export type { FeatureFlagDetails, FeatureFlagKey } from '@/lib/featureFlags.generated';
 
 /** Whether `key` names a registered flag; narrows untrusted input such as a request body. */
@@ -53,6 +61,9 @@ export function readFlag(key: FeatureFlagKey, value: string | null | undefined):
 
 	const fromEnv = readEnvFlag(key.toUpperCase());
 	if (fromEnv !== undefined) return fromEnv;
+	const alias = FEATURE_FLAG_ENV_ALIASES[key];
+	const aliasValue = alias == null ? undefined : process.env[alias]?.trim().toLowerCase();
+	if (aliasValue !== undefined) return !ENV_FALSE.has(aliasValue);
 
 	return FEATURE_FLAG_DEFAULTS[key];
 }

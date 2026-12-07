@@ -15,6 +15,7 @@ import pytest
 
 from auto_ontology.infra import feature_flags
 from auto_ontology.infra.feature_flags import (
+    CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY,
     CONVERSATION_VERIFY_ENABLED_KEY,
     PII_DETECTION_ENABLED_KEY,
     get_sql_query_timeout_seconds,
@@ -212,6 +213,27 @@ def test_conversation_verify_honours_an_explicit_true(
 ) -> None:
     with _patched(monkeypatch, ("true",)):
         assert is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY) is True
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("true", True), ("false", False), ("maybe", True)],
+)
+def test_clickhouse_query_history_uses_the_legacy_env_alias(
+    monkeypatch: pytest.MonkeyPatch, value: str, expected: bool
+) -> None:
+    """Preserve CLICKHOUSE_QUERY_HISTORY's original false-like-only semantics."""
+    monkeypatch.setenv("CLICKHOUSE_QUERY_HISTORY", value)
+    with _patched(monkeypatch, None):
+        assert is_flag_enabled(CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY) is expected
+
+
+def test_clickhouse_query_history_setting_beats_the_legacy_env_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLICKHOUSE_QUERY_HISTORY", "false")
+    with _patched(monkeypatch, ("true",)):
+        assert is_flag_enabled(CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY) is True
 
 
 @pytest.mark.parametrize(

@@ -51,8 +51,14 @@ RUN apt-get update \
         libpq-dev \
  && rm -rf /var/lib/apt/lists/*
 
-# Install uv without introducing a non-NVIDIA build stage.
-RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" \
+# Enterprise proxies may replace public certificates with a private root.
+# Import it only for download steps, keeping it out of the final image.
+RUN --mount=type=secret,id=build_ca,required=false \
+    if [ -f /run/secrets/build_ca ]; then \
+      cp /run/secrets/build_ca /usr/local/share/ca-certificates/build-ca.crt; \
+      update-ca-certificates; \
+    fi \
+ && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" \
         -o /tmp/install-uv.sh \
  && env UV_UNMANAGED_INSTALL=/usr/local/bin sh /tmp/install-uv.sh \
  && rm /tmp/install-uv.sh

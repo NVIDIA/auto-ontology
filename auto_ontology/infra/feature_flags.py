@@ -54,6 +54,10 @@ class FeatureFlag:
     category: str
     description: str
     default: bool
+    # Optional alias for the original environment variable that predates the
+    # registry. The frontend does not need this: the management setting is
+    # authoritative once written.
+    env_alias: str | None = None
 
     @property
     def env(self) -> str:
@@ -63,6 +67,15 @@ class FeatureFlag:
         ``key.toUpperCase()`` instead of shipping a lookup table.
         """
         return self.key.upper()
+
+    def env_names(self) -> tuple[str, ...]:
+        """Environment names consulted for this flag, preferred first."""
+        return (self.env,) if self.env_alias is None else (self.env, self.env_alias)
+
+    @property
+    def prefix_fallback_env(self) -> bool:
+        """Whether the compatibility alias uses the legacy prefix-only rules."""
+        return self.env_alias is not None
 
 
 def load_registry(path: Path = REGISTRY_PATH) -> dict[str, FeatureFlag]:
@@ -77,6 +90,7 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, FeatureFlag]:
             category=entry["category"],
             description=entry["description"],
             default=entry["default"],
+            env_alias=entry.get("env_alias"),
         )
         if not _KEY_PATTERN.match(flag.key):
             raise ValueError(f"Invalid feature flag key {flag.key!r}")
@@ -119,18 +133,21 @@ def is_flag_enabled(key: str) -> bool:
     stored = _read_stored_flag(key)
     if stored is not None:
         return stored
-    from_env = _read_env_flag(flag.env)
-    if from_env is not None:
-        return from_env
+    for env_name in flag.env_names():
+        from_env = _read_env_flag(env_name, false_like_only=env_name == flag.env_alias)
+        if from_env is not None:
+            return from_env
     return flag.default
 
 
-def _read_env_flag(name: str) -> bool | None:
+def _read_env_flag(name: str, *, false_like_only: bool = False) -> bool | None:
     """Return the boolean in env var *name*, or ``None`` if unset or unrecognised."""
     raw = os.environ.get(name)
     if raw is None:
         return None
     value = raw.strip().lower()
+    if false_like_only:
+        return value not in _ENV_FALSE
     if value in _ENV_TRUE:
         return True
     if value in _ENV_FALSE:
@@ -143,6 +160,12 @@ def _read_env_flag(name: str) -> bool | None:
 # Written by the PII Detection toggle on Settings > Management. Opt-in: ingest does not classify columns
 # until an admin turns the toggle on.
 PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
+
+# Whether ClickHouse ingestion reads system.query_log. Written by Settings >
+# Management; connection-level query_history in a UI-managed connection takes
+# precedence. CLICKHOUSE_QUERY_HISTORY remains the fallback for connection
+# strings that do not name the setting.
+CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY = "clickhouse_query_history_enabled"
 
 # Whether conversation graph building checks its edges back against the turns
 # they came from. Opt-in by its registry default: it is extra model calls on

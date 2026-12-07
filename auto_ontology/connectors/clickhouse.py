@@ -63,7 +63,6 @@ Example
 from __future__ import annotations
 
 import logging
-import os
 import re
 import threading
 import time
@@ -75,6 +74,10 @@ import pandas as pd
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.infra.feature_flags import (
+    CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY,
+    is_flag_enabled,
+)
 from auto_ontology.utils.sql_identifiers import quoted_identifier
 
 logger = logging.getLogger(__name__)
@@ -1153,21 +1156,16 @@ class ClickHouseDatabase(SQLDatabase):
         a failure here is reported as "no history" rather than as an ingestion
         error.
 
-        Set ``CLICKHOUSE_QUERY_HISTORY=false`` to skip this optional input
-        entirely and avoid parsing history from query builders whose SQL is
-        not understood by the catalog parser.
+        Settings > Management's ClickHouse Query History setting controls this
+        optional input. Environments without the frontend fall back to
+        ``CLICKHOUSE_QUERY_HISTORY`` through that setting's env alias.
 
         Only ``QueryFinish`` rows are returned: a ``QueryStart`` row is the
         same statement logged twice, and the exception rows are queries that
         never produced a result, so neither is evidence of how the data is
         actually used.
         """
-        if os.environ.get("CLICKHOUSE_QUERY_HISTORY", "true").strip().lower() in {
-            "0",
-            "false",
-            "no",
-            "off",
-        }:
+        if not is_flag_enabled(CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY):
             logger.info(
                 "ClickHouse query history disabled for %s",
                 self._base_url,

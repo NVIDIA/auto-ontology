@@ -33,6 +33,15 @@
       "description": "LLM writes descriptions for tables and columns."
     },
     {
+      "key": "clickhouse_query_history_enabled",
+      "name": "ClickHouse Query History",
+      "group": "Catalog Ingest",
+      "category": "Structured - population",
+      "default": true,
+      "env_alias": "CLICKHOUSE_QUERY_HISTORY",
+      "description": "Reads recent successful ClickHouse queries from system.query_log to suggest SQL attributes."
+    },
+    {
       "key": "date_time_format_detection_enabled",
       "name": "Date Time Fields - Date Format",
       "group": "Semantic Layer",

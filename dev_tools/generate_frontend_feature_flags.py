@@ -49,6 +49,11 @@ def render() -> str:
         )
         + "\n};\n\n"
         + "export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;\n\n"
+        + "export const FEATURE_FLAG_ENV_ALIASES = {\n"
+        + "\n".join(
+            f"\t{f.key}: {json.dumps(f.env_alias)}," for f in FEATURE_FLAGS.values()
+        )
+        + "\n} satisfies Record<FeatureFlagKey, string | null>;\n\n"
         + "export interface FeatureFlagDetails {\n"
         + "\tname: string;\n\tgroup: string;\n\tcategory: string;\n\tdescription: string;\n"
         + "}\n\n"

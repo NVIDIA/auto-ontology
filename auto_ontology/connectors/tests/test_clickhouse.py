@@ -32,6 +32,7 @@ from auto_ontology.connectors.clickhouse import (
 )
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, _redact
+from auto_ontology.infra.feature_flags import CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY
 
 HOST = "ch.example.com"
 
@@ -766,13 +767,34 @@ def test_get_queries_can_be_disabled_without_reading_query_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db, server = _database()
-    monkeypatch.setenv("CLICKHOUSE_QUERY_HISTORY", "false")
+    monkeypatch.setattr(
+        "auto_ontology.connectors.clickhouse.is_flag_enabled",
+        lambda key: key != CLICKHOUSE_QUERY_HISTORY_ENABLED_KEY,
+    )
 
     frame = db.get_queries()
 
     assert list(frame.columns) == ["end_time", "query_text"]
     assert frame.empty
     assert server.statements == []
+
+
+def test_query_history_instance_setting_enables_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, server = _database()
+    server.queue_rows(
+        [("end_time", "DateTime"), ("query_text", "String")],
+        [["2026-01-02 03:04:05", "SELECT 1"]],
+    )
+    monkeypatch.setattr(
+        "auto_ontology.connectors.clickhouse.is_flag_enabled", lambda key: True
+    )
+
+    frame = db.get_queries()
+
+    assert list(frame.columns) == ["end_time", "query_text"]
+    assert len(server.statements) == 1
 
 
 def test_get_queries_is_empty_when_the_log_is_unreadable() -> None:

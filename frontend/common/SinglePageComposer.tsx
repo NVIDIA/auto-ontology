@@ -1048,7 +1048,7 @@ function renderComposerSection(
 							? 'overflow-x-auto'
 							: 'overflow-x-auto rounded-md border border-zinc-200/90 dark:border-zinc-700'
 					}
-					layout={section.layout ?? 'auto'}
+					layout={catalog ? 'fixed' : (section.layout ?? 'auto')}
 					minWidthClass="min-w-[28rem]"
 					// The design's table: 32px header cells over 36px body cells.
 					cellClassName={catalog ? 'h-9 px-5 py-1.5' : 'px-3 py-2'}
@@ -1079,26 +1079,28 @@ function renderComposerSection(
 							col.type == null || col.type === ComposerColumnType.TEXT
 								? col
 								: undefined;
-						// On a catalog page every column but Name hugs its content, and Name
-						// takes the rest.
-						// A table with tags gives the rest to them, so the tags are the ones that
-						// give way; any other table gives it to Name.
-						const tagsTakeRest = section.columns.some(
-							(c) => c.type === ComposerColumnType.TAGS,
-						);
-						const takesRest = tagsTakeRest
-							? col.type === ComposerColumnType.TAGS
-							: col.key === 'name';
-						const hugs = catalog && !takesRest;
+						// On a catalog page the compact columns get their header's
+						// narrow fixed width and Name receives the remaining space.
+						// Tags absorb overflow within their fixed cell.
+						const tagsTakeOverflow =
+							catalog &&
+							section.columns.some((c) => c.type === ComposerColumnType.TAGS);
+						const isName = col.key === 'name';
+						const hugs = catalog && !isName;
 						return {
 							key: col.key,
 							header: col.label,
-							// Name takes the width the others leave and is always shown in full.
-							width: hugs ? 'w-px' : catalog && takesRest ? 'w-full' : col.width,
+							width: hugs ? 'w-px' : col.width,
 							nowrap: catalog ? true : undefined,
 							headerClassName: alignClass,
 							className:
-								catalog && takesRest && tagsTakeRest ? 'max-w-0' : alignClass,
+								catalog && col.type === ComposerColumnType.TAGS
+									? tagsTakeOverflow
+										? 'max-w-0'
+										: undefined
+									: catalog && isName
+										? 'overflow-hidden'
+										: alignClass,
 							truncate: textColumn?.truncate,
 							maxWidthClass: textColumn?.maxWidthClass,
 							cell: (row: Record<string, string | string[]>) => {

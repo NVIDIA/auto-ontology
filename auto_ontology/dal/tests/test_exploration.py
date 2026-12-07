@@ -30,6 +30,7 @@ pytest.importorskip("sqlalchemy")
 from auto_ontology.dal import exploration as e  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.catalog.constants import Edges  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -309,6 +310,17 @@ def test_a_sql_only_pair_is_not_flagged_as_a_foreign_key(graph) -> None:
     key = tuple(sorted((graph.tables["orders"], graph.tables["audit"])))
     assert edges[key]["via_foreign_key"] is False
     assert edges[key]["foreign_keys"] == []
+
+
+def test_graph_edges_can_omit_sql_text(graph) -> None:
+    """The overview carries relationship structure, not every statement body."""
+    payload = e.fetch_data_exploration_graph(limit=500)
+    sql_links = [
+        edge for edge in payload["links"] if Edges.SQL in edge["relationship_types"]
+    ]
+
+    assert sql_links
+    assert all(not edge["queries"] for edge in sql_links)
 
 
 def test_a_blank_statement_makes_no_edge(world) -> None:

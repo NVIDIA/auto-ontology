@@ -47,7 +47,7 @@ export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph =>
 			(link) =>
 				tableIds.has(link.source) &&
 				tableIds.has(link.target) &&
-				(link.queries.length > 0 || link.via_foreign_key),
+				(link.queries.length > 0 || link.relationship_types.includes('SQL') || link.via_foreign_key),
 		)
 		.map((link) => ({
 			source: link.source,

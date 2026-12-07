@@ -93,7 +93,7 @@ def _non_empty_sql():
 # ---------------------------------------------------------------------------
 
 
-def _shared_sql_pairs(table_filter=None):
+def _shared_sql_pairs(table_filter=None, node_table_filter=None):
     """Table pairs referenced together by one non-empty statement."""
     source = s.sql_query__table.alias("sql_source")
     target = s.sql_query__table.alias("sql_target")
@@ -114,10 +114,15 @@ def _shared_sql_pairs(table_filter=None):
         statement = statement.where(
             source.c.table_id.in_(table_filter), target.c.table_id.in_(table_filter)
         )
+    if node_table_filter is not None:
+        statement = statement.where(
+            source.c.table_id.in_(node_table_filter),
+            target.c.table_id.in_(node_table_filter),
+        )
     return statement, source, target
 
 
-def _fk_column_pairs(table_filter=None):
+def _fk_column_pairs(table_filter=None, node_table_filter=None):
     """Declared and semantic FK column pairs on different tables.
 
     A ``SEMANTIC_FK`` points at a ``ColumnAttribute``. Its target Column is
@@ -171,8 +176,14 @@ def _fk_column_pairs(table_filter=None):
     statement = select(declared.union(semantic).subquery("fk_column_pairs"))
     if table_filter is not None:
         pairs = statement.subquery("fk_pairs")
-        return select(pairs).where(
+        statement = select(pairs).where(
             pairs.c.source.in_(table_filter), pairs.c.target.in_(table_filter)
+        )
+    if node_table_filter is not None:
+        pairs = statement.subquery("fk_pairs")
+        statement = select(pairs).where(
+            pairs.c.source.in_(node_table_filter),
+            pairs.c.target.in_(node_table_filter),
         )
     return statement
 
@@ -372,6 +383,8 @@ def _relationship_types(raw: Any) -> list[str]:
 def fetch_data_exploration_edges(
     zone_ids: list[str] | None = None,
     data_ids_by_zone: dict[str, set[str]] | None = None,
+    node_table_filter: list[str] | None = None,
+    include_sql_text: bool = True,
 ) -> list[dict[str, Any]]:
     """Table pairs connected by a shared statement or a foreign key.
 
@@ -395,11 +408,15 @@ def fetch_data_exploration_edges(
         if not table_filter:
             return []
 
-    sql_pairs, source, target = _shared_sql_pairs(table_filter)
-    sql_rows = store().query_read(
-        sql_pairs.where(source.c.table_id < target.c.table_id).distinct()
-    )
-    fk_rows = store().query_read(_fk_column_pairs(table_filter))
+    sql_pairs, source, target = _shared_sql_pairs(table_filter, node_table_filter)
+    sql_pairs = sql_pairs.where(source.c.table_id < target.c.table_id)
+    if not include_sql_text:
+        sql_pairs = sql_pairs.with_only_columns(
+            source.c.table_id.label("source"),
+            target.c.table_id.label("target"),
+        ).distinct()
+    sql_rows = store().query_read(sql_pairs)
+    fk_rows = store().query_read(_fk_column_pairs(table_filter, node_table_filter))
 
     edges: dict[tuple[str, str], dict[str, Any]] = {}
     for row in sql_rows:
@@ -416,15 +433,8 @@ def fetch_data_exploration_edges(
                 "relationship_types": [Edges.SQL],
             },
         )
-        if row["sql_full_query"] not in edge["queries"]:
+        if include_sql_text and not edge["queries"]:
             edge["queries"].append(row["sql_full_query"])
-            profile = classify_sql(row["sql_full_query"])
-            edge["query_profiles"].append(
-                {
-                    "sql": row["sql_full_query"],
-                    "profile": profile.as_dict() if profile else None,
-                }
-            )
 
     for row in fk_rows:
         a, b = row["source"], row["target"]
@@ -1283,7 +1293,18 @@ def fetch_data_exploration_graph(
     nodes = [dict(r) for r in store().query_read(statement)]
     node_ids = {row["id"] for row in nodes}
     zones_by_table = fetch_table_zones_map(zone_ids, data_ids_by_zone=resolved)
-    edges = fetch_data_exploration_edges(zone_ids=zone_ids, data_ids_by_zone=resolved)
+    edges = fetch_data_exploration_edges(
+        zone_ids=zone_ids,
+        data_ids_by_zone=resolved,
+        # The payload only carries links whose two ends were drawn. Applying
+        # that bound before the SQL self-join avoids exploding the graph over
+        # every query touching every table and then discarding most of it.
+        node_table_filter=list(node_ids),
+        # The graph needs relationship structure, not every SQL body. Returning
+        # all query text here produced a 224 MB payload on a 48k-query catalog;
+        # the edge/detail panel loads statement text when the user selects it.
+        include_sql_text=False,
+    )
 
     degree: Counter[str] = Counter()
     for edge in edges:
