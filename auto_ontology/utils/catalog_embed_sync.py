@@ -19,18 +19,23 @@ text lists its columns, so a column added, dropped, retyped or re-described
 changes its table's text and the table is re-embedded with it; a table
 description appears only in the table's own text and nothing else moves.
 
-Known limitation: sample values churn. A column's text includes its first five
-sample values, and those are refreshed from the source on every ingest
-(``_SOURCE_OWNED`` in ``catalog/store/schemas.py``). A source that returns them
-in a different order, or a different sample, on each run makes every such
-column's text differ, so those columns -- and nothing else -- are re-embedded on
-each ingest even though the schema has not moved. Nothing here normalises them,
-deliberately: sample values are part of what retrieval matches on, so which ones
-count as "the same" is a decision to take on evidence. On a real unchanged
-database, check the ``Catalog embeddings for <db>: N new or changed, ...`` log
-line; a steady non-zero N on an unchanged schema is this. The fix, if needed, is
-to sort the values (or drop them) before they are compared, in
-:func:`diff_rows`, not to loosen the comparison for the whole text.
+Sample values are compared without their order. A column's text includes its
+first five sample values, and those are refreshed from the source on every
+ingest (``_SOURCE_OWNED`` in ``catalog/store/schemas.py``). A source that
+returns them in a different order on each run would make every such column's
+text differ, so those columns -- and nothing else -- would be re-embedded on
+each ingest even though the schema has not moved. :func:`diff_rows` sorts the
+values on both sides before comparing; only the comparison sees them sorted,
+and the text that is embedded and stored keeps the order it was built with. A
+different sample still counts as a change: the values themselves are part of
+what retrieval matches on, so which ones count as "the same" beyond their
+order is a decision to take on evidence. The sorting also only sees the five
+values the text holds: a source with more samples than that, whose first
+five change between runs, still re-embeds -- the cut to five happens when
+the text is built, before any comparison. On a real unchanged database,
+check the ``Catalog embeddings for <db>: N new or changed, ...`` log line; a
+steady non-zero N on an unchanged schema is no longer explained by the order
+of the values the text holds.
 
 A row stamped with a different embedding model than the current one counts as
 changed, since its text matching says nothing about its vector. A row with no
@@ -97,6 +102,27 @@ def _row_id(row: dict[str, Any]) -> str | None:
     return str(node_id) if node_id else None
 
 
+#: Where a column's sample values sit in its text: the last segment, rendered
+#: by ``build_column_text`` as ``, sample_values: v1, v2, ...``.
+_SAMPLE_VALUES_MARKER = ", sample_values: "
+
+
+def _comparison_text(text: str) -> str:
+    """*text* with its sample values sorted, for comparison only.
+
+    The values are refreshed from the source on every ingest and can come
+    back in a different order for an unchanged column, so the comparison
+    sorts them on both sides. The text that is embedded and stored is never
+    rewritten -- only this comparison copy is. The split is on the rendered
+    text, so a value that itself contains ", " is compared as its pieces --
+    the same pieces on both sides, which is all the comparison needs.
+    """
+    head, marker, values = text.rpartition(_SAMPLE_VALUES_MARKER)
+    if not marker:
+        return text
+    return head + marker + ", ".join(sorted(values.split(", ")))
+
+
 def diff_rows(
     wanted: list[dict[str, Any]],
     stored: dict[str, list[tuple[str, str | None, str]]],
@@ -122,10 +148,13 @@ def diff_rows(
         if not existing:
             to_embed.append(row)
             continue
-        # Full-text comparison, sample values included -- see the module
-        # docstring for why that can re-embed unchanged columns every run.
-        text = str(row.get("text", "")).strip()
-        clean = len(existing) == 1 and (existing[0][0] or "").strip() == text
+        # Full-text comparison, sample values included but compared without
+        # their order -- see the module docstring.
+        text = _comparison_text(str(row.get("text", "")).strip())
+        clean = (
+            len(existing) == 1
+            and _comparison_text((existing[0][0] or "").strip()) == text
+        )
         current = all(model in (None, embed_model) for _, model, _ in existing)
         if clean and current and not force:
             unchanged += 1

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -72,6 +73,26 @@ def test_unstamped_rows_count_as_current() -> None:
     diff = diff_rows([_row("a", "t")], {"a": [("t", None, "row-t")]}, MODEL)
 
     assert diff.unchanged == 1
+
+
+def test_sample_values_in_another_order_do_not_re_embed() -> None:
+    """Sample values are refreshed per ingest; their order is not a change."""
+    wanted = "database_name: db, column_name: c, sample_values: 3, 1, 2"
+    stored = "database_name: db, column_name: c, sample_values: 1, 2, 3"
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.to_embed == []
+    assert diff.unchanged == 1
+
+
+def test_different_sample_values_still_re_embed() -> None:
+    wanted = "database_name: db, column_name: c, sample_values: 1, 2, 4"
+    stored = "database_name: db, column_name: c, sample_values: 1, 2, 3"
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
 
 
 class _Vdb:
@@ -170,6 +191,41 @@ def test_nothing_is_embedded_when_the_catalog_is_unchanged(
     assert vdb.written == []
     assert vdb.superseded == []
     assert all(ids == [] for ids in vdb.deleted)
+
+
+def _frames_with_samples(order: list[int]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The catalog above, with each column holding *order* as its samples."""
+    tables, columns = _frames()
+    columns = columns.copy()
+    columns["sample_values"] = [json.dumps(order), json.dumps(order)]
+    return tables, columns
+
+
+def _stored_from(frames: tuple[pd.DataFrame, pd.DataFrame]) -> dict[str, list]:
+    rows = CatalogEmbeddingRowsOp(database_name="db").process(frames)
+    return {
+        r["metadata"]["id"]: [(r["text"], MODEL, "row-" + r["metadata"]["id"])]
+        for r in rows.to_dict("records")
+    }
+
+
+def test_sample_values_returned_in_another_order_re_embed_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unchanged catalog whose source reordered its samples is unchanged."""
+    vdb = _Vdb(_stored_from(_frames_with_samples([3, 1, 2])))
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: _frames_with_samples([2, 3, 1]),
+    )
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+
+    assert vdb.written == []
+    assert vdb.superseded == []
 
 
 def test_a_changed_column_re_embeds_it_and_its_table_only(
