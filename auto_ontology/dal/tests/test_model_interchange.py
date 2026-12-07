@@ -602,9 +602,9 @@ def _record_evidence(world) -> None:
             s.column__semantic_fk.c.attribute_id == world.attribute,
         )
         .values(
-            method="value_match",
+            method="value_confirmed",
             containment=0.97,
-            vector_distance=None,
+            vector_distance=0.12,
             join_verified=True,
             rationale="holds the key's values",
         )
@@ -637,19 +637,15 @@ def test_semantic_fk_evidence_is_exported(world) -> None:
         fk.vector_distance,
         fk.join_verified,
         fk.rationale,
-    ) == ("value_match", 0.97, None, True, "holds the key's values")
+    ) == ("value_confirmed", 0.97, 0.12, True, "holds the key's values")
 
 
 def test_reimport_replaces_semantic_fk_evidence_it_carries(world) -> None:
     _record_evidence(world)
     document = _document(world)
     fk = document.semantic_layer.semantic_fks[0]
-    fk.method, fk.containment, fk.join_verified, fk.rationale = (
-        "declared",
-        None,
-        None,
-        None,
-    )
+    fk.method = "declared"
+    fk.containment = fk.vector_distance = fk.join_verified = fk.rationale = None
 
     mi.apply_import_model(document, replace=False)
 
@@ -675,9 +671,9 @@ def test_reimport_without_evidence_keeps_the_stored_evidence(world) -> None:
 
     assert _stored_evidence(world) == [
         {
-            "method": "value_match",
+            "method": "value_confirmed",
             "containment": 0.97,
-            "vector_distance": None,
+            "vector_distance": 0.12,
             "join_verified": True,
             "rationale": "holds the key's values",
         }
