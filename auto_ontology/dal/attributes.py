@@ -797,19 +797,25 @@ def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[s
 
 
 def demote_extension_key(
-    column_id: str, attribute_ids: list[str], parent_attribute_id: str
+    column_id: str,
+    attribute_ids: list[str],
+    parent_attribute_id: str,
+    *,
+    rationale: str | None = None,
 ) -> list[str]:
     """Make the key *column_id* a foreign key to *parent_attribute_id*.
 
     Deletes the key's *attribute_ids* as :func:`delete_column_attributes`
     does, and in the same transaction points the column at the parent's key
-    attribute with a ``SEMANTIC_FK``. Returns the ids deleted; when none are,
-    no edge is written either. Raises ``ValueError``, deleting nothing, when
-    the edge is refused.
+    attribute with a ``SEMANTIC_FK``, stored as ``extension_key`` with the
+    model's *rationale*. Returns the ids deleted; when none are, no edge is
+    written either. Raises ``ValueError``, deleting nothing, when the edge is
+    refused.
     """
+    evidence = SemanticFkEvidence(method="extension_key", rationale=rationale)
     with write_transaction():
         deleted = delete_column_attributes(column_id, attribute_ids)
-        if deleted and not merge_semantic_fk(column_id, parent_attribute_id):
+        if deleted and not merge_semantic_fk(column_id, parent_attribute_id, evidence):
             raise ValueError(
                 f"{column_id} cannot reference {parent_attribute_id}: "
                 "different databases"
@@ -994,10 +1000,12 @@ class SemanticFkEvidence:
     ``method`` is one of ``declared`` (a database constraint), ``llm_pick``
     (the model's pick among vector-search hits, not checked against values),
     ``value_confirmed`` (a vector-search hit whose key holds the FK's values),
-    ``value_match`` (the model's pick among keys found by values alone) or
+    ``value_match`` (the model's pick among keys found by values alone),
     ``meaning_judged`` (the key holds nearly every value in the FK's range, so
     its values prove nothing, and the model judged names and descriptions
-    alone; ``rationale`` is that judgement's reason).
+    alone; ``rationale`` is that judgement's reason) or ``extension_key`` (the
+    model judged the column's table an extension of the target's, and
+    :func:`demote_extension_key` made its key reference the target's).
     The other fields are whatever that method measured; ``None`` means it
     measured nothing of that kind. ``join_verified`` is ``True`` when joining
     the two columns in the warehouse returned a row, and ``None`` when that

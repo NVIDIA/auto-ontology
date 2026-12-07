@@ -146,7 +146,12 @@ class ModelSemanticFk(BaseModel):
     # How compilation arrived at the edge; all None when nothing was recorded.
     method: (
         Literal[
-            "declared", "llm_pick", "value_confirmed", "value_match", "meaning_judged"
+            "declared",
+            "llm_pick",
+            "value_confirmed",
+            "value_match",
+            "meaning_judged",
+            "extension_key",
         ]
         | None
     ) = None

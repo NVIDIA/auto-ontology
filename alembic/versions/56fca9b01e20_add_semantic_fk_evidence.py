@@ -44,7 +44,7 @@ def upgrade() -> None:
         "column__semantic_fk",
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
-        "'meaning_judged')",
+        "'meaning_judged', 'extension_key')",
     )
 
 

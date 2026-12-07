@@ -1460,11 +1460,27 @@ def test_demoting_an_extension_key_points_it_at_the_parent(world) -> None:
     parent = world.attributes["customers-id"]
 
     assert a.demote_extension_key(
-        world.columns["dim_customer.id"], [child], parent
+        world.columns["dim_customer.id"], [child], parent, rationale="same entity"
     ) == [child]
 
     assert not _attribute_exists(child)
     assert _semantic_fk_targets(world.columns["dim_customer.id"]) == {parent}
+    edge = store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.rationale,
+            s.column__semantic_fk.c.containment,
+            s.column__semantic_fk.c.join_verified,
+        ).where(s.column__semantic_fk.c.column_id == world.columns["dim_customer.id"])
+    )
+    assert [dict(row) for row in edge] == [
+        {
+            "method": "extension_key",
+            "rationale": "same entity",
+            "containment": None,
+            "join_verified": None,
+        }
+    ]
 
 
 def test_demoting_writes_no_edge_when_nothing_is_deleted(world) -> None:
@@ -1490,7 +1506,7 @@ def test_a_refused_edge_rolls_the_demotion_back(world, monkeypatch) -> None:
     _keyed_table(world, "customers")
     _keyed_table(world, "dim_customer")
     child = world.attributes["dim_customer-id"]
-    monkeypatch.setattr(a, "merge_semantic_fk", lambda column_id, attr_id: False)
+    monkeypatch.setattr(a, "merge_semantic_fk", lambda *args: False)
 
     with pytest.raises(ValueError):
         a.demote_extension_key(

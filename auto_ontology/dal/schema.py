@@ -1002,14 +1002,16 @@ column__semantic_fk = Table(
     #
     #   method           declared | llm_pick | value_confirmed | value_match |
     #                    meaning_judged (values matched by coincidence, so
-    #                    the model judged names and descriptions alone)
+    #                    the model judged names and descriptions alone) |
+    #                    extension_key (the model judged the table an
+    #                    extension of the target's, and its key was demoted)
     #   containment      share of the FK's comparable values found in the key
     #   vector_distance  retriever distance of the chosen vector-search hit
     #   join_verified    TRUE when joining the two columns returned a row;
     #                    NULL when the check did not run (never FALSE: such
     #                    an edge is not stored)
     #   rationale        the model's stated reason for its pick, or for its
-    #                    judgement under meaning_judged
+    #                    judgement under meaning_judged and extension_key
     Column("method", Text, nullable=True),
     Column("containment", Float, nullable=True),
     Column("vector_distance", Float, nullable=True),
@@ -1018,7 +1020,7 @@ column__semantic_fk = Table(
     CheckConstraint(
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
-        "'meaning_judged')",
+        "'meaning_judged', 'extension_key')",
         name="method_value",
     ),
 )
