@@ -65,7 +65,6 @@ import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import { SqlEditor } from '@/common/SqlBlock';
 import { Toast } from '@/common/Toast';
 import type { ColumnAttribute, SqlAttribute, Term, TermCount, TermDetail } from '@/types/terms';
-import { ZONES_UI_ENABLED } from '@/lib/zonesUi';
 
 const termFocusTrail = ({
 	focusId,
@@ -976,7 +975,6 @@ export const TermsView = () => {
 
 			const primaryColumn = attr.primary_column ?? null;
 			const referencedColumns = attr.referenced_columns ?? [];
-			const userZoneIds: string[] | null = null;
 			// Sample values live on the owning Column, so its declared SQL type is
 			// what decides whether they can be edited here.
 			const samplesEditable = sampleValuesEditable(attr.datatype);
@@ -1006,22 +1004,6 @@ export const TermsView = () => {
 						editable: samplesEditable,
 						hint: samplesEditable ? undefined : sampleValuesReadOnlyHint(attr.datatype),
 					},
-					...(ZONES_UI_ENABLED
-						? [
-								{
-									type: ComposerSectionKind.ZONES_CHIPS,
-									id: 'zones',
-									title: 'Zones',
-									zones: (attr.zones ?? []).map((zone) => ({
-										id: zone.id,
-										name: zone.name,
-										color: zone.color,
-										enabled: zone.enabled,
-									})),
-									userZoneIds,
-								},
-							]
-						: []),
 					{
 						type: ComposerSectionKind.ENTITY_CHIPS,
 						id: 'primary_column',
@@ -1120,21 +1102,6 @@ export const TermsView = () => {
 						sql: attr.expression ?? '',
 						editable: true,
 					},
-					...(ZONES_UI_ENABLED
-						? [
-								{
-									type: ComposerSectionKind.ZONES_CHIPS,
-									id: 'zones',
-									title: 'Zones',
-									zones: (attr.zones ?? []).map((z) => ({
-										id: z.id,
-										name: z.name,
-										color: z.color,
-										enabled: z.enabled,
-									})),
-								},
-							]
-						: []),
 				],
 				leftPanel: entitySidePanel({
 					owner: entityOwnerSection(
@@ -1221,21 +1188,6 @@ export const TermsView = () => {
 							focusId: [table.db_id, table.schema_id, table.id].join('|'),
 						})),
 					},
-					...(ZONES_UI_ENABLED
-						? [
-								{
-									type: ComposerSectionKind.ZONES_CHIPS,
-									id: 'zones',
-									title: 'Zones',
-									zones: term.zones.map((z) => ({
-										id: z.id,
-										name: z.name,
-										color: z.color,
-										enabled: z.enabled,
-									})),
-								},
-							]
-						: []),
 					{
 						type: ComposerSectionKind.RELATED_TERMS_CHIPS,
 						id: 'related_terms',

@@ -7,7 +7,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { authClient, useSession } from '@/auth/auth-client';
 import { groupsApi } from '@/api/groups';
-import { zonesApi } from '@/api/zones';
 import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { EmptyState } from '@/common/EmptyState';
@@ -25,8 +24,6 @@ import { EmptyStateVariant } from '@/enums/emptyState';
 import { TextVariant } from '@/enums/text';
 import { ToastVariant } from '@/enums/toast';
 import type { Group } from '@/types/groups';
-import type { Zone } from '@/types/zones';
-import { ZONES_UI_ENABLED } from '@/lib/zonesUi';
 import { MAX_PHOTO_BYTES, photoToDataUrl } from './profile-photo';
 import { initials } from '@/lib/initials';
 
@@ -63,7 +60,6 @@ const ProfileForm = ({
 	const [editing, setEditing] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [groups, setGroups] = useState<Group[] | null>(null);
-	const [zones, setZones] = useState<Zone[] | null>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 
 	const userId = user.id;
@@ -75,12 +71,6 @@ const ProfileForm = ({
 			const all = result.error ? [] : (result.data ?? []);
 			setGroups(all.filter((group) => group.users.some((member) => member.id === userId)));
 		});
-		if (ZONES_UI_ENABLED) {
-			void zonesApi.getAll(userId).then((result) => {
-				if (cancelled) return;
-				setZones(result.error ? [] : (result.data ?? []));
-			});
-		}
 		return () => {
 			cancelled = true;
 		};
@@ -362,40 +352,6 @@ const ProfileForm = ({
 						))
 					)}
 				</SettingsSection>
-
-				{ZONES_UI_ENABLED ? (
-					<SettingsSection
-						title="My Zones"
-						hint="The zones you can access."
-						bodyClassName="flex flex-col gap-3"
-					>
-						{zones == null ? (
-							<ProductSpinner aria-label="Loading zones" />
-						) : zones.length === 0 ? (
-							<EmptyState
-								variant={EmptyStateVariant.Inline}
-								title="No Zones Available Yet"
-								icon={IconName.Zone}
-								className={`w-full ${TABLE_CARD_CONTAINER_CLASSNAME}`}
-							/>
-						) : (
-							zones.map((zone) => (
-								<SettingsRow
-									key={zone.id}
-									title={zone.name}
-									description={zone.description ?? ''}
-									leading={
-										<span
-											aria-hidden="true"
-											className="h-4 w-4 shrink-0 rounded"
-											style={{ backgroundColor: zone.color ?? undefined }}
-										/>
-									}
-								/>
-							))
-						)}
-					</SettingsSection>
-				) : null}
 			</div>
 		</main>
 	);

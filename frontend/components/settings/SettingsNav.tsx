@@ -7,8 +7,6 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
-import { ZONES_UI_ENABLED } from '@/lib/zonesUi';
-
 type NavItem = { label: string; href: string; icon: IconName };
 type NavSection = { title: string; items: NavItem[] };
 
@@ -17,7 +15,6 @@ const CONNECTIONS_NAV_ITEM: NavItem = {
 	href: '/settings/connections',
 	icon: IconName.Connection,
 };
-const ZONES_NAV_ITEM: NavItem = { label: 'Zones', href: '/settings/zones', icon: IconName.Zone };
 const TAGS_NAV_ITEM: NavItem = { label: 'Tags', href: '/settings/tags', icon: IconName.Tag };
 const RULES_NAV_ITEM: NavItem = {
 	label: 'Rules',
@@ -65,11 +62,6 @@ const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 	href: '/settings/import-export',
 	icon: IconName.Upload,
 };
-const FILE_MANAGEMENT_NAV_ITEM: NavItem = {
-	label: 'File Management',
-	href: '/settings/file-management',
-	icon: IconName.File,
-};
 
 const rowClassName = (selected: boolean) =>
 	`flex items-center gap-1 rounded-lg py-1.5 pl-1 pr-2 text-sm no-underline transition-colors ${
@@ -97,19 +89,6 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 
 	const sections: NavSection[] = [
 		{
-			title: 'Settings',
-			items: [...(ZONES_UI_ENABLED ? [ZONES_NAV_ITEM] : []), TAGS_NAV_ITEM, RULES_NAV_ITEM],
-		},
-		{
-			title: 'System Configurations',
-			items: [
-				...(connectionsEnvManaged ? [] : [CONNECTIONS_NAV_ITEM]),
-				SEMANTIC_INPUT_NAV_ITEM,
-				CONFIGURATION_NAV_ITEM,
-				THEMES_NAV_ITEM,
-			],
-		},
-		{
 			title: 'Management',
 			items: [
 				PROFILE_NAV_ITEM,
@@ -117,7 +96,16 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 				GROUPS_NAV_ITEM,
 				SSO_NAV_ITEM,
 				IMPORT_EXPORT_NAV_ITEM,
-				FILE_MANAGEMENT_NAV_ITEM,
+			],
+		},
+		{ title: 'Settings', items: [TAGS_NAV_ITEM, RULES_NAV_ITEM] },
+		{
+			title: 'System Configurations',
+			items: [
+				...(connectionsEnvManaged ? [] : [CONNECTIONS_NAV_ITEM]),
+				SEMANTIC_INPUT_NAV_ITEM,
+				CONFIGURATION_NAV_ITEM,
+				THEMES_NAV_ITEM,
 			],
 		},
 	];
