@@ -450,8 +450,17 @@ def _with_own_descriptions(table: dict) -> dict:
     return {**table, "columns": columns}
 
 
+def _holds_no_value(column: dict) -> bool:
+    """Whether profiling proved *column* NULL in every row (``sample_values`` of ``[]``)."""
+    return column.get("sample_values") == []
+
+
 def _without_sample_values(table: dict) -> dict:
-    columns = [{**c, "sample_values": None} for c in table.get("columns") or []]
+    """*table* without its sample values; a column's "no value" mark is not one."""
+    columns = [
+        {**c, "sample_values": [] if _holds_no_value(c) else None}
+        for c in table.get("columns") or []
+    ]
     return {**table, "columns": columns}
 
 
@@ -476,6 +485,14 @@ def _sample_values(values: Any) -> str:
 #: Tags a column the search matched, so a table that shows every column still
 #: says which of them the question is about -- opaque names give no other hint.
 _MATCH_MARK = " ← matches the query"
+
+
+#: Says a column holds no value, and what follows from that for a query: a
+#: filter on it cannot pick rows out, and ``IS NOT NULL`` matches none.
+_EMPTY_COLUMN_MARK = (
+    "no values: NULL in every row when profiled, so it cannot tell rows apart — "
+    "use another column"
+)
 
 
 #: Marks a description or definition a person certified. The model is told to
@@ -516,6 +533,8 @@ def _column_line(
     if str(column.get("name") or "").lower() in matched:
         parts.append(_MATCH_MARK)
     details = []
+    if _holds_no_value(column):
+        details.append(_EMPTY_COLUMN_MARK)
     if column.get("description"):
         details.append(
             _described(column["description"], column.get("description_certified"))
@@ -616,6 +635,8 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
             line += _MATCH_MARK
         if column.get("semantic_fk"):
             line += f" — references {column['semantic_fk']}"
+        if _holds_no_value(column):
+            line += f" — {_EMPTY_COLUMN_MARK}"
         lines.append(line)
     if hidden := len(columns) - len(kept):
         lines.append(

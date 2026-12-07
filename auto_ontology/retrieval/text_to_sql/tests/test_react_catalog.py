@@ -425,6 +425,102 @@ def test_the_columns_of_a_composite_key_are_not_marked() -> None:
     assert "cust_ref INT — Who placed" in text
 
 
+def test_a_column_that_holds_no_value_says_so_first_on_its_line() -> None:
+    bare = {"name": "fld_08", "data_type": "TEXT", "sample_values": []}
+    described = {
+        **bare,
+        "description": "Second address line",
+        "format": "A9",
+        "semantic_fk": "crm.sites.code",
+    }
+
+    assert tool._column_line(bare, {}) == f"  fld_08 TEXT — {tool._EMPTY_COLUMN_MARK}"
+    assert tool._column_line(described, {}) == (
+        f"  fld_08 TEXT — {tool._EMPTY_COLUMN_MARK}; Second address line; "
+        "format: A9; references crm.sites.code"
+    )
+    assert tool._column_line(bare, {}, frozenset({"fld_08"})) == (
+        f"  fld_08 TEXT ← matches the query — {tool._EMPTY_COLUMN_MARK}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "line"),
+    [
+        ({"name": "fld_08", "data_type": "TEXT"}, "  fld_08 TEXT"),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": None},
+            "  fld_08 TEXT",
+        ),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": ["a", "b"]},
+            "  fld_08 TEXT — values: 'a', 'b'",
+        ),
+        # Values that are falsy are still values.
+        (
+            {"name": "fld_08", "data_type": "INT", "sample_values": [0]},
+            "  fld_08 INT — values: 0",
+        ),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": [""]},
+            "  fld_08 TEXT — values: ''",
+        ),
+        # Free text in a description is no record.
+        (
+            {"name": "fld_08", "data_type": "TEXT", "description": "No values yet"},
+            "  fld_08 TEXT — No values yet",
+        ),
+    ],
+)
+def test_only_the_record_marks_a_column_as_empty(column: dict, line: str) -> None:
+    assert tool._column_line(column, {}) == line
+
+
+def test_a_shortened_table_marks_its_empty_columns() -> None:
+    table = {
+        **ORDERS,
+        "columns": [
+            {"name": "order_id", "data_type": "INT", "sample_values": [1, 2]},
+            {"name": "fld_07", "data_type": "TEXT", "sample_values": []},
+            {
+                "name": "fld_08",
+                "data_type": "TEXT",
+                "sample_values": [],
+                "semantic_fk": "crm.sites.code",
+            },
+        ],
+    }
+
+    lines = tool._short_table_block(table, {"fld_07"}).splitlines()
+
+    assert lines[1:] == [
+        "  order_id INT PRIMARY KEY",
+        f"  fld_07 TEXT ← matches the query — {tool._EMPTY_COLUMN_MARK}",
+        f"  fld_08 TEXT — references crm.sites.code — {tool._EMPTY_COLUMN_MARK}",
+    ]
+
+
+def test_the_mark_stays_when_the_question_has_value_anchors(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stored values give way to the anchors; "this column is empty" is no value."""
+    customers = {
+        **CUSTOMERS,
+        "columns": [
+            {"name": "status", "data_type": "TEXT", "sample_values": ["ACTIVE"]},
+            {"name": "fax", "data_type": "TEXT", "sample_values": []},
+        ],
+    }
+    monkeypatch.setitem(TABLES, "t-customers", customers)
+    ctx = _ctx()
+    ctx.value_anchors_shown = True
+
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "ACTIVE" not in text
+    assert f"fax TEXT — {tool._EMPTY_COLUMN_MARK}" in text
+
+
 def test_a_shortened_table_still_marks_its_key() -> None:
     text = tool._short_table_block(ORDERS, set())
 

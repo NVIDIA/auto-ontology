@@ -528,6 +528,42 @@ def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
     _set_column_property(table_id, encoded, "sample_values")
 
 
+#: What ``sample_values`` holds for a column profiling proved to have no value.
+#: An empty list reads as "this column has no values", where NULL only says it
+#: was not profiled (see ``dump_sample_values``, which never writes it).
+EMPTY_COLUMN_MARK = "[]"
+#: What an unproven column must not keep: the mark, and the list of JSON nulls
+#: older versions could store, which reads back as an empty list too.
+_READS_AS_EMPTY = (EMPTY_COLUMN_MARK, "[null]")
+
+
+def store_empty_column_marks(
+    table_id: str, empty: Sequence[str], unproven: Sequence[str]
+) -> None:
+    """Record which of a table's columns hold no value.
+
+    Each of *empty* gets :data:`EMPTY_COLUMN_MARK` as its ``sample_values``. A
+    mark is valid only while the latest compilation proves it, so each of
+    *unproven* loses one an earlier compilation left, or a list of JSON nulls,
+    which reads the same; its other sample values stay as they are. A column named in neither is left alone.
+    """
+    _set_column_property(
+        table_id, dict.fromkeys(empty, EMPTY_COLUMN_MARK), "sample_values"
+    )
+    names = list(unproven)
+    if not names:
+        return
+    store().query_write(
+        update(s.catalog_column)
+        .where(
+            s.catalog_column.c.table_id == table_id,
+            s.catalog_column.c.name.in_(names),
+            s.catalog_column.c.sample_values.in_(_READS_AS_EMPTY),
+        )
+        .values(sample_values=None)
+    )
+
+
 #: The ``catalog_column`` fields profiling derives from a column's values.
 VALUE_PROFILE_COLUMNS = (
     "sample_values",

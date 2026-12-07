@@ -113,6 +113,75 @@ def test_store_column_sample_values_is_a_noop_for_empty_input(world) -> None:
 
 
 # --------------------------------------------------------------------------
+# store_empty_column_marks
+# --------------------------------------------------------------------------
+
+
+def test_store_empty_column_marks_writes_the_empty_list(world) -> None:
+    """What ``store_column_sample_values`` refuses to write: an empty list."""
+    world.table("orders")
+    world.column("orders", "spare")
+    world.column("orders", "status", position=2)
+    orders = world.tables["orders"]
+    d.store_column_sample_values(orders, {"spare": [], "status": ["open"]})
+    assert _row(world.columns["orders.spare"])["sample_values"] is None
+
+    d.store_empty_column_marks(orders, ["spare"], ["status"])
+
+    assert _row(world.columns["orders.spare"])["sample_values"] == "[]"
+    assert json.loads(_row(world.columns["orders.status"])["sample_values"]) == ["open"]
+
+
+def test_store_empty_column_marks_clears_only_the_mark_of_unproven_columns(
+    world,
+) -> None:
+    world.table("orders")
+    for position, name in enumerate(("was_empty", "has_samples", "still_empty"), 1):
+        world.column("orders", name, position=position)
+    orders = world.tables["orders"]
+    d.store_empty_column_marks(orders, ["was_empty", "still_empty"], [])
+    d.store_column_sample_values(orders, {"has_samples": ["open"]})
+
+    d.store_empty_column_marks(orders, [], ["was_empty", "has_samples"])
+
+    assert _row(world.columns["orders.was_empty"])["sample_values"] is None
+    assert json.loads(_row(world.columns["orders.has_samples"])["sample_values"]) == [
+        "open"
+    ]
+    # Named in neither list, so its mark stays.
+    assert _row(world.columns["orders.still_empty"])["sample_values"] == "[]"
+
+
+def test_store_empty_column_marks_clears_a_list_of_json_nulls(world) -> None:
+    """Older versions could store ``[null]``, which reads back as no value."""
+    world.table("orders")
+    world.column("orders", "legacy")
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["orders.legacy"])
+        .values(sample_values="[null]")
+    )
+
+    d.store_empty_column_marks(world.tables["orders"], [], ["legacy"])
+
+    assert _row(world.columns["orders.legacy"])["sample_values"] is None
+
+
+def test_store_empty_column_marks_scopes_to_the_given_table(world) -> None:
+    world.table("orders")
+    world.column("orders", "note")
+    world.table("line_items")
+    world.column("line_items", "note")
+    d.store_empty_column_marks(world.tables["orders"], ["note"], [])
+    d.store_empty_column_marks(world.tables["line_items"], ["note"], [])
+
+    d.store_empty_column_marks(world.tables["orders"], [], ["note"])
+
+    assert _row(world.columns["orders.note"])["sample_values"] is None
+    assert _row(world.columns["line_items.note"])["sample_values"] == "[]"
+
+
+# --------------------------------------------------------------------------
 # store_column_uniqueness
 # --------------------------------------------------------------------------
 

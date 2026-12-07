@@ -108,7 +108,8 @@
     "store_column_distinct_ratios": "(table_id: 'str', ratios: 'dict[str, float]') -> 'None'",
     "store_column_distinct_values": "(table_id: 'str', values: 'dict[str, list]') -> 'None'",
     "store_column_sample_values": "(table_id: 'str', samples: 'dict[str, list]') -> 'None'",
-    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'"
+    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'",
+    "store_empty_column_marks": "(table_id: 'str', empty: 'Sequence[str]', unproven: 'Sequence[str]') -> 'None'"
   },
   "exploration": {
     "fetch_column_attribute_exploration_details": "(attr_id: 'str', zone_ids: 'list[str] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'",
