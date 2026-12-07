@@ -118,9 +118,19 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     re-ingest — otherwise a newly excluded table stays in the catalog and
     retrieval keeps offering it, which is exactly what the operator used the
     pattern to prevent.
+
+    An Oracle connection with no allowlist ingests the connecting user's own
+    schema, so there the user is part of the scope too. Oracle reads an
+    unquoted user name as upper case, so ``hr`` and ``HR`` are the same scope.
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
-    return schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    if connection.get("type") == "oracle" and not schemas:
+        user = str(connection.get("user") or "").strip()
+        if not user.startswith('"'):
+            user = user.upper()
+        scope.append(f"user={user}")
+    return scope
 
 
 def _refresh_connection_caches() -> None:
