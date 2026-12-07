@@ -30,6 +30,12 @@ from langchain_core.messages import (
 )
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.conversations.store import turn_anchors
+from auto_ontology.retrieval.conversation.cutoff import (
+    admits_nothing,
+    parse_cutoff,
+    recorded_by,
+)
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
@@ -41,6 +47,7 @@ from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
     citations,
     conversation,
+    cutoff_refusal,
     read_turn,
     unread_refusal,
 )
@@ -142,7 +149,9 @@ def submit(
         ctx.conversation_answers
     ):
         ctx.citations = citations(ctx, cited) if cited else None
-        if refusal := unread_refusal(ctx):
+        # The cutoff first: telling the model to read a turn it may not use
+        # spends a call on a refusal.
+        if refusal := cutoff_refusal(ctx) or unread_refusal(ctx):
             return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
@@ -237,8 +246,48 @@ def _call_key(name: str, args: dict) -> str:
     return f"{name}:{json.dumps(args, sort_keys=True, default=str)}"
 
 
+def _set_cutoff(
+    ctx: ToolContext,
+    purpose: str,
+    recorded_through: str | None,
+    recorded_before: str | None,
+) -> str | None:
+    """Store the recorded-time cutoff a search stated; an error to return if any.
+
+    Nothing is searched on an error. Searching anyway, without the limit,
+    would show the model the very turns the user excluded.
+    """
+    if not (recorded_through or "").strip() and not (recorded_before or "").strip():
+        return None
+    if purpose != "conversation":
+        return (
+            "Error: recorded_through and recorded_before apply to conversation "
+            "searches only."
+        )
+    cutoff = parse_cutoff(recorded_through, recorded_before)
+    if isinstance(cutoff, str):
+        return cutoff
+    if ctx.recorded_cutoff is not None and cutoff != ctx.recorded_cutoff:
+        return (
+            f"Error: this question is already limited to evidence "
+            f"{ctx.recorded_cutoff.phrase()}, and that limit holds for every "
+            "search. Search again without a different one."
+        )
+    if ctx.recorded_cutoff is None and ctx.database_name:
+        empty = admits_nothing(cutoff, recorded_by(turn_anchors(ctx.database_name)))
+        if empty is not None:
+            return empty
+    ctx.recorded_cutoff = cutoff
+    return None
+
+
 def _retrieve(
-    ctx: ToolContext, query: str, kinds: list[str] | None, purpose: str
+    ctx: ToolContext,
+    query: str,
+    kinds: list[str] | None,
+    purpose: str,
+    recorded_through: str | None = None,
+    recorded_before: str | None = None,
 ) -> str:
     """The SQL view, or one of the other two when their source is switched on.
 
@@ -246,6 +295,9 @@ def _retrieve(
     rendered three ways and the stated direction is that the sources converge.
     A view is cheap to fold into another view; three sibling tools are not.
     """
+    refusal = _set_cutoff(ctx, purpose, recorded_through, recorded_before)
+    if refusal is not None:
+        return refusal
     if purpose == "information" and prompts.information_answers_offered(
         ctx.information_answers
     ):
@@ -327,8 +379,8 @@ def _dispatch(
     )
     first_purpose = purposes[0] if purposes else "sql"
     handlers: dict[str, Callable[..., str]] = {
-        ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose: (
-            _retrieve(ctx, query, kinds, purpose)
+        ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose, recorded_through=None, recorded_before=None: (
+            _retrieve(ctx, query, kinds, purpose, recorded_through, recorded_before)
         ),
         ToolName.READ_TURN: lambda conversation="", turn=0: read_turn(
             ctx, conversation, turn

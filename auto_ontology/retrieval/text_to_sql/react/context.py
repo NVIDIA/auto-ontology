@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
 
 
@@ -131,6 +132,13 @@ class ToolContext:
     is measured from. ``unread_refused`` holds the citations ``submit`` refused
     for naming turns that were not read -- empty until it does, which is at
     most once an episode, and only under :func:`config.citations_read_first`.
+
+    ``recorded_cutoff`` is the limit the user put on when the evidence was
+    recorded, as the first conversation search stated it. It holds for the
+    rest of the episode: a later search that leaves it out is still limited,
+    and one stating a different day is refused, because the question named one
+    limit and a second can only be a misreading of it. ``cutoff_refused`` holds
+    the citations ``submit`` refused once for naming turns outside it.
     """
 
     connectors: list[SQLDatabase]
@@ -178,6 +186,8 @@ class ToolContext:
     noted: set[Reference] = field(default_factory=set)
     citations: Citations | None = None
     unread_refused: tuple[str, ...] = ()
+    recorded_cutoff: RecordedCutoff | None = None
+    cutoff_refused: tuple[str, ...] = ()
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

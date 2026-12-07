@@ -2,11 +2,14 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 
 import pytest
 
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -57,15 +60,28 @@ def ctx() -> ToolContext:
     return ToolContext(connectors=[], database_name="shop")
 
 
-def _found(monkeypatch: pytest.MonkeyPatch, hits: FakeHits) -> list[dict]:
-    """Install *hits* as the search result; returns the calls made."""
+def _found(
+    monkeypatch: pytest.MonkeyPatch, hits: FakeHits, memory: list | None = None
+) -> list[dict]:
+    """Install *hits* as the search result; returns the calls made.
+
+    *memory* is every stored turn, for their dates; the hits' turns by default.
+    """
     calls: list[dict] = []
 
     def search(query: str, **kwargs: object) -> FakeHits:
         calls.append({"query": query, **kwargs})
         return hits
 
+    stored = hits.turns if memory is None else memory
     monkeypatch.setattr(conv_module, "search_semantic", search)
+    monkeypatch.setattr(
+        conv_module,
+        "turn_anchors",
+        lambda database_name: {
+            (turn.conversation_id, turn.turn_index): turn.time_anchor for turn in stored
+        },
+    )
     return calls
 
 
@@ -76,7 +92,7 @@ def test_it_searches_the_selected_database(
 
     conversation(ctx, "  rate limit  ")
 
-    assert calls == [{"query": "rate limit", "database_name": "shop"}]
+    assert calls == [{"query": "rate limit", "database_name": "shop", "cutoff": None}]
 
 
 def test_the_note_leads_the_turns_it_explains(
@@ -313,6 +329,127 @@ def test_nothing_found_says_so_rather_than_coming_back_empty(
     assert "Nothing was said" in conversation(ctx, "rate limit")
     # A search that found nothing still supports "nothing was recorded".
     assert ctx.conversation_retrieved is True
+
+
+def _dated(index: int, said_on: str | None) -> FakeTurn:
+    return FakeTurn(index, f"q{index}", f"a{index}", time_anchor=said_on)
+
+
+#: Turn 1 the day before the cutoff, 2 on it, 3 the day after, 4 undated
+#: and last, so nothing bounds when it was said.
+_AROUND_MAY_19 = [
+    _dated(1, "May-18-2024"),
+    _dated(2, "May-19-2024"),
+    _dated(3, "May-20-2024"),
+    _dated(4, None),
+]
+
+
+def _shown_turns(text: str) -> list[int]:
+    return [int(n) for n in re.findall(r'<turn n="(\d+)"', text)]
+
+
+def test_without_a_cutoff_nothing_is_left_out(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [1, 2, 3, 4]
+    assert "Limited to" not in text
+
+
+def test_through_keeps_the_day_and_says_what_was_left_out(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [1, 2]
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn recorded "
+        "later and 1 turn with no recorded date left out."
+    )
+
+
+def test_before_stops_short_of_the_day(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=False)
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [1]
+    assert "2 turns recorded later" in text
+
+
+def test_a_turn_left_out_is_neither_shown_nor_received(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(turns=list(_AROUND_MAY_19), by_relevance=[("c1", 3), ("c1", 1)]),
+    )
+
+    conversation(ctx, "reservations")
+
+    assert {reference.locator for reference in ctx.shown} == {"1", "2"}
+    assert {reference.locator for reference in ctx.received} == {"1", "2"}
+
+
+def test_a_note_after_the_limit_line_is_still_read(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(note="Booked the hotel (turn 1)", turns=list(_AROUND_MAY_19)),
+    )
+
+    conversation(ctx, "reservations")
+
+    assert any(reference.kind == conv_module.NOTE for reference in ctx.received)
+
+
+def test_nothing_within_the_limit_says_so_and_why(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 1), inclusive=True)
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-01: 3 turns recorded "
+        "later and 1 turn with no recorded date left out."
+    )
+    assert "Nothing was said" in text
+
+
+def test_an_undated_turn_followed_by_one_in_time_is_kept(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Turn 5 states no date, but turn 6 was said on May 10, so turn 5 was
+    # said by then. Turn 7 is undated too, and the next dated turn is after
+    # the cutoff, so nothing shows it was said in time.
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    memory = [
+        _dated(5, None),
+        _dated(6, "May-10-2024"),
+        _dated(7, None),
+        _dated(8, "May-25-2024"),
+    ]
+    _found(monkeypatch, FakeHits(turns=[memory[0], memory[2]]), memory=memory)
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [5]
+    assert "1 turn with no recorded date left out" in text
 
 
 def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[dict]:
@@ -835,3 +972,90 @@ def test_every_citation_lands_in_exactly_one_group(
     record = citations(ctx, ["note", "c1#5", "c1#3", "c1#404", "nonsense"])
 
     assert record.read + record.unread + record.unseen == record.cited
+
+
+#: Stored dates for the read and citation checks: turn 1 before May 19, turn 3
+#: after it, turn 4 undated with nothing dated after it.
+_MAY_DATES = {
+    ("h2h", 1): "May-18-2024",
+    ("h2h", 3): "May-20-2024",
+    ("h2h", 4): None,
+}
+
+
+@pytest.fixture
+def limited(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    monkeypatch.setattr(conv_module, "turn_anchors", lambda database_name: _MAY_DATES)
+    _stored(
+        monkeypatch,
+        [_row("h2h", 1, "Booked."), _row("h2h", 3, "Cancelled."), _row("h2h", 4, "?")],
+    )
+    return ctx
+
+
+def test_a_turn_recorded_after_the_cutoff_is_not_read(limited: ToolContext) -> None:
+    text = read_turn(limited, "h2h", 3)
+
+    assert text == (
+        "Not read: this question is limited to evidence recorded through "
+        "2024-05-19, and turn 3 of h2h was recorded on May-20-2024, so it is "
+        "not evidence here."
+    )
+    assert "Cancelled" not in text
+    assert not limited.shown and not limited.received
+    assert limited.conversation_retrieved is False
+
+
+def test_an_undated_turn_nothing_places_in_time_is_not_read(
+    limited: ToolContext,
+) -> None:
+    text = read_turn(limited, "h2h", 4)
+
+    assert "has no recorded date that places it inside it" in text
+    assert not limited.received
+
+
+def test_a_turn_inside_the_cutoff_is_read_as_before(limited: ToolContext) -> None:
+    text = read_turn(limited, "h2h", 1)
+
+    assert "ANSWERED: Booked." in text
+    assert Reference(TURNS, "h2h", "1") in limited.received
+
+
+def test_citing_a_turn_outside_the_cutoff_is_refused_once(
+    limited: ToolContext,
+) -> None:
+    # Received before the limit was stated, so the read check never saw it.
+    limited.received.add(Reference(TURNS, "h2h", "3"))
+    limited.citations = citations(limited, ["h2h#1", "h2h#3"])
+
+    refused = conv_module.cutoff_refusal(limited)
+
+    assert refused == (
+        "Not accepted. This question is limited to evidence recorded through "
+        "2024-05-19, and turn 3 of h2h was recorded on May-20-2024. Answer "
+        "without them, take them out of cited, then submit again."
+    )
+    assert limited.cutoff_refused == ("h2h#3",)
+    assert conv_module.cutoff_refusal(limited) is None
+
+
+def test_citations_inside_the_cutoff_or_without_one_pass(
+    ctx: ToolContext, limited: ToolContext
+) -> None:
+    limited.citations = citations(limited, ["h2h#1", "note"])
+    assert conv_module.cutoff_refusal(limited) is None
+
+    limited.recorded_cutoff = None
+    limited.citations = citations(limited, ["h2h#3"])
+    assert conv_module.cutoff_refusal(limited) is None
+
+
+def test_the_last_answer_attempt_is_not_refused_for_the_cutoff(
+    limited: ToolContext,
+) -> None:
+    limited.last_answer_attempt = True
+    limited.citations = citations(limited, ["h2h#3"])
+
+    assert conv_module.cutoff_refusal(limited) is None

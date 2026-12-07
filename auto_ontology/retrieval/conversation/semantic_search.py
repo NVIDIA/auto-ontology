@@ -43,8 +43,9 @@ from typing import Any
 from auto_ontology.conversations.semantic import store as semantic_store
 from auto_ontology.conversations.semantic.note import note_text
 from auto_ontology.conversations.semantic.paths import graph_text
-from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.conversations.store import fetch_turns, turn_anchors
 from auto_ontology.dal.schema import CONVERSATION_NODE_SUBJECT
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import TurnHit, search_turns
 from auto_ontology.utils.retriever import embed_query
 from auto_ontology.vdb import (
@@ -228,8 +229,15 @@ def search_semantic(
     path_k: int = 10,
     node_turns: int = 10,
     hybrid: bool = True,
+    cutoff: RecordedCutoff | None = None,
 ) -> SemanticHits:
     """Find turns for *query* through the ontology, optionally with vector hits.
+
+    *cutoff* limits the graph to what had been said by then (see
+    :func:`_within_cutoff`), before the note is rendered from it and before
+    the nodes' turns are picked. The turns themselves are not filtered here:
+    the vector route and widening add turns of their own, and the caller,
+    which says how many it left out, filters all of them in one place.
 
     *node_k* is how many nodes the concept search returns and *path_k* how many
     edges the path search returns; the paths' endpoints join the node set, so a
@@ -320,6 +328,13 @@ def search_semantic(
     # thing reached only by name contributes no turns and cannot crowd out one
     # that matched.
     half_edges = semantic_store.fetch_half_edges([str(row["id"]) for row in nodes])
+
+    if cutoff is not None and nodes:
+        nodes, edges = _within_cutoff(nodes, edges, turn_anchors(database_name), cutoff)
+        # The far end of a half-edge was never retrieved, so nothing says when
+        # it was said, and a name first mentioned after the cutoff would be
+        # listed as known before it.
+        half_edges = []
 
     picked = _node_turns(nodes, limit=node_turns)
     spans = [
@@ -422,6 +437,70 @@ def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
             database_name,
         )
         return None
+
+
+def _within_cutoff(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    anchors: dict[tuple[str, int], str | None],
+    cutoff: RecordedCutoff,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The subgraph as it stood by *cutoff*, judged turn by turn.
+
+    A node keeps the turns it cites that *cutoff* admits and is dropped when
+    none are left: "runs on Python 3.11" cited from March 15 and April 25 still
+    held on April 1, from the March turn, while a node said only after the
+    cutoff had not been said yet. Its text is kept as written, because it was
+    written from the node's first turn.
+
+    An edge needs both ends. A revision whose newer side was said after the
+    cutoff had not happened by it, so the edge goes and the older side stays
+    as a plain statement. An edge that cites turns of its own and has none
+    left was stated only after the cutoff and goes too; one citing none was
+    derived from its ends, which are both in.
+
+    A turn with no readable date is judged by the dated turns after it (see
+    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`); one
+    nothing bounds is not admitted, so a node resting only on such turns is
+    dropped like a late one.
+    """
+    bounds = recorded_by(anchors)
+
+    def admitted(conversation_id: str, indexes: Any) -> list[int]:
+        return [
+            int(index)
+            for index in indexes or []
+            if cutoff.admits(bounds.get((conversation_id, int(index))))
+        ]
+
+    kept: list[dict[str, Any]] = []
+    conversation_of: dict[str, str] = {}
+    for node in nodes:
+        conversation_id = str(node.get("conversation_id") or "")
+        turns = admitted(conversation_id, node.get("turn_indexes"))
+        if turns:
+            kept.append({**node, "turn_indexes": turns})
+            conversation_of[str(node["id"])] = conversation_id
+    turns_of = {str(node["id"]): node["turn_indexes"] for node in kept}
+
+    kept_edges: list[dict[str, Any]] = []
+    for edge in edges:
+        source, target = str(edge.get("source_id")), str(edge.get("target_id"))
+        if source not in turns_of or target not in turns_of:
+            continue
+        cited = edge.get("turn_indexes") or []
+        turns = admitted(conversation_of[source], cited)
+        if cited and not turns:
+            continue
+        kept_edges.append(
+            {
+                **edge,
+                "turn_indexes": turns,
+                "source_turns": turns_of[source],
+                "target_turns": turns_of[target],
+            }
+        )
+    return kept, kept_edges
 
 
 def _node_turns(
