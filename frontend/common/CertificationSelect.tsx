@@ -84,7 +84,7 @@ export const CertificationSelect = ({
 					{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}
 					<Icon
 						name={IconName.ArrowDownFull}
-						className="h-6 w-6 shrink-0 text-[#2b3036] transition-colors group-hover:text-action dark:text-[#f0f0f3]"
+						className="h-6 w-6 shrink-0 text-[#2b3036] transition-colors group-hover:text-action-text dark:text-[#f0f0f3]"
 					/>
 				</button>
 			)}
@@ -101,7 +101,7 @@ export const CertificationSelect = ({
 								close();
 								void select(choice.certified);
 							}}
-							className="flex h-8 w-full items-center justify-between gap-4 pr-2 pl-3 text-left text-sm whitespace-nowrap text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]"
+							className="flex h-8 w-full items-center justify-between gap-4 pr-2 pl-3 text-left text-sm whitespace-nowrap text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
 						>
 							<span className="flex items-center gap-1">
 								<CertificationBadge status={choice.status} iconOnly decorative />

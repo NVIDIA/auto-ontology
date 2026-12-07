@@ -156,10 +156,10 @@ const indentClass = (depth: number): string =>
 const ROW_CLASS = 'flex h-8 w-full min-w-0 items-center gap-1 py-0.5 text-sm leading-5';
 const PILL_BASE =
 	'flex min-w-0 cursor-pointer items-center rounded-lg text-left no-underline focus-visible:outline-2 focus-visible:outline-action';
-const PILL_DEFAULT = 'text-body hover:bg-action-light-hover hover:text-action';
-const PILL_SELECTED = 'bg-action-selected text-action';
+const PILL_DEFAULT = 'text-body hover:bg-action-light-hover hover:text-action-text';
+const PILL_SELECTED = 'bg-action-selected text-action-text';
 const ARROW_CLASS =
-	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body hover:bg-action-light-hover hover:text-action focus-visible:outline-2 focus-visible:outline-action';
+	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body hover:bg-action-light-hover hover:text-action-text focus-visible:outline-2 focus-visible:outline-action';
 
 function pillClassName(selected: boolean) {
 	return `${PILL_BASE} ${selected ? PILL_SELECTED : PILL_DEFAULT}`;

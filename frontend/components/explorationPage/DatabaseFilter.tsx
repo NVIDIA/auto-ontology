@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Radio } from '@/common/Radio';
 import { useEffect, useMemo, useState } from 'react';
 
 import { datasources } from '@/api/datasources';
@@ -125,15 +126,13 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 						<>
 							<label className="flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-zinc-100/90 dark:hover:bg-zinc-800/70">
 								<span className="inline-flex w-4 shrink-0" />
-								<input
-									type="radio"
+								<Radio
 									name={DATABASE_SELECTION_NAME}
 									checked={selected === null}
 									onChange={() => {
 										onChange(null);
 										close();
 									}}
-									className="h-4 w-4 cursor-pointer border-zinc-200 text-action focus:ring-action/40 dark:border-zinc-700"
 								/>
 								<span className="inline-flex shrink-0" aria-hidden>
 									<Icon

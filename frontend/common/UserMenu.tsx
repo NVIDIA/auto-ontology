@@ -9,10 +9,12 @@ import { useRouter } from 'next/navigation';
 import { signOut, useSession } from '@/auth/auth-client';
 import { userCan } from '@/auth/permissions';
 import { SelectButton } from '@/common/Button';
+import { UserAvatar } from '@/common/UserAvatar';
 import { Popover } from '@/common/Popover';
 import { SelectButtonTheme } from '@/enums/button';
 import { useThemeMode } from '@/lib/theme';
 import type { MenuIconName, ThemeMode } from '@/types/theme';
+import { initials } from '@/lib/initials';
 
 const MODE_OPTIONS: { value: ThemeMode; label: string }[] = [
 	{ value: 'light', label: 'Light' },
@@ -43,7 +45,7 @@ const isInModeList = (target: Node): boolean =>
 	target instanceof Element && target.closest('[data-mode-menu]') !== null;
 
 const itemClasses =
-	'flex w-full items-center gap-1 py-1 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action active:bg-action-selected active:text-action disabled:cursor-not-allowed disabled:text-disabled disabled:hover:bg-transparent';
+	'flex w-full items-center gap-1 py-1 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text active:bg-action-selected active:text-action-text disabled:cursor-not-allowed disabled:text-disabled disabled:hover:bg-transparent';
 
 export const UserMenu = ({ version }: { version?: string }) => {
 	const { data } = useSession();
@@ -54,7 +56,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 	if (!data) return null;
 
 	const { user } = data;
-	const initial = (user.name || user.email || '?').charAt(0).toUpperCase();
+	const initial = initials(user.name || user.email || '');
 	const fullName = user.name || user.email;
 	// Title-case the role, e.g. "admin" → "Admin".
 	const roleLabel = user.role
@@ -83,7 +85,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 			// The Mode list is portaled out of this panel, so a press in it would
 			// otherwise count as outside and close the menu before the click lands.
 			ignorePress={isInModeList}
-			panelClassName="w-[230px] overflow-clip pb-3 font-sf"
+			panelClassName="w-[230px] overflow-clip pb-3"
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
 			trigger={({ open, toggle }) => (
 				<SelectButton
@@ -93,16 +95,18 @@ export const UserMenu = ({ version }: { version?: string }) => {
 					aria-expanded={open}
 					aria-label="User menu"
 				>
-					{initial}
+					<UserAvatar size="lg" image={user.image}>
+						{initial}
+					</UserAvatar>
 				</SelectButton>
 			)}
 		>
 			{({ close }) => (
 				<>
 					<div className="flex items-center gap-2 bg-[var(--color-menu-header)] py-4 pl-3">
-						<div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-action text-base font-semibold text-white">
+						<UserAvatar size="xl" image={user.image}>
 							{initial}
-						</div>
+						</UserAvatar>
 						<div className="min-w-0 pr-3">
 							<p className="truncate text-sm leading-5 font-semibold text-heading">
 								{fullName}
@@ -146,7 +150,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 										aria-haspopup="menu"
 										aria-expanded={open}
 										aria-label="Mode"
-										className={`flex items-center rounded-lg border border-action py-px pr-1 pl-2 text-xs leading-[18px] text-action transition-colors hover:bg-action-fill-hover hover:text-on-action ${open ? 'bg-action-fill-hover text-on-action' : ''}`}
+										className={`flex items-center rounded-lg border border-action py-px pr-1 pl-2 text-xs leading-[18px] text-action-text transition-colors hover:bg-action-button-hover hover:text-on-button ${open ? 'bg-action-button-hover text-on-button' : ''}`}
 									>
 										{MODE_OPTIONS.find((o) => o.value === mode)?.label}
 										<MenuIcon name="chevron" />
@@ -165,9 +169,9 @@ export const UserMenu = ({ version }: { version?: string }) => {
 													setMode(option.value);
 													closeModes();
 												}}
-												className={`block w-full py-1.5 pl-4 text-left text-xs leading-[18px] transition-colors hover:bg-action-light-hover hover:text-action ${
+												className={`block w-full py-1.5 pl-4 text-left text-xs leading-[18px] transition-colors hover:bg-action-light-hover hover:text-action-text ${
 													mode === option.value
-														? 'bg-action-selected text-action'
+														? 'bg-action-selected text-action-text'
 														: 'text-body'
 												}`}
 											>

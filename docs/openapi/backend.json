@@ -2870,6 +2870,28 @@
         "title": "ListResponse[Zone]",
         "type": "object"
       },
+      "ListResponse_str_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[str]",
+        "type": "object"
+      },
       "ModelFormat": {
         "description": "Serialisation dialect of an exchanged model document.",
         "enum": [
@@ -6214,6 +6236,14 @@
             ],
             "title": "Label"
           },
+          "members": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
           "name": {
             "anyOf": [
               {
@@ -6224,6 +6254,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           }
         },
         "required": [
@@ -6308,9 +6349,28 @@
             "title": "Items",
             "type": "array"
           },
+          "members": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           }
         },
         "required": [
@@ -6410,6 +6470,20 @@
             ],
             "title": "Items"
           },
+          "members": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Members"
+          },
           "name": {
             "anyOf": [
               {
@@ -6420,6 +6494,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           }
         },
         "title": "ZoneUpdate",
@@ -6697,6 +6782,28 @@
           }
         },
         "summary": "Create Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/env": {
+      "get": {
+        "description": "List the ``CONNECTION_STRINGS`` entries, reduced to their scheme and user.\n\nThese connections are fixed by deployment config, so the UI can show them\nbut not edit or remove them. Each entry is returned as\n``scheme://user:***``: the password, host, path and query string never\nleave the server. Empty when the env var is unset.",
+        "operationId": "list_env_connections_api_connections_env_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_str_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Env Connections",
         "tags": [
           "connections"
         ]

@@ -4,7 +4,11 @@
 
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { TextInput, Textarea } from '@/common/Input';
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
+import { useCallback, useEffect, useState } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
 import { ProductSpinner } from '@/common/Spinner';
@@ -19,69 +23,15 @@ import { PopoverMenu } from '@/common/PopoverMenu';
 import { acronymsApi, promptsApi, type Acronym, type Prompt } from '@/api/settings';
 import { SkeletonVariant } from '@/enums/skeleton';
 
-type SettingsSectionProps = {
+type CustomPromptsSectionProps = {
 	title: string;
 	subtitle: string;
 	prompts: Prompt[];
 	loading: boolean;
-	onCreate: (content: string) => Promise<void>;
-	onUpdate: (id: string, content: string) => Promise<void>;
-	onDelete: (id: string) => Promise<void>;
-};
-
-const PromptEditor = ({
-	initialValue,
-	onSave,
-	onCancel,
-}: {
-	initialValue: string;
-	onSave: (content: string) => void;
-	onCancel: () => void;
-}) => {
-	const [value, setValue] = useState(initialValue);
-	const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-	useEffect(() => {
-		textareaRef.current?.focus();
-	}, []);
-
-	return (
-		<div className="space-y-3 p-4">
-			<div className="rounded-lg border border-zinc-200/90 bg-surface-default p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
-				<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
-					Prompt
-				</span>
-				<div className="space-y-2">
-					<textarea
-						ref={textareaRef}
-						value={value}
-						onChange={(e) => setValue(e.target.value)}
-						rows={3}
-						placeholder="Enter Your Custom Prompt Prefix…"
-						className="w-full resize-y rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900 dark:placeholder:text-disabled"
-					/>
-					<div className="flex justify-end gap-2">
-						<Button
-							theme={ButtonTheme.Secondary}
-							size={Size.SMALL}
-							type="button"
-							onClick={onCancel}
-						>
-							Cancel
-						</Button>
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.SMALL}
-							type="button"
-							onClick={() => onSave(value)}
-						>
-							Save
-						</Button>
-					</div>
-				</div>
-			</div>
-		</div>
-	);
+	/** Each resolves true when the write went through, so the editor stays open on false. */
+	onCreate: (content: string) => Promise<boolean>;
+	onUpdate: (id: string, content: string) => Promise<boolean>;
+	onDelete: (id: string) => Promise<boolean>;
 };
 
 const acronymColumns = (
@@ -103,36 +53,41 @@ const acronymColumns = (
 	},
 	{
 		key: 'actions',
-		header: '',
-		width: 'w-14',
-		className: 'text-right',
+		header: <span className="sr-only">Actions</span>,
+		width: 'w-px',
+		nowrap: true,
+		// Hugs its button: tighter side padding than the other columns.
+		headerClassName: 'px-2! text-right',
+		className: 'px-2!',
 		cell: (acronym) => (
-			<PopoverMenu
-				items={[
-					{
-						label: 'Edit',
-						icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
-						onClick: () => onEdit(acronym),
-					},
-					{
-						label: 'Delete',
-						icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
-						onClick: () => onDelete(acronym),
-						danger: true,
-					},
-				]}
-				trigger={({ toggle }) => (
-					<Button
-						theme={ButtonTheme.IconNeutral}
-						size={Size.SMALL}
-						iconOnly
-						type="button"
-						onClick={toggle}
-					>
-						<Icon name={IconName.DotsVertical} className="h-6 w-6" />
-					</Button>
-				)}
-			/>
+			<div className="flex justify-end">
+				<PopoverMenu
+					items={[
+						{
+							label: 'Edit',
+							icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
+							onClick: () => onEdit(acronym),
+						},
+						{
+							label: 'Delete',
+							icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
+							onClick: () => onDelete(acronym),
+							danger: true,
+						},
+					]}
+					trigger={({ toggle }) => (
+						<Button
+							theme={ButtonTheme.Icon}
+							size={Size.SMALL}
+							iconOnly
+							type="button"
+							onClick={toggle}
+						>
+							<Icon name={IconName.DotsVertical} className="h-6 w-6" />
+						</Button>
+					)}
+				/>
+			</div>
 		),
 	},
 ];
@@ -257,76 +212,62 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 	const hasAcronyms = acronyms.length > 0;
 
 	return (
-		<div className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] p-5">
-			<div className="flex items-center justify-between">
-				<div className="flex items-center gap-2">
-					<h2 className="text-sm font-semibold text-heading">Glossary</h2>
-					<span className="text-sm text-secondary">
-						Define definitions for your account, department, or database context
-					</span>
-				</div>
-				{hasAcronyms && (
-					<Button
-						theme={ButtonTheme.Soft}
-						size={Size.REGULAR}
-						type="button"
-						onClick={openAddModal}
-						iconPosition="left"
-					>
-						<Icon name={IconName.ChatBubble} className="h-6 w-6" />
-						Add
-					</Button>
-				)}
-			</div>
-
+		<SettingsSection
+			title="Glossary Definition"
+			hint="Define definitions for your account, department, or database context"
+			action={
+				<Button
+					theme={ButtonTheme.Primary}
+					size={Size.REGULAR}
+					type="button"
+					onClick={openAddModal}
+					iconPosition="left"
+				>
+					<Icon name={IconName.ChatBubble} className="h-6 w-6" />
+					Add
+				</Button>
+			}
+		>
 			{loading ? (
-				<div className="mt-4" role="status" aria-label="Loading glossary definitions">
+				<div role="status" aria-label="Loading glossary definitions">
 					<SkeletonTable columns={3} rows={5} />
 				</div>
 			) : hasAcronyms ? (
 				<Table
-					className="mt-4"
 					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 					columns={acronymColumns(openEditModal, setConfirmDelete)}
 					rows={acronyms}
 					rowKey={(a) => a.id}
+					layout="auto"
 				/>
 			) : (
 				<EmptyState
 					variant={EmptyStateVariant.Inline}
 					title="No Glossary Definitions Created Yet"
-					action={{
-						label: 'Add Definition',
-						shadow: false,
-						icon: IconName.ChatBubble,
-						onClick: openAddModal,
-					}}
-					className="mt-4 rounded-lg border border-dashed border-zinc-200 bg-surface-default/70 dark:border-zinc-700 dark:bg-zinc-900/30"
+					icon={IconName.ChatBubble}
+					className={TABLE_CARD_CONTAINER_CLASSNAME}
 				/>
 			)}
 
 			<ModalCreateNewItem
 				open={modalOpen}
 				onClose={handleClose}
+				icon={IconName.ChatBubble}
 				title={isEditing ? 'Edit Glossary Definition' : 'Add Glossary Definition'}
 				submitLabel="Save"
 				onSubmit={handleSubmit}
 				canSubmit={Boolean(canSubmit)}
+				error={nameExists ? 'An acronym with this name already exists' : null}
 			>
 				<div>
 					<label className="mb-1.5 block text-sm font-semibold text-heading">Name</label>
-					<input
+					<TextInput
 						type="text"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
 						placeholder="Name"
-						className={`w-full rounded-lg border bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary dark:bg-zinc-900 ${nameExists ? 'border-error focus:border-error focus:ring-2 focus:ring-error/30 dark:border-error dark:focus:border-error dark:focus:ring-error/30' : 'border-zinc-200 focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:focus:border-action dark:focus:ring-action/30'}`}
+						error={nameExists}
 					/>
-					{nameExists && (
-						<p className="mt-1 text-xs text-error-text">
-							An acronym with this name already exists
-						</p>
-					)}
 					{checkingName && name.trim() && (
 						<p className="mt-1 text-xs text-secondary">Checking name…</p>
 					)}
@@ -335,12 +276,11 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 					<label className="mb-1.5 block text-sm font-semibold text-heading">
 						Description
 					</label>
-					<textarea
+					<Textarea
 						value={description}
 						onChange={(e) => setDescription(e.target.value)}
 						placeholder="Add Short Description"
 						rows={4}
-						className="w-full resize-y rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-action dark:focus:ring-action/30"
 					/>
 				</div>
 			</ModalCreateNewItem>
@@ -352,11 +292,11 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 				onConfirm={handleDelete}
 				onCancel={() => setConfirmDelete(null)}
 			/>
-		</div>
+		</SettingsSection>
 	);
 };
 
-const SettingsSection = ({
+const CustomPromptsSection = ({
 	title,
 	subtitle,
 	prompts,
@@ -364,86 +304,126 @@ const SettingsSection = ({
 	onCreate,
 	onUpdate,
 	onDelete,
-}: SettingsSectionProps) => {
+}: CustomPromptsSectionProps) => {
 	const hasPrompts = prompts.length > 0;
 	const [editing, setEditing] = useState(false);
+	const [draft, setDraft] = useState('');
+	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
 
 	const handleButtonClick = () => {
+		setSaveError(null);
+		setDraft(hasPrompts ? prompts[0].content : '');
 		setEditing(true);
 	};
 
-	const handleSave = async (content: string) => {
-		const trimmed = content.trim();
-		if (hasPrompts) {
-			if (trimmed) {
-				await onUpdate(prompts[0].id, trimmed);
-			} else {
-				await onDelete(prompts[0].id);
+	const handleSave = async () => {
+		// A second click while the request is in flight would repeat it (a
+		// repeated delete fails: the prompt is already gone).
+		if (saving) return;
+		setSaving(true);
+		setSaveError(null);
+		try {
+			const trimmed = draft.trim();
+			let ok = true;
+			if (hasPrompts) {
+				ok = trimmed
+					? await onUpdate(prompts[0].id, trimmed)
+					: await onDelete(prompts[0].id);
+			} else if (trimmed) {
+				ok = await onCreate(trimmed);
 			}
-		} else if (trimmed) {
-			await onCreate(trimmed);
+			// Stays open on a failed write, with the draft, so nothing typed is lost.
+			if (ok) setEditing(false);
+			else setSaveError('The prompt could not be saved. Try again.');
+		} finally {
+			setSaving(false);
 		}
-		setEditing(false);
 	};
 
+	// Closing mid-write would let its completion close a reopened editor.
 	const handleCancel = () => {
+		if (saving) return;
 		setEditing(false);
 	};
 
 	return (
-		<div className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]">
-			<div className="flex items-center justify-between border-b border-zinc-200/90 px-5 py-3.5 dark:border-zinc-700/90">
-				<div className="flex items-center gap-2">
-					<h2 className="text-sm font-semibold text-heading">{title}</h2>
-					<span className="text-sm text-secondary">{subtitle}</span>
-				</div>
-				<Button
-					theme={ButtonTheme.Outline}
-					size={Size.SMALL}
-					type="button"
-					onClick={handleButtonClick}
-					iconPosition="left"
-				>
-					<Icon name={IconName.Pencil} className="h-6 w-6" />
-					{hasPrompts ? 'Edit' : 'Add'}
-				</Button>
-			</div>
-
-			{editing ? (
-				<PromptEditor
-					initialValue={hasPrompts ? prompts[0].content : ''}
-					onSave={handleSave}
-					onCancel={handleCancel}
-				/>
-			) : hasPrompts ? (
-				<div className="space-y-3 p-4">
-					<div className="rounded-lg border border-zinc-200/90 bg-surface-default p-4 dark:border-zinc-700/90 dark:bg-zinc-900/60">
-						<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
-							Prompt
-						</span>
-						<p className="whitespace-pre-wrap wrap-anywhere text-sm text-body">
-							{prompts[0].content}
-						</p>
+		<>
+			<SettingsSection
+				title={title}
+				hint={subtitle}
+				action={
+					<Button
+						theme={ButtonTheme.Primary}
+						size={Size.REGULAR}
+						type="button"
+						onClick={handleButtonClick}
+						iconPosition="left"
+					>
+						<Icon name={IconName.Pencil} className="h-6 w-6" />
+						{hasPrompts ? 'Edit' : 'Add'}
+					</Button>
+				}
+			>
+				{hasPrompts ? (
+					<div className="space-y-3">
+						<div className="rounded-lg border border-[var(--color-menu-divider)] bg-surface-default p-4">
+							<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
+								Prompt
+							</span>
+							<p className="whitespace-pre-wrap wrap-anywhere text-sm text-body">
+								{prompts[0].content}
+							</p>
+						</div>
 					</div>
+				) : loading ? (
+					<div
+						className={`space-y-3 p-4 ${TABLE_CARD_CONTAINER_CLASSNAME}`}
+						role="status"
+						aria-label="Loading custom prompts"
+					>
+						<SkeletonBlock className="h-3 w-20" />
+						<SkeletonBlock
+							variant={SkeletonVariant.RECTANGLE}
+							className="h-24 w-full"
+						/>
+					</div>
+				) : (
+					<EmptyState
+						variant={EmptyStateVariant.Inline}
+						icon={IconName.ChatBubble}
+						title="No Prompt"
+						className={TABLE_CARD_CONTAINER_CLASSNAME}
+					/>
+				)}
+			</SettingsSection>
+
+			<ModalCreateNewItem
+				open={editing}
+				onClose={handleCancel}
+				icon={IconName.Pencil}
+				title={hasPrompts ? 'Edit Custom Prompt' : 'Add Custom Prompt'}
+				submitLabel="Save"
+				submitting={saving}
+				error={saveError ?? undefined}
+				onSubmit={handleSave}
+				canSubmit={!saving && (hasPrompts || draft.trim() !== '')}
+			>
+				<div>
+					<label className="mb-1.5 block text-sm font-semibold text-heading">
+						Prompt
+					</label>
+					<Textarea
+						value={draft}
+						onChange={(e) => setDraft(e.target.value)}
+						placeholder="Enter Your Custom Prompt Prefix…"
+						rows={5}
+						readOnly={saving}
+						autoFocus
+					/>
 				</div>
-			) : loading ? (
-				<div
-					className="space-y-3 rounded-b-lg bg-zinc-50/80 p-4 dark:bg-zinc-900/30"
-					role="status"
-					aria-label="Loading custom prompts"
-				>
-					<SkeletonBlock className="h-3 w-20" />
-					<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-24 w-full" />
-				</div>
-			) : (
-				<EmptyState
-					variant={EmptyStateVariant.Inline}
-					icon={IconName.ChatBubble}
-					title="No Prompt"
-					className="rounded-b-lg bg-zinc-50/80 dark:bg-zinc-900/30"
-				/>
-			)}
-		</div>
+			</ModalCreateNewItem>
+		</>
 	);
 };
 
@@ -476,33 +456,49 @@ export default function SemanticInputSettingsPage() {
 		};
 	}, []);
 
-	const handleCreate = async (content: string) => {
+	const handleCreate = async (content: string): Promise<boolean> => {
 		try {
 			setError(null);
 			const created = await promptsApi.create({ content });
 			setPrompts((prev) => [created, ...prev]);
+			return true;
 		} catch {
+			// The create may have committed with its response lost: reload, so a retry
+			// edits that prompt instead of adding a second one.
+			try {
+				const current = await promptsApi.get();
+				setPrompts(current);
+				if (current.some((p) => p.content === content)) return true;
+			} catch {
+				// Keep the failure below.
+			}
 			setError('Failed to create custom prompt.');
+			return false;
 		}
 	};
 
-	const handleUpdate = async (id: string, content: string) => {
+	const handleUpdate = async (id: string, content: string): Promise<boolean> => {
 		try {
 			setError(null);
 			const updated = await promptsApi.update(id, { content });
 			setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+			return true;
 		} catch {
 			setError('Failed to save custom prompt.');
+			return false;
 		}
 	};
 
-	const handleDelete = async (id: string) => {
+	const handleDelete = async (id: string): Promise<boolean> => {
 		try {
 			setError(null);
-			await promptsApi.delete(id);
+			const response = await promptsApi.delete(id);
+			if (!response.ok) throw new Error('Delete failed');
 			setPrompts((prev) => prev.filter((p) => p.id !== id));
+			return true;
 		} catch {
 			setError('Failed to delete custom prompt.');
+			return false;
 		}
 	};
 
@@ -529,9 +525,11 @@ export default function SemanticInputSettingsPage() {
 							name={IconName.SemanticFabric}
 							className="h-6 w-6 shrink-0 text-body"
 						/>
-						<h1 className="text-xl font-semibold text-heading">Semantic Input</h1>
+						<Text as="h1" variant={TextVariant.PageTitle}>
+							Semantic Input
+						</Text>
 					</div>
-					<SettingsSection
+					<CustomPromptsSection
 						title="Custom Prompts"
 						subtitle="Default prompt prefixes automatically applied to all user prompts in this account"
 						prompts={prompts}

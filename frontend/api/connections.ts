@@ -19,6 +19,10 @@ export const connectionsApi = {
 
 	isEnvSource: () => requests.get<boolean>('connections/source'),
 
+	// CONNECTION_STRINGS entries, credentials replaced with `***` by the backend.
+	getEnv: (): Promise<ApiResponse<string[]>> =>
+		requests.get<ResponseWithCount<string[]>>('connections/env'),
+
 	create: (input: ConnectionInput): Promise<CreateResponse> =>
 		requests.post<{ data: Connection }>('connections', { connection: input }),
 

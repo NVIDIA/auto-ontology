@@ -23,6 +23,8 @@ export type ConfirmModalProps = {
 	confirming?: boolean;
 	error?: string | null;
 	tone?: Tone;
+	/** Overrides the default trash icon shown in the header and confirm button. */
+	icon?: IconName;
 	className?: string;
 };
 
@@ -37,7 +39,8 @@ export const ConfirmModal = ({
 	confirming = false,
 	error = null,
 	tone = 'danger',
-	className = 'w-full max-w-sm',
+	icon = IconName.Trash,
+	className = 'w-[413px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_rgba(24,39,75,0.12),0_8px_24px_rgba(24,39,75,0.08)]!',
 }: ConfirmModalProps) => {
 	const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -45,10 +48,17 @@ export const ConfirmModal = ({
 		if (open) cancelRef.current?.focus();
 	}, [open]);
 
+	const showTrash = tone === 'danger';
+
 	return (
 		<Modal open={open} onClose={onCancel} className={className}>
-			<div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-700">
-				<h3 className="text-base font-semibold text-heading">{title}</h3>
+			<div className="flex items-center gap-2 rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+				{showTrash && (
+					<Icon name={icon} className="h-6 w-6 shrink-0 text-heading" aria-hidden />
+				)}
+				<h3 className="flex h-6 min-w-0 flex-1 items-center text-sm font-semibold text-heading">
+					{title}
+				</h3>
 				<Button
 					onClick={onCancel}
 					disabled={confirming}
@@ -60,34 +70,37 @@ export const ConfirmModal = ({
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</div>
-			<div className="space-y-4 p-6">
-				<div className="wrap-anywhere text-sm text-body">{message}</div>
+			<div className="p-4">
+				<div className="wrap-anywhere text-sm text-heading">{message}</div>
 				{error != null && (
-					<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+					<p className="mt-4 rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{error}
 					</p>
 				)}
-				<div className="flex justify-end gap-2">
-					<Button
-						ref={cancelRef}
-						onClick={onCancel}
-						disabled={confirming}
-						theme={ButtonTheme.Secondary}
-						size={Size.REGULAR}
-					>
-						{cancelLabel}
-					</Button>
-					<Button
-						onClick={() => {
-							void onConfirm();
-						}}
-						loading={confirming}
-						theme={tone === 'danger' ? ButtonTheme.Danger : ButtonTheme.Primary}
-						size={Size.REGULAR}
-					>
-						{confirming ? `${confirmLabel}…` : confirmLabel}
-					</Button>
-				</div>
+			</div>
+			<div className="flex items-center justify-end gap-2 rounded-b-lg px-4 py-3">
+				<Button
+					ref={cancelRef}
+					onClick={onCancel}
+					disabled={confirming}
+					theme={ButtonTheme.Outline}
+					size={Size.REGULAR}
+				>
+					{cancelLabel}
+				</Button>
+				<Button
+					onClick={() => {
+						void onConfirm();
+					}}
+					loading={confirming}
+					theme={tone === 'danger' ? ButtonTheme.DangerOutline : ButtonTheme.Primary}
+					size={Size.REGULAR}
+				>
+					{showTrash && !confirming && (
+						<Icon name={icon} className="h-6 w-6" aria-hidden />
+					)}
+					{confirming ? `${confirmLabel}…` : confirmLabel}
+				</Button>
 			</div>
 		</Modal>
 	);

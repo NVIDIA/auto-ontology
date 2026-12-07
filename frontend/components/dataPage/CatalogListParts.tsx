@@ -10,10 +10,10 @@ import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
-import { Text } from '@/common/Text';
 import type { TagChip } from '@/types/tags';
 import { Spinner } from '@/common/Spinner';
 import { ConnectorView } from '@/enums/connectorList';
+import { Tag } from '@/common/Tag';
 import type {
 	CatalogToolbarProps,
 	LinkRowProps,
@@ -28,12 +28,8 @@ import type {
 export const CARD_SURFACE =
 	'group rounded-lg border border-[#e9eaea] bg-white transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[var(--color-surface-default)] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[var(--color-surface-default)]';
 
-/** "AO-IL Tags": a tag as a pill, in the design system's action colours. */
-export const TagPill = ({ tag }: { tag: TagChip }) => (
-	<span className="inline-flex h-6 max-w-full min-w-0 shrink items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-[var(--color-action)]">
-		<Text text={tag.name} />
-	</span>
-);
+/** "AO-IL Tags": one tag of a card. */
+export const TagPill = ({ tag }: { tag: TagChip }) => <Tag label={tag.name} />;
 
 /**
  * "Tags in Cards": the tag icon, the "Tags" label, then one pill each. With none it reads "None";
@@ -59,7 +55,7 @@ export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode 
 
 /** "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right. */
 export const TABLE_HEADER_CELL =
-	'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semibold whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white';
+	'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semibold whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#2e2e33] dark:text-white';
 
 /** "AO-IL Table Cells": 36px, 20px side padding, a 1px divider underneath. */
 // Inline children (an icon, an owner chip) are centred in the line rather than sat on
@@ -72,7 +68,7 @@ export const TABLE_FRAME =
 
 /** A table row, with the design system's hover colours. */
 export const TABLE_ROW =
-	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-action-light-hover hover:text-action dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#27272e]';
+	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-action-light-hover hover:text-action-text dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#27272e]';
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
 export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
@@ -82,7 +78,7 @@ export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIco
 		aria-label={label}
 		title={label}
 		onClick={onClick}
-		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action disabled:text-[#8d9096] dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:disabled:text-[#8a8a94]"
+		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text disabled:text-[#8d9096] dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:disabled:text-[#8a8a94]"
 	>
 		<Icon name={icon} className="h-6 w-6" />
 	</button>
@@ -95,10 +91,17 @@ const SaveButton = ({ editing }: { editing: NonNullable<CatalogToolbarProps['edi
 			theme={ButtonTheme.Primary}
 			onClick={editing.onSave}
 			disabled={editing.saving || !editing.canSave}
-			iconPosition={editing.saving ? 'left' : undefined}
+			iconPosition="left"
 		>
 			{editing.saving ? <Spinner aria-label="Saving" className="h-6 w-6" /> : null}
-			{editing.saving ? 'Saving…' : 'Save'}
+			{editing.saving ? (
+				'Saving…'
+			) : (
+				<>
+					<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+					Save
+				</>
+			)}
 		</Button>
 	);
 };
@@ -135,6 +138,7 @@ export const CatalogToolbar = ({
 	query,
 	onQueryChange,
 	searchLabel,
+	searchPlaceholder,
 	view,
 	onViewChange,
 	onDownload,
@@ -142,14 +146,15 @@ export const CatalogToolbar = ({
 	onEdit,
 	editing,
 }: CatalogToolbarProps) => (
-	<div className="flex flex-wrap items-center justify-between gap-3">
+	<div className="flex items-center gap-3">
 		<InputsSearch
 			value={query}
 			onChange={onQueryChange}
+			placeholder={searchPlaceholder}
 			aria-label={searchLabel}
-			className="w-[382px] max-w-full"
+			className="min-w-0 flex-1"
 		/>
-		<div className="flex items-center gap-2">
+		<div className="flex shrink-0 items-center gap-2">
 			{/* The button shows the view it switches to, not the one on screen. */}
 			<ToolbarIconButton
 				disabled={editing != null}

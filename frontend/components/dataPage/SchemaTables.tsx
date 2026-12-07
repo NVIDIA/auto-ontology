@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Textarea } from '@/common/Input';
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import {
@@ -149,7 +150,7 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 					name={IconName.Table}
 					className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
 				/>
-				<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+				<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
 					{table.name}
 				</span>
 				<CertificationBadge status={certificationOf(table)} iconOnly focusable={false} />
@@ -194,7 +195,7 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 						name={IconName.Table}
 						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
 					/>
-					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
 						{table.name}
 					</span>
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
@@ -226,14 +227,13 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 			</div>
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
 			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
-				<textarea
+				<Textarea
 					value={description}
 					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
 					aria-label={`Description of ${table.name}`}
-					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 				/>
 			</div>
 			<div className="flex items-center gap-2">
@@ -489,6 +489,7 @@ export const SchemaTables = ({
 				<CatalogToolbar
 					query={query}
 					onQueryChange={setQuery}
+					searchPlaceholder="Search Tables…"
 					searchLabel={`Search tables in ${schema.schema_name}`}
 					view={view}
 					onViewChange={setView}

@@ -5,6 +5,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import { Button } from '@/common/Button';
 import { Spinner } from '@/common/Spinner';
@@ -18,6 +19,8 @@ type ToastProps = {
 	title?: string;
 	variant?: ToastVariant;
 	onClose: () => void;
+	/** A link shown after the message, e.g. "View Rule". */
+	action?: { label: string; href: string };
 };
 
 // Mirror the Omnichat AlertInline visual language: round coloured icon,
@@ -29,7 +32,7 @@ const iconColorClass: Record<ToastVariant, string> = {
 	[ToastVariant.Error]: 'text-error-text',
 	[ToastVariant.Success]: 'text-success dark:text-success',
 	[ToastVariant.Info]: 'text-link dark:text-link',
-	[ToastVariant.Loading]: 'text-action',
+	[ToastVariant.Loading]: 'text-action-text',
 };
 
 const VariantIcon = ({ variant }: { variant: ToastVariant }) => {
@@ -68,6 +71,7 @@ export const Toast = ({
 	title,
 	variant = ToastVariant.Error,
 	onClose,
+	action,
 }: ToastProps) => {
 	const mounted = useSyncExternalStore(
 		subscribeHydration,
@@ -91,8 +95,17 @@ export const Toast = ({
 					<span className="text-sm font-semibold text-heading">{resolvedTitle}</span>
 				) : null}
 				<span className="text-sm text-heading">{capitalizeFirst(message)}</span>
+				{action ? (
+					<Link
+						href={action.href}
+						onClick={onClose}
+						className="text-sm text-link no-underline transition-colors hover:text-link-hover"
+					>
+						{action.label}
+					</Link>
+				) : null}
 				<Button
-					theme={ButtonTheme.IconNeutral}
+					theme={ButtonTheme.Icon}
 					size={Size.SMALL}
 					iconOnly
 					type="button"

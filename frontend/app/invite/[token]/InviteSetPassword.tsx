@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput } from '@/common/Input';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { invitationsApi } from '@/api/invitations';
@@ -12,9 +13,6 @@ import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { InvitationKind } from '@/enums/invitation';
-
-const inputClass =
-	'w-full rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
@@ -110,13 +108,7 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 							>
 								Email
 							</label>
-							<input
-								id="invite-email"
-								type="email"
-								readOnly
-								value={email}
-								className={`${inputClass} cursor-not-allowed bg-zinc-50 dark:bg-zinc-800/60`}
-							/>
+							<TextInput id="invite-email" type="email" readOnly value={email} />
 						</div>
 						<div className="flex flex-col gap-1.5">
 							<label
@@ -125,7 +117,7 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 							>
 								Password
 							</label>
-							<input
+							<TextInput
 								id="invite-password"
 								type="password"
 								required
@@ -134,7 +126,6 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 								autoComplete="new-password"
 								value={password}
 								onChange={(event) => setPassword(event.target.value)}
-								className={inputClass}
 							/>
 						</div>
 						<div className="flex flex-col gap-1.5">
@@ -144,7 +135,7 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 							>
 								Confirm password
 							</label>
-							<input
+							<TextInput
 								id="invite-password-confirm"
 								type="password"
 								required
@@ -153,7 +144,6 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 								autoComplete="new-password"
 								value={confirm}
 								onChange={(event) => setConfirm(event.target.value)}
-								className={inputClass}
 							/>
 						</div>
 						{error ? <p className="text-xs text-error-text">{error}</p> : null}

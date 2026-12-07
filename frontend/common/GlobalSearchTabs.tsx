@@ -23,7 +23,7 @@ type GlobalSearchTabsProps = {
 
 const tabClass = (selected: boolean) =>
 	selected
-		? 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-action px-2.5 py-1.5 text-light'
+		? 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-action px-2.5 py-1.5 text-on-main'
 		: 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-surface-default px-2.5 py-1.5 text-body shadow-sm ring-1 ring-zinc-200 hover:bg-action-light-hover hover:text-action-fill dark:bg-zinc-800 dark:ring-zinc-700 dark:hover:bg-action-light-hover';
 
 export const totalGlobalSearchCount = (counts: Record<string, number>): number =>

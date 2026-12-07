@@ -5,7 +5,7 @@
 """track reviewed SQL attribute bindings
 
 Revision ID: 29ae19060929
-Revises: 93ba8e1ed7a0
+Revises: 41affc225f46
 Create Date: 2026-12-06 16:55:21.244988
 
 """
@@ -18,7 +18,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "29ae19060929"
-down_revision: Union[str, Sequence[str], None] = "93ba8e1ed7a0"
+down_revision: Union[str, Sequence[str], None] = "41affc225f46"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

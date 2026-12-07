@@ -1,0 +1,9 @@
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="AO-IL System / Client ID" transform="translate(3 5)">
+<path d="M2.5 0.5H15.5C16.6046 0.5 17.5 1.39543 17.5 2.5V11.5C17.5 12.6046 16.6046 13.5 15.5 13.5H2.5C1.39543 13.5 0.5 12.6046 0.5 11.5V2.5C0.5 1.39543 1.39543 0.5 2.5 0.5Z" stroke="currentColor"/>
+<path d="M7.5 5.5C7.5 6.60457 6.60457 7.5 5.5 7.5C4.39543 7.5 3.5 6.60457 3.5 5.5C3.5 4.39543 4.39543 3.5 5.5 3.5C6.60457 3.5 7.5 4.39543 7.5 5.5Z" stroke="currentColor"/>
+<path d="M2.5 10.5C3 8.99995 4.1 8.19995 5.5 8.19995C6.9 8.19995 8 8.99995 8.5 10.5" stroke-linecap="round" stroke="currentColor"/>
+<path d="M11 5.5H15" stroke-linecap="round" stroke="currentColor"/>
+<path d="M11 8.5H13.5" stroke-linecap="round" stroke="currentColor"/>
+</g>
+</svg>

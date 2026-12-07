@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput, Textarea } from '@/common/Input';
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 
@@ -41,9 +42,6 @@ type AnalysisItem = {
 	description: string;
 	code: string;
 };
-
-const FIELD_INPUT_CLASSNAME =
-	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
 
@@ -574,23 +572,21 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 			>
 				<div>
 					<label className={FIELD_LABEL_CLASSNAME}>Name</label>
-					<input
+					<TextInput
 						type="text"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
 						placeholder={`${MODE_LABEL[mode]} Analysis Name`}
-						className={FIELD_INPUT_CLASSNAME}
 					/>
 				</div>
 
 				<div>
 					<label className={FIELD_LABEL_CLASSNAME}>Description</label>
-					<textarea
+					<Textarea
 						value={description}
 						onChange={(e) => setDescription(e.target.value)}
 						placeholder="Add Short Description"
 						rows={3}
-						className={`resize-y ${FIELD_INPUT_CLASSNAME}`}
 					/>
 				</div>
 

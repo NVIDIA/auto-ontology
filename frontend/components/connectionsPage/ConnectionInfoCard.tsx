@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Checkbox } from '@/common/Checkbox';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
@@ -96,15 +97,14 @@ export const ConnectionInfoCard = ({
 			{showSsoFederation && (
 				<div className="border-t border-zinc-200/90 px-4 py-3 dark:border-zinc-700/90">
 					<label className="flex cursor-pointer items-start gap-2">
-						<input
-							type="checkbox"
+						<Checkbox
 							checked={ssoFederationOn}
 							disabled={disabled || ssoFederationPending}
-							onChange={({ target }) =>
-								onSsoFederationChange(connection.database_name, target.checked)
+							onChange={(checked) =>
+								onSsoFederationChange(connection.database_name, checked)
 							}
 							data-testid={`sso-federation-${connection.database_name}`}
-							className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-zinc-200 accent-action disabled:cursor-default dark:border-zinc-700"
+							aria-label="SSO federation"
 						/>
 						<span className="min-w-0">
 							<span className="block text-xs font-semibold text-heading">

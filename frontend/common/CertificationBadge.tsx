@@ -14,7 +14,7 @@ export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
 
 const PILL_CLASS: Record<CertificationStatus, string> = {
 	[CertificationStatus.Certified]:
-		'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action',
+		'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action-text',
 	[CertificationStatus.Partial]:
 		'border-warning-bg bg-warning-bg text-body dark:border-warning-bg dark:bg-warning-bg dark:text-warning',
 	[CertificationStatus.Pending]:

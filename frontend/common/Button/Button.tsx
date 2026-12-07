@@ -12,16 +12,19 @@ import { ButtonTheme, Size } from '@/enums/button';
 
 /** "Green": a filled brand button. */
 const GREEN =
-	'border border-transparent bg-action-fill text-white hover:bg-action-fill-hover dark:text-[#202026] disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)]';
+	'border border-transparent bg-action-button text-on-button hover:bg-action-button-hover disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)]';
 /** "Green Outline": brand border and text, filled on hover. */
 const GREEN_OUTLINE =
-	'border border-action bg-transparent text-action hover:border-transparent hover:bg-action-fill-hover hover:text-white dark:hover:text-[#202026] disabled:border-[var(--color-menu-divider)] disabled:bg-transparent disabled:text-disabled disabled:hover:border-[var(--color-menu-divider)] disabled:hover:bg-transparent disabled:hover:text-disabled';
+	'border border-action bg-transparent text-action-text hover:border-transparent hover:bg-action-button-hover hover:text-on-button disabled:border-[var(--color-menu-divider)] disabled:bg-transparent disabled:text-disabled disabled:hover:border-[var(--color-menu-divider)] disabled:hover:bg-transparent disabled:hover:text-disabled';
 /** "Red": the destructive outline, filled on hover. */
 const RED =
 	'border border-error bg-transparent text-error hover:bg-error hover:text-on-action disabled:border-[var(--color-menu-divider)] disabled:bg-transparent disabled:text-disabled disabled:hover:bg-transparent disabled:hover:text-disabled';
 /** "White + Outline": a neutral bordered button. */
 const WHITE_OUTLINE =
 	'border border-[var(--color-menu-divider)] bg-surface-default text-body hover:bg-action-light-hover hover:text-action-dark-hover disabled:border-transparent disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)] disabled:hover:text-disabled';
+/** "Hyperlink + Outline": a neutral border with link-coloured text, lighter on hover. */
+const HYPERLINK_OUTLINE =
+	'border border-[var(--color-menu-divider)] bg-surface-default text-link hover:text-link-hover disabled:text-link/40 disabled:hover:text-link/40';
 /** "Clear": text only, brand colour on hover. */
 const CLEAR =
 	'border border-transparent bg-transparent text-body hover:text-action-dark-hover disabled:text-disabled disabled:hover:text-disabled';
@@ -41,6 +44,7 @@ const themeClasses: Record<ButtonTheme, string> = {
 	[ButtonTheme.IconDanger]:
 		'border border-transparent bg-transparent text-secondary hover:text-error disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.Soft]: GREEN_OUTLINE,
+	[ButtonTheme.HyperlinkOutline]: HYPERLINK_OUTLINE,
 };
 
 const sizeClasses: Record<Size, string> = {

@@ -108,6 +108,8 @@ model User {
   email              String
   emailVerified      Boolean                 @default(false)
   image              String?
+  // YYYY-MM-DD, set by the user on their My Profile page.
+  birthday           String?
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
   role               String?

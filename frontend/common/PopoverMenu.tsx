@@ -16,7 +16,7 @@ const itemClassName = (danger: boolean, disabled: boolean): string => {
 	const base = 'flex w-full cursor-pointer items-center gap-1 px-3 py-1 text-left text-sm';
 	if (disabled) return `${base} cursor-not-allowed text-disabled`;
 	if (danger) return `${base} text-error-text hover:bg-error-bg`;
-	return `${base} text-body hover:bg-action-light-hover hover:text-action`;
+	return `${base} text-body hover:bg-action-light-hover hover:text-action-text`;
 };
 
 export type PopoverMenuItem = {

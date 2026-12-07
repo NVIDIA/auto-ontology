@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Dropdown, TextInput } from '@/common/Input';
 import { useCallback, useEffect, useState } from 'react';
 import { apiTokensApi, type ApiToken } from '@/api/apiTokens';
 import type { ResponseWithError } from '@/api/types';
@@ -11,7 +12,8 @@ import { Button, CopyButton } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
-import { ConfirmModal, Modal } from '@/common/modal';
+import { ConfirmModal } from '@/common/modal';
+import { ModalCreateNewItem } from '@/common/modal/ModalCreateNewItem';
 import { Table } from '@/common/Table';
 import { Toast } from '@/common/Toast';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -26,9 +28,6 @@ const EXPIRY_OPTIONS: { label: string; days?: number }[] = [
 	{ label: '90 Days', days: 90 },
 	{ label: '1 Year', days: 365 },
 ];
-
-const inputClassName =
-	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-heading outline-none focus:border-action focus:ring-1 focus:ring-action dark:border-zinc-700 dark:bg-zinc-900';
 
 const isExpired = (token: ApiToken): boolean =>
 	token.expires_at != null && new Date(token.expires_at).getTime() <= Date.now();
@@ -173,8 +172,11 @@ export const ApiTokensView = () => {
 		{
 			key: 'actions',
 			header: <span className="sr-only">Actions</span>,
-			width: 'w-16',
+			width: 'w-px',
 			nowrap: true,
+			// Hugs its button: tighter side padding than the other columns.
+			headerClassName: 'px-2!',
+			className: 'px-2!',
 			cell: (token) => (
 				<Button
 					theme={ButtonTheme.IconDanger}
@@ -255,63 +257,39 @@ export const ApiTokensView = () => {
 				) : null}
 			</div>
 
-			<Modal
+			<ModalCreateNewItem
 				open={createOpen}
 				onClose={() => setCreateOpen(false)}
-				className="w-full max-w-md"
+				error={createError}
+				icon={IconName.Key}
+				title="New API Token"
+				submitLabel={creating ? 'Creating…' : 'Create Token'}
+				canSubmit={!creating}
+				submitting={creating}
+				onSubmit={handleCreate}
 			>
-				<div className="space-y-4 p-5">
-					<h2 className="text-sm font-semibold text-heading">New API token</h2>
+				<label className="block space-y-1.5">
+					<span className="text-xs font-semibold text-body">Name</span>
+					<TextInput
+						value={name}
+						maxLength={64}
+						placeholder="nightly-report script"
+						onChange={(event) => setName(event.target.value)}
+					/>
+				</label>
 
-					<label className="block space-y-1.5">
-						<span className="text-xs font-semibold text-body">Name</span>
-						<input
-							className={inputClassName}
-							value={name}
-							maxLength={64}
-							placeholder="nightly-report script"
-							onChange={(event) => setName(event.target.value)}
-						/>
-					</label>
-
-					<label className="block space-y-1.5">
-						<span className="text-xs font-semibold text-body">Expires</span>
-						<select
-							className={inputClassName}
-							value={expiryIndex}
-							onChange={(event) => setExpiryIndex(Number(event.target.value))}
-						>
-							{EXPIRY_OPTIONS.map((option, index) => (
-								<option key={option.label} value={index}>
-									{option.label}
-								</option>
-							))}
-						</select>
-					</label>
-
-					{createError ? <p className="text-xs text-error-text">{createError}</p> : null}
-
-					<div className="flex justify-end gap-2">
-						<Button
-							theme={ButtonTheme.Secondary}
-							size={Size.SMALL}
-							onClick={() => setCreateOpen(false)}
-						>
-							Cancel
-						</Button>
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.SMALL}
-							disabled={creating}
-							onClick={() => {
-								void handleCreate();
-							}}
-						>
-							{creating ? 'Creating…' : 'Create Token'}
-						</Button>
-					</div>
-				</div>
-			</Modal>
+				<label className="block space-y-1.5">
+					<span className="text-xs font-semibold text-body">Expires</span>
+					<Dropdown
+						value={expiryIndex}
+						options={EXPIRY_OPTIONS.map((option, index) => ({
+							value: index,
+							label: option.label,
+						}))}
+						onChange={setExpiryIndex}
+					/>
+				</label>
+			</ModalCreateNewItem>
 
 			<ConfirmModal
 				open={revoking !== null}

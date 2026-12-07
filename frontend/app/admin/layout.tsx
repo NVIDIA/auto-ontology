@@ -26,7 +26,7 @@ const AdminLayout = ({ children }: { children: React.ReactNode }) => {
 							href={tab.href}
 							className={`rounded-t-md border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${
 								active
-									? 'border-action text-action'
+									? 'border-action text-action-text'
 									: 'border-transparent text-secondary hover:text-body'
 							}`}
 						>

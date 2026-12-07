@@ -136,7 +136,7 @@ def _aggregates_only(output: exp.Expression) -> bool:
 def held_back_result(
     ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
 ) -> QueryResponse | None:
-    """The result :func:`empty_result_rejection` held *statement* back with.
+    """The result *statement* was held back with, here or as a snapshot.
 
     The same query submitted again to the same database is answered with it
     rather than run again, which would cost another query, or be refused once
