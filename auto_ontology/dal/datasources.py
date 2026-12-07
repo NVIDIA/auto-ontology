@@ -1477,8 +1477,33 @@ def fetch_tables_and_columns_by_node_ids(
     ``database_name``, and the third return value is the first one found — the
     caller assumes a single database and there is nothing here that enforces it.
     """
-    conn = store()
     ids = list(node_ids)
+    return _fetch_embedding_frames(
+        columns_where=s.catalog_table.c.id.in_(ids) | s.catalog_column.c.id.in_(ids),
+        tables_where=s.catalog_table.c.id.in_(ids),
+    )
+
+
+def fetch_tables_and_columns_by_database(
+    database_name: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Every table and column of *database_name*, shaped like the by-id fetch.
+
+    What the stored catalog holds -- curated descriptions included -- rather than
+    what the source just reported, so the text built from it is the text a
+    retrieval hit should be matched against.
+    """
+    tables_df, columns_df, _ = _fetch_embedding_frames(
+        columns_where=s.catalog_database.c.name == database_name,
+        tables_where=s.catalog_database.c.name == database_name,
+    )
+    return tables_df, columns_df
+
+
+def _fetch_embedding_frames(
+    *, columns_where: Any, tables_where: Any
+) -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    conn = store()
 
     columns_df = pd.DataFrame(
         [
@@ -1486,7 +1511,10 @@ def fetch_tables_and_columns_by_node_ids(
             # rendered here: the operator downstream slices it to five and
             # renders the result into embedding text, and on a string that
             # takes five *characters* rather than five values.
-            {**dict(r), "sample_values": stringify_sample_values(r["sample_values"])}
+            {
+                **{k: v for k, v in dict(r).items() if k != "ordinal_position"},
+                "sample_values": stringify_sample_values(r["sample_values"]),
+            }
             for r in conn.query_read(
                 select(
                     s.catalog_column.c.id,
@@ -1497,10 +1525,18 @@ def fetch_tables_and_columns_by_node_ids(
                     column_description_expr().label("description"),
                     s.catalog_column.c.sample_values,
                     s.catalog_database.c.name.label("database_name"),
+                    # Selected because DISTINCT requires it for the ORDER BY, and
+                    # dropped from the rows below: the recorded output of this
+                    # read (dal/tests/golden) has no such key.
+                    s.catalog_column.c.ordinal_position,
                 )
                 .select_from(_catalog_join())
-                .where(s.catalog_table.c.id.in_(ids) | s.catalog_column.c.id.in_(ids))
+                .where(columns_where)
                 .distinct()
+                # A table's embedded text lists its columns in this order. Left
+                # to the planner it can differ between two reads of the same
+                # catalog, which would read as a changed table and re-embed it.
+                .order_by(s.catalog_column.c.ordinal_position, s.catalog_column.c.id)
             )
         ]
     )
@@ -1514,15 +1550,14 @@ def fetch_tables_and_columns_by_node_ids(
                     s.catalog_schema.c.name.label("table_schema"),
                     s.catalog_table.c.table_type,
                     # The table's own description, not the fallback -- unlike
-                    # the columns three lines earlier. Asymmetric on purpose:
-                    # these frames feed embeddings, and widening what gets
-                    # embedded would shift retrieval results with no test
-                    # noticing.
+                    # the columns above. Asymmetric on purpose: these frames
+                    # feed embeddings, and widening what gets embedded would
+                    # shift retrieval results with no test noticing.
                     s.catalog_table.c.description,
                     s.catalog_database.c.name.label("database_name"),
                 )
                 .select_from(_table_join())
-                .where(s.catalog_table.c.id.in_(ids))
+                .where(tables_where)
             )
         ]
     )

@@ -186,7 +186,7 @@ def fanout_check_enabled() -> bool:
 
 
 def empty_result_check_enabled() -> bool:
-    """Whether empty-result filter probes and their retry are enabled.
+    """Whether to diagnose empty results and keep their source queries replayable.
 
     On by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false`` turns off
     probing, which may otherwise consume another model turn.

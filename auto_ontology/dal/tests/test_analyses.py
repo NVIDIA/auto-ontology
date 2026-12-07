@@ -1255,8 +1255,7 @@ def test_enabled_pii_pass_must_finish_before_a_file_is_published(
     monkeypatch.setattr(ingest, "ingest_catalog", catalog)
     monkeypatch.setattr(ingest, "get_embed_params", lambda: None)
     monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: True)
-    monkeypatch.setattr(ingest, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: [])
-    monkeypatch.setattr(ingest, "batch_embed_chunks", lambda *args, **kw: [])
+    monkeypatch.setattr(ingest, "sync_catalog_embeddings", lambda *args, **kw: 0)
     detect = Mock(
         return_value=PiiTaggingResult(
             scanned=1, processed=0 if failure == "partial" else 1
@@ -1371,8 +1370,11 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
     from unittest.mock import Mock
 
     import pandas as pd
+    from sqlalchemy import case
     from auto_ontology.dal import rules, tags
     from auto_ontology.ingestion_service import ingest
+    from auto_ontology.utils import catalog_embed_sync
+    from auto_ontology.utils.embedding import EmbedParams
     from auto_ontology.server.rules import service as rule_service
 
     settings = {"type": "sqlite", "database": world.prefix, "file_path": "sales.sqlite"}
@@ -1385,7 +1387,12 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
     columns = store().query_write(
         s.catalog_column.update()
         .where(s.catalog_column.c.table_id == table)
-        .values(sample_values='["original sample"]')
+        .values(
+            sample_values=case(
+                (s.catalog_column.c.name == pii_name, '["private sample"]'),
+                else_='["public sample"]',
+            )
+        )
         .returning(s.catalog_column.c.id, s.catalog_column.c.name)
     )
     column_frame = pd.DataFrame(
@@ -1405,22 +1412,23 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
     monkeypatch.setattr(
         ingest, "ingest_catalog", lambda _: (tables, column_frame.copy())
     )
-    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
     monkeypatch.setattr(ingest, "is_flag_enabled", lambda _: False)
     seen = []
 
-    def embed(rows: pd.DataFrame, params: dict, *, label: str) -> list[list[dict]]:
+    def embed(
+        records: list[dict], params: EmbedParams, *, label: str
+    ) -> list[list[dict]]:
         assert conn.file_ingestion_revisions()[label] == (revision, None)
-        records = rows.to_dict("records")
         for record in records:
             seen.append(record["text"])
             record["metadata"]["embedding"] = [0.5]
         return [records]
 
-    monkeypatch.setattr(ingest, "batch_embed_chunks", embed)
-    monkeypatch.setattr(
-        ingest, "get_data_vdb", lambda **kw: Mock(run=lambda batch: len(batch[0]))
-    )
+    monkeypatch.setattr(catalog_embed_sync, "batch_embed_chunks", embed)
+    vectors = Mock()
+    vectors.fetch_rows_for_diff.return_value = {}
+    vectors.run.side_effect = lambda batch, *, upsert: len(batch[0])
+    monkeypatch.setattr(catalog_embed_sync, "get_data_vdb", lambda: vectors)
     pii = tags.get_or_create_tag(name=tags.PII_TAG_NAME)
     first = tags.get_or_create_tag(name=world.prefix + "-initial")["id"]
     second = tags.get_or_create_tag(name=world.prefix + "-reviewed")["id"]
@@ -1469,7 +1477,7 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
         )
         assert {row["name"]: row["sample_values"] for row in profiles} == {
             pii_name: None,
-            "title": '["original sample"]',
+            "title": '["public sample"]',
         }
         assert all("private sample" not in text for text in seen)
         assert any("public sample" in text for text in seen)
@@ -1538,6 +1546,8 @@ def test_enabling_detection_rebuilds_a_sample_bearing_published_file_index(
     import pandas as pd
     from auto_ontology.dal import tags
     from auto_ontology.ingestion_service import ingest
+    from auto_ontology.utils import catalog_embed_sync
+    from auto_ontology.utils.embedding import EmbedParams
     from auto_ontology.pii_detection.service import PiiTaggingResult
 
     settings = {
@@ -1562,16 +1572,18 @@ def test_enabling_detection_rebuilds_a_sample_bearing_published_file_index(
     ]
     vdb.delete_by_database.side_effect = lambda name: texts.clear()
 
-    def write(records: list[list[dict]]) -> int:
+    def write(records: list[list[dict]], *, upsert: bool) -> int:
+        assert upsert
         for record in records[0]:
             m = record["metadata"]
             texts[m["id"]] = m["content"]
         return len(records[0])
 
     vdb.run.side_effect = write
-    monkeypatch.setattr(ingest, "get_data_vdb", lambda **kw: vdb)
+    vdb.fetch_rows_for_diff.return_value = {}
+    monkeypatch.setattr(ingest, "get_data_vdb", lambda: vdb)
+    monkeypatch.setattr(catalog_embed_sync, "get_data_vdb", lambda: vdb)
     monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: True)
-    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
     frame = pd.DataFrame(
         [
             {
@@ -1597,8 +1609,9 @@ def test_enabling_detection_rebuilds_a_sample_bearing_published_file_index(
 
     monkeypatch.setattr(ingest, "detect_and_tag_pii", classify)
 
-    def embed(rows: pd.DataFrame, params: dict, *, label: str) -> list[list[dict]]:
-        records = rows.to_dict("records")
+    def embed(
+        records: list[dict], params: EmbedParams, *, label: str
+    ) -> list[list[dict]]:
         for record in records:
             record["metadata"]["embedding"] = [0.5]
         return [records]
@@ -1606,14 +1619,16 @@ def test_enabling_detection_rebuilds_a_sample_bearing_published_file_index(
     if interruption == "inspection":
         vdb.ids_with_content_containing.side_effect = RuntimeError("offline")
     monkeypatch.setattr(
-        ingest, "batch_embed_chunks", Mock(side_effect=RuntimeError("offline"))
+        catalog_embed_sync,
+        "batch_embed_chunks",
+        Mock(side_effect=RuntimeError("offline")),
     )
     with pytest.raises(RuntimeError, match="offline"):
         ingest.run_ingest(source, scheduled=True)
     assert conn.file_ingestion_revisions()[world.prefix] == (rev, None)
     if interruption == "embedding":
         assert not texts
-    monkeypatch.setattr(ingest, "batch_embed_chunks", embed)
+    monkeypatch.setattr(catalog_embed_sync, "batch_embed_chunks", embed)
     assert ingest.run_ingest(source, scheduled=True)
     assert conn.file_ingestion_revisions()[world.prefix] == (rev, rev)
     assert column in texts and all(

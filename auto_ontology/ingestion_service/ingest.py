@@ -14,24 +14,19 @@ from typing import Any, Iterator
 import pandas as pd
 
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import batch_embed_chunks
-from auto_ontology.utils.embedding_rows import (
-    CatalogEmbeddingRowsOp,
-    COLUMN_SAMPLE_MARKER,
-)
+from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
+from auto_ontology.utils.embedding_rows import COLUMN_SAMPLE_MARKER
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.store.db import delete_schema
 from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
 from auto_ontology.dal.pii import (
-    pii_tagged_column_ids,
     pii_columns_for_database,
     unprocessed_columns_for_published_file,
 )
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.vdb import get_data_vdb
-from auto_ontology.vdb.records import to_vdb_records
 from auto_ontology.connectors.registry import open_notified_connector
 from auto_ontology.dal.connections import (
     begin_file_ingest,
@@ -135,7 +130,7 @@ def _refresh_published_file_policy(name: str, revision: str) -> bool:
     ids.update(row["id"] for row in columns)
     if ids:
         try:
-            vdb = get_data_vdb(database_name=name)
+            vdb = get_data_vdb()
             stale = vdb.ids_with_content_containing(sorted(ids), COLUMN_SAMPLE_MARKER)
         except Exception:
             reopen_file_ingest(name, revision)
@@ -190,16 +185,9 @@ def _run_ingest(connector: SQLDatabase) -> None:
     close it, since scheduled runs reuse cached connectors from
     :func:`auto_ontology.connectors.registry.get_connectors`.
 
-    Three straight-line steps: the catalog write
-    (:func:`auto_ontology.catalog.ingest_catalog`), the embedding rows
-    (:class:`~auto_ontology.utils.embedding_rows.CatalogEmbeddingRowsOp`), and
-    the embed step (:func:`auto_ontology.utils.embedding.batch_embed_chunks`).
-
-    Embedding is the long pole — minutes of remote round trips against tens of
-    seconds for everything else — so its chunks are written to pgvector as they
-    arrive rather than buffered into one DataFrame. That keeps peak memory to a
-    chunk, overlaps the write with the next chunk's embed, and means a failure
-    three minutes in has already persisted most of the catalog.
+    The embedding sync uses the persisted catalog after PII processing.
+    Network sources update changed rows incrementally. A pending file revision
+    starts with an empty index and requires a complete sync before publication.
     """
     if connector is None:
         raise ValueError("Connector is not set")
@@ -226,54 +214,22 @@ def _run_ingest(connector: SQLDatabase) -> None:
             "PII detection skipped for database %s (disabled in settings)",
             database_name,
         )
-    if managed and "sample_values" in columns_df:
-        # The extracted frame predates the rule pass and catalog cleanup.
-        ids = columns_df["id"].astype(str)
-        columns_df.loc[
-            ids.isin(pii_tagged_column_ids(ids.tolist())), "sample_values"
-        ] = None
-
-    embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(
-        (tables_df, columns_df)
-    )
-
-    data_vdb = None
-    rows_written = 0
-    for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
-        records = to_vdb_records(chunk)
-        if not records:
-            # Every row in the chunk came back without an embedding. Already
-            # logged as a warning by the embed step; nothing to write.
-            continue
-        if data_vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write. Resetting up front would delete the live catalog and then
-            # spend minutes embedding, so a failed embed — a bad key, a dead
-            # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=not managed)
-        rows_written += data_vdb.run(records)
-
-    # Managed file settings are acknowledged by the caller. The embedder may
-    # skip a failed chunk or the VDB may drop an unusable record, so a normal
-    # return from either stage alone cannot establish that the index is complete.
-    if managed:
-        if rows_written != len(embed_rows):
-            raise RuntimeError(
-                f"File ingestion for {database_name} wrote {rows_written}/{len(embed_rows)} expected embedding rows"
-            )
-        if tables_df.empty and columns_df.empty:
-            # A successfully read empty file (or empty filter result) replaces the
-            # previous catalog, too. Preserve the connection row and its revision.
-            with write_transaction():
-                for schema in get_schemas_ids_and_names(database_name=database_name):
-                    delete_schema(schema["schema_id"])
+    if managed and tables_df.empty and columns_df.empty:
+        # A successfully extracted empty file replaces the previous catalog.
+        # The retired vectors were cleared before extraction.
+        with write_transaction():
+            for schema in get_schemas_ids_and_names(database_name=database_name):
+                delete_schema(schema["schema_id"])
+        rows_written = 0
+    else:
+        # Read the stored catalog after PII policy has cleared protected values.
+        # A file may be published only when all required vectors were written.
+        rows_written = sync_catalog_embeddings(
+            database_name, embed_params, strict=managed
+        )
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:
-        # Previously silent, which read exactly like a successful embed. An empty
-        # result is normal for a catalog that has not changed, but it is also what
-        # a broken embed step produces, so it is worth a line either way.
         logger.info(
             "No embedding rows produced for database %s — nothing written to "
             "pgvector (expected when the catalog is unchanged)",

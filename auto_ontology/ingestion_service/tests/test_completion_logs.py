@@ -80,10 +80,7 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: PiiTaggingResult())
     monkeypatch.setattr(mod, "run_pii_propagation", lambda label, **kwargs: True)
-    monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: pair)
-    monkeypatch.setattr(
-        mod, "batch_embed_chunks", lambda rows, params, label="": iter(())
-    )
+    monkeypatch.setattr(mod, "sync_catalog_embeddings", lambda db, params, *, strict: 0)
 
 
 def test_run_ingest_logs_success_with_counts(
@@ -113,51 +110,38 @@ def test_run_ingest_logs_the_empty_embed_case(
     assert "nothing written to pgvector" in _messages(caplog)
 
 
-@pytest.mark.parametrize(("expected", "written"), [(2, 0), (2, 1), (2, 2), (0, 0)])
-def test_file_revision_requires_every_embedding(
-    expected: int, written: int, _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("complete", [False, True])
+def test_file_revision_requires_complete_catalog_sync(
+    complete: bool, _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from contextlib import nullcontext
     from unittest.mock import Mock
-    import auto_ontology.ingestion_service.ingest as mod
 
     import pandas as pd
+    import auto_ontology.ingestion_service.ingest as mod
+    from auto_ontology.utils.catalog_embed_sync import IncompleteSyncError
 
+    source = _Connector("orders")
+    source.file_revision = "snapshot"
     monkeypatch.setattr(
         mod, "ingest_catalog", lambda c: (pd.DataFrame({"id": [1]}), pd.DataFrame())
     )
-    source = _Connector("orders")
-    source.file_revision = "snapshot"
-    monkeypatch.setattr(mod, "try_connection_work_lock", lambda name: nullcontext(True))
-    monkeypatch.setattr(
-        mod, "begin_file_ingest", lambda name, revision, **kwargs: revision
-    )
+    monkeypatch.setattr(mod, "get_data_vdb", Mock())
+    monkeypatch.setattr(mod, "begin_file_ingest", lambda name, revision, **kw: revision)
+    sync = Mock(return_value=0)
+    if not complete:
+        sync.side_effect = IncompleteSyncError("missing vectors", retryable=True)
+    monkeypatch.setattr(mod, "sync_catalog_embeddings", sync)
     acknowledge = Mock()
     monkeypatch.setattr(mod, "finish_file_ingest", acknowledge)
-    monkeypatch.setattr(
-        mod, "CatalogEmbeddingRowsOp", lambda **kw: lambda pair: range(expected)
-    )
-    embedded = [
-        {"metadata": {"embedding": [0.3]}, "text": str(i)} for i in range(written)
-    ]
-    monkeypatch.setattr(
-        mod,
-        "batch_embed_chunks",
-        lambda *args, **kw: iter([embedded]) if embedded else iter(()),
-    )
-    monkeypatch.setattr(
-        mod, "get_data_vdb", lambda **kw: Mock(run=lambda records: len(records[0]))
-    )
 
-    if written < expected:
-        with pytest.raises(
-            RuntimeError, match=f"{written}/{expected} expected embedding"
-        ):
+    if complete:
+        assert mod.run_ingest(source)
+        acknowledge.assert_called_once_with("orders", "snapshot")
+    else:
+        with pytest.raises(IncompleteSyncError, match="missing vectors"):
             mod.run_ingest(source)
         acknowledge.assert_not_called()
-    else:
-        mod.run_ingest(source)
-        acknowledge.assert_called_once_with("orders", "snapshot")
+    sync.assert_called_once_with("orders", {}, strict=True)
 
 
 @pytest.mark.parametrize("name", ["", "  "])
@@ -237,12 +221,10 @@ def test_run_ingest_tags_persisted_columns_before_embedding(
     def detect(_columns: Any) -> None:
         order.append("pii")
 
-    def embedding_rows(**_kwargs: Any) -> Any:
-        def build(pair: Any) -> Any:
-            order.append("embedding")
-            return pair
-
-        return build
+    def sync(_database: str, _params: Any, *, strict: bool) -> int:
+        assert not strict
+        order.append("embedding")
+        return 0
 
     def propagate(_label: str) -> None:
         order.append("propagate")
@@ -250,7 +232,7 @@ def test_run_ingest_tags_persisted_columns_before_embedding(
     monkeypatch.setattr(mod, "ingest_catalog", ingest)
     monkeypatch.setattr(mod, "detect_and_tag_pii", detect)
     monkeypatch.setattr(mod, "run_pii_propagation", propagate)
-    monkeypatch.setattr(mod, "CatalogEmbeddingRowsOp", embedding_rows)
+    monkeypatch.setattr(mod, "sync_catalog_embeddings", sync)
 
     mod.run_ingest(_Connector("pagila"))
 

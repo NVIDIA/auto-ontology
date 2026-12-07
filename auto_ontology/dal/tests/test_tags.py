@@ -2478,6 +2478,7 @@ def test_file_pii_pass_finishes_while_another_sources_rows_are_locked(
     from unittest.mock import Mock
     from auto_ontology.dal.session import get_engine, write_transaction
     from auto_ontology.ingestion_service.pii import run_pii_propagation
+    from auto_ontology.semantic.embed import SAMPLE_VALUES_MARKER
 
     other = Tagged(tagged.prefix + "-other")
     pii = get_or_create_tag(name=PII_TAG_NAME)["id"]
@@ -2505,7 +2506,9 @@ def test_file_pii_pass_finishes_while_another_sources_rows_are_locked(
                 ).all()
             store().query_write("SET LOCAL lock_timeout = '750ms'")
             assert run_pii_propagation(tagged.prefix, required_database=tagged.prefix)
-        vectors.assert_called_once_with(database_name=tagged.prefix)
+        vector_store.ids_with_content_containing.assert_called_once_with(
+            [tagged.column_attribute], SAMPLE_VALUES_MARKER
+        )
         for source in (tagged, other):
             current = source is tagged
             (row,) = store().query_read(

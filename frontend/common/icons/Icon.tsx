@@ -101,6 +101,9 @@ import ToggleOnHoverSvg from './svg/toggle-on-hover.svg';
 import ToggleOffHoverSvg from './svg/toggle-off-hover.svg';
 import ToggleOnDisabledSvg from './svg/toggle-on-disabled.svg';
 import ToggleOffDisabledSvg from './svg/toggle-off-disabled.svg';
+import SystemMetricSvg from './svg/system-metric.svg';
+import SystemAnalysisSvg from './svg/system-analysis.svg';
+import SystemQuerySvg from './svg/system-query.svg';
 
 export enum IconName {
 	Close = 'close',
@@ -212,6 +215,9 @@ export enum IconName {
 	ToggleOffHover = 'toggle-off-hover',
 	ToggleOnDisabled = 'toggle-on-disabled',
 	ToggleOffDisabled = 'toggle-off-disabled',
+	SystemMetric = 'system-metric',
+	SystemAnalysis = 'system-analysis',
+	SystemQuery = 'system-query',
 }
 
 const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
@@ -312,6 +318,9 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.ToggleOffHover]: ToggleOffHoverSvg,
 	[IconName.ToggleOnDisabled]: ToggleOnDisabledSvg,
 	[IconName.ToggleOffDisabled]: ToggleOffDisabledSvg,
+	[IconName.SystemMetric]: SystemMetricSvg,
+	[IconName.SystemAnalysis]: SystemAnalysisSvg,
+	[IconName.SystemQuery]: SystemQuerySvg,
 };
 
 export type IconProps = SVGProps<SVGSVGElement> & {

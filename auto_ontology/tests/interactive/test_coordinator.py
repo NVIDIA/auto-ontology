@@ -104,11 +104,13 @@ def test_follow_up_seed_clears_sql_keys():
     sess = _make_session()
     sess.path_state["sql_code"] = "SELECT 1"
     sess.path_state["normalized_question"] = "old"
+    sess.path_state["sql_is_snapshot"] = True
     sess.last_submitted_sql = "SELECT 1"
     _apply_follow_up_seed(sess, follow_up_question="Show totals.")
     assert "sql_code" not in sess.path_state
     assert sess.last_submitted_sql == ""
     assert "normalized_question" not in sess.path_state
+    assert "sql_is_snapshot" not in sess.path_state
 
 
 def test_step_initial_sets_question():
