@@ -12,9 +12,10 @@ both ``'YES'`` and ``'NO'`` are truthy and a single connector leaking strings
 marks its whole database nullable.
 
 Postgres has its own coverage in ``test_postgres.py`` against the Pagila
-fixture. Snowflake, Databricks and HeavyDB need live warehouses, so their
-conversions are asserted against the emitted SQL here and verified against a
-real warehouse separately.
+fixture. Snowflake, Databricks, HeavyDB and MySQL need live warehouses or
+servers, so their conversions are asserted against the emitted SQL here and
+verified against a real warehouse separately. MySQL's fake-driver behaviour
+is covered in ``test_mysql.py``.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import pytest
 
 from auto_ontology.connectors.databricks import DatabricksDatabase
 from auto_ontology.connectors.duckdb import DuckDBDatabase
+from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
 
@@ -80,19 +82,22 @@ def test_duckdb_column_dtype_is_bool_not_object(duckdb_db) -> None:
     assert duckdb_db.get_columns().is_nullable.dtype == bool
 
 
-@pytest.mark.parametrize("connector_cls", [SnowflakeDatabase, DatabricksDatabase])
+@pytest.mark.parametrize(
+    "connector_cls", [SnowflakeDatabase, DatabricksDatabase, MySQLDatabase]
+)
 def test_information_schema_connectors_compare_rather_than_select(
     connector_cls,
 ) -> None:
-    """Snowflake and Databricks both document ``IS_NULLABLE`` as ``'YES'``/``'NO'``.
+    """Snowflake, Databricks and MySQL all document ``IS_NULLABLE`` as ``'YES'``/``'NO'``.
 
-    Neither can be exercised without a live warehouse, so this pins the one
-    thing that makes them wrong: selecting the column bare instead of
+    None can be exercised without a live warehouse or server, so this pins the
+    one thing that makes them wrong: selecting the column bare instead of
     comparing it. Kept as a source assertion so a refactor that reverts the
     conversion fails here rather than in production.
 
     https://docs.snowflake.com/en/sql-reference/info-schema/columns
     https://docs.databricks.com/aws/en/sql/language-manual/information-schema/columns
+    https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html
     """
     import inspect
 
