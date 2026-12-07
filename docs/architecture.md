@@ -330,6 +330,7 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS` | 4 | Row counts one `retrieve` runs for near-copy tables |
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
+| `TEXT_TO_SQL_REACT_STORED_VALUES` | on | `false` stops `retrieve` from naming the stored values the question names (from profiling's full value lists; PII columns excluded) |
 | `TEXT_TO_SQL_REACT_MAX_PAGE_ROWS` | 100000 | Rows `grep` saves from one result |
 
 A repeated identical tool call isn't run again; the model is pointed to the

@@ -2,6 +2,8 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from typing import Any
+
 import pytest
 from langchain_core.messages import AIMessage
 
@@ -25,10 +27,14 @@ CREATE TABLE sales_orders (order_id INTEGER, site_id, status TEXT, amount REAL);
 INSERT INTO sites VALUES (1, 'S0001'), (2, 'S0002');
 INSERT INTO sales_orders VALUES
   (10, 1, 'OPEN', 20), (11, 1, 'SHIPPED', 50), (12, 2, 'OPEN', 100);
+CREATE TABLE quotes (variable TEXT, price REAL);
+INSERT INTO quotes VALUES
+  ('post-market_close', 1), ('pre-market_open', 2), ('usd_inr', 3), ('usdx_inr', 4);
 """
 CATALOG = {
     "sites": ["site_id", "code"],
     "sales_orders": ["order_id", "site_id", "status", "amount"],
+    "quotes": ["variable", "price"],
 }
 TYPE_MISMATCH = "SELECT order_id FROM sales_orders WHERE site_id = '1'"
 
@@ -105,6 +111,28 @@ def test_a_value_in_the_wrong_case_shows_the_stored_one(ctx: ToolContext) -> Non
     )
 
     assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
+
+
+def test_a_value_named_in_words_shows_the_stored_code_holding_them(
+    ctx: ToolContext,
+) -> None:
+    observation, _ = loop.submit(
+        ctx, "SELECT price FROM quotes WHERE variable = 'Close'"
+    )
+
+    assert (
+        "No stored value equals it, but these hold all its words: "
+        "'post-market_close'." in observation
+    )
+
+
+def test_a_word_only_inside_a_longer_word_does_not_count(ctx: ToolContext) -> None:
+    observation, _ = loop.submit(
+        ctx, "SELECT price FROM quotes WHERE variable = 'USD/INR'"
+    )
+
+    assert "these hold all its words: 'usd_inr'." in observation
+    assert "usdx_inr" not in observation
 
 
 def test_a_missing_value_shows_a_sample_of_the_stored_ones(ctx: ToolContext) -> None:
@@ -546,3 +574,67 @@ def test_a_final_run_sql_is_told_to_run_again(
     )
 
     assert "run this version with final=true again" in observation
+
+
+def test_a_jsonb_value_holding_the_words_does_not_break_the_lookup() -> None:
+    """A jsonb cell arrives as a dict or a list, and neither can go in a set."""
+    from sqlglot import exp
+
+    close = {"state": "post-market_close"}
+
+    class Executor:
+        def run(self, *_: Any, **__: Any) -> dict[str, Any]:
+            rows = [{"value": close}, {"value": dict(close)}, {"value": ["close"]}]
+            return {"ok": True, "rows": rows}
+
+    subject = exp.column("payload")
+    literal = exp.Literal.string("Close")
+    held = empty_result._values_holding_words(
+        Executor(),  # type: ignore[arg-type]
+        empty_result._Filter(
+            predicate=exp.EQ(this=subject, expression=literal),
+            subject=subject,
+            literals=[literal],
+            table=exp.to_table("events"),
+        ),
+        exp.to_table("events"),
+        None,
+    )
+
+    assert held == [["close"], close]
+
+
+def _held(literal_text: str, stored: list[str]) -> list[Any]:
+    from sqlglot import exp
+
+    class Executor:
+        ran = 0
+
+        def run(self, *_: Any, **__: Any) -> dict[str, Any]:
+            Executor.ran += 1
+            return {"ok": True, "rows": [{"value": value} for value in stored]}
+
+    subject = exp.column("disease")
+    literal = exp.Literal.string(literal_text)
+    held = empty_result._values_holding_words(
+        Executor(),  # type: ignore[arg-type]
+        empty_result._Filter(
+            predicate=exp.EQ(this=subject, expression=literal),
+            subject=subject,
+            literals=[literal],
+            table=exp.to_table("cases"),
+        ),
+        exp.to_table("cases"),
+        None,
+    )
+    return [held, Executor.ran]
+
+
+def test_a_one_letter_word_tells_two_values_apart() -> None:
+    held, _ = _held("Hepatitis B", ["Hepatitis C", "hepatitis_b_chronic"])
+
+    assert held == ["hepatitis_b_chronic"]
+
+
+def test_a_literal_of_one_letter_words_alone_is_not_looked_up() -> None:
+    assert _held("A", ["Grade A"]) == [[], 0]

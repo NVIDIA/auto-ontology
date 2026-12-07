@@ -123,6 +123,16 @@ def attribute_descriptions_enabled() -> bool:
     return value.strip().lower() in _TRUTHY
 
 
+def stored_values_enabled() -> bool:
+    """Whether ``retrieve`` names the stored values the question names.
+
+    On by default; ``TEXT_TO_SQL_REACT_STORED_VALUES=false`` turns the
+    STORED VALUES lines off so the two can be compared on the same questions.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_STORED_VALUES", "").strip().lower()
+    return value in _TRUTHY or not value
+
+
 def max_sibling_counts() -> int:
     """Row counts one ``retrieve`` call may run for its SIMILAR lines.
 

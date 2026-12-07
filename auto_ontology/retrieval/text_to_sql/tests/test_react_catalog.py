@@ -1431,3 +1431,138 @@ def test_the_flag_lets_a_column_show_its_attribute_description(
 
     assert "[certified] [attribute] Lifecycle stage of the customer." in text
     assert "Account status code." not in text
+
+
+def _stored(column: str, value: str, table: dict = CUSTOMERS) -> dict[str, Any]:
+    return {
+        "table_id": table["id"],
+        "table_name": table["name"],
+        "column_name": column,
+        "value": value,
+    }
+
+
+def test_a_stored_value_the_question_names_is_shown_with_its_spelling(
+    calls: dict, stored_values: dict[str, list[dict[str, Any]]]
+) -> None:
+    stored_values["exact"] = [_stored("status", "Churned")]
+    ctx = ToolContext(
+        connectors=[], database_name="shop", question="How many churned customers?"
+    )
+
+    text = tool.retrieve(ctx, "customers")
+
+    assert "STORED VALUES named in the question:" in text
+    assert "- \"churned\": crm.customers.status = 'Churned'" in text
+    assert ("t-customers", "status", "Churned") in ctx.shown_values
+
+
+def test_stored_values_survive_tables_that_fill_the_limit(
+    calls: dict,
+    stored_values: dict[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Tables that fit but use up the room, as a search over a large catalog
+    # returns: here one block of 950 characters under a limit of 1,000.
+    wide = ("TABLE crm.customers — wide\n" + "  column TEXT\n" * 80)[:950]
+    monkeypatch.setattr(tool, "_table_block", lambda *_: wide)
+    monkeypatch.setattr(tool, "_short_table_block", lambda *_: wide)
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "1000")
+    stored_values["exact"] = [_stored("status", "Churned")]
+    ctx = ToolContext(
+        connectors=[], database_name="shop", question="How many churned customers?"
+    )
+
+    text = tool.retrieve(ctx, "customers")
+
+    assert "- \"churned\": crm.customers.status = 'Churned'" in text
+    assert ("t-customers", "status", "Churned") in ctx.shown_values
+
+
+def test_a_near_miss_is_not_worded_as_an_equality(
+    calls: dict, stored_values: dict[str, list[dict[str, Any]]]
+) -> None:
+    stored_values["similar"] = [{**_stored("status", "PENDING"), "score": 0.9}]
+    ctx = ToolContext(
+        connectors=[], database_name="shop", question="Customers still pendng?"
+    )
+
+    text = tool.retrieve(ctx, "customers")
+
+    assert (
+        '- "pendng": crm.customers.status has no value equal to it; '
+        "closest is 'PENDING'"
+    ) in text
+
+
+def test_a_stored_value_is_named_once_per_episode(
+    calls: dict, stored_values: dict[str, list[dict[str, Any]]]
+) -> None:
+    stored_values["exact"] = [_stored("status", "Churned")]
+    ctx = ToolContext(
+        connectors=[], database_name="shop", question="How many churned customers?"
+    )
+
+    tool.retrieve(ctx, "customers")
+    again = tool.retrieve(ctx, "customer status")
+
+    assert "STORED VALUES" not in again
+
+
+def test_a_table_met_again_through_its_term_has_its_values_searched(
+    calls: dict,
+    stored_values: dict[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first search finds no value; the second carries one in its query
+    and reaches the same table through its Term, with no column matched."""
+    searched: list[list[str]] = []
+    find = tool.stored_value_lines
+
+    def recording(ctx: ToolContext, query: str, tables: list[dict]) -> Any:
+        searched.append([str(t["id"]) for t in tables])
+        return find(ctx, query, tables)
+
+    monkeypatch.setattr(tool, "stored_value_lines", recording)
+    monkeypatch.setattr(tool, "_resolve_tables", lambda *_: (["t-customers"], {}))
+    ctx = ToolContext(connectors=[], database_name="shop", question="How many?")
+
+    tool.retrieve(ctx, "customers")
+    stored_values["exact"] = [_stored("status", "Churned")]
+    again = tool.retrieve(ctx, "Churned customers")
+
+    assert searched == [["t-customers"], ["t-customers"]]
+    assert "- \"Churned\": crm.customers.status = 'Churned'" in again
+
+
+def test_stored_values_can_be_turned_off(
+    calls: dict,
+    stored_values: dict[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_STORED_VALUES", "false")
+    stored_values["exact"] = [_stored("status", "Churned")]
+    ctx = ToolContext(
+        connectors=[], database_name="shop", question="How many churned customers?"
+    )
+
+    assert "STORED VALUES" not in tool.retrieve(ctx, "customers")
+
+
+def test_a_failed_value_search_leaves_the_tables(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import values
+
+    def broken(*_: Any) -> list[dict[str, str]]:
+        raise RuntimeError("catalog unavailable")
+
+    monkeypatch.setattr(values, "find_indexed_value_anchors", broken)
+    ctx = ToolContext(
+        connectors=[], database_name="shop", question="How many churned customers?"
+    )
+
+    text = tool.retrieve(ctx, "customers")
+
+    assert "TABLE crm.customers" in text
+    assert "STORED VALUES" not in text

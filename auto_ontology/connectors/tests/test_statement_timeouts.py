@@ -363,6 +363,9 @@ def _fake_mysql(
         def cursor(self, **kwargs: Any) -> _MySQLCursor:
             return cursor
 
+        def rollback(self) -> None:
+            cursor.executed.append(("ROLLBACK", None))
+
         def ping(self, **kwargs: Any) -> None:
             return None
 
@@ -916,3 +919,43 @@ def test_databricks_matches_the_timeout_sqlstate_only_as_a_sqlstate(
     from auto_ontology.connectors.databricks import _is_statement_timeout
 
     assert _is_statement_timeout(RuntimeError(message)) is expected
+
+
+def test_mysql_is_a_read_only_connector() -> None:
+    assert MySQLDatabase.supports_read_only is True
+
+
+def test_mysql_read_only_runs_in_a_read_only_transaction_and_rolls_back(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database, cursor = _fake_mysql(monkeypatch)
+
+    database.execute("SELECT 1", timeout_s=1.5, read_only=True)
+
+    assert cursor.executed == [
+        ("SET SESSION max_execution_time = %s", (1500,)),
+        ("START TRANSACTION READ ONLY", None),
+        ("SELECT 1", None),
+        ("ROLLBACK", None),
+    ]
+
+
+def test_mysql_read_only_rolls_back_after_a_failed_statement(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database, cursor = _fake_mysql(monkeypatch, reject=("UPDATE",))
+
+    with pytest.raises(mysql.connector.Error):
+        database.execute("UPDATE t SET x = 1", read_only=True)
+
+    assert cursor.executed[-1] == ("ROLLBACK", None)
+
+
+def test_mysql_without_read_only_opens_no_transaction(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database, cursor = _fake_mysql(monkeypatch)
+
+    database.execute("SELECT 1")
+
+    assert cursor.executed == [("SELECT 1", None)]

@@ -69,6 +69,7 @@ from auto_ontology.retrieval.data_access.candidates import _get_candidates_infor
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
+from auto_ontology.retrieval.text_to_sql.react.values import stored_value_lines
 from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
@@ -923,9 +924,12 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         return {(table.get("schema_name"), table.get("name"))}
 
     # Most useful first, since the limit shortens or only names what comes
-    # last: certified definitions, new tables, how they join, other
-    # definitions that carry SQL, then tables seen before. Each block carries
-    # the tables it names.
+    # last: certified definitions, the stored values the question names, new
+    # tables, how they join, other definitions that carry SQL, then tables seen
+    # before. The values come ahead of the tables: they are a few short lines
+    # naming each column in full, while a search over a large catalog returns
+    # enough tables to fill the limit on their own. Each block carries the
+    # tables it names.
     new_blocks = {
         str(t["id"]): _table_block(t, matched.get(str(t["id"]), set()), False)
         for t in new_tables
@@ -942,6 +946,21 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
+    # Every table this search resolved, shown again below or not: a table met
+    # earlier through its Term has no matched column to bring it back, and this
+    # query may be the first to carry the value.
+    values = (
+        stored_value_lines(
+            ctx,
+            query,
+            new_tables
+            + [ctx.seen_tables[tid] for tid in table_ids if tid in ctx.seen_tables],
+        )
+        if config.stored_values_enabled()
+        else None
+    )
+    if values is not None:
+        named.append((values.text, set().union(*(own(t) for t in values.tables))))
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     join_routes = _join_lines(ctx, new_tables, table_ids)
     named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
@@ -1012,6 +1031,8 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     ctx.sibling_pairs.update(
         warning.pair for warning in sibling_warnings if warning.line in kept
     )
+    if values is not None and kept.get(values.text) == values.text:
+        ctx.shown_values.update(values.keys)
     for block, hit in analysis_by_block.items():
         if kept.get(block) == block:
             ctx.shown_analyses[str(hit["id"])] = {
