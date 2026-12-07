@@ -37,6 +37,31 @@ _CONTENT_COLUMN = "content"
 #: record maps to the same row on every run.
 _ROW_ID_NAMESPACE = uuid.UUID("6f1d3c52-8e0a-4b7e-9a51-2c4f0d7b9e13")
 
+#: Width of the embedding column, which must equal the embedding model's output
+#: size. 2048 is what the default NVIDIA embedding models emit.
+_DEFAULT_EMBED_DIMENSIONS = 2048
+
+
+def _embed_dimensions() -> int:
+    """The ``EMBED_DIMENSIONS`` env var as a positive int, or the default.
+
+    Set it when ``EMBED_MODEL`` emits another size (bge-m3 emits 1024). A
+    mismatch fails every insert with a pgvector dimension error, so a bad
+    value raises here instead of later.
+    """
+    raw = os.environ.get("EMBED_DIMENSIONS", "").strip()
+    if not raw:
+        return _DEFAULT_EMBED_DIMENSIONS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"EMBED_DIMENSIONS must be a positive integer, got {raw!r}"
+        ) from None
+    if value <= 0:
+        raise ValueError(f"EMBED_DIMENSIONS must be a positive integer, got {raw!r}")
+    return value
+
 
 def _row_id(metadata: dict[str, Any]) -> str | None:
     """The row id for a record, or ``None`` to let the store pick one.
@@ -192,7 +217,9 @@ class PostgresVDB:
 
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
+        self.vector_size: Optional[int] = (
+            kwargs.get("vector_size") or _embed_dimensions()
+        )
         # Resetting the database embeddings prior to ingestion
         # In order to support without recreate:
         # 1. The ingestion should return which tables/columns were added/updated/deleted

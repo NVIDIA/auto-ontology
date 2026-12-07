@@ -117,10 +117,12 @@ def vdb() -> Iterator["PostgresVDB"]:
         pytest.skip(f"postgres not reachable: {exc}")
 
     name = f"probe_{uuid.uuid4().hex[:8]}"
+    # Pinned so the table matches _unit(), whatever EMBED_DIMENSIONS says.
     store = PostgresVDB(
         connection_string=connection_string,
         collection_name=name,
         schema_name="vdb",
+        vector_size=_DIMENSIONS,
     )
     try:
         yield store
