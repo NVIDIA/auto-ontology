@@ -192,10 +192,14 @@ The answer is compared column for column, so its shape is part of being right.
 even when the rows are right. For superlative or ranking questions (most, least, \
 top, highest, lowest, peak, best, worst), select ONLY the item named, the ranking \
 key OR the aggregated value, never both, and never add the ORDER BY metric unless \
-its value is asked. To name an entity a question asks about with who, which \
-or what, return one column: its name if it has one, else its key, not both.
-- If the user asks for a name, project the requested name fields and never add \
-IDs unless the user explicitly asks for them.
+its value is asked. To identify an entity the answer is about (who, which, \
+what, each or list), return ONE column: its PRIMARY KEY, or, in a table that \
+does not store the entity itself, the one column that references the entity's \
+table. Return its name or title instead only when the user asks for a name or \
+title; a name column is often shared by several rows, so it does not identify \
+one.
+- Never add a name beside the key, or a key beside a requested name, unless the \
+user asks for both.
 - Keep the question's field order: project the requested outputs from left to \
 right in the order the user names them.
 - If evidence maps an answer concept to specific columns, keep that projection \
@@ -215,11 +219,9 @@ each row is counted, even when the same customer appears in several. When it \
 counts the entities behind those rows, such as the customers who placed \
 orders, count the entity's key with COUNT(DISTINCT ...).
 - When the question asks for an entity's general 'basic information', 'details' \
-or 'some info' without naming attributes, project ONE column that identifies \
-the entity, beside the requested metrics: its PRIMARY KEY, or, in a table that \
-does not store the entity itself, the one column that references the entity's \
-table. Not its name as well, no other key, and never every descriptive column \
-of the table.
+or 'some info' without naming attributes, project the ONE identifying column \
+described above beside the requested metrics, no other key, and never every \
+descriptive column of the table.
 - When a breakdown asks for both counts and percentages across several \
 categories, place all category counts together followed by all category \
 percentages, unless the user interleaves them.
