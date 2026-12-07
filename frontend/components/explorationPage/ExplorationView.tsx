@@ -2136,7 +2136,7 @@ export const ExplorationView = () => {
 	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
 	// hence the -2px offset from the tile's own centre.
 	const graphBackground =
-		'bg-zinc-50 bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-[#0b0b0d] dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
+		'bg-surface-header bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-surface-system dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
 
 	return (
 		<main className={`relative h-full min-h-0 w-full overflow-hidden ${graphBackground}`}>
@@ -2164,7 +2164,7 @@ export const ExplorationView = () => {
 							className="shadow-menu"
 						/>
 						{filteredNodes.length > 0 && (
-							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-zinc-200 bg-surface-default py-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-divider bg-surface-default py-1 shadow-xl">
 								{filteredNodes.map((node) => (
 									<li key={node.id}>
 										<SelectButton
@@ -2208,7 +2208,7 @@ export const ExplorationView = () => {
 
 			{!loading && error != null && (
 				<div className="flex h-full items-center justify-center px-6 text-center">
-					<div className="rounded-xl border border-error-bg bg-surface-default px-8 py-6 text-sm text-error-text shadow-lg dark:border-error-bg dark:bg-zinc-900">
+					<div className="rounded-xl border border-error-bg bg-surface-default px-8 py-6 text-sm text-error-text shadow-lg dark:border-error-bg">
 						Couldn&apos;t load exploration: {error}
 					</div>
 				</div>
@@ -2312,7 +2312,7 @@ export const ExplorationView = () => {
 					/>
 				)}
 
-			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
+			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-divider bg-surface-default px-3 py-2 shadow-lg">
 				<p className="text-xs text-secondary">
 					Viewing:{' '}
 					{layer === ExplorationLayer.Semantic ? 'Semantic Objects' : 'Data Objects'}

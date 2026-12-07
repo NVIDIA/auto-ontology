@@ -103,7 +103,7 @@ export const TagPicker = ({
 					aria-label={triggerKind === 'edit' ? 'Edit tags' : 'Add tags'}
 					aria-haspopup="dialog"
 					aria-expanded={open}
-					className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
+					className="inline-flex h-6 w-6 items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
 				>
 					<Icon
 						name={triggerKind === 'edit' ? IconName.Edit : IconName.AddPlusSmall}
@@ -123,7 +123,7 @@ export const TagPicker = ({
 					{/* The picked tags: two rows and the padding above and below them, scrolling inside
 					    when there are more, with the scroll bar always showing. Just the label while empty. */}
 					<div
-						className={`flex shrink-0 flex-wrap border-b border-[#e9eaea] bg-[#f4f4f5] text-sm text-[#171b20] dark:border-[#3a3a43] dark:bg-[#27272e] dark:text-[#f0f0f3] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d3d4d6] dark:[&::-webkit-scrollbar-thumb]:bg-[#52525c] ${
+						className={`flex shrink-0 flex-wrap border-b border-divider bg-surface-header text-sm text-heading [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-divider-strong ${
 							selected.length === 0
 								? 'h-11 items-center px-3 py-1'
 								: 'h-[72px] content-start gap-1 overflow-y-auto px-4 py-2.5'
@@ -154,7 +154,7 @@ export const TagPicker = ({
 							))
 						)}
 					</div>
-					<div className="border-b border-[#e9eaea] px-3 py-2 dark:border-[#3a3a43]">
+					<div className="border-b border-divider px-3 py-2">
 						<InputsSearch
 							value={query}
 							onChange={(next) => {
@@ -169,7 +169,7 @@ export const TagPicker = ({
 								event.preventDefault();
 								if (offerCreate) void create();
 							}}
-							className="w-full dark:!border-[#3a3a43] dark:!bg-[var(--color-menu-surface)]"
+							className="w-full dark:!bg-[var(--color-menu-surface)]"
 							autoFocus
 						/>
 					</div>
@@ -191,7 +191,7 @@ export const TagPicker = ({
 								type="button"
 								disabled={creating}
 								onClick={() => void create()}
-								className="flex w-full items-center gap-1 bg-[var(--color-surface-text-edit)] px-3 dark:bg-[#232a35] py-1 text-left text-sm text-[#3172c6] transition-colors enabled:hover:text-[#0a95ff] disabled:text-[#8d9096] dark:text-[#589bf2] dark:enabled:hover:text-[#80bfff] dark:disabled:text-[#8a8a94]"
+								className="flex w-full items-center gap-1 bg-[var(--color-surface-text-edit)] px-3 py-1 text-left text-sm text-link transition-colors enabled:hover:text-link-hover disabled:text-disabled"
 							>
 								<Icon name={IconName.AddPlus} className="h-6 w-6 shrink-0" />
 								<span className="min-w-0 truncate">
@@ -202,7 +202,7 @@ export const TagPicker = ({
 						{left.length === 0 && !offerCreate ? (
 							// The animated "Empty Tag" placeholder, with the text under it. Its animation is CSS inside
 							// the SVG, so it plays only when loaded as an image.
-							<div className="flex flex-col items-center gap-2 px-4 py-6 text-center text-xs leading-[18px] text-[#5a5e64] dark:text-[#b8b8c1]">
+							<div className="flex flex-col items-center gap-2 px-4 py-6 text-center text-xs leading-[18px] text-secondary">
 								{/* Plain <img>s: static, fixed-size design illustrations. */}
 								{/* eslint-disable-next-line @next/next/no-img-element */}
 								<img
@@ -233,10 +233,7 @@ export const TagPicker = ({
 						) : null}
 					</div>
 					{error != null ? (
-						<p
-							role="alert"
-							className="px-3 pb-2 text-sm text-[#d92b48] dark:text-[#fb6262]"
-						>
+						<p role="alert" className="px-3 pb-2 text-sm text-error-text">
 							{error}
 						</p>
 					) : null}
@@ -244,7 +241,7 @@ export const TagPicker = ({
 						href="/settings/tags"
 						target="_blank"
 						rel="noopener noreferrer"
-						className="flex items-center gap-1 border-t border-[#e9eaea] px-3 py-2 text-sm text-[#3172c6] transition-colors hover:bg-[var(--color-surface-text-edit)] hover:text-[#0a95ff] dark:border-[#3a3a43] dark:hover:bg-[#232a35] dark:text-[#589bf2] dark:hover:text-[#80bfff]"
+						className="flex items-center gap-1 border-t border-divider px-3 py-2 text-sm text-link transition-colors hover:bg-[var(--color-surface-text-edit)] hover:text-link-hover "
 					>
 						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 						Manage Tags

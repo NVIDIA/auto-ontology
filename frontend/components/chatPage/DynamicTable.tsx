@@ -49,10 +49,10 @@ export const DynamicTable = ({ table }: DynamicTableProps) => {
 			layout="auto"
 			textClassName="text-xs"
 			cellClassName="px-3 py-2"
-			containerClassName="overflow-hidden rounded-lg border border-zinc-200 bg-surface-default dark:border-zinc-700 dark:bg-zinc-900"
+			containerClassName="overflow-hidden rounded-lg border border-divider bg-surface-default"
 			theadClassName={`sticky top-0 ${TABLE_THEAD_CLASSNAME}`}
 			bodyClassName="text-body"
-			rowClassName="border-b border-zinc-100 last:border-b-0 dark:border-zinc-800"
+			rowClassName="border-b border-divider last:border-b-0"
 			scrollClassName="max-h-[478px] overflow-auto"
 			pagination={pagination}
 		/>

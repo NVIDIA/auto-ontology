@@ -124,7 +124,7 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 						</p>
 					) : (
 						<>
-							<label className="flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-zinc-100/90 dark:hover:bg-zinc-800/70">
+							<label className="flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-action-light-hover">
 								<span className="inline-flex w-4 shrink-0" />
 								<Radio
 									name={DATABASE_SELECTION_NAME}

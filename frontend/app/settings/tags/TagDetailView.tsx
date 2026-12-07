@@ -463,7 +463,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 										}}
 									/>
 								) : (
-									<h1 className="min-w-0 truncate text-xl leading-8 font-semibold text-heading">
+									<h1 className="min-w-0 truncate text-xl font-semibold text-heading">
 										{tag.name}
 									</h1>
 								)}
@@ -598,7 +598,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 							icon={IconName.Tag}
 							title="Nothing is tagged with this tag"
 							description="Terms, tables, columns, column attributes and SQL attributes carrying this tag will be listed here."
-							className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+							className="rounded-lg border border-dashed border-divider bg-surface-default  "
 						/>
 					) : null}
 

@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 
 const SIZE_CLASS = {
 	/** 20px, in table cells. */
-	sm: 'h-5 w-5 text-[9px]',
+	sm: 'h-5 w-5 text-xs',
 	/** 24px, in owner labels and side panels. */
 	md: 'h-6 w-6 text-xs',
 	/** 28px, the top bar. */

@@ -73,7 +73,7 @@ const GlobalSearchTabsBar = ({
 	if (!showTabs && !showSkeleton) return null;
 
 	return (
-		<div className="shrink-0 border-b border-zinc-100 dark:border-zinc-800">
+		<div className="shrink-0 border-b border-divider">
 			{showTabs ? (
 				<GlobalSearchTabs counts={counts} selected={selected} onSelect={onSelect} />
 			) : (
@@ -354,7 +354,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 			<button
 				type="button"
 				onClick={handleAdvancedSearch}
-				className="flex shrink-0 cursor-pointer items-center gap-2 border-t border-zinc-200 px-4 py-2.5 text-sm text-link transition-colors hover:bg-zinc-50 hover:text-link-hover dark:border-zinc-800 dark:hover:bg-zinc-900/60"
+				className="flex shrink-0 cursor-pointer items-center gap-2 border-t border-divider px-4 py-2.5 text-sm text-link transition-colors hover:bg-action-light-hover hover:text-link-hover"
 			>
 				<Icon name={IconName.Filter} className="h-6 w-6 shrink-0" />
 				Advanced Search

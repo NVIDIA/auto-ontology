@@ -96,7 +96,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 
 	return (
 		<Modal open={term != null} onClose={onClose} className="w-full max-w-2xl">
-			<header className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
+			<header className="flex items-center justify-between border-b border-divider px-5 py-4">
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Column} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h2" variant={TextVariant.Heading}>
@@ -127,7 +127,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 						rows={attributes}
 						rowKey={(row) => row.id}
 						pagination={pagination}
-						containerClassName="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-700"
+						containerClassName="overflow-hidden rounded-lg border border-divider"
 						emptyMessage="No Attribute Columns"
 					/>
 				)}

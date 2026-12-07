@@ -54,12 +54,12 @@ export const Modal = ({
 			} ${overlayClassName ?? (align === 'top' ? 'p-4 pt-16' : 'p-4')}`}
 		>
 			<div
-				className="absolute inset-0 bg-black/40 transition-opacity"
+				className="absolute inset-0 bg-shadow-backdrop transition-opacity"
 				onClick={dismissible ? onClose : undefined}
 				aria-hidden
 			/>
 			<div
-				className={`relative rounded-xl border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-800 ${className}`}
+				className={`relative rounded-xl border border-divider bg-surface-default shadow-xl ${className}`}
 				role="dialog"
 				aria-modal="true"
 			>

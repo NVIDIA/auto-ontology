@@ -121,7 +121,7 @@ export const ManagementForm = ({
 		return (
 			<div
 				key={key}
-				className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3"
+				className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3"
 			>
 				<div className="flex flex-col pr-4">
 					<span className="text-sm font-semibold text-heading">{name}</span>
@@ -155,7 +155,7 @@ export const ManagementForm = ({
 						slotContent={PAGE_HINT}
 						side="bottom"
 						align="start"
-						className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-[var(--color-menu-divider)] bg-white p-2 text-xs leading-5 text-body shadow-xl"
+						className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-[var(--color-menu-divider)] bg-surface-default p-2 text-xs leading-5 text-body shadow-xl"
 					>
 						<button
 							type="button"
@@ -178,7 +178,7 @@ export const ManagementForm = ({
 							onMessage={showMessage}
 							onError={showError}
 						>
-							<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+							<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 								<div className="flex flex-col pr-4">
 									<span className="text-sm font-semibold text-heading">
 										Enable Semantic Compilation

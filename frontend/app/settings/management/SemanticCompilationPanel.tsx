@@ -79,7 +79,7 @@ export const SemanticCompilationPanel = ({
 
 	if (!hasDatabases) {
 		return (
-			<div className="flex items-center rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+			<div className="flex items-center rounded-lg border border-divider bg-surface-default   px-4 py-3">
 				<span className="text-sm font-semibold text-heading">
 					Please connect any data source
 				</span>
@@ -90,7 +90,7 @@ export const SemanticCompilationPanel = ({
 	return (
 		<div className="flex flex-col gap-3">
 			{enabled && hasHistory && (
-				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+				<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 					<div className="flex flex-col">
 						<span className="text-sm font-semibold text-heading">
 							{running && 'Semantic compilation is running'}
@@ -113,7 +113,7 @@ export const SemanticCompilationPanel = ({
 						</span>
 					) : failed ? (
 						<span
-							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-600 dark:text-red-400"
+							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-error-bg text-error-text"
 							title="Semantic Compilation Failed"
 						>
 							<Icon name={IconName.Close} className="h-6 w-6" />
@@ -132,7 +132,7 @@ export const SemanticCompilationPanel = ({
 			{children}
 
 			{enabled && (
-				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+				<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 					<div className="flex flex-col pr-4">
 						<span className="text-sm font-semibold text-heading">
 							Reset Semantic Layer

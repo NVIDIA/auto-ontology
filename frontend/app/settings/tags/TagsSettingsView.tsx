@@ -595,7 +595,7 @@ const TagsList = () => {
 											icon: IconName.Tag,
 											onClick: openCreateModal,
 										}}
-										className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+										className="rounded-lg border border-dashed border-divider bg-surface-default  "
 									/>
 								)
 							) : null}

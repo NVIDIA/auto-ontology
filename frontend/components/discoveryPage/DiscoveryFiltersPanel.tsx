@@ -165,7 +165,7 @@ type ObjectOptionProps = {
 };
 
 const ObjectOption = ({ type, checked, onToggle }: ObjectOptionProps) => (
-	<label className="flex w-full cursor-pointer items-center justify-between gap-2 py-1 pr-2 pl-3 text-sm leading-5 text-body focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-action hover:bg-zinc-100 dark:hover:bg-zinc-700">
+	<label className="flex w-full cursor-pointer items-center justify-between gap-2 py-1 pr-2 pl-3 text-sm leading-5 text-body focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-action hover:bg-action-light-hover">
 		<input type="checkbox" checked={checked} onChange={onToggle} className="sr-only" />
 		<span className="flex min-w-0 items-center gap-1">
 			<Icon name={OBJECT_FILTER_ICON[type]} className="h-6 w-6 shrink-0" aria-hidden />
@@ -280,7 +280,7 @@ type TagOptionProps = {
 };
 
 const TagOption = ({ label, checked, onToggle }: TagOptionProps) => (
-	<label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-zinc-100 dark:hover:bg-zinc-800">
+	<label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-action-light-hover">
 		<input
 			type="checkbox"
 			checked={checked}
@@ -456,7 +456,7 @@ export const DiscoveryFiltersPanel = ({
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
-			<div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+			<div className="flex shrink-0 items-center justify-between gap-2 border-b border-divider px-4 py-3">
 				<span className="flex items-center gap-1.5">
 					<span className="text-base font-semibold text-heading">Filters</span>
 					<Icon name={IconName.Filter} className="h-6 w-6 text-body" />

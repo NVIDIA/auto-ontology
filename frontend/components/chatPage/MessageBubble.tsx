@@ -59,15 +59,15 @@ const QueryResultsSection = ({
 		</div>
 		{!sqlResponse && <p className="text-xs italic text-secondary">null</p>}
 		{sqlResponse && singleCell && (
-			<div className="rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+			<div className="rounded-lg border border-divider bg-surface-default px-3 py-2">
 				<span className="text-xs text-secondary">{singleCell.column}: </span>
 				<span className="text-sm font-semibold text-heading">{singleCell.value}</span>
 			</div>
 		)}
 		{sqlResponse && parsedTable && !singleCell && <DynamicTable table={parsedTable} />}
 		{sqlResponse && !parsedTable && (
-			<div className="group relative overflow-hidden rounded-lg bg-zinc-900 dark:bg-zinc-950">
-				<div className="flex items-center justify-between border-b border-zinc-700 px-3 py-1.5">
+			<div className="group relative overflow-hidden rounded-lg bg-surface-code">
+				<div className="flex items-center justify-between border-b border-divider px-3 py-1.5">
 					{/* Dark in both themes, so the light-theme text tokens do not apply here. */}
 					<span className="text-xs font-semibold text-disabled">Raw</span>
 					<CopyButton className="text-disabled!" text={sqlResponse} />
@@ -115,7 +115,7 @@ export const MessageBubble = ({ message }: MessageBubbleProps) => {
 		<div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
 			<div
 				className={`max-w-[80%] rounded-2xl px-4 py-3 ${wideAssistant ? 'w-full' : ''} ${
-					isUser ? 'bg-action text-on-main' : 'bg-zinc-100 text-heading dark:bg-zinc-800'
+					isUser ? 'bg-action text-on-main' : 'bg-surface-header text-heading'
 				}`}
 			>
 				{showText && <FormattedContent content={message.content} className="text-sm" />}

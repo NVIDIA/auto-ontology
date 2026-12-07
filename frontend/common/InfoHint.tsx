@@ -17,12 +17,12 @@ export const InfoHint = ({ hint }: InfoHintProps) => (
 		slotContent={hint}
 		side="bottom"
 		align="start"
-		className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-zinc-200 bg-white p-2 text-xs leading-5 text-body shadow-xl dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+		className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-divider bg-surface-default p-2 text-xs leading-5 text-body shadow-xl"
 	>
 		<button
 			type="button"
 			aria-label={hint}
-			className="flex shrink-0 cursor-pointer items-center text-secondary transition-colors hover:text-heading dark:hover:text-zinc-100"
+			className="flex shrink-0 cursor-pointer items-center text-secondary transition-colors hover:text-action-fill dark:hover:text-action-fill-hover"
 		>
 			<Icon name={IconName.Info} className="h-6 w-6" />
 		</button>

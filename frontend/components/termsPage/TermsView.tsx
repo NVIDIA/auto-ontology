@@ -1392,7 +1392,7 @@ export const TermsView = () => {
 	if (focusId != null && sqlAttrId != null) {
 		const sqlAttrTitle = focusedSqlAttr?.name ?? sqlAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={sqlAttrId}
@@ -1514,7 +1514,7 @@ export const TermsView = () => {
 					/>
 
 					{sqlEditValidationMessage != null && (
-						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
+						<p className="rounded-lg border border-divider bg-surface-header px-3 py-2 text-sm text-body">
 							{sqlEditValidationMessage}
 						</p>
 					)}
@@ -1526,7 +1526,7 @@ export const TermsView = () => {
 	if (focusId != null && colAttrId != null) {
 		const colAttrTitle = focusedColAttr?.name ?? colAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={colAttrId}
@@ -1584,7 +1584,7 @@ export const TermsView = () => {
 
 	if (focusId != null) {
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
+			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						key={focusId}
@@ -1683,7 +1683,7 @@ export const TermsView = () => {
 					</div>
 
 					{sqlAttrValidationMessage != null && (
-						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
+						<p className="rounded-lg border border-divider bg-surface-header px-3 py-2 text-sm text-body">
 							{sqlAttrValidationMessage}
 						</p>
 					)}
@@ -1700,10 +1700,10 @@ export const TermsView = () => {
 		(Boolean(debouncedSearchQuery) || filtering);
 
 	return (
-		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
-				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-10 pt-6 dark:border-[#2e2e33] dark:bg-[#0b0b0d]">
+				<div className="sticky top-0 z-10 shrink-0 border-b border-divider bg-surface-system px-10 pt-6 ">
 					<TermsToolbar
 						searchQuery={searchQuery}
 						onSearchChange={setSearchQuery}
@@ -1735,7 +1735,7 @@ export const TermsView = () => {
 						}
 					/>
 					{saveError != null && (
-						<p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">
+						<p role="alert" className="mb-3 text-sm text-error-text">
 							{saveError}
 						</p>
 					)}
@@ -1744,7 +1744,7 @@ export const TermsView = () => {
 
 			<div ref={setBodyEl} className="flex min-h-0 flex-1 flex-col">
 				<InfiniteScroll
-					className={`min-h-0 flex-1 bg-[#f5f7f9] dark:bg-[#0b0b0d] ${
+					className={`min-h-0 flex-1 bg-surface-system ${
 						// The table view has the Settings pages' 40px all round.
 						viewMode === TermsViewMode.Table ? 'p-10' : 'px-10 py-6'
 					} ${showNoResults ? 'flex flex-col' : ''}`}
@@ -1759,7 +1759,7 @@ export const TermsView = () => {
 					{loading && <TermsLoadingSkeleton />}
 
 					{!loading && error != null && terms.length === 0 && (
-						<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
+						<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:shadow-none">
 							<h2 className="text-xl font-semibold text-error-text">
 								Couldn&apos;t load terms
 							</h2>

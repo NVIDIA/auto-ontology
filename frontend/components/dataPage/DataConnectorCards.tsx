@@ -40,10 +40,8 @@ const dateOrDash = (value: string | null | undefined): string =>
 
 const CardRow = ({ label, children }: CardRowProps) => (
 	<div className="flex h-8 items-center justify-between py-0.5 text-sm">
-		<span className="min-w-[70px] shrink-0 whitespace-nowrap text-[#5a5e64] dark:text-[#b8b8c1]">
-			{label}
-		</span>
-		<span className="min-w-0 text-[#2b3036] dark:text-[#f0f0f3]">{children}</span>
+		<span className="min-w-[70px] shrink-0 whitespace-nowrap text-secondary">{label}</span>
+		<span className="min-w-0 text-body">{children}</span>
 	</div>
 );
 
@@ -67,11 +65,9 @@ const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon
 						name={connectorIcon(database)}
-						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
+						className="h-6 w-6 shrink-0 text-heading"
 					/>
-					<span className="truncate text-sm text-[#171b20] dark:text-white">
-						{database.name}
-					</span>
+					<span className="truncate text-sm text-heading">{database.name}</span>
 				</div>
 			</div>
 			<div className="flex flex-col px-5 pb-5">
@@ -153,7 +149,7 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 		);
 
 	return (
-		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#0b0b0d]">
+		<div className="flex min-h-full flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}

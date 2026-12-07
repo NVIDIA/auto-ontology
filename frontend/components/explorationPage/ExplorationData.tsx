@@ -88,8 +88,8 @@ export const ActiveDataCard = ({
 	onShowQueries,
 	onShowTerms,
 }: ActiveDataCardProps) => (
-	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
-		<header className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
+	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-divider bg-surface-default shadow-xl">
+		<header className="flex shrink-0 items-center justify-between border-b border-divider px-4 py-2.5">
 			<p className="text-xs font-semibold text-body">Showing info on this Data Object</p>
 			<Button
 				theme={ButtonTheme.IconNeutral}
@@ -131,7 +131,7 @@ export const ActiveDataCard = ({
 				<PropertyRow label="ID" value={node.id} monospace />
 			</div>
 			<div className="grid grid-cols-2 gap-2">
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
 					Columns: {node.columnsCount}
 					<DetailLinkButton
 						count={node.columnsCount}
@@ -139,7 +139,7 @@ export const ActiveDataCard = ({
 						label="View Columns"
 					/>
 				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
 					SQL Queries: {node.sqlCount}
 					<DetailLinkButton
 						count={node.sqlCount}
@@ -147,7 +147,7 @@ export const ActiveDataCard = ({
 						label="View SQL queries"
 					/>
 				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
 					Terms: {node.termsCount}
 					<DetailLinkButton
 						count={node.termsCount}
@@ -155,7 +155,7 @@ export const ActiveDataCard = ({
 						label="View Terms"
 					/>
 				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
 					Related Tables: {node.relationshipCount}
 					<DetailLinkButton
 						count={node.relationshipCount}

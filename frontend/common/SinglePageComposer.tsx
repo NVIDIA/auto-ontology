@@ -202,21 +202,17 @@ const CatalogCard = ({
 		id={id}
 		// No overflow clipping: tooltips inside the card (a certification badge near the edge) must
 		// be able to extend past it.
-		className="rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+		className="rounded-lg border border-divider bg-surface-default  "
 	>
-		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] px-2 py-1 dark:border-[#2e2e33]">
-			{icon ? (
-				<Icon name={icon} className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]" />
-			) : null}
-			<h2 className="min-w-0 truncate text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
-				{title}
-			</h2>
+		<div className="flex h-8 items-center gap-1 border-b border-divider px-2 py-1 ">
+			{icon ? <Icon name={icon} className="h-6 w-6 shrink-0 text-body" /> : null}
+			<h2 className="min-w-0 truncate text-sm font-semibold text-body">{title}</h2>
 			{info ? (
 				<Tooltip slotContent={info} side="bottom" align="start" className={TOOLTIP_CLASS}>
 					<button
 						type="button"
 						aria-label={`About ${title}`}
-						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
+						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
 					>
 						<Icon name={IconName.Info} className="h-6 w-6" />
 					</button>
@@ -236,15 +232,15 @@ const CatalogCard = ({
 const RIBBON: Record<CertificationStatus, { label: string; tone: string }> = {
 	[CertificationStatus.Certified]: {
 		label: 'Certified',
-		tone: 'bg-[#00b9ad]/20 text-[#00b9ad] dark:bg-[#1ad1c5]/20 dark:text-[#1ad1c5]',
+		tone: 'bg-success-bg text-success',
 	},
 	[CertificationStatus.Partial]: {
 		label: 'Partially Certified',
-		tone: 'bg-[#ffc800]/20 text-[#ffc800] dark:bg-[#ffd233]/20 dark:text-[#ffd233]',
+		tone: 'bg-warning-bg text-warning',
 	},
 	[CertificationStatus.Pending]: {
 		label: 'Pending Certification',
-		tone: 'bg-[#0a95ff]/20 text-[#0a95ff] dark:bg-[#80bfff]/20 dark:text-[#80bfff]',
+		tone: 'bg-link-hover/20 text-link-hover/20',
 	},
 };
 
@@ -386,8 +382,8 @@ const DescriptionSuggestion = ({
 
 	if (catalog) {
 		return (
-			<div className="border-t border-[#e9eaea] dark:border-[#2e2e33]">
-				<div className="flex items-center justify-between gap-2 border-b border-[#e9eaea] px-2 py-[5px] dark:border-[#2e2e33]">
+			<div className="border-t border-divider ">
+				<div className="flex items-center justify-between gap-2 border-b border-divider px-2 py-[5px] ">
 					<div className="flex items-center gap-1">
 						{/* Plain <img>: a static, fixed-size design icon that needs no optimization. */}
 						{/* eslint-disable-next-line @next/next/no-img-element */}
@@ -398,9 +394,7 @@ const DescriptionSuggestion = ({
 							width={24}
 							height={16}
 						/>
-						<h3 className="text-sm font-semibold text-[#2b3036] dark:text-[#f0f0f3]">
-							Description Suggestion
-						</h3>
+						<h3 className="text-sm font-semibold text-body">Description Suggestion</h3>
 					</div>
 					<div className="flex items-center gap-1">
 						{suggestion != null ? (
@@ -409,7 +403,7 @@ const DescriptionSuggestion = ({
 									type="button"
 									aria-label="Copy suggestion"
 									onClick={() => void navigator.clipboard?.writeText(suggestion)}
-									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
+									className="inline-flex h-6 w-6 items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
 								>
 									<Icon name={IconName.Copy} className="h-6 w-6" />
 								</button>
@@ -424,16 +418,16 @@ const DescriptionSuggestion = ({
 						) : null}
 					</div>
 				</div>
-				<div className="px-3 py-2 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+				<div className="px-3 py-2 text-sm text-body">
 					{loading ? (
-						<span className="flex items-center gap-2 text-[#5a5e64] dark:text-[#b8b8c1]">
+						<span className="flex items-center gap-2 text-secondary">
 							<Spinner aria-label="Generating suggestion" className="h-3.5 w-3.5" />
 							Generating suggestion…
 						</span>
 					) : suggestion != null ? (
 						suggestion
 					) : (
-						<span className="text-[#5a5e64] dark:text-[#b8b8c1]">{error}</span>
+						<span className="text-secondary">{error}</span>
 					)}
 				</div>
 			</div>
@@ -541,7 +535,7 @@ const EditableTextCard = ({
 	}
 
 	return (
-		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10 dark:bg-zinc-950/50">
+		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10">
 			<div className="flex items-start justify-between gap-3">
 				<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 				{certificationSlot}
@@ -618,7 +612,7 @@ const EditableTagListCard = ({
 	}
 
 	return (
-		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10 dark:bg-zinc-950/50">
+		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10">
 			<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 			<div className="mt-3">
 				<TagInput
@@ -653,7 +647,7 @@ const ReadOnlyTagList = ({
 	return (
 		<div
 			id={sectionId === 'sample_values' ? 'sample-values-section' : undefined}
-			className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50"
+			className="rounded-lg border border-divider bg-surface-default/90 p-5"
 		>
 			<h2 className="text-sm font-semibold text-heading">{title}</h2>
 			{nonEmptyValues.length === 0 ? (
@@ -708,7 +702,7 @@ const EditableEntityTagsCard = ({
 	const unassigned = section.options.filter((tag) => !assigned.has(tag.id));
 
 	return (
-		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10 dark:bg-zinc-950/50">
+		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10">
 			<div className="flex items-center justify-between gap-3">
 				<h2 className="text-sm font-semibold text-heading">
 					{section.title} ({tags.length})
@@ -783,7 +777,7 @@ const OwnerSection = ({ section }: { section: ComposerOwnerSection }) => {
 	const options = useLiveOwnerOptions(section);
 	const owner = options.find((option) => option.id === section.ownerId);
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+		<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 			<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 			<div className="mt-3">
 				<OwnerLabel owner={owner} />
@@ -802,7 +796,7 @@ const EditableOwnerCard = ({
 	const options = useLiveOwnerOptions(section);
 	const [ownerId, setOwnerId] = useState(section.ownerId ?? '');
 	return (
-		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10 dark:bg-zinc-950/50">
+		<div className="rounded-lg border border-action/60 bg-surface-default/90 p-5 ring-1 ring-action/10">
 			<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 			<div className="mt-3">
 				<OwnersSelect
@@ -819,7 +813,7 @@ const EditableOwnerCard = ({
 };
 
 const EntityTagsSection = ({ section }: { section: ComposerEntityTagsSection }) => (
-	<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+	<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 		<h2 className="text-sm font-semibold text-heading">
 			{section.title} ({section.tags.length})
 		</h2>
@@ -841,7 +835,7 @@ const ZonesSection = ({ section }: { section: ComposerZonesSection }) => {
 	const displayedZones = section.zones;
 
 	return (
-		<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+		<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 			<h2 className="text-sm font-semibold text-heading">
 				{section.title} ({displayedZones.length})
 			</h2>
@@ -887,7 +881,7 @@ function renderComposerSection(
 						>
 							{section.body.trim() === '' ? (
 								// "AO-IL Placeholder / Empty State": the description's own illustration over a line of text.
-								<div className="flex flex-col items-center gap-0.5 px-3 py-4 text-sm text-[#5a5e64] dark:text-[#b8b8c1]">
+								<div className="flex flex-col items-center gap-0.5 px-3 py-4 text-sm text-secondary">
 									{/* Plain <img>s: static, fixed-size design illustrations. */}
 									{/* eslint-disable-next-line @next/next/no-img-element */}
 									<img
@@ -910,14 +904,12 @@ function renderComposerSection(
 									<p>Enter Description Text</p>
 								</div>
 							) : (
-								<p className="p-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-									{section.body}
-								</p>
+								<p className="p-3 text-sm text-body">{section.body}</p>
 							)}
 						</CatalogCard>
 						{section.certification?.entity ? (
 							<CatalogCard title="Certification" icon={IconName.CertificationMark}>
-								<div className="flex items-center justify-between gap-4 p-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+								<div className="flex items-center justify-between gap-4 p-3 text-sm text-body">
 									<span className="flex items-center gap-1">
 										<Icon
 											name={section.certification.entity.icon}
@@ -938,7 +930,7 @@ function renderComposerSection(
 			return (
 				<div
 					id={section.id === 'description' ? 'description-section' : undefined}
-					className="space-y-3 rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50"
+					className="space-y-3 rounded-lg border border-divider bg-surface-default/90 p-5"
 				>
 					<div className="flex items-start justify-between gap-3">
 						<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
@@ -962,7 +954,7 @@ function renderComposerSection(
 						icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
 						info={section.editable !== true ? section.hint : undefined}
 					>
-						<div className="px-2 py-1.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+						<div className="px-2 py-1.5 text-sm text-body">
 							{values.length === 0 ? (
 								<span className="flex h-6 items-center text-disabled">None</span>
 							) : (
@@ -999,7 +991,7 @@ function renderComposerSection(
 							{section.items.map((item) => (
 								<div
 									key={item.label}
-									className="flex min-h-12 items-center justify-between gap-4 border-b border-[#e9eaea] p-3 text-sm text-[#2b3036] sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0 [&:last-child]:border-b-0 dark:border-[#2e2e33] dark:text-[#f0f0f3]"
+									className="flex min-h-12 items-center justify-between gap-4 border-b border-divider p-3 text-sm text-body sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0 [&:last-child]:border-b-0 "
 								>
 									<dt className="flex shrink-0 items-center gap-1">
 										{item.icon ? (
@@ -1015,13 +1007,13 @@ function renderComposerSection(
 				);
 			}
 			return (
-				<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 					<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 					<dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
 						{section.items.map((item) => (
 							<div
 								key={item.label}
-								className="rounded-lg border border-zinc-100/90 bg-zinc-50/80 p-3.5 dark:border-zinc-800 dark:bg-zinc-900/60"
+								className="rounded-lg border border-divider bg-surface-header p-3.5"
 							>
 								<dt className="text-xs font-semibold uppercase text-secondary">
 									{item.label}
@@ -1041,7 +1033,7 @@ function renderComposerSection(
 					containerClassName={
 						catalog
 							? 'overflow-x-auto'
-							: 'overflow-x-auto rounded-md border border-zinc-200/90 dark:border-zinc-700'
+							: 'overflow-x-auto rounded-md border border-divider'
 					}
 					layout={section.layout ?? 'auto'}
 					minWidthClass="min-w-[28rem]"
@@ -1050,18 +1042,14 @@ function renderComposerSection(
 					headerCellClassName={catalog ? 'h-8 px-5 py-1' : undefined}
 					theadClassName={
 						catalog
-							? 'border-b border-[#e9eaea] bg-[#f4f4f5] text-left text-sm font-semibold text-[#171b20] dark:border-[#2e2e33] dark:bg-[#1b1b1d] dark:text-white'
+							? 'border-b border-divider bg-surface-header text-left text-sm font-semibold text-heading'
 							: undefined
 					}
-					bodyClassName={
-						catalog
-							? 'text-[#2b3036] dark:text-[#f0f0f3]'
-							: 'text-heading dark:text-zinc-200'
-					}
+					bodyClassName={catalog ? 'text-body' : 'text-heading'}
 					rowClassName={
 						catalog
-							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-action-light-hover hover:text-action-text dark:border-[#2e2e33] dark:hover:bg-[#27272e]'
-							: 'border-b border-zinc-100 transition-colors hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50'
+							? 'border-b border-divider transition-colors last:border-b-0 hover:bg-action-light-hover hover:text-action-text '
+							: 'border-b border-divider transition-colors hover:bg-action-light-hover'
 					}
 					columns={section.columns.map((col) => {
 						const alignClass =
@@ -1104,11 +1092,7 @@ function renderComposerSection(
 										: [];
 									if (catalog && tagValues.length === 0) {
 										// The design's disabled text colour: there is nothing to show.
-										return (
-											<span className="text-[#8d9096] dark:text-[#8a8a94]">
-												None
-											</span>
-										);
+										return <span className="text-disabled">None</span>;
 									}
 									if (catalog) {
 										// One line: the tags that fit, then "…" with the rest in a tooltip.
@@ -1227,7 +1211,7 @@ function renderComposerSection(
 				return <SortableCatalogTable section={section} build={buildTable} />;
 			}
 			return (
-				<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 					<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 					{buildTable(section.rows)}
 				</div>
@@ -1236,7 +1220,7 @@ function renderComposerSection(
 		case ComposerSectionKind.LOADING_PANEL:
 			return (
 				<div
-					className="flex min-h-[min(50dvh,420px)] flex-col items-center justify-center gap-4 rounded-lg border border-zinc-200/80 bg-surface-default/70 px-8 py-12 dark:border-zinc-700/80 dark:bg-zinc-950/40"
+					className="flex min-h-[min(50dvh,420px)] flex-col items-center justify-center gap-4 rounded-lg border border-divider bg-surface-default/70 px-8 py-12"
 					role="status"
 				>
 					<Spinner aria-label="Loading" />
@@ -1251,7 +1235,7 @@ function renderComposerSection(
 			return <OwnerSection section={section} />;
 		case ComposerSectionKind.RELATED_TERMS_CHIPS:
 			return (
-				<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 					<h2 className="text-sm font-semibold text-heading">
 						{section.title} ({section.terms.length})
 					</h2>
@@ -1275,7 +1259,7 @@ function renderComposerSection(
 			);
 		case ComposerSectionKind.ENTITY_CHIPS:
 			return (
-				<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 					<h2 className="text-sm font-semibold text-heading">
 						{section.title} ({section.entities.length})
 					</h2>
@@ -1301,7 +1285,7 @@ function renderComposerSection(
 			);
 		case ComposerSectionKind.SQL_BLOCK:
 			return (
-				<div className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50">
+				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
 					{isEditingActive && section.editable === true && (
 						<div className="mb-3 flex justify-end">
 							<div className="flex shrink-0 items-center gap-1">
@@ -1547,9 +1531,9 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			return (
 				<div
 					ref={ref}
-					className="flex min-h-[50vh] w-full flex-col gap-6 rounded-lg border border-zinc-200 bg-surface-default p-8 text-heading shadow-sm dark:border-zinc-700 dark:bg-zinc-950"
+					className="flex min-h-[50vh] w-full flex-col gap-6 rounded-lg border border-divider bg-surface-default p-8 text-heading shadow-sm"
 				>
-					<div className="border-b border-zinc-200 pb-4 dark:border-zinc-700">
+					<div className="border-b border-divider pb-4">
 						<p className="text-xs font-semibold uppercase text-secondary">
 							PDF preview
 							{pdfPageName ? (
@@ -1752,9 +1736,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				) : (
 					<div className="min-w-0">
 						{catalogStyle ? (
-							<h1 className="truncate text-xl font-semibold text-[#171b20] dark:text-white">
-								{title}
-							</h1>
+							<h1 className="truncate text-xl font-semibold text-heading">{title}</h1>
 						) : (
 							<Text as="h1" text={title} variant={TextVariant.PageTitle} />
 						)}
@@ -1768,9 +1750,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			<div
 				ref={ref}
 				className={`box-border flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-0 overflow-hidden ${
-					catalogStyle
-						? 'bg-[#f5f7f9] dark:bg-[#0b0b0d]'
-						: 'bg-surface-default dark:bg-[#0b0b0d]'
+					catalogStyle ? 'bg-surface-system' : 'bg-surface-default dark:bg-surface-system'
 				}`}
 			>
 				{header.errorBanner ? (
@@ -1781,9 +1761,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 
 				<header
 					className={`flex shrink-0 items-center gap-2 border-b px-7 py-4 sm:px-10 ${
-						catalogStyle
-							? 'border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]'
-							: 'border-zinc-200 dark:border-zinc-800'
+						catalogStyle ? 'border-divider bg-surface-default  ' : 'border-divider'
 					}`}
 				>
 					{titleBlock}
@@ -1806,7 +1784,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					style={{ gridTemplateColumns: gridTemplate }}
 				>
 					{leftPanel ? (
-						<aside className="flex min-h-0 min-w-0 flex-col overflow-y-auto border-r border-zinc-200/80 bg-gradient-to-b from-zinc-50/95 to-surface-default dark:border-zinc-700/80 dark:from-zinc-950 dark:to-zinc-950/90">
+						<aside className="flex min-h-0 min-w-0 flex-col overflow-y-auto border-r border-divider bg-gradient-to-b from-surface-header to-surface-default">
 							{leftPanel.slot ? (
 								<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-0">
 									{leftPanel.slot}
@@ -1825,9 +1803,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 
 					<main
 						className={`min-h-0 min-w-0 overflow-y-auto overflow-x-clip px-7 py-6 sm:px-10 sm:py-7 ${
-							catalogStyle
-								? 'bg-[#f5f7f9] dark:bg-[#0b0b0d]'
-								: 'bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]'
+							catalogStyle ? 'bg-surface-system' : 'bg-surface-default'
 						}`}
 					>
 						<div className={catalogStyle ? 'space-y-6' : 'space-y-5'}>
@@ -1850,7 +1826,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 										return (
 											<section
 												key={i}
-												className="rounded-lg border border-zinc-200/90 bg-surface-default/90 p-5 dark:border-zinc-700/90 dark:bg-zinc-950/50"
+												className="rounded-lg border border-divider bg-surface-default/90 p-5"
 											>
 												<h2 className="text-sm font-semibold text-heading">
 													{typeof section === 'object' &&
@@ -1861,7 +1837,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 														? (section as { title: string }).title
 														: 'Section'}
 												</h2>
-												<pre className="mt-2 max-h-40 overflow-auto rounded bg-zinc-100 p-2 text-xs text-body dark:bg-zinc-900">
+												<pre className="mt-2 max-h-40 overflow-auto rounded bg-surface-header p-2 text-xs text-body">
 													{JSON.stringify(section, null, 2)}
 												</pre>
 											</section>
@@ -1936,7 +1912,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 															title="Certification"
 															icon={IconName.CertificationMark}
 														>
-															<div className="flex items-center justify-between gap-4 p-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+															<div className="flex items-center justify-between gap-4 p-3 text-sm text-body">
 																<span className="flex items-center gap-1">
 																	<Icon
 																		name={
@@ -2005,14 +1981,14 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 
 						{entityUpdatingProperties &&
 						Object.keys(entityUpdatingProperties).length > 0 ? (
-							<div className="mt-6 rounded-lg border border-dashed border-zinc-200 p-3 dark:border-zinc-700">
+							<div className="mt-6 rounded-lg border border-dashed border-divider p-3">
 								<p className="mb-2 text-xs font-semibold uppercase text-secondary">
 									Entity updates (preview)
 								</p>
 								<ul className="space-y-1 text-xs text-body dark:text-secondary">
 									{Object.entries(entityUpdatingProperties).map(([k, v]) => (
 										<li key={k}>
-											<span className="font-mono text-heading">{k}</span>:{' '}
+											<span className="text-heading">{k}</span>:{' '}
 											{Array.isArray(v) ? v.join(', ') : v}
 										</li>
 									))}
@@ -2027,8 +2003,8 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 								<aside
 									className={`flex min-h-0 min-w-0 flex-col overflow-y-auto border-l ${
 										catalogStyle
-											? 'border-[#e9eaea] bg-surface-default dark:border-[#2e2e33] dark:bg-[#18181b]'
-											: 'border-zinc-200/80 bg-gradient-to-b from-zinc-50/95 to-white dark:border-zinc-700/80 dark:from-zinc-950 dark:to-zinc-950/90'
+											? 'border-divider bg-surface-default  '
+											: 'border-divider bg-gradient-to-b from-surface-header to-surface-default'
 									}`}
 								>
 									{rightPanel.slot ? (

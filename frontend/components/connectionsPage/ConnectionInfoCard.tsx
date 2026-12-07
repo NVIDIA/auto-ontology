@@ -61,7 +61,7 @@ export const ConnectionInfoCard = ({
 	const ssoFederationOn = databricks?.sso_federation === true;
 
 	return (
-		<article className="flex h-fit flex-col rounded-lg border border-zinc-200/90 bg-surface-default shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950">
+		<article className="flex h-fit flex-col rounded-lg border border-divider bg-surface-default shadow-sm">
 			<header className="flex w-full items-center justify-between gap-2 px-4 py-5">
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Database} className="h-6 w-6 shrink-0 text-body" />
@@ -95,7 +95,7 @@ export const ConnectionInfoCard = ({
 				</div>
 			</header>
 			{showSsoFederation && (
-				<div className="border-t border-zinc-200/90 px-4 py-3 dark:border-zinc-700/90">
+				<div className="border-t border-divider px-4 py-3">
 					<label className="flex cursor-pointer items-start gap-2">
 						<Checkbox
 							checked={ssoFederationOn}

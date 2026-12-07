@@ -89,7 +89,7 @@ export const Tag = ({
 					onClick={onRemove}
 					aria-label={`Remove ${label}`}
 					title={`Remove ${label}`}
-					className="-mr-1 ml-1 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded transition-colors hover:bg-black/10 dark:hover:bg-surface-default/15"
+					className="-mr-1 ml-1 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded transition-colors hover:bg-action-light-hover"
 				>
 					<Icon name={IconName.CloseXSmall} className="h-6 w-6" aria-hidden />
 				</button>

@@ -20,7 +20,7 @@ import type {
 
 import { ExplorationLayer } from '@/enums/exploration';
 import type { ExplorationGraph } from '@/types/exploration';
-import { NODE_TYPE_ACCENT_COLOR } from './nodeTypeColors';
+import { NODE_TYPE_ACCENT_COLOR, NODE_TYPE_ACCENT_COLOR_DARK } from './nodeTypeColors';
 import type { NodeType } from './nodeTypeColors';
 
 export type HoveredNode = {
@@ -108,41 +108,21 @@ class NoopNodeProgram {
 // tints of the same hues (rather than that same near-white pastel) so nodes
 // read as colored shapes instead of glowing white blobs against a black
 // canvas.
-const NODE_TYPE_COLOR_LIGHT: Record<NodeType, string> = {
-	term: '#d1eef0',
-	table: '#fce7de',
-	schema: '#def4e7',
-	column: '#f6cbe2',
-	columnAttribute: '#d2daee',
-	sqlAttribute: '#fcf1d6',
-	sql: '#f6d0cb',
-	customAnalysis: '#eecef6',
-};
-const NODE_TYPE_COLOR_DARK: Record<NodeType, string> = {
-	term: '#2d5056',
-	table: '#60483f',
-	schema: '#3d574a',
-	column: '#592644',
-	columnAttribute: '#2f3852',
-	sqlAttribute: '#615336',
-	sql: '#592c29',
-	customAnalysis: '#502a5d',
-};
 const LABEL_COLOR_LIGHT = '#2b3036';
 const LABEL_COLOR_DARK = '#f0f0f3';
 
-// Matches the `bg-zinc-50`/`dark:bg-zinc-950` canvas backdrop set by
+// Matches the `bg-surface-header`/`` canvas backdrop set by
 // `ExplorationData.tsx`, so dimmed nodes below can be pre-mixed toward it.
 const CANVAS_BACKGROUND_LIGHT = '#f5f7f9';
-const CANVAS_BACKGROUND_DARK = '#121214';
+const CANVAS_BACKGROUND_DARK = '#0b0b0d';
 
 // Matches the light/dark surface colors used by HoverNodeCard and other
-// panels (`bg-surface-default` / `dark:bg-zinc-900`), so Sigma's own hover label
+// panels (`bg-surface-default` / ``), so Sigma's own hover label
 // background reads as an intentional themed surface instead of the
 // library's hardcoded white pill (which swallowed the light label text
 // used in dark mode above).
 const HOVER_LABEL_BACKGROUND_LIGHT = '#ffffff';
-const HOVER_LABEL_BACKGROUND_DARK = '#222226';
+const HOVER_LABEL_BACKGROUND_DARK = '#202026';
 
 const prefersDarkMode = () =>
 	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
@@ -189,6 +169,19 @@ const mixTowardColor = (hex: string, target: string, opacity: number) => {
 			.padStart(2, '0');
 	return `#${mix(r1, r2)}${mix(g1, g2)}${mix(b1, b2)}`;
 };
+
+// Node fills follow the design system's "Object BG/*": each object color at 20%, laid over
+// the canvas backdrop. Flattened here because Sigma's node programs take an opaque hex.
+const OBJECT_BG_OPACITY = 0.2;
+const objectFills = (accents: Record<NodeType, string>, canvas: string) =>
+	Object.fromEntries(
+		(Object.keys(accents) as NodeType[]).map((type) => [
+			type,
+			mixTowardColor(accents[type], canvas, OBJECT_BG_OPACITY),
+		]),
+	) as Record<NodeType, string>;
+const NODE_TYPE_COLOR_LIGHT = objectFills(NODE_TYPE_ACCENT_COLOR, CANVAS_BACKGROUND_LIGHT);
+const NODE_TYPE_COLOR_DARK = objectFills(NODE_TYPE_ACCENT_COLOR_DARK, CANVAS_BACKGROUND_DARK);
 
 // How much of the original color survives in a dimmed node — applied
 // uniformly to both the disc and its border (see
@@ -336,7 +329,7 @@ const NODE_TYPE_BORDER_COLOR_DIMMED_DARK: Record<NodeType, string> = {
 
 // A translucent edge that reads fine against a near-black dark canvas turns
 // almost invisible against a near-white light one at the same alpha (green
-// desaturated toward gray blends into `bg-zinc-50`) — so each theme gets its
+// desaturated toward gray blends into `bg-surface-header`) — so each theme gets its
 // own alpha rather than sharing one. Edges are thin strokes rather than
 // filled shapes, so (unlike nodes above) letting them fade via real alpha
 // reads fine.
@@ -751,7 +744,7 @@ export const GraphCanvas = ({
 
 			context.lineJoin = 'round';
 			context.lineWidth = 3;
-			context.strokeStyle = isDark ? '#000000' : '#ffffff';
+			context.strokeStyle = isDark ? CANVAS_BACKGROUND_DARK : HOVER_LABEL_BACKGROUND_LIGHT;
 			context.strokeText(label, data.x, data.y);
 			context.fillStyle = isDark ? LABEL_COLOR_DARK : LABEL_COLOR_LIGHT;
 			context.fillText(label, data.x, data.y);

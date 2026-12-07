@@ -74,7 +74,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 
 	return (
 		<Modal open={term != null} onClose={onClose} className="w-full max-w-2xl">
-			<header className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
+			<header className="flex items-center justify-between border-b border-divider px-5 py-4">
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Link} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h2" variant={TextVariant.Heading}>
@@ -113,10 +113,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 				) : (
 					<ul className="space-y-4">
 						{attributes.map((attr) => (
-							<li
-								key={attr.id}
-								className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-700"
-							>
+							<li key={attr.id} className="rounded-lg border border-divider p-3">
 								<Text as="h3" text={attr.name} variant={TextVariant.Heading} />
 								<div className="mt-1 max-w-md text-xs text-secondary">
 									<TruncatedDescription text={attr.description} />

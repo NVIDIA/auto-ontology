@@ -67,22 +67,17 @@ const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCard
 		<>
 			<div className="flex items-center gap-5">
 				<div className="flex min-w-0 flex-1 items-center gap-1">
-					<Icon
-						name={IconName.Schema}
-						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
-					/>
-					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
+					<Icon name={IconName.Schema} className="h-6 w-6 shrink-0 text-heading" />
+					<span className="truncate text-xl font-semibold text-heading">
 						{schema.schema_name}
 					</span>
 				</div>
-				<span className="shrink-0 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+				<span className="shrink-0 text-sm text-body">
 					<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
 				</span>
 			</div>
 			{schema.description ? (
-				<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
-					{schema.description}
-				</p>
+				<p className="py-1 text-sm text-body">{schema.description}</p>
 			) : null}
 			<SchemaStats schema={schema} />
 		</>
@@ -104,16 +99,13 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 	const description = draft.description ?? schema.description ?? '';
 	return (
 		<div
-			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
+			className="flex flex-col gap-2 rounded-lg border border-divider bg-surface-default p-5  "
 			data-testid={`schema-edit-card-${schema.schema_name}`}
 		>
 			<div className="flex items-center gap-5">
 				<div className="flex min-w-0 flex-1 items-center gap-1">
-					<Icon
-						name={IconName.Schema}
-						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
-					/>
-					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
+					<Icon name={IconName.Schema} className="h-6 w-6 shrink-0 text-heading" />
+					<span className="truncate text-xl font-semibold text-heading">
 						{schema.schema_name}
 					</span>
 				</div>
@@ -323,7 +315,7 @@ export const DatabaseSchemas = ({
 	};
 
 	return (
-		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#0b0b0d]">
+		<div className="flex min-h-full flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}
@@ -349,7 +341,7 @@ export const DatabaseSchemas = ({
 				}
 			/>
 			{saveError != null ? (
-				<p role="alert" className="text-sm text-[#d92b48] dark:text-[#f12c2c]">
+				<p role="alert" className="text-sm text-error-text">
 					{saveError}
 				</p>
 			) : null}
@@ -360,7 +352,7 @@ export const DatabaseSchemas = ({
 			) : failed ? (
 				<div
 					role="alert"
-					className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
+					className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-body"
 				>
 					<p>Couldn&apos;t load schemas.</p>
 					<Button theme={ButtonTheme.Outline} onClick={retry}>

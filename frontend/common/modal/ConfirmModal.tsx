@@ -40,7 +40,7 @@ export const ConfirmModal = ({
 	error = null,
 	tone = 'danger',
 	icon = IconName.Trash,
-	className = 'w-[413px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_rgba(24,39,75,0.12),0_8px_24px_rgba(24,39,75,0.08)]!',
+	className = 'w-[413px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!',
 }: ConfirmModalProps) => {
 	const cancelRef = useRef<HTMLButtonElement>(null);
 

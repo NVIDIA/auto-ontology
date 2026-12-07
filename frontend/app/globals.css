@@ -31,7 +31,6 @@
 	 * Body and Semi styles use.
 	 */
 	--font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', system-ui, sans-serif;
-	--font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 	--text-xs: 0.75rem; /* Body 12 / Semi 12 / Italic 12 */
 	--text-xs--line-height: 1.125rem; /* 18 */
 	--text-sm: 0.875rem; /* Body 14 / Semi 14 / Italic 14 */
@@ -57,6 +56,11 @@
 	--color-surface-text-edit: #f1f8ff;
 	--color-surface-popup: rgb(76 80 84 / 0.75);
 
+	/* Grey/* – Grey 100 headers, Grey 200 dividers, Grey 300 strong strokes */
+	--color-surface-header: #f4f4f5;
+	--color-divider: #e9eaea;
+	--color-divider-strong: #d3d4d6;
+
 	/* Action/* (NVIDIA green) */
 	--color-action: #76b900;
 	--color-action-dark-hover: #56a700;
@@ -81,9 +85,9 @@
 	--color-success-bg: rgb(0 185 173 / 0.2);
 	--color-warning-bg: rgb(255 200 0 / 0.2);
 	--color-link-hover-bg: rgb(10 149 255 / 0.2);
-	/* Text-safe variants (>= 4.5:1 on the light surfaces and tinted banners); fills keep the status colors. */
-	--color-error-text: #a80019;
-	--color-warning-text: #8a6400;
+	/* Status text uses the Status colors themselves (AO has no separate text variants). */
+	--color-error-text: var(--color-error);
+	--color-warning-text: var(--color-warning);
 
 	/* Illustration/* */
 	--color-illustration-green: #ddedbf;
@@ -138,19 +142,6 @@
 	--color-objv-tag: #58762d;
 	--color-objv-query: #1e7726;
 	--color-objv-attribute: #1d7335;
-
-	/*
-	 * Grey scale. Only the stops with a single, unambiguous design-system role
-	 * are overridden; 300–600 are shared between light borders and dark text, so
-	 * they keep Tailwind's defaults until those usages move to the tokens above.
-	 */
-	--color-zinc-50: #f5f7f9;
-	--color-zinc-100: #f4f4f5; /* Grey 100 – headers */
-	--color-zinc-200: #e9eaea; /* Grey 200 – dividers */
-	--color-zinc-700: #3f3f46; /* Grey 300 – strong (dark) */
-	--color-zinc-800: #2e2e33; /* Grey 200 – dividers (dark) */
-	--color-zinc-900: #222226; /* Default surface (dark) */
-	--color-zinc-950: #121214; /* System surface (dark) */
 
 	/*
 	 * The design system's typeface (SF Pro). It cannot be bundled, so it is the
@@ -213,12 +204,16 @@
 	--color-link: #589bf2;
 	--color-link-hover: #80bfff;
 
-	--color-surface-system: #121214;
+	--color-surface-system: #0b0b0d;
 	--color-surface-notification: #1b1b1d;
-	--color-surface-default: #222226;
+	--color-surface-default: #202026;
 	--color-surface-code: #0d0d0f;
 	--color-surface-text-edit: rgb(120 170 235 / 0.12);
-	--color-surface-popup: rgb(9 9 11 / 0.8);
+	--color-surface-popup: #2a2a31;
+
+	--color-surface-header: #27272e;
+	--color-divider: #3a3a43;
+	--color-divider-strong: #52525c;
 
 	--color-action: #8ad21a;
 	--color-action-dark-hover: #639800;
@@ -228,9 +223,6 @@
 	--color-action-fill-hover: #b9f35a;
 	--color-on-action: #121214;
 	--color-on-button: #202026;
-
-	--color-error-text: #ff8f8f;
-	--color-warning-text: #ffd233;
 
 	--color-error: #f12c2c;
 	--color-success: #1ad1c5;
@@ -362,7 +354,7 @@
 
 .nv-pagination-arrow-button:hover:not(:disabled),
 .nv-pagination-page-list .nv-tabs-trigger:hover {
-	background-color: var(--color-zinc-100);
+	background-color: var(--color-action-light-hover);
 }
 
 .nv-pagination-arrow-button:disabled {
@@ -424,10 +416,6 @@
 :root[data-theme='dark'] .nv-pagination-page-list .nv-tabs-trigger {
 	color: var(--color-body);
 }
-:root[data-theme='dark'] .nv-pagination-arrow-button:hover:not(:disabled),
-:root[data-theme='dark'] .nv-pagination-page-list .nv-tabs-trigger:hover {
-	background-color: var(--color-zinc-800);
-}
 
 /*
  * Explicit box-sizing so content never sits flush to the viewport.
@@ -461,20 +449,16 @@ body {
 /* ── ResultChart (agent-authored ```chart fences) ─────────────────────── */
 :root {
 	--color-brand: var(--color-action);
-	--result-chart-neutral: #8c8c95;
 	--result-chart-fg: var(--color-heading);
 	--result-chart-muted: var(--color-secondary);
-	--result-chart-border: var(--color-zinc-200);
+	--result-chart-border: var(--color-divider);
 	--result-chart-surface: var(--color-surface-system);
-	--result-chart-tooltip-bg: var(--color-surface-code);
-	--result-chart-tooltip-fg: #ffffff;
+	--result-chart-tooltip-bg: var(--color-surface-popup);
+	--result-chart-tooltip-fg: var(--color-light);
 }
 
 :root[data-theme='dark'] {
-	--result-chart-border: var(--color-zinc-700);
 	--result-chart-surface: var(--color-surface-default);
-	--result-chart-tooltip-bg: #ffffff;
-	--result-chart-tooltip-fg: #1b1b1d;
 }
 
 .result-chart {
@@ -578,7 +562,7 @@ body {
 	font-size: 0.75rem;
 	line-height: 1.5;
 	white-space: nowrap;
-	box-shadow: 0 4px 12px rgb(0 0 0 / 0.15);
+	box-shadow: var(--shadow-menu);
 	transform: translate(-50%, -120%);
 }
 

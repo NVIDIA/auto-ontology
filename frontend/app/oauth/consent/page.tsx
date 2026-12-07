@@ -78,7 +78,7 @@ const ConsentForm = () => {
 			</div>
 
 			{scopes.length ? (
-				<div className="rounded-md border border-zinc-200 p-4 dark:border-zinc-700">
+				<div className="rounded-md border border-divider p-4">
 					<p className="mb-2 text-xs font-semibold text-body dark:text-secondary">
 						Requested access
 					</p>
@@ -117,7 +117,7 @@ const ConsentForm = () => {
 };
 
 const ConsentPage = () => (
-	<div className="flex h-full w-full items-center justify-center bg-surface-default p-6 dark:bg-zinc-950">
+	<div className="flex h-full w-full items-center justify-center bg-surface-default p-6">
 		<div className="flex flex-col items-center gap-6">
 			<div className="flex items-center gap-2">
 				<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />

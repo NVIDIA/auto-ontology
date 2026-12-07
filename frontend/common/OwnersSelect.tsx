@@ -36,7 +36,7 @@ const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
 		return <Icon name={IconName.Users} className="h-6 w-6 shrink-0" />;
 	}
 	return (
-		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action text-[10px] font-semibold text-on-main">
+		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action text-xs font-semibold text-on-main">
 			{initials(owner.name)}
 		</span>
 	);
@@ -106,7 +106,7 @@ const OwnersMenu = ({
 	return (
 		<div data-owners-menu className="flex max-h-80 flex-col">
 			{/* "Search" row, with the design's 1px divider under it. */}
-			<div className="flex shrink-0 items-center justify-between border-b border-zinc-200 py-1 pr-2 pl-4 dark:border-zinc-800">
+			<div className="flex shrink-0 items-center justify-between border-b border-divider py-1 pr-2 pl-4">
 				<input
 					autoFocus
 					type="text"
@@ -186,7 +186,7 @@ const OwnersMenu = ({
 					<>
 						{(showUnassigned || users.length > 0) && (
 							<div className="py-1.5">
-								<div className="h-px bg-zinc-200 dark:bg-zinc-800" />
+								<div className="h-px bg-divider" />
 							</div>
 						)}
 						<SectionHeading>Groups</SectionHeading>
@@ -261,7 +261,7 @@ export const OwnersSelect = ({
 						cell
 							? // No fade: it changes with the row's hover, which is instant.
 								'-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
-							: 'transition-colors w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
+							: 'transition-colors w-full rounded-lg border border-divider bg-surface-default pr-1 pl-3'
 					} ${
 						disabled
 							? 'cursor-default text-disabled'

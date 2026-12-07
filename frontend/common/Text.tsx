@@ -53,7 +53,7 @@ const CLAMP_CLASS = {
 
 const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Inherit]: '',
-	[TextVariant.PageTitle]: 'text-xl leading-8 font-semibold text-heading',
+	[TextVariant.PageTitle]: 'text-xl font-semibold text-heading',
 	[TextVariant.CardTitle]: 'text-base font-semibold text-body',
 	[TextVariant.Heading]: 'text-sm font-semibold text-heading',
 	[TextVariant.Subheading]: 'text-sm font-semibold text-heading',
@@ -67,7 +67,7 @@ const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Overline]: 'text-xs font-semibold uppercase text-secondary',
 };
 export const TOOLTIP_CLASS =
-	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-zinc-200 bg-surface-default p-2 text-xs text-body shadow-xl dark:border-zinc-700 dark:bg-zinc-800';
+	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-divider bg-surface-default p-2 text-xs text-body shadow-xl';
 
 const cx = (...classes: (string | false | undefined)[]) => classes.filter(Boolean).join(' ');
 export const Text = ({

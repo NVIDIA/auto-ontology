@@ -146,13 +146,8 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 	>
 		<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
 			<div className="flex min-w-40 flex-1 items-center gap-1">
-				<Icon
-					name={IconName.Table}
-					className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
-				/>
-				<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
-					{table.name}
-				</span>
+				<Icon name={IconName.Table} className="h-6 w-6 shrink-0 text-heading" />
+				<span className="truncate text-xl font-semibold text-heading">{table.name}</span>
 				<CertificationBadge status={certificationOf(table)} iconOnly focusable={false} />
 				<span className="sr-only">
 					{table.description_certified === true ? 'Certified' : 'Not certified'}
@@ -160,14 +155,12 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 			</div>
 			<div className="flex flex-wrap items-center gap-3">
 				<TagsRow tags={table.tags ?? []} />
-				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+				<span className="text-sm text-body">
 					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
 				</span>
 			</div>
 		</div>
-		{table.description ? (
-			<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{table.description}</p>
-		) : null}
+		{table.description ? <p className="py-1 text-sm text-body">{table.description}</p> : null}
 		<div className="flex items-center gap-2">
 			<StatBox icon={IconName.Column} label="Columns">
 				{table.columns_count ?? 0}
@@ -186,16 +179,13 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 	const tags = draft.tags ?? table.tags ?? [];
 	return (
 		<div
-			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
+			className="flex flex-col gap-2 rounded-lg border border-divider bg-surface-default p-5  "
 			data-testid={`table-edit-card-${table.name}`}
 		>
 			<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
 				<div className="flex min-w-40 flex-1 items-center gap-1">
-					<Icon
-						name={IconName.Table}
-						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
-					/>
-					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
+					<Icon name={IconName.Table} className="h-6 w-6 shrink-0 text-heading" />
+					<span className="truncate text-xl font-semibold text-heading">
 						{table.name}
 					</span>
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
@@ -485,7 +475,7 @@ export const SchemaTables = ({
 
 	return (
 		<TagCreationContext.Provider value={tagCreation}>
-			<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#0b0b0d]">
+			<div className="flex min-h-full flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 				<CatalogToolbar
 					query={query}
 					onQueryChange={setQuery}
@@ -506,7 +496,7 @@ export const SchemaTables = ({
 					}
 				/>
 				{saveError != null ? (
-					<p role="alert" className="text-sm text-[#d92b48] dark:text-[#f12c2c]">
+					<p role="alert" className="text-sm text-error-text">
 						{saveError}
 					</p>
 				) : null}
@@ -517,7 +507,7 @@ export const SchemaTables = ({
 				) : failed ? (
 					<div
 						role="alert"
-						className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
+						className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-body"
 					>
 						<p>Couldn&apos;t load tables.</p>
 						<Button theme={ButtonTheme.Outline} onClick={retry}>

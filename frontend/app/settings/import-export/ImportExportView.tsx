@@ -234,7 +234,7 @@ export const ImportExportView = () => {
 							{FORMAT_OPTIONS.map(({ value, description }) => (
 								<label
 									key={value}
-									className="flex cursor-pointer items-start gap-3 rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3"
+									className="flex cursor-pointer items-start gap-3 rounded-lg border border-divider bg-surface-default   px-4 py-3"
 								>
 									<Radio
 										name="export-format"
@@ -256,7 +256,7 @@ export const ImportExportView = () => {
 					</fieldset>
 
 					{exportFormat === ModelFormat.OSSIE ? (
-						<div className="mt-3 flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+						<div className="mt-3 flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 							<div className="flex flex-col">
 								<span className="text-sm font-semibold text-heading">
 									Include Ontology and Mapping
@@ -300,7 +300,7 @@ export const ImportExportView = () => {
 							{databases.map((db) => (
 								<label
 									key={db.id}
-									className="flex cursor-pointer items-start gap-3 rounded-lg border border-[#e9eaea] bg-white px-4 py-3 dark:border-[#2e2e33] dark:bg-[#18181b]"
+									className="flex cursor-pointer items-start gap-3 rounded-lg border border-divider bg-surface-default px-4 py-3  "
 								>
 									<Checkbox
 										checked={selectedDbIds.has(db.id)}
@@ -375,7 +375,7 @@ export const ImportExportView = () => {
 						<p className="mt-2 text-sm text-error-text">{importError}</p>
 					) : null}
 
-					<div className="mt-3 flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+					<div className="mt-3 flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 						<div className="flex flex-col">
 							<span className="text-sm font-semibold text-heading">
 								Replace Existing Data
@@ -392,7 +392,7 @@ export const ImportExportView = () => {
 						/>
 					</div>
 
-					<div className="mt-3 flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+					<div className="mt-3 flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 						<div className="flex flex-col">
 							<span className="text-sm font-semibold text-heading">
 								Regenerate Embeddings

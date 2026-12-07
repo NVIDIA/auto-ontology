@@ -150,8 +150,8 @@ const PanelBlock = ({
 	const catalog = useContext(CatalogPanelContext);
 	if (catalog) {
 		return (
-			<section className="min-w-0 overflow-hidden rounded-lg border border-[#e9eaea] bg-surface-default dark:border-[#2e2e33] dark:bg-[#18181b]">
-				<div className="flex h-9 items-center justify-between gap-2 border-b border-[#e9eaea] px-3 py-0.5 dark:border-[#2e2e33]">
+			<section className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default  ">
+				<div className="flex h-9 items-center justify-between gap-2 border-b border-divider px-3 py-0.5 ">
 					<h2 className="text-sm font-semibold text-body">{title}</h2>
 					{action}
 				</div>
@@ -163,10 +163,8 @@ const PanelBlock = ({
 		<section className="min-w-0">
 			<h2 className="mb-2 text-sm font-semibold text-heading">{title}</h2>
 			<div
-				className={`min-w-0 rounded-lg border bg-surface-default p-3.5 dark:bg-zinc-950 ${
-					editing
-						? 'border-action/60 ring-1 ring-action/10'
-						: 'border-zinc-200/90 dark:border-zinc-700/90'
+				className={`min-w-0 rounded-lg border bg-surface-default p-3.5 ${
+					editing ? 'border-action/60 ring-1 ring-action/10' : 'border-divider'
 				}`}
 			>
 				{children}
@@ -450,7 +448,7 @@ const CatalogTagsEditor = ({
 				className="cursor-pointer rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-5"
 			>
 				{tags.length === 0 ? (
-					<p className="text-sm text-[#5a5e64] dark:text-[#b8b8c1]">Add Tags</p>
+					<p className="text-sm text-secondary">Add Tags</p>
 				) : (
 					<ul className="flex w-full min-w-0 flex-wrap gap-2">
 						{tags.map((tag) => (

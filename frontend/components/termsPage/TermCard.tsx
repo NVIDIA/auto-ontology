@@ -40,10 +40,7 @@ export const TermCard = ({ term, owners, stats, onClick }: TermCardProps) => {
 		>
 			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
 				<div className="flex min-w-0 items-center gap-1">
-					<Icon
-						name={IconName.Terms}
-						className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]"
-					/>
+					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h2" text={term.name} variant={TextVariant.CardTitle} fill />
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
 				</div>
@@ -57,9 +54,7 @@ export const TermCard = ({ term, owners, stats, onClick }: TermCardProps) => {
 				{term.description != null && term.description.trim() !== '' ? (
 					<Text as="p" text={term.description} lines={3} variant={TextVariant.Body} />
 				) : (
-					<p className="text-sm italic text-[#5a5e64] dark:text-zinc-500">
-						No Description Available
-					</p>
+					<p className="text-sm italic text-secondary">No Description Available</p>
 				)}
 			</div>
 

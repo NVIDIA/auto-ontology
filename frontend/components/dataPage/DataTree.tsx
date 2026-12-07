@@ -218,7 +218,7 @@ const TreeSkeletonRow = ({ depth }: { depth: number }) => {
 					className="hidden size-[22px] shrink-0 dark:block"
 				/>
 				{/* eslint-enable @next/next/no-img-element */}
-				<span className="h-4 min-w-0 flex-1 rounded-xl bg-[#e9eaea] dark:bg-[#2e2e33]" />
+				<span className="h-4 min-w-0 flex-1 rounded-xl bg-divider" />
 			</span>
 		</div>
 	);

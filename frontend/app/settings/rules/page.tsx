@@ -489,7 +489,7 @@ export default function RulesSettingsPage() {
 			<ConfirmModal
 				open={confirmDelete !== null}
 				title="Delete Rule"
-				className="w-[520px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_rgba(24,39,75,0.12),0_8px_24px_rgba(24,39,75,0.08)]!"
+				className="w-[520px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 				message={
 					confirmDelete == null ? (
 						''

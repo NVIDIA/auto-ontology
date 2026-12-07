@@ -41,3 +41,18 @@ export const NODE_TYPE_ACCENT_COLOR: Record<NodeType, string> = {
 	sql: SQL_OBJECT_ICON_COLOR,
 	customAnalysis: CUSTOM_ANALYSIS_OBJECT_ICON_COLOR,
 };
+
+/**
+ * The same AO object colors in dark mode (the Dark values of Objects/*, mirrored from the
+ * `--color-obj-*` tokens in `globals.css`).
+ */
+export const NODE_TYPE_ACCENT_COLOR_DARK: Record<NodeType, string> = {
+	term: '#5ec4dc', // AO obj-term
+	table: '#f4aa90', // AO obj-table
+	schema: '#90dec4', // AO obj-schema
+	column: '#e34ba0', // AO obj-column
+	columnAttribute: '#5d8fb3', // AO obj-visualization
+	sqlAttribute: '#f5ca63', // AO obj-metric
+	sql: '#e55c4c', // AO obj-project
+	customAnalysis: '#b160e8', // AO obj-analysis
+};

@@ -9,7 +9,7 @@ export default function TermsPage() {
 	return (
 		<Suspense
 			fallback={
-				<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
+				<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 					<div className="flex-1 px-6 py-6">
 						<TermsLoadingSkeleton />
 					</div>

@@ -20,17 +20,16 @@ type SortMenuProps<K extends string> = {
 
 /** "AO-IL Menu Items": a fixed 32px row, checked or not, with 20px text, 16px left padding, hover in the action's light tint. */
 const ITEM =
-	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]';
+	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-body transition-colors hover:bg-action-light-hover hover:text-action-text';
 
-const TRIGGER_BARE =
-	'h-6 w-6 rounded text-[#2b3036] hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]';
+const TRIGGER_BARE = 'h-6 w-6 rounded text-body hover:bg-action-light-hover hover:text-action-text';
 
 /** The toolbar button: a 36px square with the design's border, hovering to the action tint. */
 export const TOOLBAR_BUTTON =
-	'h-9 w-9 rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] hover:border-action-selected hover:bg-action-light-hover hover:text-action-text dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3]';
+	'h-9 w-9 rounded-lg border border-divider bg-surface-default text-body hover:border-action-selected hover:bg-action-light-hover hover:text-action-text  ';
 
 /** "AO-IL Menu Items" used as a heading: secondary text, not clickable. */
-const HEADING = 'py-1.5 pl-4 text-sm text-[#5a5e64] dark:text-[#b8b8c1]';
+const HEADING = 'py-1.5 pl-4 text-sm text-secondary';
 
 const DIRECTIONS: { key: SortDirection; label: string }[] = [
 	{ key: 'asc', label: 'Ascending (A-Z)' },
@@ -93,7 +92,7 @@ export const SortMenu = <K extends string>({
 					))}
 				</div>
 				<div className="py-1.5" role="separator">
-					<div className="h-px bg-[#e9eaea] dark:bg-[#2e2e33]" />
+					<div className="h-px bg-divider" />
 				</div>
 				<div role="group" aria-labelledby="sort-field-heading">
 					<p id="sort-field-heading" className={HEADING}>

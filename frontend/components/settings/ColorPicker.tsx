@@ -92,7 +92,7 @@ export const ColorPicker = ({ value, onChange }: ColorPickerProps) => {
 										{value.toLowerCase() === color ? (
 											<Icon
 												name={IconName.Checked}
-												className="absolute inset-0 h-6 w-6 text-white"
+												className="absolute inset-0 h-6 w-6 text-light"
 												aria-hidden
 											/>
 										) : null}

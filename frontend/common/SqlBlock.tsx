@@ -13,10 +13,8 @@ export type SqlBlockProps = {
 };
 
 export const SqlBlock = ({ sql, label = 'SQL', className }: SqlBlockProps) => (
-	<div
-		className={`group relative overflow-hidden rounded-lg bg-zinc-900 dark:bg-zinc-950 ${className ?? ''}`}
-	>
-		<div className="flex items-center justify-between border-b border-zinc-700 px-3 py-1.5">
+	<div className={`group relative overflow-hidden rounded-lg bg-surface-code ${className ?? ''}`}>
+		<div className="flex items-center justify-between border-b border-divider px-3 py-1.5">
 			<span className="text-xs font-semibold text-disabled">{label}</span>
 			<CopyButton className="text-disabled!" text={sql} />
 		</div>
@@ -44,9 +42,9 @@ export const SqlEditor = ({
 	className,
 }: SqlEditorProps) => (
 	<div
-		className={`overflow-hidden rounded-lg bg-zinc-900 transition-colors focus-within:ring-2 focus-within:ring-action/30 dark:bg-zinc-950 ${className ?? ''}`}
+		className={`overflow-hidden rounded-lg bg-surface-code transition-colors focus-within:ring-2 focus-within:ring-action/30 ${className ?? ''}`}
 	>
-		<div className="flex items-center justify-between border-b border-zinc-700 px-3 py-1.5">
+		<div className="flex items-center justify-between border-b border-divider px-3 py-1.5">
 			<span className="text-xs font-semibold text-disabled">{label}</span>
 		</div>
 		<textarea
@@ -56,7 +54,7 @@ export const SqlEditor = ({
 			rows={rows}
 			spellCheck={false}
 			aria-label={label}
-			className="block w-full resize-y bg-transparent p-3 font-mono text-xs text-action-text outline-none placeholder:text-zinc-400"
+			className="block w-full resize-y bg-transparent p-3 text-xs text-action-text outline-none placeholder:text-disabled"
 		/>
 	</div>
 );

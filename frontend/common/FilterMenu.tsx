@@ -35,7 +35,7 @@ type FilterMenuProps = {
 
 /** "AO-IL Menu Items": a 32px row with 16px left padding, hovering to the action's light tint. */
 const ROW =
-	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-[#4c5054] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]';
+	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-body transition-colors hover:bg-action-light-hover hover:text-action-text';
 
 /** A list longer than this gets a search field in its dropdown. */
 const SEARCH_THRESHOLD = 8;
@@ -63,11 +63,11 @@ const FilterDropdown = ({
 	const needle = query.trim().toLowerCase();
 	const shown = needle ? options.filter((o) => o.label.toLowerCase().includes(needle)) : options;
 	return (
-		<div className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg bg-white shadow-menu dark:bg-[var(--color-surface-default)]">
+		<div className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg bg-surface-default shadow-menu dark:bg-[var(--color-surface-default)]">
 			{searchable && (
 				<>
 					<div className="py-1.5 pr-4 pl-4 text-sm">
-						<span className="text-[#5a5e64] dark:text-[#b8b8c1]">Filter By</span>
+						<span className="text-secondary">Filter By</span>
 					</div>
 					<div className="px-2 pb-1.5">
 						<InputsSearch
@@ -81,7 +81,7 @@ const FilterDropdown = ({
 			)}
 			<div role="menu" className="max-h-64 overflow-y-auto py-1.5">
 				{shown.length === 0 ? (
-					<p className="py-1.5 pl-4 text-sm text-[#5a5e64] dark:text-[#b8b8c1]">
+					<p className="py-1.5 pl-4 text-sm text-secondary">
 						{options.length === 0 ? 'Nothing to filter by' : 'No matches'}
 					</p>
 				) : (
@@ -155,7 +155,7 @@ export const FilterMenu = ({ groups, selected, onChange, onReset }: FilterMenuPr
 			{() => (
 				<div>
 					<div className="flex h-7 items-center justify-between pr-4 pl-4 text-sm">
-						<span className="text-[#5a5e64] dark:text-[#b8b8c1]">Filter By</span>
+						<span className="text-secondary">Filter By</span>
 						{active && (
 							<button
 								type="button"
@@ -179,7 +179,7 @@ export const FilterMenu = ({ groups, selected, onChange, onReset }: FilterMenuPr
 									aria-haspopup="menu"
 									aria-expanded={isOpen}
 									onClick={() => setExpanded(isOpen ? null : group.key)}
-									className="group flex w-full items-center justify-between py-1 pr-3 pl-4 text-left text-sm text-[#4c5054] dark:text-[#f0f0f3]"
+									className="group flex w-full items-center justify-between py-1 pr-3 pl-4 text-left text-sm text-body"
 								>
 									<span>{group.label}</span>
 									{/* "AO-IL Select" pill: 1px action-main border, 12px action-main text, a 24px arrow; fills on hover or while open. */}

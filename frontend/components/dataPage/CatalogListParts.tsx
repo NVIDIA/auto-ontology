@@ -26,7 +26,7 @@ import type {
  * lighter fill and stroke on hover or focus. `group` lets a child (the stat boxes) follow the fill.
  */
 export const CARD_SURFACE =
-	'group rounded-lg border border-[#e9eaea] bg-white transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none dark:border-[#2e2e33] dark:bg-[#18181b] dark:hover:border-[#3a3a43] dark:hover:bg-[var(--color-surface-default)] dark:focus-visible:border-[#3a3a43] dark:focus-visible:bg-[var(--color-surface-default)]';
+	'group rounded-lg border border-divider bg-surface-default transition-shadow [&:hover]:shadow-menu focus-visible:shadow-menu focus-visible:outline-none   dark:hover:bg-[var(--color-surface-default)] dark:focus-visible:bg-[var(--color-surface-default)]';
 
 /** "AO-IL Tags": one tag of a card. */
 export const TagPill = ({ tag }: { tag: TagChip }) => <Tag label={tag.name} />;
@@ -38,8 +38,8 @@ export const TagPill = ({ tag }: { tag: TagChip }) => <Tag label={tag.name} />;
 export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode }) => (
 	<div className="flex items-center gap-2">
 		<div className="flex items-center gap-1">
-			<Icon name={IconName.Tag} className="h-6 w-6 text-[#5a5e64] dark:text-[#b8b8c1]" />
-			<span className="text-sm font-semibold text-[#5a5e64] dark:text-[#b8b8c1]">Tags</span>
+			<Icon name={IconName.Tag} className="h-6 w-6 text-secondary" />
+			<span className="text-sm font-semibold text-secondary">Tags</span>
 		</div>
 		<div className="flex items-start gap-1">
 			{tags.length === 0 ? (
@@ -55,7 +55,7 @@ export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode 
 
 /** "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right. */
 export const TABLE_HEADER_CELL =
-	'h-8 border-r border-[#e9eaea] bg-[#f4f4f5] px-5 py-1 text-left font-semibold whitespace-nowrap text-[#171b20] last:border-r-0 dark:border-[#2e2e33] dark:bg-[#2e2e33] dark:text-white';
+	'h-8 border-r border-divider bg-surface-header px-5 py-1 text-left font-semibold whitespace-nowrap text-heading last:border-r-0  ';
 
 /** "AO-IL Table Cells": 36px, 20px side padding, a 1px divider underneath. */
 // Inline children (an icon, an owner chip) are centred in the line rather than sat on
@@ -63,12 +63,11 @@ export const TABLE_HEADER_CELL =
 export const TABLE_CELL = 'h-9 px-5 py-1.5 [&>*]:align-middle [&>svg]:block';
 
 /** The rounded frame around a table. */
-export const TABLE_FRAME =
-	'overflow-x-auto rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]';
+export const TABLE_FRAME = 'overflow-x-auto rounded-lg border border-divider bg-surface-default  ';
 
 /** A table row, with the design system's hover colours. */
 export const TABLE_ROW =
-	'border-b border-[#e9eaea] text-[#2b3036] last:border-b-0 hover:bg-action-light-hover hover:text-action-text dark:border-[#2e2e33] dark:text-[#f0f0f3] dark:hover:bg-[#27272e]';
+	'border-b border-divider text-body last:border-b-0 hover:bg-action-light-hover hover:text-action-text ';
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
 export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
@@ -78,7 +77,7 @@ export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIco
 		aria-label={label}
 		title={label}
 		onClick={onClick}
-		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e9eaea] bg-white text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text disabled:text-[#8d9096] dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:disabled:text-[#8a8a94]"
+		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-divider bg-surface-default text-body transition-colors hover:bg-action-light-hover hover:text-action-text disabled:text-disabled  "
 	>
 		<Icon name={icon} className="h-6 w-6" />
 	</button>
@@ -185,7 +184,7 @@ export const CatalogToolbar = ({
 
 /** "AO-IL Pagination": the range text, pinned to the bottom of the page. */
 export const RangeFooter = ({ count }: { count: number }) => (
-	<p className="text-sm text-[#2b3036] dark:text-[#f0f0f3]" data-testid="range-footer">
+	<p className="text-sm text-body" data-testid="range-footer">
 		<span className="font-semibold">1-{count}</span> out of{' '}
 		<span className="font-semibold">{count}</span>
 	</p>
@@ -193,12 +192,12 @@ export const RangeFooter = ({ count }: { count: number }) => (
 
 /** A labelled value box, as in the design's data card ("Tables", "Added", "Columns"). */
 export const StatBox = ({ icon, label, children }: StatBoxProps) => (
-	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] dark:group-hover:bg-[var(--color-surface-default)] dark:group-focus-visible:bg-[var(--color-surface-default)]">
-		<div className="flex h-8 items-center gap-1 border-b border-[#e9eaea] py-1 pr-[30px] pl-3 text-sm font-semibold text-[#2b3036] dark:border-[#2e2e33] dark:text-[#f0f0f3]">
+	<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-divider bg-surface-default   dark:group-hover:bg-[var(--color-surface-default)] dark:group-focus-visible:bg-[var(--color-surface-default)]">
+		<div className="flex h-8 items-center gap-1 border-b border-divider py-1 pr-[30px] pl-3 text-sm font-semibold text-body ">
 			<Icon name={icon} className="h-6 w-6" />
 			{label}
 		</div>
-		<div className="px-4 py-2.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{children}</div>
+		<div className="px-4 py-2.5 text-sm text-body">{children}</div>
 	</div>
 );
 

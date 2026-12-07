@@ -136,7 +136,7 @@ export const ApiTokensView = () => {
 			width: 'w-44',
 			nowrap: true,
 			cell: (token) => (
-				<code className="font-mono text-xs text-secondary">
+				<code className="text-xs text-secondary">
 					{token.start ? `${token.start}…` : '—'}
 				</code>
 			),
@@ -195,7 +195,7 @@ export const ApiTokensView = () => {
 	];
 
 	return (
-		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] px-7 py-6 sm:px-10 sm:py-7 dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]">
+		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface-default px-7 py-6 sm:px-10 sm:py-7">
 			<div className="w-full max-w-4xl space-y-5">
 				<div className="flex items-start justify-between gap-4">
 					<div className="min-w-0">
@@ -232,8 +232,8 @@ export const ApiTokensView = () => {
 								Done
 							</Button>
 						</div>
-						<div className="group mt-3 flex items-center gap-2 rounded-md bg-zinc-900 px-3 py-2 dark:bg-zinc-950">
-							<code className="min-w-0 flex-1 truncate font-mono text-xs text-light">
+						<div className="group mt-3 flex items-center gap-2 rounded-md bg-surface-code px-3 py-2">
+							<code className="min-w-0 flex-1 truncate text-xs text-light">
 								{freshToken}
 							</code>
 							<CopyButton text={freshToken} className="opacity-100" />

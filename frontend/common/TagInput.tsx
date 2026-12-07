@@ -176,12 +176,12 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 			className={[
 				catalog
 					? 'flex flex-wrap items-center gap-1 text-sm'
-					: 'flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-md border bg-surface-default px-2 py-1.5 text-sm transition-colors dark:bg-zinc-900',
+					: 'flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-md border bg-surface-default px-2 py-1.5 text-sm transition-colors',
 				disabled
-					? 'cursor-not-allowed border-zinc-200 bg-zinc-50 opacity-70 dark:border-zinc-700 dark:bg-zinc-900/60'
+					? 'cursor-not-allowed border-divider bg-surface-header opacity-70'
 					: catalog
 						? ''
-						: 'border-zinc-300 focus-within:border-action focus-within:ring-2 focus-within:ring-action/30 dark:border-zinc-600',
+						: 'border-divider-strong focus-within:border-action focus-within:ring-2 focus-within:ring-action/30',
 			].join(' ')}
 			onClick={() => inputRef.current?.focus()}
 			role="group"
@@ -213,7 +213,7 @@ export const TagInput = forwardRef<TagInputHandle, TagInputProps>(function TagIn
 						// Tags must allow duplicates conceptually, but we dedup. Use `tag-idx`
 						// as a stable-ish key while still tolerating repeated text content.
 						key={`${tag}-${idx}`}
-						className="inline-flex max-w-[min(24rem,100%)] items-center gap-1 rounded-md border border-action/40 bg-action/10 px-2 py-0.5 text-xs font-medium text-action-fill-hover dark:bg-action/15"
+						className="inline-flex max-w-[min(24rem,100%)] items-center gap-1 rounded-md border border-action/40 bg-action/10 px-2 py-0.5 text-xs font-semibold text-action-fill-hover dark:bg-action/15"
 					>
 						<Text text={tag} />
 						{!disabled && (

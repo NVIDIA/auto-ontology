@@ -11,7 +11,7 @@ export type TextareaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'c
 	label?: ReactNode;
 	error?: boolean;
 	size?: FieldSize;
-	/** Extra classes for the field itself, such as `font-mono` or `resize-none`. */
+	/** Extra classes for the field itself, such as `` or `resize-none`. */
 	fieldClassName?: string;
 	/** Extra layout classes for the wrapper. */
 	className?: string;

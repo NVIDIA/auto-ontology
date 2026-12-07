@@ -8,8 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom';
 import { PopoverAlign } from '@/enums/popover';
 
-const DEFAULT_SURFACE =
-	'rounded-lg border border-zinc-200 bg-[var(--color-menu-surface)] shadow-lg dark:border-[#3a3a43]';
+const DEFAULT_SURFACE = 'rounded-lg border border-divider bg-[var(--color-menu-surface)] shadow-lg';
 
 /**
  * Open popovers, oldest first. Escape closes only the last one, so a popover

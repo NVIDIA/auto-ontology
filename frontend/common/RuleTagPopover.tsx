@@ -183,7 +183,7 @@ const RuleTagForm = ({
 
 	return (
 		<>
-			<div className="flex items-center gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
+			<div className="flex items-center gap-2 border-b border-divider px-4 py-3">
 				<Icon
 					name={IconName.Lightning}
 					className="h-6 w-6 shrink-0 self-center text-body"
@@ -253,7 +253,7 @@ const RuleTagForm = ({
 						    narrows the list — would make the whole panel jump. Long tag
 						    lists scroll in here, with the scrollbar's gutter always
 						    reserved so the chips do not shift when it appears. */}
-						<div className="h-[120px] overflow-y-auto rounded-lg border border-zinc-200 p-2 [scrollbar-gutter:stable] dark:border-zinc-700">
+						<div className="h-[120px] overflow-y-auto rounded-lg border border-divider p-2 [scrollbar-gutter:stable]">
 							{loading ? (
 								<div className="flex flex-wrap gap-2" role="status">
 									{SKELETON_TAG_WIDTHS.map((width, index) => (
@@ -313,7 +313,7 @@ const RuleTagForm = ({
 				) : null}
 			</div>
 
-			<div className="flex items-center justify-between gap-3 border-t border-zinc-200 px-4 py-3 dark:border-zinc-700">
+			<div className="flex items-center justify-between gap-3 border-t border-divider px-4 py-3">
 				<Link
 					href="/settings/rules"
 					onClick={onNavigate}

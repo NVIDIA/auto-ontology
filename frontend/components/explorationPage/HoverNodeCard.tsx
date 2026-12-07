@@ -24,7 +24,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 			// Read-only preview: pointer-events-none so it never intercepts hover/click
 			// on the graph beneath it. Actionable links only live in the click card.
 			style={{ left: x, top: y }}
-			className="pointer-events-none absolute z-30 w-[min(25rem,calc(100%-2rem))] rounded-lg border border-zinc-200 bg-surface-default p-3 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+			className="pointer-events-none absolute z-30 w-[min(25rem,calc(100%-2rem))] rounded-lg border border-divider bg-surface-default p-3 shadow-xl"
 		>
 			<div className="flex items-start gap-2">
 				<Icon
@@ -63,7 +63,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 			</div>
 
 			{node.layer === ExplorationLayer.Data ? (
-				<dl className="mt-3 grid grid-cols-2 overflow-hidden rounded-md border border-zinc-200 text-xs dark:border-zinc-700">
+				<dl className="mt-3 grid grid-cols-2 overflow-hidden rounded-md border border-divider text-xs">
 					{[
 						{ label: 'Columns', value: node.columnsCount },
 						{ label: 'SQL Queries', value: node.sqlCount },
@@ -73,10 +73,8 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 						<div
 							key={item.label}
 							className={`px-3 py-2 ${
-								index % 2 === 0
-									? 'border-r border-zinc-200 dark:border-zinc-700'
-									: ''
-							} ${index < 2 ? 'border-b border-zinc-200 dark:border-zinc-700' : ''}`}
+								index % 2 === 0 ? 'border-r border-divider' : ''
+							} ${index < 2 ? 'border-b border-divider' : ''}`}
 						>
 							<dt className="text-secondary">{item.label}</dt>
 							<dd className="mt-0.5 font-semibold text-body">{item.value}</dd>
@@ -84,7 +82,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 					))}
 				</dl>
 			) : (
-				<dl className="mt-3 grid grid-cols-3 overflow-hidden rounded-md border border-zinc-200 text-xs dark:border-zinc-700">
+				<dl className="mt-3 grid grid-cols-3 overflow-hidden rounded-md border border-divider text-xs">
 					{[
 						{ label: 'Related Terms', value: node.relationshipCount },
 						{ label: 'Attribute Columns', value: node.columnAttributesCount },
@@ -92,9 +90,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 					].map((item, index) => (
 						<div
 							key={item.label}
-							className={`px-3 py-2 ${
-								index < 2 ? 'border-r border-zinc-200 dark:border-zinc-700' : ''
-							}`}
+							className={`px-3 py-2 ${index < 2 ? 'border-r border-divider' : ''}`}
 						>
 							<dt className="text-secondary">{item.label}</dt>
 							<dd className="mt-0.5 font-semibold text-body">{item.value}</dd>

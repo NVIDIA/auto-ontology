@@ -98,18 +98,13 @@ export const TermEditCard = ({
 	const tags = draft.tags ?? term.tags ?? [];
 	return (
 		<li
-			className="rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
+			className="rounded-lg border border-divider bg-surface-default p-5  "
 			data-testid={`term-edit-card-${term.id}`}
 		>
 			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
 				<div className="flex min-w-0 items-center gap-1">
-					<Icon
-						name={IconName.Terms}
-						className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]"
-					/>
-					<span className="truncate text-xl leading-7 font-semibold text-[#252a30] dark:text-white">
-						{term.name}
-					</span>
+					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
+					<span className="truncate text-xl font-semibold text-heading">{term.name}</span>
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
 				</div>
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-3">

@@ -12,18 +12,50 @@ import type { Owner } from '@/types/owners';
 /** Section id a save reads the chosen owner from. It is the column name. */
 export const OWNER_SECTION_ID = 'owner_id';
 
+// A group's color is one of the design system's Color Picker swatches. Classes are written out in
+// full so Tailwind can see them; the six older stored values map to the nearest swatch.
 const GROUP_COLOR_CLASS: Record<string, string> = {
-	'#0ea5e9': 'bg-sky-500',
-	'#8b5cf6': 'bg-violet-500',
-	'#ec4899': 'bg-pink-500',
-	'#f97316': 'bg-orange-500',
-	'#14b8a6': 'bg-teal-500',
-	'#eab308': 'bg-yellow-500',
+	'#fec929': 'bg-[#fec929]',
+	'#a6c94d': 'bg-[#a6c94d]',
+	'#82cbf2': 'bg-[#82cbf2]',
+	'#d8b3d5': 'bg-[#d8b3d5]',
+	'#eab6cc': 'bg-[#eab6cc]',
+	'#f1aa26': 'bg-[#f1aa26]',
+	'#88b04e': 'bg-[#88b04e]',
+	'#6bacdb': 'bg-[#6bacdb]',
+	'#ba8fb9': 'bg-[#ba8fb9]',
+	'#e199b7': 'bg-[#e199b7]',
+	'#e58923': 'bg-[#e58923]',
+	'#6b994d': 'bg-[#6b994d]',
+	'#558fc4': 'bg-[#558fc4]',
+	'#9d6e9e': 'bg-[#9d6e9e]',
+	'#d87ca2': 'bg-[#d87ca2]',
+	'#da6721': 'bg-[#da6721]',
+	'#4e854b': 'bg-[#4e854b]',
+	'#4473ad': 'bg-[#4473ad]',
+	'#825187': 'bg-[#825187]',
+	'#cf5d8e': 'bg-[#cf5d8e]',
+	'#cf441e': 'bg-[#cf441e]',
+	'#337247': 'bg-[#337247]',
+	'#375898': 'bg-[#375898]',
+	'#673773': 'bg-[#673773]',
+	'#c73b7b': 'bg-[#c73b7b]',
+	'#c61d1b': 'bg-[#c61d1b]',
+	'#126043': 'bg-[#126043]',
+	'#2d4084': 'bg-[#2d4084]',
+	'#502564': 'bg-[#502564]',
+	'#bf0e6c': 'bg-[#bf0e6c]',
+	'#0ea5e9': 'bg-[#6bacdb]',
+	'#8b5cf6': 'bg-[#9d6e9e]',
+	'#ec4899': 'bg-[#d87ca2]',
+	'#f97316': 'bg-[#e58923]',
+	'#14b8a6': 'bg-[#6b994d]',
+	'#eab308': 'bg-[#fec929]',
 };
 
 /** Tailwind background for a group's stored hex, or a neutral swatch. */
 export const groupColorClass = (color: string | null | undefined): string =>
-	(color != null && GROUP_COLOR_CLASS[color]) || 'bg-zinc-400';
+	(color != null && GROUP_COLOR_CLASS[color]) || 'bg-divider-strong';
 
 export const filterOwnersByPermission = (owners: Owner[], permission: string): Owner[] =>
 	owners.filter((owner) => owner.permissions.includes(permission));

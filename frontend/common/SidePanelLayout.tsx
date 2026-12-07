@@ -17,23 +17,22 @@ import { Icon, IconName } from '@/common/icons';
 
 // The design system's side panel colors: page background and the divider the
 // panel draws against the page and under its header.
-const PANEL_BG = 'bg-white dark:bg-[#202026]';
-const DIVIDER_BORDER = 'border-[#e9eaea] dark:border-[#3a3a43]';
+const PANEL_BG = 'bg-surface-default';
+const DIVIDER_BORDER = 'border-divider';
 
 // The drag bar's two states. Hovered — and held while dragging, so it does not
 // flicker when the pointer outruns the bar — it takes the system background and
 // its grips darken to the secondary text color.
 const DRAG_BAR_BG =
-	'bg-white hover:bg-[#f5f7f9] data-dragging:bg-[#f5f7f9] dark:bg-[#202026] dark:hover:bg-[#121214] dark:data-dragging:bg-[#121214]';
-const GRIP =
-	'bg-[#d3d4d6] group-hover:bg-[#5a5e64] group-data-dragging:bg-[#5a5e64] dark:bg-[#3f3f46] dark:group-hover:bg-[#b8b8c1] dark:group-data-dragging:bg-[#b8b8c1]';
+	'bg-surface-default hover:bg-surface-system data-dragging:bg-surface-system dark:hover:bg-surface-system dark:data-dragging:bg-surface-system';
+const GRIP = 'bg-divider-strong group-hover:bg-secondary group-data-dragging:bg-secondary';
 
 const RESIZE_STEP = 16;
 
 // The design system's Collapse Left / Right. Both draw in the current text
 // color, and the hover state turns the icon green on the light-green fill.
 const TOGGLE_CLASS =
-	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-2 focus-visible:outline-action dark:text-[#f0f0f3]';
+	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-2 focus-visible:outline-action';
 
 const CollapseButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: string }) => (
 	<button
@@ -178,7 +177,9 @@ export const SidePanelLayout = ({
 
 	return (
 		// The page behind the panel takes the design's System background.
-		<div className={`flex h-full w-full bg-white dark:bg-[#0b0b0d] ${className}`}>
+		<div
+			className={`flex h-full w-full bg-surface-default dark:bg-surface-system ${className}`}
+		>
 			<aside
 				ref={asideRef}
 				// The dragged width is a runtime value, so it cannot be a class.

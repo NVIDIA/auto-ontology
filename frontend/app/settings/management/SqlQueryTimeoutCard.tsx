@@ -51,7 +51,7 @@ export const SqlQueryTimeoutCard = ({
 
 	return (
 		<form
-			className="flex items-center justify-between gap-4 rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3"
+			className="flex items-center justify-between gap-4 rounded-lg border border-divider bg-surface-default   px-4 py-3"
 			onSubmit={(e) => {
 				e.preventDefault();
 				void handleSave();

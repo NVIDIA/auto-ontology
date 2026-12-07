@@ -6,6 +6,7 @@
 
 import { Checkbox } from '@/common/Checkbox';
 import { Dropdown, TextInput, Textarea } from '@/common/Input';
+import { FIELD_BASE, FIELD_SIZE, fieldBorder } from '@/common/Input/fieldStyles';
 import type { ChangeEvent } from 'react';
 import { ProductSpinner } from '@/common/Spinner';
 import { Button } from '@/common/Button';
@@ -71,13 +72,12 @@ export const ConnectionConnectStep = ({
 						target,
 					}: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
 						onFieldChange(field.key, target.value);
-					const inputClassName =
-						'rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 font-mono text-sm text-heading outline-none focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
+					const inputClassName = `${FIELD_BASE} ${FIELD_SIZE.regular} ${fieldBorder(false)}`;
 
 					if (field.options != null) {
 						return (
 							<label key={field.key} className="flex flex-col gap-1.5">
-								<span className="text-sm font-medium text-heading dark:text-zinc-200">
+								<span className="text-sm font-semibold text-heading">
 									{field.label}
 								</span>
 								<Dropdown
@@ -147,7 +147,7 @@ export const ConnectionConnectStep = ({
 									accept={field.fileAccept}
 									onChange={onFile}
 									data-testid={`connection-field-${field.key}`}
-									className={`${inputClassName} file:mr-3 file:rounded-md file:border-0 file:bg-zinc-100 file:px-3 file:py-1 file:text-sm dark:file:bg-zinc-800 dark:file:text-body`}
+									className={`${inputClassName} file:mr-3 file:rounded-md file:border-0 file:bg-action-light-hover file:px-3 file:py-1 file:text-sm file:text-action-text`}
 								/>
 								{encoded !== '' && (
 									<span className="text-xs text-secondary">

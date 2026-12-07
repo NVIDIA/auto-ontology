@@ -196,10 +196,10 @@ const ProfileForm = ({
 								className="group relative shrink-0 cursor-pointer rounded-full"
 							>
 								<Avatar name={trimmedName || user.name} image={image} />
-								<span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+								<span className="absolute inset-0 flex items-center justify-center rounded-full bg-surface-popup opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
 									<Icon
 										name={IconName.Pencil}
-										className="h-6 w-6 text-white"
+										className="h-6 w-6 text-light"
 										aria-hidden
 									/>
 								</span>

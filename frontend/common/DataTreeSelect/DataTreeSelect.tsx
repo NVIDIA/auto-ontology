@@ -16,7 +16,7 @@ import { getTableType } from '@/components/dataPage/get-table-type';
 import { Text } from '@/common/Text';
 
 const treeRowClassName =
-	'flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-zinc-100/90 dark:hover:bg-zinc-800/70';
+	'flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-action-light-hover';
 
 export type DataTreeSelectProps = {
 	databases: Database[];
@@ -393,13 +393,7 @@ export const DataTreeSelect = ({
 	};
 
 	return (
-		<div
-			className={
-				framed
-					? 'rounded-lg border border-zinc-200/90 bg-surface-default/90 p-2 dark:border-zinc-700/90 dark:bg-zinc-950/40'
-					: ''
-			}
-		>
+		<div className={framed ? 'rounded-lg border border-divider bg-surface-default/90 p-2' : ''}>
 			<div className="max-h-[min(50vh,420px)] overflow-y-auto">
 				{databases.map((db) => {
 					// Folding a lone schema into its database's row saves a

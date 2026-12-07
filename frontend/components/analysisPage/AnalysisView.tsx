@@ -357,14 +357,14 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	};
 
 	return (
-		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
-			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
+			<header className="flex items-center gap-3 border-b border-divider px-6 py-4">
 				<Icon name={IconName.ChartBar} className="h-6 w-6 text-body" />
 				<h1 className="text-xl font-semibold text-heading">
 					{isPql ? 'PQL Analyses' : 'Custom Analyses'}
 				</h1>
 				{customAnalysisEnabled && pqlAnalysisEnabled && (
-					<div className="ml-4 flex items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
+					<div className="ml-4 flex items-center gap-1 rounded-lg bg-surface-header p-1">
 						<SelectButton
 							theme={SelectButtonTheme.Switcher}
 							selected={mode === 'sql'}
@@ -425,7 +425,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				)}
 
 				{!loading && error != null && items.length === 0 && (
-					<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
+					<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:shadow-none">
 						<h2 className="text-xl font-semibold text-error-text">
 							Couldn&apos;t load {MODE_LABEL[mode]} analyses
 						</h2>
@@ -465,10 +465,10 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 							<li
 								key={a.id}
 								id={`analysis-${a.id}`}
-								className={`rounded-2xl border bg-surface-default p-5 shadow-sm dark:bg-zinc-900 ${
+								className={`rounded-2xl border bg-surface-default p-5 shadow-sm ${
 									a.id === focusId
 										? 'border-action ring-2 ring-action/30 dark:border-action'
-										: 'border-zinc-200 dark:border-zinc-800'
+										: 'border-divider'
 								}`}
 							>
 								<div className="flex items-start justify-between gap-3">
@@ -600,7 +600,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				</div>
 
 				{validationMessage != null && (
-					<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
+					<p className="rounded-lg border border-divider bg-surface-header px-3 py-2 text-sm text-body">
 						{validationMessage}
 					</p>
 				)}

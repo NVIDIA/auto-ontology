@@ -17,8 +17,7 @@ const PILL_CLASS: Record<CertificationStatus, string> = {
 		'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action-text',
 	[CertificationStatus.Partial]:
 		'border-warning-bg bg-warning-bg text-body dark:border-warning-bg dark:bg-warning-bg dark:text-warning',
-	[CertificationStatus.Pending]:
-		'border-zinc-200 bg-zinc-100 text-secondary dark:border-zinc-700 dark:bg-zinc-800',
+	[CertificationStatus.Pending]: 'border-divider bg-surface-header text-secondary',
 };
 
 /**
@@ -98,7 +97,7 @@ export const CertificationBadge = ({
 		const tooltip = (
 			<span
 				aria-hidden
-				className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs font-medium text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover/cert:opacity-100 group-focus-visible/cert:opacity-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+				className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-divider bg-surface-default px-2 py-1 text-xs font-semibold text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover/cert:opacity-100 group-focus-visible/cert:opacity-100"
 			>
 				{title}
 			</span>

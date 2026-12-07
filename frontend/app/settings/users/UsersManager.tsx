@@ -313,10 +313,7 @@ export const UsersManager = () => {
 			cell: (invitation) =>
 				invitation.url ? (
 					<div className="group flex min-w-0 items-center justify-between gap-1">
-						<code
-							className="min-w-0 flex-1 truncate font-mono text-xs"
-							title={invitation.url}
-						>
+						<code className="min-w-0 flex-1 truncate text-xs" title={invitation.url}>
 							{shortLink(invitation.url)}
 						</code>
 						<CopyButton text={invitation.url} className="shrink-0 opacity-100" />
