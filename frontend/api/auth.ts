@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { authClient } from '@/auth/auth-client';
+import { requests } from '@/api/requests';
+import type { SsoDiscovery, SsoProviderInput, SsoReplaceResult } from '@/types/sso';
 
 export type SsoProvider = {
 	provider_id: string;
@@ -12,29 +14,7 @@ export type SsoProvider = {
 	client_id?: string;
 };
 
-/**
- * `GET /api/sso-discovery`, which relays the OpenID Connect Discovery document
- * under its standard field names. Better Auth's `oidcConfig` spells the same
- * fields in camelCase — `register` below maps between the two.
- */
-export type SsoDiscovery = {
-	issuer: string;
-	authorization_endpoint: string;
-	token_endpoint: string;
-	userinfo_endpoint: string | null;
-	jwks_uri: string | null;
-	discovery_endpoint: string;
-};
-
 type DiscoverResult = { discovery: SsoDiscovery; error: null } | { discovery: null; error: string };
-
-type RegisterInput = {
-	providerId: string;
-	issuer: string;
-	clientId: string;
-	clientSecret: string;
-	discovery: SsoDiscovery;
-};
 
 export const authApi = {
 	/** Public list of configured providers (no secrets). */
@@ -63,25 +43,12 @@ export const authApi = {
 		return { discovery: body as SsoDiscovery, error: null };
 	},
 
-	/** Register the OIDC provider (Better Auth). Domain routing is unused, so ''. */
-	register: ({ providerId, issuer, clientId, clientSecret, discovery }: RegisterInput) =>
-		authClient.sso.register({
-			providerId,
-			issuer,
-			domain: '',
-			oidcConfig: {
-				clientId,
-				clientSecret,
-				skipDiscovery: true,
-				authorizationEndpoint: discovery.authorization_endpoint,
-				tokenEndpoint: discovery.token_endpoint,
-				userInfoEndpoint: discovery.userinfo_endpoint ?? undefined,
-				jwksEndpoint: discovery.jwks_uri ?? undefined,
-				discoveryEndpoint: discovery.discovery_endpoint,
-				scopes: ['openid', 'profile', 'email'],
-				pkce: true,
-			},
-		}),
+	/**
+	 * Create or replace the provider in one server-side transaction: a failure
+	 * keeps the previous provider, and existing user links survive.
+	 */
+	replaceProvider: (input: SsoProviderInput) =>
+		requests.put<SsoReplaceResult>('/sso-providers', input),
 
 	deleteProvider: (providerId: string) => authClient.sso.deleteProvider({ providerId }),
 
