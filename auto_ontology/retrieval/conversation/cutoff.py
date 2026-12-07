@@ -113,20 +113,22 @@ def admits_nothing(
 ) -> str | None:
     """An error when *cutoff* leaves no turn of the memory, else ``None``.
 
-    A limit before every recorded turn is almost always a misread year, and
-    applied it would answer from nothing while looking like a careful answer.
-    A limit after every turn leaves everything in, so it is let through.
-    *bounds* is :func:`recorded_by`'s result; with no dated turn at all there
-    is no range to check against.
+    A limit before every recorded turn is usually a misread year, and answered
+    from it would look like a careful answer from nothing. It is still the
+    limit the user may have meant, so the caller keeps it and the message
+    says how to correct it rather than how to drop it. A limit after every
+    turn leaves everything in, so it is let through. *bounds* is
+    :func:`recorded_by`'s result; with no dated turn at all there is no range
+    to check against.
     """
     days = [day for day in bounds.values() if day is not None]
     if not days or any(cutoff.admits(day) for day in days):
         return None
     return (
         f"Error: no turn in this memory was {cutoff.phrase()}; turns run from "
-        f"{min(days).isoformat()} to {max(days).isoformat()}. Check the year, "
-        "or leave the limit out if the question does not limit the evidence "
-        "by when it was recorded."
+        f"{min(days).isoformat()} to {max(days).isoformat()}. The limit stays: "
+        "if its year is wrong, search again with the corrected date; if it is "
+        "right, nothing in this memory falls within it."
     )
 
 

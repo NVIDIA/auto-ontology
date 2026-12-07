@@ -258,7 +258,10 @@ def _set_cutoff(
     would show the model the very turns the user excluded.
     """
     if not (recorded_through or "").strip() and not (recorded_before or "").strip():
-        return None
+        # Leaving the date out does not lift a limit that holds nothing: the
+        # user may have meant it, and a search without it would show them
+        # the turns they excluded.
+        return (purpose == "conversation" and ctx.cutoff_admits_nothing) or None
     if purpose != "conversation":
         return (
             "Error: recorded_through and recorded_before apply to conversation "
@@ -267,22 +270,26 @@ def _set_cutoff(
     cutoff = parse_cutoff(recorded_through, recorded_before)
     if isinstance(cutoff, str):
         return cutoff
-    if ctx.recorded_cutoff is not None and cutoff != ctx.recorded_cutoff:
+    if (
+        ctx.recorded_cutoff is not None
+        and cutoff != ctx.recorded_cutoff
+        and not ctx.cutoff_admits_nothing
+    ):
         return (
             f"Error: this question is already limited to evidence "
             f"{ctx.recorded_cutoff.phrase()}, and that limit holds for every "
             "search. Search again without a different one."
         )
-    if ctx.recorded_cutoff is not None:
-        return None
-    anchors = turn_anchors(ctx.database_name) if ctx.database_name else {}
-    bounds = recorded_by(anchors)
-    if (empty := admits_nothing(cutoff, bounds)) is not None:
-        return empty
+    if ctx.recorded_cutoff == cutoff:
+        return ctx.cutoff_admits_nothing or None
+    if not ctx.recorded_anchors and ctx.database_name:
+        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    # Kept even when it holds nothing; only then may a restated date replace
+    # it, which is how a misread year is corrected.
     ctx.recorded_cutoff = cutoff
-    ctx.recorded_anchors = anchors
-    ctx.recorded_bounds = bounds
-    return None
+    ctx.cutoff_admits_nothing = admits_nothing(cutoff, ctx.recorded_bounds) or ""
+    return ctx.cutoff_admits_nothing or None
 
 
 def _retrieve(

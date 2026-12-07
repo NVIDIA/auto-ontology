@@ -142,7 +142,11 @@ class ToolContext:
     ``recorded_bounds`` are the memory's stored dates and the latest day each
     turn can have been said on, read once when the cutoff is accepted: the
     dates do not change within an episode, and every search, read and
-    citation check under the cutoff judges turns by them. ``cutoff_refused``
+    citation check under the cutoff judges turns by them.
+    ``cutoff_admits_nothing`` is the error for a cutoff that leaves no turn of
+    the memory, empty otherwise: such a cutoff is kept, searches without a
+    date repeat the error, and only while it is set may a restated date
+    replace the cutoff. ``cutoff_refused``
     holds the citations ``submit`` refused once for naming turns outside it.
     ``note_within_cutoff`` is whether a note was shown while the cutoff held:
     one shown before it was stated may carry later turns, and ``note`` names
@@ -197,6 +201,7 @@ class ToolContext:
     recorded_cutoff: RecordedCutoff | None = None
     recorded_anchors: dict[tuple[str, int], str | None] = field(default_factory=dict)
     recorded_bounds: dict[tuple[str, int], date | None] = field(default_factory=dict)
+    cutoff_admits_nothing: str = ""
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
 

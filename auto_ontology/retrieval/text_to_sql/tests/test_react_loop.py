@@ -1174,27 +1174,71 @@ def test_an_unreadable_cutoff_is_refused_and_nothing_is_searched(
     assert conversation_ctx.recorded_cutoff is None
 
 
-def test_a_cutoff_before_every_turn_is_refused_and_can_be_restated(
+@pytest.fixture
+def may_memory(
     conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> ToolContext:
     monkeypatch.setattr(
         loop,
         "turn_anchors",
         lambda _db: {("1", 0): "May-10-2024", ("1", 1): "May-20-2024"},
     )
     conversation_ctx.database_name = "memory"
+    return conversation_ctx
 
+
+def test_a_cutoff_before_every_turn_is_refused_and_can_be_restated(
+    may_memory: ToolContext,
+) -> None:
     refused = loop._retrieve(
-        conversation_ctx, "reservations", None, "conversation", "2023-05-19"
+        may_memory, "reservations", None, "conversation", "2023-05-19"
     )
     restated = loop._retrieve(
-        conversation_ctx, "reservations", None, "conversation", "2024-05-19"
+        may_memory, "reservations", None, "conversation", "2024-05-19"
     )
 
     assert refused.startswith("Error: no turn in this memory was recorded through")
-    assert "from 2024-05-10 to 2024-05-20" in refused
+    assert "from 2024-05-10 to 2024-05-20. The limit stays" in refused
     assert restated == "TURN 14 (for reservations)"
-    assert conversation_ctx.recorded_cutoff == RecordedCutoff(
+    assert may_memory.recorded_cutoff == RecordedCutoff(
+        date(2024, 5, 19), inclusive=True
+    )
+
+
+def test_a_cutoff_before_every_turn_is_kept_when_the_date_is_left_out(
+    may_memory: ToolContext,
+) -> None:
+    # The user may have meant it; a search without it would show every turn.
+    refused = loop._retrieve(
+        may_memory, "reservations", None, "conversation", "2023-05-19"
+    )
+    again = loop._retrieve(may_memory, "bookings", None, "conversation")
+
+    assert again == refused
+    assert may_memory.conversation_retrieved is False
+    assert may_memory.recorded_cutoff == RecordedCutoff(
+        date(2023, 5, 19), inclusive=True
+    )
+
+
+def test_an_empty_cutoff_does_not_hold_back_other_views(
+    may_memory: ToolContext,
+) -> None:
+    loop._retrieve(may_memory, "reservations", None, "conversation", "2023-05-19")
+
+    assert not loop._retrieve(may_memory, "orders", None, "sql").startswith("Error")
+
+
+def test_a_corrected_cutoff_is_locked_like_any_other(may_memory: ToolContext) -> None:
+    loop._retrieve(may_memory, "reservations", None, "conversation", "2023-05-19")
+    loop._retrieve(may_memory, "reservations", None, "conversation", "2024-05-19")
+
+    refused = loop._retrieve(
+        may_memory, "reservations", None, "conversation", "2024-05-25"
+    )
+
+    assert refused.startswith("Error: this question is already limited")
+    assert may_memory.recorded_cutoff == RecordedCutoff(
         date(2024, 5, 19), inclusive=True
     )
 
