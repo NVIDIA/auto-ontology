@@ -506,6 +506,21 @@ class TestBuildDenials:
         assert built[0].verified_turn_indexes == {35}
         assert built[0].kinds == ["fact"]
 
+    def test_a_denial_is_dated_by_the_turn_that_made_it(self, answer: Answer) -> None:
+        answer([])
+        claim = statement("API key obtained", {16, 35}, description="Key obtained.")
+        self._returns(
+            _Denial("Never obtained an API key", evidence="never actually obtained")
+        )
+
+        built = build_denials(
+            _denies(claim),
+            {35: TURN_35},
+            anchors={16: "March-15-2024", 35: "April-05-2024"},
+        )
+
+        assert built[0].time_anchor == "April-05-2024"
+
     def test_a_quote_copied_from_the_fenced_turn_is_kept_as_said(
         self, answer: Answer
     ) -> None:

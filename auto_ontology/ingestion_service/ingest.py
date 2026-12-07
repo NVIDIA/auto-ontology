@@ -26,6 +26,7 @@ from auto_ontology.dal.pii import (
     unprocessed_columns_for_published_file,
 )
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.sql_attribute_reviews import mark_incompatible_reviews
 from auto_ontology.vdb import get_data_vdb
 from auto_ontology.connectors.registry import open_notified_connector
 from auto_ontology.dal.connections import (
@@ -232,6 +233,8 @@ def _run_ingest(connector: SQLDatabase) -> None:
         with write_transaction():
             for schema in get_schemas_ids_and_names(database_name=database_name):
                 delete_schema(schema["schema_id"])
+            # The catalog writer skips its binding check when extraction is empty.
+            mark_incompatible_reviews(database_name)
         rows_written = 0
     else:
         # Read the stored catalog after PII policy has cleared protected values.

@@ -22,7 +22,7 @@ from sqlalchemy import Select, and_, func, or_, select
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
-__all__ = ["fetch_turns", "turn_count"]
+__all__ = ["fetch_turns", "turn_anchors", "turn_count"]
 
 # Columns every read returns, in transcript order. Named once so a caller can
 # rely on the shape without the query being repeated in three places.
@@ -92,6 +92,33 @@ def fetch_turns(
         s.conversation.c.conversation_id, s.conversation.c.turn_index
     )
     return store().query_read(query)
+
+
+def turn_anchors(database_name: str) -> dict[tuple[str, int], str | None]:
+    """Each turn's ``time_anchor``, keyed by ``(conversation_id, turn_index)``.
+
+    The whole memory in one read of three columns: a graph node cites turns
+    anywhere in its transcript, and fetching their full text to learn their
+    dates would read every answer to use none of it.
+    """
+    rows = store().query_read(
+        select(
+            s.conversation.c.conversation_id,
+            s.conversation.c.turn_index,
+            s.conversation.c.time_anchor,
+        )
+        .select_from(
+            s.conversation.join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.conversation.c.database_id,
+            )
+        )
+        .where(s.catalog_database.c.name == database_name)
+    )
+    return {
+        (str(row["conversation_id"]), int(row["turn_index"])): row["time_anchor"]
+        for row in rows
+    }
 
 
 def turn_count(database_name: str) -> int:
