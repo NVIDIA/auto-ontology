@@ -1471,7 +1471,10 @@ def _fetch_embedding_frames(
             # rendered here: the operator downstream slices it to five and
             # renders the result into embedding text, and on a string that
             # takes five *characters* rather than five values.
-            {**dict(r), "sample_values": stringify_sample_values(r["sample_values"])}
+            {
+                **{k: v for k, v in dict(r).items() if k != "ordinal_position"},
+                "sample_values": stringify_sample_values(r["sample_values"]),
+            }
             for r in conn.query_read(
                 select(
                     s.catalog_column.c.id,
@@ -1482,7 +1485,9 @@ def _fetch_embedding_frames(
                     column_description_expr().label("description"),
                     s.catalog_column.c.sample_values,
                     s.catalog_database.c.name.label("database_name"),
-                    # Selected because DISTINCT requires it for the ORDER BY.
+                    # Selected because DISTINCT requires it for the ORDER BY, and
+                    # dropped from the rows below: the recorded output of this
+                    # read (dal/tests/golden) has no such key.
                     s.catalog_column.c.ordinal_position,
                 )
                 .select_from(_catalog_join())
