@@ -1062,6 +1062,28 @@ def test_join_validation_casts_to_the_connectors_text_type() -> None:
     assert "CLOB" not in retry
 
 
+@pytest.mark.parametrize("trim", [False, True])
+def test_trimmed_and_containment_probes_cast_to_the_connectors_text_type(
+    trim: bool,
+) -> None:
+    connector = MagicMock()
+    connector.dialect = "oracle"
+    connector.text_cast_type = "VARCHAR2(4000)"
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    column = {**_fk_column(None, name="code"), "table_name": "child"}
+    target = {"table_name": "parent", "column_name": "code"}
+
+    for sql in (
+        semantic_fk._join_probe_sql(connector, column, target, as_text=True, trim=trim),
+        semantic_fk._containment_sql(
+            connector, column, target, as_text=True, trim=trim, limit=10
+        ),
+    ):
+        assert sql.count("AS VARCHAR2(4000))") == 2
+        assert "CLOB" not in sql
+        assert ("TRIM(CAST(" in sql) is trim
+
+
 def test_join_validation_keeps_clickhouse_nullable_text_cast() -> None:
     # Parsing the type in the connector's dialect would read TEXT as a bare
     # ClickHouse String and drop the Nullable() this SQL has always carried.
