@@ -11,7 +11,9 @@ import { Icon, IconName } from '@/common/icons';
 // grow: one oversized value would otherwise take over the whole tag list.
 const TAG_BASE =
 	'inline-flex h-6 min-w-0 max-w-[min(24rem,100%)] items-center overflow-hidden rounded-lg px-2 text-sm';
-const TAG_ACTION = 'bg-[var(--color-action-selected)] text-[var(--color-action)]';
+// Action-fill green on the tint, not the bright action green: that one reads at
+// about 2:1 on the light tint.
+const TAG_ACTION = 'bg-[var(--color-action-selected)] text-[var(--color-action-fill)]';
 const TAG_ACTION_HOVER = 'hover:bg-action-light-hover hover:text-action-text';
 const TAG_OUTLINE = 'border border-[var(--color-action)] bg-transparent text-[var(--color-action)]';
 const TAG_MUTED = 'bg-[var(--color-menu-divider)] text-secondary';

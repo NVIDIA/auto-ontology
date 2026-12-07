@@ -14,12 +14,17 @@ export const userPhotoUrl = (user: {
 	id: string;
 	image: string | null;
 	updatedAt: Date;
-}): string | null =>
-	user.image
+}): string | null => {
+	if (!user.image) return null;
+	// A photo held as a data URL is served from the endpoint; an address the account
+	// holds (an HTTPS image from the sign-in provider) is already light, so it is used as is.
+	return user.image.startsWith('data:')
 		? `/api/users/${encodeURIComponent(user.id)}/photo?v=${user.updatedAt.getTime()}`
-		: null;
+		: user.image;
+};
 
-const DATA_URL = /^data:(image\/[a-z+.-]+);base64,(.+)$/i;
+// Raster types only: an SVG served from our own origin can carry script.
+const DATA_URL = /^data:(image\/(?:png|jpe?g|webp|gif));base64,(.+)$/i;
 
 /** The photo's type and bytes, or null when the account has none, or holds something else. */
 export const decodePhoto = (image: string | null): { type: string; bytes: Buffer } | null => {

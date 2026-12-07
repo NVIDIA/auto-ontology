@@ -26,6 +26,7 @@ import { mergeSchemasIntoDatabase, mergeTablesIntoSchema } from '@/lib/data/data
 import { invalidateZoneList, patchZoneList, zoneQueries } from '@/lib/queries/zones';
 import type { Zone, ZoneCreated, ZoneUpdateInput } from '@/types/zones';
 import { useSession } from '@/auth/auth-client';
+import { Role } from '@/enums/auth';
 import { Tag } from '@/common/Tag';
 import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
@@ -210,12 +211,16 @@ const OwnerAvatar = ({ owner }: { owner: Owner }) =>
 const ZoneCard = ({
 	zone,
 	owners,
+	isAdmin,
 	onEdit,
+	onToggleEnabled,
 	onDelete,
 }: {
 	zone: Zone;
 	owners: Owner[];
+	isAdmin: boolean;
 	onEdit: (zone: Zone) => void;
+	onToggleEnabled: (zone: Zone) => void;
 	onDelete: (zone: Zone) => void;
 }) => {
 	const zoneColor = zone.color ?? DEFAULT_ZONE_COLOR;
@@ -259,6 +264,25 @@ const ZoneCard = ({
 							icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 							onClick: () => onEdit(zone),
 						},
+						// Suspending a zone without deleting it, and bringing it back: admins only.
+						...(isAdmin
+							? [
+									{
+										label: zone.enabled ? 'Disable' : 'Enable',
+										icon: (
+											<Icon
+												name={
+													zone.enabled
+														? IconName.ToggleOff
+														: IconName.ToggleOn
+												}
+												className="h-6 w-6"
+											/>
+										),
+										onClick: () => onToggleEnabled(zone),
+									},
+								]
+							: []),
 						{
 							label: 'Delete',
 							icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
@@ -328,10 +352,13 @@ const ZoneCard = ({
 
 export default function ZonesSettingsPage() {
 	const { data: session } = useSession();
+	const isAdmin = session?.user?.role === Role.Admin;
 	const currentUserId = session?.user?.id ?? '';
 	const queryClient = useQueryClient();
 
 	const [modalMode, setModalMode] = useState<'create' | 'edit'>('create');
+	const [togglingZoneId, setTogglingZoneId] = useState<string | null>(null);
+	const [toggleError, setToggleError] = useState<string | null>(null);
 	const [editingZoneId, setEditingZoneId] = useState<string | null>(null);
 
 	// Prefetched by the root layout for this same account, so the cards are
@@ -708,6 +735,27 @@ export default function ZonesSettingsPage() {
 		setToast('Zone updated!');
 	};
 
+	// Suspends or restores a zone, shown at once and put back if the request fails.
+	const handleToggleZoneEnabled = async (zone: Zone) => {
+		if (togglingZoneId != null) return;
+		const nextEnabled = !zone.enabled;
+		setTogglingZoneId(zone.id);
+		setToggleError(null);
+		await patchZones((prev) =>
+			prev.map((z) => (z.id === zone.id ? { ...z, enabled: nextEnabled } : z)),
+		);
+
+		const response = await zonesApi.setEnabled(zone.id, nextEnabled, currentUserId);
+		setTogglingZoneId(null);
+
+		if (response.error) {
+			await patchZones((prev) =>
+				prev.map((z) => (z.id === zone.id ? { ...z, enabled: zone.enabled } : z)),
+			);
+			setToggleError(response.message ?? 'Failed to update zone status.');
+		}
+	};
+
 	const handleRequestZoneDelete = (zone: Zone) => {
 		setDeleteError(null);
 		setConfirmDeleteZone(zone);
@@ -815,6 +863,12 @@ export default function ZonesSettingsPage() {
 						</div>
 					) : null}
 
+					{toggleError ? (
+						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+							{toggleError}
+						</div>
+					) : null}
+
 					{loading ? (
 						// Nothing of the page is shown until the list is known: the header and
 						// cards, or the empty state, would flash and then be swapped out.
@@ -838,6 +892,10 @@ export default function ZonesSettingsPage() {
 									owners={owners}
 									onEdit={(z) => {
 										void openEditModal(z);
+									}}
+									isAdmin={isAdmin}
+									onToggleEnabled={(z) => {
+										void handleToggleZoneEnabled(z);
 									}}
 									onDelete={handleRequestZoneDelete}
 								/>

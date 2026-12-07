@@ -30,8 +30,10 @@ type FileStatus = 'pending' | 'uploading' | 'success' | 'error';
 type QueuedFile = { id: number; file: File; status: FileStatus };
 
 const hasSupportedExtension = (file: File): boolean => {
-	const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
-	return SUPPORTED_EXTENSIONS.includes(extension);
+	// A dot has to come before the suffix: a file named just "json" has no extension.
+	const dot = file.name.lastIndexOf('.');
+	if (dot < 0) return false;
+	return SUPPORTED_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
 };
 
 export type FileUploadModalProps = {
@@ -71,7 +73,10 @@ export const FileUploadModal = ({
 	const nextId = useRef(0);
 	const inputRef = useRef<HTMLInputElement>(null);
 
-	const hasPending = files.some((item) => item.status === 'pending');
+	// A failed file stays in the queue and goes again on the next Upload.
+	const isUploadable = (item: QueuedFile): boolean =>
+		item.status === 'pending' || item.status === 'error';
+	const hasPending = files.some(isUploadable);
 
 	const reset = () => {
 		setFiles([]);
@@ -136,7 +141,7 @@ export const FileUploadModal = ({
 		setFiles((held) => held.map((item) => (item.id === id ? { ...item, status } : item)));
 
 	const handleUpload = async () => {
-		const queue = files.filter((item) => item.status === 'pending');
+		const queue = files.filter(isUploadable);
 		if (queue.length === 0) return;
 		setUploading(true);
 		setNotice(null);

@@ -1158,8 +1158,8 @@ zone = Table(
 
 # Who a zone is for: the accounts and groups assigned to it, shown on its card.
 # One column holds either id, as ``owner_id`` does, so it cannot be a foreign
-# key; a deleted account or group leaves its id behind, which the read path
-# drops. Membership is descriptive -- it does not scope anyone's access, which
+# key; a deleted account or group leaves its id behind, which zone reads keep
+# and the client resolves, as it does for an owner. Membership is descriptive -- it does not scope anyone's access, which
 # still comes from ``zone_target``.
 zone__member = Table(
     "zone__member",

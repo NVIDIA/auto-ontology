@@ -81,8 +81,10 @@ def create_zone(body: ZoneCreate) -> dict:
             description=body.description,
             color=body.color,
             item_ids=body.items,
+            # An explicit empty owner clears it, as PATCH does; leaving it out
+            # defaults to whoever created the zone.
             owner_id=(
-                body.owner_id
+                (body.owner_id or None)
                 if "owner_id" in body.model_fields_set
                 else body.created_by
             ),
