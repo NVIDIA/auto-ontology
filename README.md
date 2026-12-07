@@ -217,11 +217,6 @@ no report.
 | Concord first judge, checklist, enrichment | DeepSeek | OpenRouter |
 | Concord second judge, review proxies | Claude | Run as agent sessions, not called by these scripts |
 
-## What is not in this repository
-
-- The Verum ontology itself. The methods read it from `VERUM_INCUBATOR`.
-- Vendor data dictionaries and specifications. The converters read them from your own copy.
-- The downloaded reports and all run output (git ignores `extended/out/`).
 
 ## License, notice, security
 
