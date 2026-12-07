@@ -53,7 +53,12 @@ def expression_hash(sql: str) -> str:
 
 
 def review_source(attr_id: str, expression: str) -> tuple[str, str | None] | None:
-    """Resolve the saved statement's source, not the owning Term's source."""
+    """Resolve the saved statement's source, not the owning Term's source.
+
+    A source reset cascades away the statement's table links, so without them
+    this falls back to the live source the last review was recorded against,
+    matched by name because a re-ingested source gets a new id.
+    """
     link = s.sql_attribute__sql
     query = s.sql_query
     query_table = s.sql_query__table
@@ -69,6 +74,14 @@ def review_source(attr_id: str, expression: str) -> tuple[str, str | None] | Non
         .where(link.c.attribute_id == attr_id, query.c.sql_full_query == expression)
         .distinct()
     )
+    if not rows:
+        rows = store().query_read(
+            select(database.c.name, database.c.dialect)
+            .select_from(
+                _review.join(database, database.c.name == _review.c.database_name)
+            )
+            .where(_review.c.attribute_id == attr_id)
+        )
     return (rows[0]["name"], rows[0]["dialect"]) if len(rows) == 1 else None
 
 

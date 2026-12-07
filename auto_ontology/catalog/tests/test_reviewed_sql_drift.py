@@ -408,6 +408,43 @@ def test_a_reset_source_still_refuses_its_stale_reviewed_sql(
     assert "table orders is no longer in the catalog" in message
 
 
+def test_a_reset_definition_recertifies_without_editing_its_sql(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    shop = _sqlite_copy(
+        None,
+        tmp_path / f"{world.prefix}_shop.sqlite",
+        "shop",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
+    """,
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    original = "SELECT COUNT(*) FROM orders WHERE status = 'Active'"
+    target = world.create(shop, "orders", "Active", original)
+    world.approve(target)
+    with write_transaction():
+        reset._delete_data_rows(shop.database_name)
+    ingest_catalog(shop)
+    assert _status(target) == "incompatible"
+
+    world.approve(target)
+
+    review = _last_review(target)
+    assert not review["incompatible"]
+    live_table = catalog._pg(
+        "SELECT t.id FROM catalog_table t JOIN catalog_schema s ON s.id=t.schema_id "
+        "JOIN catalog_database d ON d.id=s.database_id WHERE d.name=:db AND t.name='orders'",
+        db=shop.database_name,
+    )[0]["id"]
+    assert {b["table_id"] for b in review["bindings"]} == {live_table}
+    ctx, view = world.retrieve(shop, "Active")
+    assert "[certified]" in view and original in view
+    _answer(ctx, original, shop.execute(original).to_dict("records"))
+
+
 def test_postgres_retype_reports_conflict_before_warehouse_error(
     world: ReviewWorld, datasets: Path | None
 ) -> None:

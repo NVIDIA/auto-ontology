@@ -212,9 +212,7 @@ def _reembed_sql_attribute(attr_id: str, database_name: str | None) -> None:
     )
 
 
-def _validate_for_review(
-    attr_id: str, expression: str | None
-) -> tuple[str, list[str], list[str]]:
+def _validate_for_review(attr_id: str, expression: str | None) -> tuple[str, Any]:
     """Parse the saved SQL against its source; kept outside the review lock."""
     if not expression or (source := review_source(attr_id, expression)) is None:
         raise ValueError("Review requires SQL linked to one catalog source")
@@ -224,7 +222,21 @@ def _validate_for_review(
         [dialect] if dialect else get_dialects(database_name),
         get_schemas(database_name),
     )
-    return expression, query.get_tables_ids(), query.get_column_ids()
+    return expression, query
+
+
+def _relink_reviewed_sql(attr_id: str, name: str, expression: str, query: Any) -> None:
+    """Rebuild the statement's catalog links, which a source reset cascades away.
+
+    The attribute row already exists, so ``add_query`` leaves it untouched.
+    """
+    attr_node = CatalogNode(
+        name=name,
+        label=LABEL_SQL_ATTRIBUTE,
+        props={"name": name},
+        existing_id=attr_id,
+    )
+    _persist_attr_with_sql(attr_node, expression, query)
 
 
 # ---------------------------------------------------------------------------
@@ -460,14 +472,18 @@ def update_sql_attribute(
     )
     with write_transaction():
         if review is not None:
+            reviewed_sql, query = review
             locked = lock_review_target(attr_id)
             if locked is None:
                 return None
-            if locked["expression"] != review[0]:
+            if locked["expression"] != reviewed_sql:
                 raise ValueError(
                     "The SQL changed while it was being reviewed; review it again"
                 )
-            record_review(attr_id, *review)
+            _relink_reviewed_sql(attr_id, next_name, reviewed_sql, query)
+            record_review(
+                attr_id, reviewed_sql, query.get_tables_ids(), query.get_column_ids()
+            )
         if name_changed:
             clear_sql_attribute_description_suggestion(attr_id)
         sql_attr_dal.update_sql_attribute(
