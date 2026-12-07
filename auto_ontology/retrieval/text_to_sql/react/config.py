@@ -123,6 +123,15 @@ def attribute_descriptions_enabled() -> bool:
     return value.strip().lower() in _TRUTHY
 
 
+def catalog_clipping_enabled() -> bool:
+    """Whether ``retrieve`` clips descriptions, definition SQL and sample values.
+
+    On by default; ``TEXT_TO_SQL_REACT_CLIP_CATALOG=false`` shows each of them
+    whole. The observation ceiling still applies to the result as a whole.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_CLIP_CATALOG", True)
+
+
 def max_sibling_counts() -> int:
     """Row counts one ``retrieve`` call may run for its SIMILAR lines.
 

@@ -118,7 +118,6 @@ _JOIN_PAIRS_PER_CALL = 10
 _MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
 _MAX_SAMPLE_VALUES = 5
-
 # A word the model most likely copied from a schema rather than wrote in
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.
 _IDENTIFIER_RE = re.compile(r"^(?=.*[_\-\d]|.+[A-Z]).+$")
@@ -456,7 +455,9 @@ def _qualified(table: dict) -> str:
 
 def _clip(text: Any, limit: int) -> str:
     collapsed = " ".join(str(text or "").split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
+    if not config.catalog_clipping_enabled() or len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 1] + "…"
 
 
 def _sample_values(values: Any) -> str:
@@ -464,8 +465,9 @@ def _sample_values(values: Any) -> str:
         return ""
     if isinstance(values, str):
         values = [values]
-    shown = [repr(v) for v in list(values)[:_MAX_SAMPLE_VALUES]]
-    return ", ".join(shown)
+    if config.catalog_clipping_enabled():
+        values = list(values)[:_MAX_SAMPLE_VALUES]
+    return ", ".join(repr(v) for v in values)
 
 
 #: Tags a column the search matched, so a table that shows every column still
@@ -737,8 +739,8 @@ def _sql_tables(sql: str | None) -> set[tuple[str | None, str | None]]:
 def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
     """The tables a definition's SQL names *and* the model is shown.
 
-    The SQL is clipped for display (see :func:`_definition_block`), so a table
-    named only past the cut was never seen and must not count as in view.
+    The SQL may be clipped for display (see :func:`_definition_block`), so a
+    table named only past the cut was never seen and must not count as in view.
     """
     shown = _clip(sql, _MAX_DEFINITION_CHARS).lower()
     return {

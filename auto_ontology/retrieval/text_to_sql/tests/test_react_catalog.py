@@ -359,6 +359,21 @@ def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
     assert "BANNED" not in text
 
 
+def test_every_stored_value_is_shown_when_clipping_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    statuses = ["ACTIVE", "CHURNED", "PENDING", "PAUSED", "TRIAL", "BANNED", "CLOSED"]
+    table = {
+        **CUSTOMERS,
+        "columns": [{"name": "status", "data_type": "TEXT", "sample_values": statuses}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert "values: " + ", ".join(repr(s) for s in statuses) in text
+
+
 def test_stored_values_are_left_out_when_the_question_has_value_anchors(
     calls: dict,
 ) -> None:
@@ -385,6 +400,23 @@ def test_a_long_description_is_clipped() -> None:
 
     clipped = " ".join(long.split())[:159] + "…"
     assert text.count(clipped) == 2
+
+
+def test_a_long_description_is_shown_whole_when_clipping_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    long = "word " * 60
+    table = {
+        **CUSTOMERS,
+        "description": long,
+        "columns": [{"name": "status", "data_type": "TEXT", "description": long}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert text.count(" ".join(long.split())) == 2
+    assert "…" not in text
 
 
 def test_a_column_flagged_not_useful_is_left_out(
@@ -1050,6 +1082,27 @@ def test_a_table_named_only_past_the_clipped_sql_is_not_in_view(
 
     assert "hidden_ledger" not in text
     assert not ctx.was_shown("finance", "hidden_ledger")
+
+
+def test_a_long_definition_sql_is_shown_whole_when_clipping_is_off(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    padding = ", ".join(f"c{i}" for i in range(300))
+    long_sql = (
+        f"SELECT {padding} FROM finance.refunds r "
+        "JOIN finance.hidden_ledger h ON h.id = r.id"
+    )
+    long = {**REVENUE, "sql": long_sql}
+    monkeypatch.setattr(
+        tool, "_get_candidates_information", lambda *a, **k: [dict(long)]
+    )
+    ctx = _ctx()
+
+    text = tool.retrieve(ctx, "refunds")
+
+    assert "JOIN finance.hidden_ledger h ON h.id = r.id" in text
+    assert ctx.was_shown("finance", "hidden_ledger")
 
 
 ORDERS_ARCHIVE = {
