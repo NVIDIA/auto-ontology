@@ -95,14 +95,13 @@ def test_tiny_interval_passes_do_not_starve_controls(
     from auto_ontology.ingestion_service import data_scheduler as mod
 
     monkeypatch.setenv(INGEST_INTERVAL_ENV, "1e-9")
-    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
 
     async def scenario() -> None:
         scheduler = DataScheduler()
         calls = 0
         observed: list[int] = []
 
-        def connectors() -> list[object]:
+        def connectors(*, fresh: bool = False) -> list[object]:
             nonlocal calls
             calls += 1
             # Bound even a broken, non-cooperative loop, so the regression
@@ -149,14 +148,13 @@ def test_interval_remains_live_when_startup_crosses_datetime_boundary(
     monkeypatch.setenv(INGEST_INTERVAL_ENV, "1")
     monkeypatch.setattr(data_mod, "datetime", Clock)
     monkeypatch.setattr(scheduler_mod, "datetime", Clock)
-    monkeypatch.setattr(data_mod, "invalidate_connectors_cache", lambda: None)
 
     async def scenario() -> None:
         scheduler = DataScheduler()
         calls = 0
         second_pass = asyncio.Event()
 
-        def connectors() -> list[object]:
+        def connectors(*, fresh: bool = False) -> list[object]:
             nonlocal now, calls
             calls += 1
             now = maximum - timedelta(minutes=30)

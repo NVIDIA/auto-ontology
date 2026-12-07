@@ -253,7 +253,7 @@ def get_connectors_for_subject_token(
     return loaded
 
 
-def get_connectors() -> list[SQLDatabase]:
+def get_connectors(*, fresh: bool = False) -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
     Text-to-SQL resolves the execution connector from
@@ -262,9 +262,12 @@ def get_connectors() -> list[SQLDatabase]:
     Each connector's ``database_name`` must therefore be unique across the
     returned list — use ``metadata_database`` on Snowflake URLs (or distinct
     physical databases) when wiring multiple connections.
+
+    With ``fresh=True``, build caller-owned connectors without invalidating or
+    replacing the shared cache. The caller must close them after its work.
     """
     global _connectors
-    if _connectors is None:
+    if fresh or _connectors is None:
         from auto_ontology.dal.connections import list_connections
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
@@ -301,17 +304,29 @@ def get_connectors() -> list[SQLDatabase]:
 
         loaded: list[SQLDatabase] = []
         seen_database_names: set[str] = set()
-        for cs, schemas, table_filter in specs:
-            connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
-            database_name = connector.database_name
-            if database_name in seen_database_names:
-                logger.warning(
-                    "Duplicate connector database_name %r — NeMo routes SQL by "
-                    "database_name, so only one connector per name can be used. "
-                    "Set metadata_database on the connection string to disambiguate.",
-                    database_name,
+        try:
+            for cs, schemas, table_filter in specs:
+                connector = create_connector(
+                    cs, schemas=schemas, table_filter=table_filter
                 )
-            seen_database_names.add(database_name)
-            loaded.append(connector)
+                loaded.append(connector)
+                database_name = connector.database_name
+                if database_name in seen_database_names:
+                    logger.warning(
+                        "Duplicate connector database_name %r — NeMo routes SQL by "
+                        "database_name, so only one connector per name can be used. "
+                        "Set metadata_database on the connection string to disambiguate.",
+                        database_name,
+                    )
+                seen_database_names.add(database_name)
+        except BaseException:
+            for connector in loaded:
+                try:
+                    connector.close()
+                except Exception:
+                    logger.exception("Failed to close connector after loading failed")
+            raise
+        if fresh:
+            return loaded
         _connectors = loaded
     return list(_connectors)

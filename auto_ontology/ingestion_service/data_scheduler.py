@@ -23,10 +23,7 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 
-from auto_ontology.connectors.registry import (
-    get_connectors,
-    invalidate_connectors_cache,
-)
+from auto_ontology.connectors.registry import get_connectors
 from auto_ontology.ingestion_service.config import is_semantic_compilation_enabled
 from auto_ontology.ingestion_service.ingest import run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
@@ -87,12 +84,9 @@ class DataScheduler(IntervalScheduler):
         )
 
     async def _run_once(self) -> None:
-        # Reload connectors each pass so newly added connections are picked up
-        # without a restart. get_connectors caches, so invalidate first; the
-        # returned connectors carry each connection's schema allowlist and are
-        # owned by the cache (run_ingest must not close them).
-        invalidate_connectors_cache()
-        connectors = get_connectors()
+        # Each pass owns fresh connectors. Refreshing the shared cache here
+        # would close connections still borrowed by semantic/query workers.
+        connectors = get_connectors(fresh=True)
         if not connectors:
             logger.info(
                 "ingest: no connections configured. "
@@ -104,14 +98,30 @@ class DataScheduler(IntervalScheduler):
         logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
         succeeded = failed = 0
-        for connector in connectors:
-            database_name = getattr(connector, "database_name", "?")
-            try:
-                await asyncio.to_thread(run_ingest, connector)
-                succeeded += 1
-            except Exception:
-                failed += 1
-                logger.exception("ingest: failed for connection %s", database_name)
+        try:
+            for connector in connectors:
+                database_name = getattr(connector, "database_name", "?")
+                try:
+                    work = asyncio.create_task(asyncio.to_thread(run_ingest, connector))
+                    try:
+                        await asyncio.shield(work)
+                    except asyncio.CancelledError as cancelled:
+                        # Cancelling to_thread does not stop its worker. Do not
+                        # close the owned connector until that worker exits.
+                        try:
+                            await work
+                        finally:
+                            raise cancelled
+                    succeeded += 1
+                except Exception:
+                    failed += 1
+                    logger.exception("ingest: failed for connection %s", database_name)
+        finally:
+            for connector in connectors:
+                try:
+                    connector.close()
+                except Exception:
+                    logger.exception("ingest: failed to close its connector")
 
         # Rules are replayed at the end of the *semantic* pass when compilation
         # is on, because a rule labels both layers and the end of that pass is

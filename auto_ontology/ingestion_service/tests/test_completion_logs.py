@@ -31,6 +31,9 @@ class _Connector:
     def __init__(self, name: str) -> None:
         self.database_name = name
 
+    def close(self) -> None:
+        pass
+
 
 def _messages(caplog: pytest.LogCaptureFixture) -> str:
     return "\n".join(record.getMessage() for record in caplog.records)
@@ -280,8 +283,7 @@ def _patch_data_scheduler(
 ) -> list[bool]:
     import auto_ontology.ingestion_service.data_scheduler as mod
 
-    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
+    monkeypatch.setattr(mod, "get_connectors", lambda **_: connectors)
     monkeypatch.setattr(mod, "run_ingest", run)
     monkeypatch.setattr(
         mod, "is_semantic_compilation_enabled", lambda: semantic_enabled
