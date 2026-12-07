@@ -499,6 +499,43 @@ def _store_key_distinct_values(
     store_column_distinct_values(table["id"], values)
 
 
+def _catalog_names_by_label(
+    labels: Sequence[Any], catalog_names: Sequence[str]
+) -> dict[Any, str]:
+    """Map the sample frame's column labels to the table's catalog column names.
+
+    A driver may return result labels in another case than the catalog holds,
+    while everything profiling stores or returns is matched on the catalog
+    name. In order: a label equal to a catalog name is that column; otherwise
+    a label whose case-folded form equals the case-folded name of exactly one
+    catalog column is that column. A label left without a column, or sharing
+    one with another label, is absent from the result and is not profiled.
+    """
+    names = set(catalog_names)
+    names_by_folded: dict[str, list[str]] = defaultdict(list)
+    for name in names:
+        names_by_folded[name.casefold()].append(name)
+    label_texts = {str(label) for label in labels}
+
+    targets: list[str | None] = []
+    for label in labels:
+        text = str(label)
+        if text in names:
+            targets.append(text)
+            continue
+        alike = names_by_folded.get(text.casefold(), [])
+        # A column whose exact name is among the labels belongs to that label.
+        folds_to_one = len(alike) == 1 and alike[0] not in label_texts
+        targets.append(alike[0] if folds_to_one else None)
+
+    claims = Counter(target for target in targets if target is not None)
+    return {
+        label: target
+        for label, target in zip(labels, targets)
+        if target is not None and claims[target] == 1
+    }
+
+
 def calculate_columns_profiling(
     table: dict[str, Any],
     columns: list[dict[str, Any]],
@@ -570,8 +607,13 @@ def calculate_columns_profiling(
     all.
 
     Returns ``{column_name: {"sample_values": [top-5 values], "is_unique":
-    bool, "format": str | None}}`` for *all* columns (values unfiltered —
-    includes dates, uuids and long strings).
+    bool, "format": str | None}}`` for every profiled column (values
+    unfiltered — includes dates, uuids and long strings).
+
+    Every column name above is the catalog column name, not the sample frame's
+    label: the labels are mapped once, before the per-column work (see
+    ``_catalog_names_by_label``), and a label that maps to no single catalog
+    column is not profiled.
     """
     schema_name = table.get("schema_name")
     table_name = table["name"]
@@ -627,8 +669,22 @@ def calculate_columns_profiling(
     distinct_ratios: dict[str, float] = {}
     date_formats: dict[str, str] = {}
 
-    for column in df.columns:
-        col_name = str(column)
+    labels = list(df.columns)
+    catalog_name_by_label = _catalog_names_by_label(labels, list(type_by_column))
+    skipped = len(labels) - len(catalog_name_by_label)
+    if skipped:
+        logger.warning(
+            "[%s] %d of %d sampled column label(s) match no single catalog "
+            "column — not profiled",
+            table_name,
+            skipped,
+            len(labels),
+        )
+
+    for column in labels:
+        col_name = catalog_name_by_label.get(column)
+        if col_name is None:
+            continue
         try:
             series = df[column].dropna()
             values = [_json_ready_sample(v) for v in series.tolist()]
