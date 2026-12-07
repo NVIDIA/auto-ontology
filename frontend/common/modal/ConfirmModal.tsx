@@ -23,6 +23,8 @@ export type ConfirmModalProps = {
 	confirming?: boolean;
 	error?: string | null;
 	tone?: Tone;
+	/** Overrides the default trash icon shown in the header and confirm button. */
+	icon?: IconName;
 	className?: string;
 };
 
@@ -37,6 +39,7 @@ export const ConfirmModal = ({
 	confirming = false,
 	error = null,
 	tone = 'danger',
+	icon = IconName.Trash,
 	className = 'w-[413px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_rgba(24,39,75,0.12),0_8px_24px_rgba(24,39,75,0.08)]!',
 }: ConfirmModalProps) => {
 	const cancelRef = useRef<HTMLButtonElement>(null);
@@ -51,11 +54,7 @@ export const ConfirmModal = ({
 		<Modal open={open} onClose={onCancel} className={className}>
 			<div className="flex items-center gap-2 rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				{showTrash && (
-					<Icon
-						name={IconName.Trash}
-						className="h-6 w-6 shrink-0 text-heading"
-						aria-hidden
-					/>
+					<Icon name={icon} className="h-6 w-6 shrink-0 text-heading" aria-hidden />
 				)}
 				<h3 className="flex h-6 min-w-0 flex-1 items-center text-sm font-semibold text-heading">
 					{title}
@@ -98,7 +97,7 @@ export const ConfirmModal = ({
 					size={Size.REGULAR}
 				>
 					{showTrash && !confirming && (
-						<Icon name={IconName.Trash} className="h-6 w-6" aria-hidden />
+						<Icon name={icon} className="h-6 w-6" aria-hidden />
 					)}
 					{confirming ? `${confirmLabel}…` : confirmLabel}
 				</Button>

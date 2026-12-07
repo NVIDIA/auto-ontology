@@ -90,6 +90,7 @@ export const ImportExportView = () => {
 	const [confirmImportOpen, setConfirmImportOpen] = useState(false);
 	const [importing, setImporting] = useState(false);
 	const [importError, setImportError] = useState<string | null>(null);
+	const [importMessage, setImportMessage] = useState<string | null>(null);
 	const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
 
 	useEffect(() => {
@@ -203,6 +204,7 @@ export const ImportExportView = () => {
 		}
 
 		setImportSummary(res.summary);
+		setImportMessage('Model imported successfully.');
 		setConfirmImportOpen(false);
 		setImportFile(null);
 	};
@@ -459,10 +461,18 @@ export const ImportExportView = () => {
 				}
 				confirmLabel="Import"
 				tone="danger"
+				icon={IconName.Upload}
 				onConfirm={handleConfirmImport}
 				onCancel={handleCancelImport}
 				confirming={importing}
 				error={importError}
+			/>
+
+			<Toast
+				open={importMessage !== null}
+				message={importMessage ?? ''}
+				variant={ToastVariant.Success}
+				onClose={() => setImportMessage(null)}
 			/>
 
 			<Toast

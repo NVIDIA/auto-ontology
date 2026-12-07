@@ -105,7 +105,7 @@ export const Toast = ({
 					</Link>
 				) : null}
 				<Button
-					theme={ButtonTheme.IconNeutral}
+					theme={ButtonTheme.Icon}
 					size={Size.SMALL}
 					iconOnly
 					type="button"
