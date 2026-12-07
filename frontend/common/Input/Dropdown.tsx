@@ -18,6 +18,8 @@ export type DropdownProps<T extends string | number> = {
 	id?: string;
 	disabled?: boolean;
 	error?: boolean;
+	/** The id of the text that explains an error or hint, read with the field. */
+	'aria-describedby'?: string;
 	placeholder?: string;
 	'aria-label'?: string;
 	'data-testid'?: string;
@@ -35,6 +37,7 @@ export const Dropdown = <T extends string | number>({
 	id,
 	disabled = false,
 	error = false,
+	'aria-describedby': describedBy,
 	placeholder,
 	'aria-label': ariaLabel,
 	'data-testid': testId,
@@ -58,6 +61,7 @@ export const Dropdown = <T extends string | number>({
 					aria-haspopup="listbox"
 					aria-expanded={open}
 					aria-label={ariaLabel}
+					aria-describedby={describedBy}
 					data-testid={testId}
 					className={`flex h-9 w-full cursor-pointer items-center justify-between gap-1 rounded-lg border bg-surface-default py-1.5 pr-1 pl-3 text-left text-sm outline-none hover:text-secondary focus:ring-1 disabled:cursor-default disabled:text-disabled disabled:hover:text-disabled ${fieldBorder(error)} ${selected ? 'text-body' : 'text-disabled'}`}
 				>

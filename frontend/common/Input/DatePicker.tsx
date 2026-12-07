@@ -36,6 +36,8 @@ type CalendarProps = {
 	max: Dayjs | null;
 	min: Dayjs | null;
 	onApply: (day: Dayjs) => void;
+	/** Empties the field; offered only when there is a day to clear. */
+	onClear?: () => void;
 };
 
 /**
@@ -43,10 +45,16 @@ type CalendarProps = {
  * "June 2024" selector that opens the months, and a year list; a day is picked
  * and then applied.
  */
-const Calendar = ({ value, max, min, onApply }: CalendarProps) => {
+const Calendar = ({ value, max, min, onApply, onClear }: CalendarProps) => {
 	const [draft, setDraft] = useState<Dayjs | null>(value);
 	const [shown, setShown] = useState<Dayjs>((value ?? max ?? dayjs()).startOf('month'));
 	const [view, setView] = useState<'days' | 'years' | 'months'>('days');
+	const rootRef = useRef<HTMLDivElement>(null);
+	// A draft carried in from the field may sit outside the bounds.
+	const draftInBounds =
+		draft != null &&
+		!(max != null && draft.isAfter(max, 'day')) &&
+		!(min != null && draft.isBefore(min, 'day'));
 
 	const monthDisabled = (month: number): boolean => {
 		const start = shown.month(month).startOf('month');
@@ -79,6 +87,8 @@ const Calendar = ({ value, max, min, onApply }: CalendarProps) => {
 	useEffect(() => {
 		if (view !== 'years') return;
 		const handleKeyDown = (event: KeyboardEvent) => {
+			// Keys pressed elsewhere on the page are not this list's.
+			if (!rootRef.current?.contains(event.target as Node)) return;
 			if (event.key === 'Enter' && match != null) {
 				event.preventDefault();
 				pickYear(match);
@@ -106,7 +116,10 @@ const Calendar = ({ value, max, min, onApply }: CalendarProps) => {
 	const cells: (Dayjs | null)[] = [...Array<null>(leading).fill(null), ...days];
 
 	return (
-		<div className={`relative ${view === 'years' ? 'w-[144px]' : 'w-[310px] p-3'}`}>
+		<div
+			ref={rootRef}
+			className={`relative ${view === 'years' ? 'w-[144px]' : 'w-[310px] p-3'}`}
+		>
 			{view === 'days' ? (
 				<div className="mb-2 flex items-center justify-between">
 					<button
@@ -254,14 +267,24 @@ const Calendar = ({ value, max, min, onApply }: CalendarProps) => {
 			)}
 
 			{view === 'days' ? (
-				<div className="-mx-3 mt-3 -mb-3 flex justify-end border-t border-[var(--color-menu-divider)] px-3 py-3">
+				<div className="-mx-3 mt-3 -mb-3 flex justify-end gap-2 border-t border-[var(--color-menu-divider)] px-3 py-3">
+					{onClear ? (
+						<Button
+							theme={ButtonTheme.Outline}
+							size={Size.REGULAR}
+							type="button"
+							onClick={onClear}
+						>
+							Clear
+						</Button>
+					) : null}
 					<Button
 						theme={ButtonTheme.Primary}
 						size={Size.REGULAR}
 						type="button"
-						disabled={draft == null}
+						disabled={!draftInBounds}
 						onClick={() => {
-							if (draft != null) onApply(draft);
+							if (draft != null && draftInBounds) onApply(draft);
 						}}
 					>
 						Apply
@@ -283,6 +306,8 @@ export type DatePickerProps = {
 	id?: string;
 	disabled?: boolean;
 	error?: boolean;
+	/** The id of the text that explains an error or hint, read with the field. */
+	'aria-describedby'?: string;
 	placeholder?: string;
 };
 
@@ -298,6 +323,7 @@ export const DatePicker = ({
 	id,
 	disabled = false,
 	error = false,
+	'aria-describedby': describedBy,
 	placeholder = SHOWN,
 }: DatePickerProps) => {
 	const day = parse(value);
@@ -316,6 +342,7 @@ export const DatePicker = ({
 					onClick={toggle}
 					aria-haspopup="dialog"
 					aria-expanded={open}
+					aria-describedby={describedBy}
 					className={`group flex h-9 w-full cursor-pointer items-center justify-between gap-1 rounded-lg border bg-surface-default py-1.5 pr-1 pl-3 text-left text-sm outline-none hover:text-secondary focus:ring-1 disabled:cursor-default disabled:text-disabled disabled:hover:text-disabled ${fieldBorder(error)} ${day ? 'text-body' : 'text-disabled'}`}
 				>
 					<span className="min-w-0 flex-1 truncate">
@@ -334,6 +361,14 @@ export const DatePicker = ({
 					value={day}
 					max={parse(max)}
 					min={parse(min)}
+					onClear={
+						day
+							? () => {
+									close();
+									onChange('');
+								}
+							: undefined
+					}
 					onApply={(picked) => {
 						close();
 						onChange(picked.format(STORED));
