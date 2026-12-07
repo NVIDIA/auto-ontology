@@ -312,7 +312,8 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		const results = await Promise.all(
 			pending.map((item) => tagsApi.detach(tag.id, item.type, item.id)),
 		);
-		setSaving(false);
+		// Saving stays on until the total is read and the view settled, so nothing
+		// can be staged against a save that is about to clear it.
 		if (pending.length > 0) {
 			void invalidateTagVocabulary(queryClient);
 			// A page left empty is stepped back from, to the last one the tag's remaining
@@ -325,11 +326,11 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						? { key: listingKey, page: lastPage }
 						: prev,
 				);
-			} else {
-				reload();
 			}
+			reload();
 		}
 		const failed = results.filter((r) => r.error).length;
+		setSaving(false);
 		if (failed > 0) {
 			setRemoved(new Map());
 			setSaveError(

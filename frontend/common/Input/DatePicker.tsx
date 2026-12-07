@@ -110,6 +110,11 @@ const Calendar = ({ value, max, min, onApply, onClear }: CalendarProps) => {
 		};
 	});
 	useEffect(() => () => window.clearTimeout(typedTimer.current), []);
+	// The header button that opened the list is gone, so focus goes to the list,
+	// where typed digits are heard.
+	useEffect(() => {
+		if (view === 'years') listRef.current?.focus({ preventScroll: true });
+	}, [view]);
 
 	const leading = shown.startOf('month').day();
 	const days = Array.from({ length: shown.daysInMonth() }, (_, index) => shown.date(index + 1));
@@ -212,6 +217,7 @@ const Calendar = ({ value, max, min, onApply, onClear }: CalendarProps) => {
 			) : view === 'years' ? (
 				<ul
 					ref={listRef}
+					tabIndex={-1}
 					className="max-h-[224px] w-full overflow-y-auto py-3"
 					aria-label="Years"
 				>

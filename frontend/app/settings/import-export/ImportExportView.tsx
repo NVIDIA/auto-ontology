@@ -161,6 +161,7 @@ export const ImportExportView = () => {
 				res.blob,
 				withOntology ? OSSIE_WITH_ONTOLOGY_FILENAME : EXPORT_FILENAME[exportFormat],
 			);
+			setImportMessage(null);
 			setExportMessage(
 				withOntology
 					? `Model exported as ${FORMAT_LABEL[exportFormat]}, with its ontology and mapping.`
@@ -204,6 +205,8 @@ export const ImportExportView = () => {
 		}
 
 		setImportSummary(res.summary);
+		// One success toast at a time, so a new one never sits under an old one.
+		setExportMessage(null);
 		setImportMessage('Model imported successfully.');
 		setConfirmImportOpen(false);
 		setImportFile(null);
