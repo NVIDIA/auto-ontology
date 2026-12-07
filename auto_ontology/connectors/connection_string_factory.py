@@ -12,6 +12,7 @@ so this module converts the structured form into the URL the connectors expect.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import re
 from typing import Any, Mapping
 from urllib.parse import quote
@@ -134,6 +135,14 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
                 "Oracle host must be a host name or IP address, "
                 "with no '/', '?', '#', '@' or spaces"
             )
+        # A bare IPv6 address needs brackets, or its colons run into the port.
+        if ":" in host and not host.startswith("["):
+            try:
+                host = f"[{ipaddress.IPv6Address(host)}]"
+            except ValueError:
+                raise ValueError(
+                    "Oracle host must be a host name or IP address"
+                ) from None
         url = (
             f"oracle://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(service_name)}"
         )

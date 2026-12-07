@@ -361,8 +361,10 @@ class OracleDatabase(SQLDatabase):
         # changes nothing about what the statement means.
         statement = sql.strip().rstrip(";").strip()
 
-        connection = self._connect()
+        # The clock starts before connecting: callers hand over what is left of
+        # a shared budget, and a slow connect should spend it too.
         started = time.monotonic()
+        connection = self._connect()
         try:
             return self._run(connection, statement, parameters, timeout_s, started)
         except oracledb.Error as exc:
@@ -416,6 +418,16 @@ class OracleDatabase(SQLDatabase):
                 if name in existing or name.upper() not in existing
                 else name.upper()
             )
+        # The catalog keys schemas case-insensitively, so ``HR`` and ``"hr"``
+        # would land on one key and one of them would vanish from the ingest.
+        by_key: dict[str, str] = {}
+        for name in sorted(resolved):
+            other = by_key.setdefault(name.casefold(), name)
+            if other != name:
+                raise ValueError(
+                    f"Oracle schemas {other!r} and {name!r} differ only in case, "
+                    "and the catalog cannot hold both; select one of them"
+                )
         self._resolved_schemas = sorted(resolved)
         return self._resolved_schemas
 
@@ -499,9 +511,14 @@ class OracleDatabase(SQLDatabase):
                 DATA_TYPE AS "data_type",
                 CASE WHEN NULLABLE = 'Y' THEN 1 ELSE 0 END AS "is_nullable",
                 COLUMN_ID AS "ordinal_position"
-            FROM ALL_TAB_COLUMNS
-            WHERE {self._owner_condition()}
-              AND TABLE_NAME NOT LIKE 'BIN$%'
+            FROM ALL_TAB_COLUMNS tc
+            WHERE {self._owner_condition("tc.OWNER")}
+              AND NOT EXISTS (
+                  SELECT 1 FROM ALL_TABLES d
+                  WHERE d.OWNER = tc.OWNER
+                    AND d.TABLE_NAME = tc.TABLE_NAME
+                    AND d.DROPPED = 'YES'
+              )
             ORDER BY OWNER, TABLE_NAME, COLUMN_ID
             """
         )
@@ -559,7 +576,12 @@ class OracleDatabase(SQLDatabase):
              AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
             WHERE c.CONSTRAINT_TYPE = 'P'
               AND {self._owner_condition("c.OWNER")}
-              AND c.TABLE_NAME NOT LIKE 'BIN$%'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ALL_TABLES d
+                  WHERE d.OWNER = c.OWNER
+                    AND d.TABLE_NAME = c.TABLE_NAME
+                    AND d.DROPPED = 'YES'
+              )
             ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
             """
         )
@@ -587,7 +609,12 @@ class OracleDatabase(SQLDatabase):
              AND rc.POSITION = cc.POSITION
             WHERE c.CONSTRAINT_TYPE = 'R'
               AND {self._owner_condition("c.OWNER")}
-              AND c.TABLE_NAME NOT LIKE 'BIN$%'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ALL_TABLES d
+                  WHERE d.OWNER = c.OWNER
+                    AND d.TABLE_NAME = c.TABLE_NAME
+                    AND d.DROPPED = 'YES'
+              )
             ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
             """
         )

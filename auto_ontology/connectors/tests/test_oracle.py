@@ -370,11 +370,15 @@ def test_build_connection_string_rejects_a_host_or_port_that_moves_the_options(
     assert "hunter2" not in str(raised.value)
 
 
-def test_build_connection_string_accepts_an_ipv6_host() -> None:
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [("[::1]", "::1"), ("::1", "::1"), ("2001:db8::1", "2001:db8::1")],
+)
+def test_build_connection_string_accepts_an_ipv6_host(host: str, expected: str) -> None:
     connection_string = build_connection_string(
         {
             "type": "oracle",
-            "host": "[::1]",
+            "host": host,
             "port": "2484",
             "user": "u",
             "password": "p",
@@ -384,8 +388,22 @@ def test_build_connection_string_accepts_an_ipv6_host() -> None:
     )
 
     kwargs = _parse_connection_string(connection_string)
-    assert kwargs["host"] == "::1"
+    assert kwargs["host"] == expected
+    assert kwargs["port"] == 2484
     assert kwargs["protocol"] == "tcps"
+
+
+def test_build_connection_string_refuses_a_host_with_stray_colons() -> None:
+    with pytest.raises(ValueError, match="host name or IP address"):
+        build_connection_string(
+            {
+                "type": "oracle",
+                "host": "db:1521",
+                "user": "u",
+                "password": "p",
+                "database": "svc",
+            }
+        )
 
 
 def test_build_connection_string_defaults_the_port() -> None:
@@ -481,6 +499,35 @@ def test_a_large_allowlist_stays_within_oracles_in_list_limit(
     # Exact names keep precedence; the rest resolve to upper case.
     assert "'s000'" in statement and "'S000'" not in statement
     assert "'S599'" in statement and "'s599'" not in statement
+
+
+@pytest.mark.parametrize("requested", [["HR", "hr"], ["HR", '"hr"']])
+def test_schemas_that_differ_only_in_case_are_refused(
+    driver: SimpleNamespace, requested: list[str]
+) -> None:
+    # The catalog keys schemas case-insensitively, so one would silently
+    # replace the other; refuse the selection instead.
+    database = OracleDatabase(_CONNECTION_STRING, schemas=requested)
+    driver.results.append((["USERNAME"], [("HR",), ("hr",)]))
+
+    with pytest.raises(ValueError, match="differ only in case"):
+        database.get_columns()
+
+
+@pytest.mark.parametrize("method", ["get_columns", "get_pks", "get_fks"])
+def test_the_recycle_bin_is_judged_by_dropped_not_by_name(
+    driver: SimpleNamespace, method: str
+) -> None:
+    # BIN$REPORT is a legal table name; get_tables lists it, so its columns
+    # and keys must not be dropped for the name alone.
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append((["X"], []))
+
+    getattr(database, method)()
+
+    statement = driver.connections[-1].executed[0][0]
+    assert "BIN$" not in statement
+    assert "DROPPED = 'YES'" in statement
 
 
 def test_schema_names_are_resolved_once(driver: SimpleNamespace) -> None:
@@ -606,8 +653,11 @@ def test_text_cast_type_is_comparable_in_oracle() -> None:
 
 
 def test_timeout_is_set_per_call_and_becomes_statement_timeout(
-    driver: SimpleNamespace,
+    driver: SimpleNamespace, monkeypatch: MonkeyPatch
 ) -> None:
+    # A frozen clock: a pause on the runner would otherwise leave less than
+    # the full 2.5s for the call.
+    monkeypatch.setattr("auto_ontology.connectors.oracle.time.monotonic", lambda: 100.0)
     database = OracleDatabase(_CONNECTION_STRING)
     driver.results.append(_oracle_error("DPY-4024"))
 
@@ -617,6 +667,32 @@ def test_timeout_is_set_per_call_and_becomes_statement_timeout(
     assert raised.value.timeout_s == 2.5
     assert driver.connections[-1].call_timeout == 2500
     assert driver.connections[-1].closed
+
+
+def test_timeout_counts_the_time_spent_connecting(
+    driver: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    # Callers pass what is left of a shared budget, so a slow connect spends
+    # it: 2s to connect leaves the statement 0.5s of 2.5s.
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.oracle.time.monotonic", lambda: clock.now
+    )
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append((["ID"], [(1,)]))
+    connect = driver.connect
+
+    def slow_connect(**kwargs: Any) -> Connection:
+        clock.now += 2.0
+        return connect(**kwargs)
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.oracle.oracledb.connect", slow_connect
+    )
+
+    database.execute("SELECT ID FROM T", timeout_s=2.5)
+
+    assert driver.connections[-1].call_timeout == 500
 
 
 def test_timeout_covers_the_fetches_as_well_as_the_execute(
