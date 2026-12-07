@@ -36,10 +36,16 @@ A row stamped with a different embedding model than the current one counts as
 changed, since its text matching says nothing about its vector. A row with no
 stamp is taken to be current, which is a blind spot: rows written before the
 stamp existed carry none, so after a model switch they are not re-embedded.
-Delete the database's embeddings once (the ingest delete) to rebuild them under
-the new model. Every writer of catalog rows must call
+Rebuild them under the new model with ``python -m
+auto_ontology.utils.rebuild_catalog_embeddings <database_name> --force``, which re-embeds
+every Table/Column row and touches nothing else. (The ingest delete is not that:
+it removes the catalog and the user-authored semantic layer too.) Every writer of catalog rows must call
 :func:`~auto_ontology.utils.embedding.stamp_embed_model`, or it hides the next
 model change the same way.
+
+Two syncs of one database never overlap (a Postgres advisory lock): one that read
+the catalog before the other added a node, then read the vectors after, would
+take the new node's vector for a removed one and delete it.
 
 A changed row is replaced without a gap: the new row is written first (upsert),
 and only then are the older copies of that node deleted, so a crash between the
@@ -49,12 +55,17 @@ node.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterator
+
+import psycopg
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
+from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.utils.embedding import (
     EmbedParams,
     batch_embed_chunks,
@@ -88,8 +99,13 @@ def diff_rows(
     wanted: list[dict[str, Any]],
     stored: dict[str, list[tuple[str, str | None]]],
     embed_model: str,
+    *,
+    force: bool = False,
 ) -> EmbedDiff:
-    """Split *wanted* rows against *stored* ones into embed / replace / remove."""
+    """Split *wanted* rows against *stored* ones into embed / replace / remove.
+
+    With *force* every wanted row is embedded, and replaces its stored one.
+    """
     to_embed: list[dict[str, Any]] = []
     replaced: set[str] = set()
     unchanged = 0
@@ -109,7 +125,7 @@ def diff_rows(
         text = str(row.get("text", "")).strip()
         clean = len(existing) == 1 and (existing[0][0] or "").strip() == text
         current = all(model in (None, embed_model) for _, model in existing)
-        if clean and current:
+        if clean and current and not force:
             unchanged += 1
             continue
         replaced.add(node_id)
@@ -123,8 +139,39 @@ def diff_rows(
     )
 
 
-def sync_catalog_embeddings(database_name: str, params: EmbedParams) -> int:
-    """Embed what changed in *database_name*'s catalog; returns rows written."""
+def _lock_key(database_name: str) -> int:
+    """A stable signed 64-bit key for *database_name*'s advisory lock."""
+    digest = hashlib.sha256(f"catalog-embed:{database_name}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+@contextmanager
+def _database_lock(database_name: str) -> Iterator[None]:
+    """Hold *database_name*'s sync lock, waiting for a sync already running.
+
+    A session-level advisory lock on a connection of its own, so it spans the
+    process boundary (the scheduler and a connection-triggered ingest share a
+    process, but a second service replica would not). Closing the connection
+    releases it even if the holder dies.
+    """
+    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
+        conn.execute("SELECT pg_advisory_lock(%s)", (_lock_key(database_name),))
+        yield
+
+
+def sync_catalog_embeddings(
+    database_name: str, params: EmbedParams, *, force: bool = False
+) -> int:
+    """Embed what changed in *database_name*'s catalog; returns rows written.
+
+    With *force*, re-embed every row regardless: the way to rebuild the vectors
+    under a new embedding model without touching the catalog.
+    """
+    with _database_lock(database_name):
+        return _sync(database_name, params, force=force)
+
+
+def _sync(database_name: str, params: EmbedParams, *, force: bool) -> int:
     tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
     if tables_df.empty:
         # An empty catalog is a failed or empty extract far more often than a
@@ -161,6 +208,7 @@ def sync_catalog_embeddings(database_name: str, params: EmbedParams) -> int:
         wanted,
         vdb.fetch_rows_for_diff(database_name, _LABELS),
         params.model_name,
+        force=force,
     )
     logger.info(
         "Catalog embeddings for %s: %d new or changed, %d removed, %d unchanged",

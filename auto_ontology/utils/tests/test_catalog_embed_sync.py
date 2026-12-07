@@ -133,6 +133,14 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     return {r["metadata"]["id"]: [(r["text"], MODEL)] for r in rows.to_dict("records")}
 
 
+@pytest.fixture(autouse=True)
+def _no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lock opens its own connection; its behaviour has its own test."""
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(mod, "_database_lock", lambda database_name: nullcontext())
+
+
 def _params() -> Any:
     return SimpleNamespace(model_name=MODEL)
 
@@ -301,3 +309,28 @@ def test_a_node_built_twice_is_embedded_once(
     mod.sync_catalog_embeddings("db", _params())
 
     assert sorted(vdb.written) == sorted(set(vdb.written))
+
+
+def test_force_re_embeds_rows_that_have_not_changed() -> None:
+    stored = {"a": [("t", MODEL)], "b": [("x", MODEL)]}
+
+    diff = diff_rows([_row("a", "t")], stored, MODEL, force=True)
+
+    assert [r["metadata"]["id"] for r in diff.to_embed] == ["a"]
+    assert diff.replaced == {"a"}
+    assert diff.unchanged == 0
+    # Forcing rebuilds what exists; a node that is gone is still just removed.
+    assert diff.removed == {"b"}
+
+
+def test_force_re_embeds_the_whole_catalog(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    written = mod.sync_catalog_embeddings("db", _params(), force=True)
+
+    assert written == len(catalog)
+    assert sorted(vdb.superseded[0]) == sorted(catalog)
