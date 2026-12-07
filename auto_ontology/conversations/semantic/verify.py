@@ -706,6 +706,7 @@ def build_denials(
     report: CitationReport,
     turns: Mapping[int, str],
     already: Sequence[NodeDraft] = (),
+    anchors: Mapping[int, str | None] | None = None,
 ) -> list[NodeDraft]:
     """A statement node for every retraction the citation check found.
 
@@ -720,6 +721,11 @@ def build_denials(
     *already* is the graph's existing nodes, used only to stay out of the
     extractor's way. A turn that produced a statement of its own has been
     handled; repairing it again writes the retraction twice.
+
+    *anchors* is each turn's ``time_anchor``, so a retraction is dated by the
+    turn that made it, as an extracted statement is by its earliest turn.
+    Without it the node is undated, and a recorded-time cutoff can only
+    exclude it.
 
     The hole this fills is the one defect the rest of the pipeline cannot touch.
     A wrong edge can be dropped and a wrong citation detached, but a claim the
@@ -872,6 +878,7 @@ def build_denials(
                 turn_indexes={item.turn_index},
                 verified_turn_indexes={item.turn_index},
                 evidence=result.evidence.strip(),
+                time_anchor=(anchors or {}).get(item.turn_index),
             )
         )
         answered.add(id(claim))
