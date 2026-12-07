@@ -74,6 +74,9 @@ class InteractiveSessionState:
     # ``==`` (BIRD-Interact): keep float casts on the numeric side and let the one
     # debug retry switch float <-> numeric output. Off for everyone else.
     numeric_type_alignment: bool = False
+    # Opt-in for callers whose checker compares result columns (BIRD-Interact):
+    # SQL generation projects only the requested columns, in the asked order.
+    shorten_answer: bool = False
     # Callers that already refine evidence can disable the text-to-SQL graph's
     # second evidence-refinement pass.
     skip_evidence_refinement: bool = False

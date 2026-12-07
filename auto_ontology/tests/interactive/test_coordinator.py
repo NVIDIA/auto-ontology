@@ -236,6 +236,25 @@ def test_sql_generation_includes_raw_clarifications_in_evidence():
     )
     assert "out of scope" not in payload["evidence"]
     assert "generated evidence" in payload["evidence"]
+    assert payload["shorten_answer"] is False
+
+
+def test_sql_generation_passes_shorten_answer_through():
+    sess = _make_session(connectors=[], shorten_answer=True)
+
+    with (
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator.generate_evidence",
+            return_value="",
+        ),
+        patch(
+            "auto_ontology.retrieval.text_to_sql.main.get_agent_response_with_state",
+            return_value={"sql_code": "SELECT 1"},
+        ) as mock_generate,
+    ):
+        _run_sql_generation(sess)
+
+    assert mock_generate.call_args.args[0]["shorten_answer"] is True
 
 
 # ── numeric type retry on a wrong-answer debug turn ─────────────────────────
@@ -477,6 +496,14 @@ def test_create_session_leaves_alignment_off_by_default():
 
 def test_create_session_can_opt_in_to_alignment():
     assert _new_session(numeric_type_alignment=True).numeric_type_alignment is True
+
+
+def test_create_session_leaves_shorten_answer_off_by_default():
+    assert _new_session().shorten_answer is False
+
+
+def test_create_session_can_opt_in_to_shorten_answer():
+    assert _new_session(shorten_answer=True).shorten_answer is True
 
 
 def test_first_submit_records_which_numeric_type_it_returned():

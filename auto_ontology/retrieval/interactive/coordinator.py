@@ -333,6 +333,7 @@ def _run_sql_generation(session: InteractiveSessionState) -> str:
         # The grader compares numbers exactly, so a float and a numeric holding
         # the same value disagree: keep our explicit casts on the numeric side.
         "numeric_type_alignment": session.numeric_type_alignment,
+        "shorten_answer": session.shorten_answer,
         # The interactive grader scores SQL, so neither a prediction nor an
         # answer to an information question without SQL is ever an answer.
         "prediction": False,
@@ -568,6 +569,7 @@ def create_session(
     external_kb_children_map: dict | None = None,
     skip_evidence_refinement: bool = False,
     numeric_type_alignment: bool = False,
+    shorten_answer: bool = False,
     column_meanings: str = "",
 ) -> InteractiveSessionState:
     return InteractiveSessionState(
@@ -583,6 +585,7 @@ def create_session(
         external_kb_children_map=external_kb_children_map or {},
         skip_evidence_refinement=skip_evidence_refinement,
         numeric_type_alignment=numeric_type_alignment,
+        shorten_answer=shorten_answer,
         data_retriever=data_retriever,
         semantic_retriever=semantic_retriever,
         connectors=connectors,
