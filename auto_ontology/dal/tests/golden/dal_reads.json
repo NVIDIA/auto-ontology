@@ -1595,7 +1595,7 @@
       },
       {
         "data_type": "numeric",
-        "description": null,
+        "description": "Total payment amount attributed to this film.",
         "distinct_values": null,
         "fk_target_col_id": null,
         "id": "<col:pagila.analytics.film_performance.revenue>",
@@ -2861,6 +2861,24 @@
     ],
     "datasources.fetch_all_tables_without_term": [
       {
+        "description": "Hierarchical category rollup; parent_rollup_id is self-referencing.",
+        "id": "<table:pagila.analytics.category_rollup>",
+        "name": "category_rollup",
+        "pk": [
+          "category_rollup_id"
+        ],
+        "schema_name": "analytics"
+      },
+      {
+        "description": "Per-film rental rollup. Cross-schema FK into public.film.",
+        "id": "<table:pagila.analytics.film_performance>",
+        "name": "film_performance",
+        "pk": [
+          "film_performance_id"
+        ],
+        "schema_name": "analytics"
+      },
+      {
         "description": null,
         "id": "<table:chinook.main.Album>",
         "name": "Album",
@@ -2950,24 +2968,6 @@
           "TrackId"
         ],
         "schema_name": "main"
-      },
-      {
-        "description": null,
-        "id": "<table:pagila.analytics.category_rollup>",
-        "name": "category_rollup",
-        "pk": [
-          "category_rollup_id"
-        ],
-        "schema_name": "analytics"
-      },
-      {
-        "description": null,
-        "id": "<table:pagila.analytics.film_performance>",
-        "name": "film_performance",
-        "pk": [
-          "film_performance_id"
-        ],
-        "schema_name": "analytics"
       },
       {
         "description": null,
@@ -3512,26 +3512,6 @@
       },
       {
         "description": "",
-        "id": "<table:pagila.analytics.category_rollup>",
-        "name": "category_rollup",
-        "pk": [
-          "category_rollup_id"
-        ],
-        "query_count": 0,
-        "schema_name": "analytics"
-      },
-      {
-        "description": "",
-        "id": "<table:pagila.analytics.film_performance>",
-        "name": "film_performance",
-        "pk": [
-          "film_performance_id"
-        ],
-        "query_count": 0,
-        "schema_name": "analytics"
-      },
-      {
-        "description": "",
         "id": "<table:pagila.analytics.top_films>",
         "name": "top_films",
         "pk": [],
@@ -3754,6 +3734,26 @@
         ],
         "query_count": 0,
         "schema_name": "public"
+      },
+      {
+        "description": "Hierarchical category rollup; parent_rollup_id is self-referencing.",
+        "id": "<table:pagila.analytics.category_rollup>",
+        "name": "category_rollup",
+        "pk": [
+          "category_rollup_id"
+        ],
+        "query_count": 0,
+        "schema_name": "analytics"
+      },
+      {
+        "description": "Per-film rental rollup. Cross-schema FK into public.film.",
+        "id": "<table:pagila.analytics.film_performance>",
+        "name": "film_performance",
+        "pk": [
+          "film_performance_id"
+        ],
+        "query_count": 0,
+        "schema_name": "analytics"
       }
     ],
     "datasources.fetch_table_by_id": {
@@ -6248,7 +6248,7 @@
           "columns_count": 5,
           "database_id": "<db:pagila>",
           "database_name": "pagila",
-          "description": null,
+          "description": "Hierarchical category rollup; parent_rollup_id is self-referencing.",
           "id": "<table:pagila.analytics.category_rollup>",
           "name": "category_rollup",
           "relationship_count": 1,
@@ -6270,7 +6270,7 @@
           "columns_count": 5,
           "database_id": "<db:pagila>",
           "database_name": "pagila",
-          "description": null,
+          "description": "Per-film rental rollup. Cross-schema FK into public.film.",
           "id": "<table:pagila.analytics.film_performance>",
           "name": "film_performance",
           "relationship_count": 1,
