@@ -71,20 +71,13 @@ const rowClassName = (selected: boolean) =>
 	}`;
 
 export type SettingsNavProps = {
-	/**
-	 * Connections come from the CONNECTION_STRINGS env var, so they are fixed by
-	 * config and the section is dropped. Resolved by the server layout rather
-	 * than fetched here: a client-side lookup rendered the link for as long as
-	 * the request took, then took it away again.
-	 */
-	connectionsEnvManaged: boolean;
 	/** Icon-only rail with a divider between sections, for the collapsed panel. */
 	collapsed?: boolean;
 };
 
 // The whole Settings section is admin-only (gated in app/settings/layout.tsx),
 // so no per-item role checks are needed here.
-export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: SettingsNavProps) => {
+export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 	const pathname = usePathname();
 
 	const sections: NavSection[] = [
@@ -102,7 +95,7 @@ export const SettingsNav = ({ connectionsEnvManaged, collapsed = false }: Settin
 		{
 			title: 'System Configurations',
 			items: [
-				...(connectionsEnvManaged ? [] : [CONNECTIONS_NAV_ITEM]),
+				CONNECTIONS_NAV_ITEM,
 				SEMANTIC_INPUT_NAV_ITEM,
 				CONFIGURATION_NAV_ITEM,
 				THEMES_NAV_ITEM,
