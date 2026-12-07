@@ -176,6 +176,29 @@ def test_unsafe_shapes_are_left_alone(sql: str, kinds: list) -> None:
     assert flip_numeric_output_types(sql, "postgres", kinds, "numeric") is None
 
 
+def test_count_star_does_not_block_flipping_other_columns() -> None:
+    flipped = flip_numeric_output_types(
+        "SELECT COUNT(*) AS n, amount FROM t",
+        "postgres",
+        [None, "float"],
+        "numeric",
+    )
+    assert flipped == "SELECT COUNT(*) AS n, CAST(amount AS DECIMAL) FROM t"
+
+
+def test_grouped_count_star_and_float_metric_are_flipped() -> None:
+    flipped = flip_numeric_output_types(
+        "SELECT region, COUNT(*) AS n, AVG(amount) AS m FROM t GROUP BY region",
+        "postgres",
+        [None, None, "float"],
+        "numeric",
+    )
+    assert flipped == (
+        "SELECT region, COUNT(*) AS n, CAST(AVG(amount) AS DECIMAL) AS m "
+        "FROM t GROUP BY region"
+    )
+
+
 def test_flip_is_postgres_only() -> None:
     assert (
         flip_numeric_output_types("SELECT a FROM t", "sqlite", ["float"], "numeric")

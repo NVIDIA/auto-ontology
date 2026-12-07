@@ -265,6 +265,21 @@ def opposite_target(first_submit_kind: NumericKind) -> TargetType:
     return "double" if first_submit_kind == "decimal" else "numeric"
 
 
+def _is_star_projection(projection: exp.Expression) -> bool:
+    """Whether *projection* is itself a bare ``*`` / ``t.*`` star.
+
+    Only the (unaliased) projection itself counts: a ``Star`` nested inside
+    another expression, e.g. ``COUNT(*)``, is not a star projection and must
+    not block flipping the other output columns.
+    """
+    inner = projection.this if isinstance(projection, exp.Alias) else projection
+    while isinstance(inner, exp.Paren):
+        inner = inner.this
+    return isinstance(inner, exp.Star) or (
+        isinstance(inner, exp.Column) and isinstance(inner.this, exp.Star)
+    )
+
+
 def flip_numeric_output_types(
     sql: str,
     dialect: Optional[str],
@@ -277,8 +292,8 @@ def flip_numeric_output_types(
     columns for ``numeric``, ``"decimal"`` columns for ``double``); aliases are
     kept. Returns ``None`` — "leave the SQL alone" — when the shape is not safe
     to edit by position: not Postgres, not a plain ``SELECT`` (set operations),
-    a ``*`` projection, a projection count that does not match *kinds*, or no
-    column that needs converting.
+    a bare ``*`` projection (``COUNT(*)`` is not one), a projection count that
+    does not match *kinds*, or no column that needs converting.
     """
     if not _is_postgres(dialect) or not sql.strip():
         return None
@@ -288,7 +303,7 @@ def flip_numeric_output_types(
     projections = tree.expressions
     if not projections or len(projections) != len(kinds):
         return None
-    if any(projection.find(exp.Star) is not None for projection in projections):
+    if any(_is_star_projection(projection) for projection in projections):
         return None
 
     convert_from: NumericKind = "float" if target == "numeric" else "decimal"
