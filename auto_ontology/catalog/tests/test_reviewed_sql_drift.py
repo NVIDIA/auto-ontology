@@ -405,7 +405,8 @@ def test_a_reset_source_still_refuses_its_stale_reviewed_sql(
     ctx, _ = world.retrieve(shop, "Active")
     message, result = submit(ctx, original)
     assert result is None and f"{world.prefix} Active" in message
-    assert "table orders is no longer in the catalog" in message
+    assert "source was reset" in message
+    assert "no longer in the catalog" not in message
 
 
 def test_a_reset_definition_recertifies_without_editing_its_sql(

@@ -16,6 +16,7 @@ from sqlalchemy import (
     column,
     func,
     literal,
+    null,
     or_,
     select,
     update,
@@ -378,11 +379,20 @@ def incompatible_reviewed_sql(database_name: str, sql: str) -> list[str]:
 
     A copy is the same statement up to :func:`expression_hash`. Matched on the
     source's name, so reviews from before a reset of that source still count.
+    A reset source comes back with new catalog ids, so its bindings, matched
+    by id, would all read as dropped; such a review gets a neutral reason.
     Returns one problem per matching saved definition; empty when none match.
     """
+    source_reset = ~(
+        select(1).where(s.catalog_database.c.id == _review.c.database_id).exists()
+    )
     drift = _drifted_bindings(detail=True).scalar_subquery()
     rows = store().query_read(
-        select(_attribute.c.name, drift.label("drift"))
+        select(
+            _attribute.c.name,
+            case((source_reset, null()), else_=drift).label("drift"),
+            source_reset.label("reset"),
+        )
         .select_from(
             _review.join(_attribute, _attribute.c.id == _review.c.attribute_id)
         )
@@ -395,11 +405,19 @@ def incompatible_reviewed_sql(database_name: str, sql: str) -> list[str]:
     )
     problems = []
     for row in rows:
+        if row["reset"]:
+            problems.append(
+                f"This SQL repeats the saved definition {row['name']!r}, whose "
+                "source was reset; the definition has not been reviewed since. "
+                "Check it against the tables and columns shown in the current "
+                "catalog."
+            )
+            continue
         changes = sorted({_describe_drift(b) for b in row["drift"] or []})
         reason = (
             "; ".join(changes)
             if changes
-            else "a source refresh or reset flagged it and it has not been reviewed since"
+            else "a source refresh flagged it and it has not been reviewed since"
         )
         problems.append(
             f"This SQL repeats the saved definition {row['name']!r}, which is "
