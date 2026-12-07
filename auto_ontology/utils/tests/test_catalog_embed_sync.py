@@ -410,3 +410,41 @@ def test_a_strict_sync_of_tables_without_columns_fails(
 
     with pytest.raises(mod.IncompleteSyncError, match="no columns"):
         mod.sync_catalog_embeddings("db", _params(), strict=True)
+
+
+def _unstamped(catalog: dict[str, list]) -> dict[str, list]:
+    return {k: [(text, None, rid) for text, _, rid in v] for k, v in catalog.items()}
+
+
+def test_unstamped_rows_are_warned_about_once_per_database(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _use(monkeypatch, _Vdb(_unstamped(catalog)))
+    _embed_everything(monkeypatch)
+    monkeypatch.setattr(mod, "_warned_unstamped", set())
+
+    with caplog.at_level("WARNING", logger=mod.logger.name):
+        mod.sync_catalog_embeddings("db", _params())
+        mod.sync_catalog_embeddings("db", _params())
+
+    warnings = [r.getMessage() for r in caplog.records if "no embed_model" in r.message]
+    assert len(warnings) == 1
+    assert "4 embedding row(s) of db" in warnings[0]
+    assert "rebuild_catalog_embeddings db --force" in warnings[0]
+
+
+def test_stamped_rows_are_not_warned_about(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _use(monkeypatch, _Vdb(catalog))
+    _embed_everything(monkeypatch)
+    monkeypatch.setattr(mod, "_warned_unstamped", set())
+
+    with caplog.at_level("WARNING", logger=mod.logger.name):
+        mod.sync_catalog_embeddings("db", _params())
+
+    assert not [r for r in caplog.records if "no embed_model" in r.message]

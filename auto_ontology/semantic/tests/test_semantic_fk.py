@@ -10,6 +10,7 @@ import json
 import logging
 from collections.abc import Iterator
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -1702,3 +1703,27 @@ def test_declared_fk_into_a_not_useful_column_is_not_inferred_elsewhere() -> Non
     find_attr.assert_not_called()
     retriever.assert_not_called()
     merge.assert_not_called()
+
+
+def test_build_retriever_reads_embed_settings_when_called(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Settings resolve per call, not at import (`python -m` loads `.env` after)."""
+    monkeypatch.setattr(semantic_fk, "get_semantic_vdb", lambda: MagicMock())
+    monkeypatch.setattr(
+        semantic_fk,
+        "get_embed_params",
+        lambda: SimpleNamespace(
+            model_name="m", embed_invoke_url="http://e", api_key=""
+        ),
+    )
+    assert semantic_fk._build_retriever("db") is None
+
+    monkeypatch.setattr(
+        semantic_fk,
+        "get_embed_params",
+        lambda: SimpleNamespace(
+            model_name="m", embed_invoke_url="http://e", api_key="k"
+        ),
+    )
+    assert semantic_fk._build_retriever("db") is not None

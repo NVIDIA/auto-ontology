@@ -76,6 +76,10 @@ logger = logging.getLogger(__name__)
 
 _LABELS = [Labels.TABLE, Labels.COLUMN]
 
+# Databases already warned about unstamped rows, so a long-lived scheduler
+# says it once per process rather than on every ingest.
+_warned_unstamped: set[str] = set()
+
 
 @dataclass(frozen=True)
 class EmbedDiff:
@@ -149,6 +153,30 @@ class IncompleteSyncError(RuntimeError):
         self.retryable = retryable
 
 
+def _warn_unstamped(
+    database_name: str, stored: dict[str, list[tuple[str, str | None, str]]]
+) -> None:
+    """Say once per process that unstamped rows hide a later model switch.
+
+    Rows written before the stamp existed count as current, so after the
+    embedding model changes they are not detected as stale.
+    """
+    unstamped = sum(
+        1 for rows in stored.values() for _, model, _ in rows if model is None
+    )
+    if not unstamped or database_name in _warned_unstamped:
+        return
+    _warned_unstamped.add(database_name)
+    logger.warning(
+        "%d embedding row(s) of %s have no embed_model stamp; if the embedding "
+        "model has changed or will change, run "
+        "python -m auto_ontology.utils.rebuild_catalog_embeddings %s --force",
+        unstamped,
+        database_name,
+        database_name,
+    )
+
+
 def _nothing_to_sync(reason: str, strict: bool) -> int:
     """Leave the embeddings alone because the catalog read is not to be trusted.
 
@@ -208,12 +236,10 @@ def sync_catalog_embeddings(
     stamp_embed_model(wanted, params)
 
     vdb = get_data_vdb()
-    diff = diff_rows(
-        wanted,
-        vdb.fetch_rows_for_diff(database_name, _LABELS),
-        params.model_name,
-        force=force,
-    )
+    stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+    if not force:
+        _warn_unstamped(database_name, stored)
+    diff = diff_rows(wanted, stored, params.model_name, force=force)
     logger.info(
         "Catalog embeddings for %s: %d new or changed, %d removed, %d unchanged",
         database_name,
