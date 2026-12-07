@@ -75,6 +75,24 @@ export const MembersSelect = ({
 		);
 	};
 
+	// Arrow keys, Home and End move focus between the bulk buttons and the options.
+	const moveOptionFocus = (event: React.KeyboardEvent<HTMLDivElement>) => {
+		if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+		const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('button')];
+		if (rows.length === 0) return;
+		event.preventDefault();
+		const at = rows.indexOf(document.activeElement as HTMLElement);
+		const next =
+			event.key === 'Home'
+				? 0
+				: event.key === 'End'
+					? rows.length - 1
+					: event.key === 'ArrowDown'
+						? Math.min(at + 1, rows.length - 1)
+						: Math.max(at - 1, 0);
+		rows[next]?.focus();
+	};
+
 	return (
 		<div id={id} className="flex flex-wrap items-center gap-2">
 			{chosen.map((member) => (
@@ -106,7 +124,7 @@ export const MembersSelect = ({
 			>
 				{() => (
 					<div className="flex flex-col">
-						<div className="flex items-center gap-2 border-b border-[var(--color-menu-divider)] py-1 pr-2 pl-4">
+						<div className="flex items-center gap-2 border-b border-[var(--color-menu-divider)] py-1 pr-2 pl-4 focus-within:ring-2 focus-within:ring-[var(--color-action)] focus-within:ring-inset">
 							<input
 								value={query}
 								onChange={(event) => setQuery(event.target.value)}
@@ -124,7 +142,9 @@ export const MembersSelect = ({
 						<div
 							className="max-h-80 overflow-y-auto pb-1.5"
 							role="listbox"
+							aria-label="Members"
 							aria-multiselectable
+							onKeyDown={moveOptionFocus}
 						>
 							{sections.length === 0 ? (
 								<p className="px-4 py-2 text-sm text-disabled">No matches</p>
@@ -139,6 +159,9 @@ export const MembersSelect = ({
 										<button
 											type="button"
 											onClick={() => toggleAll(section.rows)}
+											aria-pressed={section.rows.every((row) =>
+												value.includes(row.id),
+											)}
 											className={ROW_CLASS_NAME}
 										>
 											<span className="inline-flex min-w-0 items-center gap-1">

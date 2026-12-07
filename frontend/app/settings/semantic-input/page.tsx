@@ -28,9 +28,10 @@ type CustomPromptsSectionProps = {
 	subtitle: string;
 	prompts: Prompt[];
 	loading: boolean;
-	onCreate: (content: string) => Promise<void>;
-	onUpdate: (id: string, content: string) => Promise<void>;
-	onDelete: (id: string) => Promise<void>;
+	/** Each resolves true when the write went through, so the editor stays open on false. */
+	onCreate: (content: string) => Promise<boolean>;
+	onUpdate: (id: string, content: string) => Promise<boolean>;
+	onDelete: (id: string) => Promise<boolean>;
 };
 
 const acronymColumns = (
@@ -308,8 +309,10 @@ const CustomPromptsSection = ({
 	const [editing, setEditing] = useState(false);
 	const [draft, setDraft] = useState('');
 	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
 
 	const handleButtonClick = () => {
+		setSaveError(null);
 		setDraft(hasPrompts ? prompts[0].content : '');
 		setEditing(true);
 	};
@@ -319,18 +322,20 @@ const CustomPromptsSection = ({
 		// repeated delete fails: the prompt is already gone).
 		if (saving) return;
 		setSaving(true);
+		setSaveError(null);
 		try {
 			const trimmed = draft.trim();
+			let ok = true;
 			if (hasPrompts) {
-				if (trimmed) {
-					await onUpdate(prompts[0].id, trimmed);
-				} else {
-					await onDelete(prompts[0].id);
-				}
+				ok = trimmed
+					? await onUpdate(prompts[0].id, trimmed)
+					: await onDelete(prompts[0].id);
 			} else if (trimmed) {
-				await onCreate(trimmed);
+				ok = await onCreate(trimmed);
 			}
-			setEditing(false);
+			// Stays open on a failed write, with the draft, so nothing typed is lost.
+			if (ok) setEditing(false);
+			else setSaveError('The prompt could not be saved. Try again.');
 		} finally {
 			setSaving(false);
 		}
@@ -397,6 +402,7 @@ const CustomPromptsSection = ({
 				icon={IconName.Pencil}
 				title={hasPrompts ? 'Edit Custom Prompt' : 'Add Custom Prompt'}
 				submitLabel="Save"
+				error={saveError ?? undefined}
 				onSubmit={handleSave}
 				canSubmit={!saving && (hasPrompts || draft.trim() !== '')}
 			>
@@ -446,33 +452,39 @@ export default function SemanticInputSettingsPage() {
 		};
 	}, []);
 
-	const handleCreate = async (content: string) => {
+	const handleCreate = async (content: string): Promise<boolean> => {
 		try {
 			setError(null);
 			const created = await promptsApi.create({ content });
 			setPrompts((prev) => [created, ...prev]);
+			return true;
 		} catch {
 			setError('Failed to create custom prompt.');
+			return false;
 		}
 	};
 
-	const handleUpdate = async (id: string, content: string) => {
+	const handleUpdate = async (id: string, content: string): Promise<boolean> => {
 		try {
 			setError(null);
 			const updated = await promptsApi.update(id, { content });
 			setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+			return true;
 		} catch {
 			setError('Failed to save custom prompt.');
+			return false;
 		}
 	};
 
-	const handleDelete = async (id: string) => {
+	const handleDelete = async (id: string): Promise<boolean> => {
 		try {
 			setError(null);
 			await promptsApi.delete(id);
 			setPrompts((prev) => prev.filter((p) => p.id !== id));
+			return true;
 		} catch {
 			setError('Failed to delete custom prompt.');
+			return false;
 		}
 	};
 

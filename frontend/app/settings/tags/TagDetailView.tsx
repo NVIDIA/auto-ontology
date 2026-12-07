@@ -261,7 +261,8 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 	const [draftName, setDraftName] = useState('');
 	// Items taken off the tag in this edit session. Nothing is sent until Save,
 	// so Discard really does leave the tag as it was.
-	const [removed, setRemoved] = useState<Set<string>>(new Set());
+	// Kept whole, not just as keys, so a Save still reaches items staged on another page.
+	const [removed, setRemoved] = useState<Map<string, TagItem>>(new Map());
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const [confirmDelete, setConfirmDelete] = useState(false);
@@ -280,7 +281,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 	const startEditing = () => {
 		if (tag == null) return;
 		setDraftName(tag.name);
-		setRemoved(new Set());
+		setRemoved(new Map());
 		setSaveError(null);
 		setEditing(true);
 	};
@@ -288,7 +289,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 	const stopEditing = () => {
 		if (saving) return;
 		setEditing(false);
-		setRemoved(new Set());
+		setRemoved(new Map());
 		setSaveError(null);
 	};
 
@@ -308,7 +309,8 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 			void invalidateTagVocabulary(queryClient);
 		}
 
-		const pending = items.filter((item) => removed.has(itemKey(item)));
+		const pending = [...removed.values()];
+		const pendingOnPage = items.filter((item) => removed.has(itemKey(item))).length;
 		const results = await Promise.all(
 			pending.map((item) => tagsApi.detach(tag.id, item.type, item.id)),
 		);
@@ -316,7 +318,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		if (pending.length > 0) {
 			void invalidateTagVocabulary(queryClient);
 			// Taking every row off the last page leaves it empty: step back to the one before.
-			if (pending.length >= items.length && page > 1) {
+			if (pendingOnPage >= items.length && page > 1) {
 				setPageState({ key: listingKey, page: page - 1 });
 			} else {
 				reload();
@@ -324,14 +326,14 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		}
 		const failed = results.filter((r) => r.error).length;
 		if (failed > 0) {
-			setRemoved(new Set());
+			setRemoved(new Map());
 			setSaveError(
 				`${failed} item${failed === 1 ? '' : 's'} could not be removed from the tag.`,
 			);
 			return;
 		}
 		setEditing(false);
-		setRemoved(new Set());
+		setRemoved(new Map());
 	};
 
 	const handleConfirmDelete = async () => {
@@ -383,7 +385,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 								type="button"
 								disabled={saving}
 								onClick={() =>
-									setRemoved((prev) => new Set(prev).add(itemKey(item)))
+									setRemoved((prev) => new Map(prev).set(itemKey(item), item))
 								}
 								aria-label={`Remove ${item.name} from tag`}
 							>
@@ -528,8 +530,16 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 					) : null}
 
 					{!itemsLoading && itemsError != null && items.length === 0 ? (
-						<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-							{itemsError}
+						<div className="flex items-center justify-between gap-3 rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+							<span>{itemsError}</span>
+							<Button
+								theme={ButtonTheme.Outline}
+								size={Size.SMALL}
+								type="button"
+								onClick={reload}
+							>
+								Retry
+							</Button>
 						</div>
 					) : null}
 

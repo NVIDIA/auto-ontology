@@ -18,7 +18,7 @@ export const userPhotoUrl = (user: {
 	if (!user.image) return null;
 	// A photo held as a data URL is served from the endpoint; an address the account
 	// holds (an HTTPS image from the sign-in provider) is already light, so it is used as is.
-	return user.image.startsWith('data:')
+	return /^data:/i.test(user.image)
 		? `/api/users/${encodeURIComponent(user.id)}/photo?v=${user.updatedAt.getTime()}`
 		: user.image;
 };

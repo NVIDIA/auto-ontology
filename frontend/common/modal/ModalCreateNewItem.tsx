@@ -10,6 +10,7 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { Modal } from './Modal';
 import { Icon, IconName } from '@/common/icons';
 import { Text } from '@/common/Text';
+import { Spinner } from '@/common/Spinner';
 import { TextVariant } from '@/enums/text';
 
 export type ModalSecondaryAction = {
@@ -78,7 +79,7 @@ export const ModalCreateNewItem = ({
 			{error ? (
 				<div role="alert" className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.StatusError} className="h-6 w-6 shrink-0" aria-hidden />
-					<Text variant={TextVariant.Body} text={error} />
+					<Text variant={TextVariant.Body} text={error} focusable />
 				</div>
 			) : (
 				<span />
@@ -107,11 +108,11 @@ export const ModalCreateNewItem = ({
 					loading={submitting}
 					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}
-					iconPosition={
-						submitLabel.startsWith('Save') && !submitting ? 'left' : undefined
-					}
+					iconPosition={submitLabel.startsWith('Save') || submitting ? 'left' : undefined}
 				>
-					{submitLabel.startsWith('Save') && !submitting ? (
+					{submitting ? (
+						<Spinner />
+					) : submitLabel.startsWith('Save') ? (
 						<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
 					) : null}
 					{submitLabel}
