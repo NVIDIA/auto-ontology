@@ -1,0 +1,290 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""An uploaded file becomes a searchable transcript, and stops being one.
+
+The file is parsed in memory into turns, never written to disk: the turns are
+what ingest stores and what a graph rebuild reads back, so the bytes have no
+later use. Two shapes are read, because they are what transcripts arrive in:
+
+* ``{"chat": [[message, ...], ...]}`` -- sessions of messages, BEAM's format,
+  where the session boundary is kept on every turn;
+* ``{"messages": [message, ...]}`` or a bare ``[message, ...]`` -- one flat
+  list, which is what most chat exports produce.
+
+A message is a ``role`` and a ``content``; roles are read as the library reads
+them (:mod:`auto_ontology.conversations.model`), and system or tool messages
+are skipped there.
+
+**The scope** is the catalog database the turns are written under, which is
+what chat searches them from. A name that matches an existing database,
+ignoring case, attaches to it; anything else becomes a new scope named by the
+same rule a conversation id is. With no name given, the file's name is used.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import PurePosixPath
+from typing import Any
+
+from auto_ontology.conversations import (
+    Conversation,
+    Turn,
+    run_conversation_ingest,
+    turns_from_messages,
+    turns_from_sessions,
+)
+from auto_ontology.dal import conversation_uploads as uploads_dal
+from auto_ontology.dal.conversation_uploads import DeletedUpload
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "MAX_UPLOAD_BYTES",
+    "ConversationExistsError",
+    "IngestFailedError",
+    "InvalidUploadError",
+    "delete_conversation_upload",
+    "name_from",
+    "parse_transcript",
+    "resolve_conversation_id",
+    "resolve_scope",
+    "upload_conversation",
+]
+
+#: A 100K-token BEAM conversation is about 560 KB, so this admits transcripts
+#: well past a million tokens while refusing a file that is not one.
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+#: Postgres truncates identifiers at 63 bytes, and a scope name is used as one
+#: in places; keeping to that avoids two long names colliding after the cut.
+_MAX_NAME_CHARS = 63
+
+_NOT_A_NAME_CHAR = re.compile(r"[^a-z0-9]+")
+
+#: Stored with a failed upload. An embedding endpoint can answer with a whole
+#: HTML page; the row only needs enough to say what went wrong.
+_MAX_ERROR_CHARS = 500
+
+
+class InvalidUploadError(ValueError):
+    """The file or the names given with it cannot be ingested as they are."""
+
+
+class ConversationExistsError(Exception):
+    """The transcript is already in the scope and replacing was not asked for."""
+
+    def __init__(self, database_name: str, conversation_id: str) -> None:
+        self.database_name = database_name
+        self.conversation_id = conversation_id
+        super().__init__(
+            f"Conversation {conversation_id!r} already exists in {database_name!r}. "
+            "Upload again with replace=true to replace it."
+        )
+
+
+class IngestFailedError(Exception):
+    """The upload was recorded, and writing or embedding its turns failed."""
+
+    def __init__(self, upload: dict[str, Any]) -> None:
+        self.upload = upload
+        super().__init__(upload.get("error") or "Ingesting the conversation failed.")
+
+
+def parse_transcript(raw: bytes) -> list[Turn]:
+    """Read *raw* as one of the two accepted shapes and pair it into turns."""
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise InvalidUploadError("The file is not UTF-8 text.") from exc
+    except json.JSONDecodeError as exc:
+        raise InvalidUploadError(
+            f"The file is not valid JSON: {exc.msg} (line {exc.lineno})."
+        ) from exc
+
+    if isinstance(payload, Mapping) and "chat" in payload:
+        sessions = payload["chat"]
+        if not isinstance(sessions, list) or not all(
+            _is_message_list(session) for session in sessions
+        ):
+            raise InvalidUploadError(
+                "'chat' must be a list of sessions, each a list of messages "
+                "with 'role' and 'content'."
+            )
+        turns = turns_from_sessions(sessions)
+    else:
+        messages = payload.get("messages") if isinstance(payload, Mapping) else payload
+        if not _is_message_list(messages):
+            raise InvalidUploadError(
+                "Expected a 'chat' list of sessions, a 'messages' list, or a list "
+                "of messages, each with 'role' and 'content'."
+            )
+        turns = turns_from_messages(messages)
+
+    if not turns:
+        raise InvalidUploadError("The file has no user or assistant messages.")
+    return turns
+
+
+def _is_message_list(value: Any) -> bool:
+    return (
+        isinstance(value, Sequence)
+        and not isinstance(value, (str, bytes))
+        and all(isinstance(message, Mapping) and "role" in message for message in value)
+    )
+
+
+def name_from(value: str) -> str:
+    """*value* as a scope or conversation name: lower case, ``a-z0-9_`` only.
+
+    ``Support Chat (June)`` becomes ``support_chat_june``. Empty when nothing
+    usable is left, which the callers refuse.
+    """
+    name = _NOT_A_NAME_CHAR.sub("_", value.lower()).strip("_")
+    return name[:_MAX_NAME_CHARS].rstrip("_")
+
+
+def _file_stem(file_name: str) -> str:
+    # Browsers send a bare name, but some clients send the path they read from.
+    return PurePosixPath(file_name.replace("\\", "/")).stem
+
+
+def resolve_scope(requested: str | None, file_name: str) -> str:
+    """The scope the turns go under: an existing database, or a new name.
+
+    A requested name is first matched as given, so a database picked from a
+    list attaches even when its name would not survive :func:`name_from`.
+    """
+    requested = (requested or "").strip()
+    if requested:
+        existing = uploads_dal.find_database_name(requested)
+        if existing is not None:
+            return existing
+    name = name_from(requested or _file_stem(file_name))
+    if not name:
+        raise InvalidUploadError(
+            "Cannot make a scope name from "
+            f"{requested or file_name!r}; give database_name with letters or digits."
+        )
+    return uploads_dal.find_database_name(name) or name
+
+
+def resolve_conversation_id(requested: str | None, file_name: str) -> str:
+    """The transcript's id in its scope: the requested one, or the file's name."""
+    source = (requested or "").strip() or _file_stem(file_name)
+    name = name_from(source)
+    if not name:
+        raise InvalidUploadError(
+            f"Cannot make a conversation id from {source!r}; "
+            "give conversation_id with letters or digits."
+        )
+    return name
+
+
+def upload_conversation(
+    *,
+    raw: bytes,
+    file_name: str,
+    database_name: str | None,
+    conversation_id: str | None,
+    replace: bool,
+    uploaded_by: str | None,
+) -> dict[str, Any]:
+    """Parse, record, and ingest one transcript. Returns the upload row.
+
+    Everything that can be refused is checked before anything is written, so a
+    rejected file leaves no row and no scope behind. Once the row exists a
+    failure is recorded on it rather than unwinding it: the turns may be part
+    written, and a row saying so is what lets the upload be retried or deleted.
+    """
+    turns = parse_transcript(raw)
+    scope = resolve_scope(database_name, file_name)
+    transcript = resolve_conversation_id(conversation_id, file_name)
+    replacing = uploads_dal.conversation_exists(scope, transcript)
+    if replacing and not replace:
+        raise ConversationExistsError(scope, transcript)
+
+    upload = uploads_dal.start_upload(
+        database_name=scope,
+        conversation_id=transcript,
+        file_name=file_name,
+        size_bytes=len(raw),
+        uploaded_by=uploaded_by,
+    )
+    try:
+        if replacing:
+            _forget_graph(scope, transcript)
+        run_conversation_ingest(
+            Conversation(conversation_id=transcript, turns=tuple(turns)),
+            database_name=scope,
+        )
+    except Exception as exc:
+        logger.exception(
+            "Ingesting uploaded conversation %s into %s failed", transcript, scope
+        )
+        error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
+        raise IngestFailedError(
+            uploads_dal.fail_upload(upload["id"], error=error) or upload
+        ) from exc
+    return uploads_dal.finish_ingest(upload["id"], turns=len(turns)) or upload
+
+
+def _forget_graph(database_name: str, conversation_id: str) -> None:
+    """Drop the graph of a transcript about to be re-ingested.
+
+    Its nodes cite turns by index and a re-ingest renumbers them, so until a
+    rebuild the old graph would send retrieval to the wrong turns. No graph is
+    better than that one.
+    """
+    removed = uploads_dal.delete_conversation_graph(database_name, conversation_id)
+    _forget_vectors(database_name, conversation_id, include_turns=False)
+    logger.info(
+        "Dropped %d graph node(s) of %s/%s before re-ingesting it",
+        removed,
+        database_name,
+        conversation_id,
+    )
+
+
+def delete_conversation_upload(upload_id: str) -> DeletedUpload | None:
+    """Delete an upload, its turns, its graph and their vectors."""
+    deleted = uploads_dal.delete_upload(upload_id)
+    if deleted is not None:
+        _forget_vectors(
+            deleted.database_name, deleted.conversation_id, include_turns=True
+        )
+    return deleted
+
+
+def _forget_vectors(
+    database_name: str, conversation_id: str, *, include_turns: bool
+) -> None:
+    """Delete one transcript's vectors from each collection that holds them.
+
+    Logged rather than raised: the rows are already committed, so failing here
+    would report a delete that happened as one that did not.
+    """
+    from auto_ontology.vdb import (
+        get_conversation_semantic_vdb,
+        get_conversation_vdb,
+        get_one_hop_path_vdb,
+    )
+
+    factories = [get_conversation_semantic_vdb, get_one_hop_path_vdb]
+    if include_turns:
+        factories.insert(0, get_conversation_vdb)
+    for factory in factories:
+        try:
+            factory().delete_by_conversation(database_name, conversation_id)
+        except Exception:
+            logger.exception(
+                "Could not delete the %s vectors of %s/%s",
+                factory.__name__,
+                database_name,
+                conversation_id,
+            )

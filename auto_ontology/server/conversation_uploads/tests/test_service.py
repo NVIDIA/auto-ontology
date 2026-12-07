@@ -1,0 +1,366 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Reading an uploaded transcript, naming its scope, and the ingest around it.
+
+The store and the embedder are replaced: what is pinned here is what the
+service decides -- which shapes are transcripts, what a file is called once
+it is a scope, and that nothing is written for a file that is refused.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from auto_ontology.server.conversation_uploads import service
+
+CHAT = {
+    "conversation_id": "1",
+    "chat": [
+        [
+            {"role": "user", "content": "Plan the launch", "time_anchor": "March-1"},
+            {"role": "assistant", "content": "Here is a plan"},
+        ],
+        [
+            {"role": "user", "content": "Move it a week"},
+            {"role": "assistant", "content": "Moved"},
+        ],
+    ],
+}
+
+MESSAGES = [
+    {"role": "system", "content": "You are helpful"},
+    {"role": "user", "content": "Hi"},
+    {"role": "assistant", "content": "Hello"},
+]
+
+
+def _raw(payload: Any) -> bytes:
+    return json.dumps(payload).encode()
+
+
+# -- parse_transcript ---------------------------------------------------------
+
+
+def test_chat_sessions_keep_their_session_and_number_across_them() -> None:
+    turns = service.parse_transcript(_raw(CHAT))
+
+    assert [(t.index, t.session_index) for t in turns] == [(0, 0), (1, 1)]
+    assert turns[0].question == "Plan the launch"
+    assert turns[0].time_anchor == "March-1"
+
+
+@pytest.mark.parametrize("payload", [MESSAGES, {"messages": MESSAGES}])
+def test_a_flat_message_list_is_read_with_or_without_its_key(payload: Any) -> None:
+    turns = service.parse_transcript(_raw(payload))
+
+    # The system message is not something either party said.
+    assert [(t.question, t.answer) for t in turns] == [("Hi", "Hello")]
+
+
+def test_a_byte_order_mark_does_not_make_a_file_unreadable() -> None:
+    assert service.parse_transcript(b"\xef\xbb\xbf" + _raw(MESSAGES))
+
+
+@pytest.mark.parametrize(
+    ("raw", "says"),
+    [
+        (b"\xff\xfe", "UTF-8"),
+        (b"{not json", "not valid JSON"),
+        (_raw({"chat": "hello"}), "'chat' must be a list of sessions"),
+        (_raw({"chat": [[{"content": "no role"}]]}), "'chat' must be"),
+        (_raw({"rows": []}), "Expected a 'chat' list"),
+        (_raw("just a string"), "Expected a 'chat' list"),
+        (_raw([{"role": "system", "content": "x"}]), "no user or assistant"),
+    ],
+)
+def test_a_file_that_is_not_a_transcript_says_why(raw: bytes, says: str) -> None:
+    with pytest.raises(service.InvalidUploadError, match=says):
+        service.parse_transcript(raw)
+
+
+# -- names --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "name"),
+    [
+        ("Support Chat (June)", "support_chat_june"),
+        ("already_ok_1", "already_ok_1"),
+        ("  --Mixed__Case--  ", "mixed_case"),
+        ("###", ""),
+        ("a" * 70, "a" * 63),
+    ],
+)
+def test_name_from(value: str, name: str) -> None:
+    assert service.name_from(value) == name
+
+
+def test_a_cut_name_does_not_end_on_a_separator() -> None:
+    assert service.name_from("a" * 62 + " bc") == "a" * 62
+
+
+@pytest.fixture
+def databases(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The catalog's database names, matched as the DAL matches them."""
+    names: list[str] = []
+
+    def find(name: str) -> str | None:
+        return next((n for n in names if n.lower() == name.strip().lower()), None)
+
+    monkeypatch.setattr(service.uploads_dal, "find_database_name", find)
+    return names
+
+
+def test_the_scope_defaults_to_the_file_name(databases: list[str]) -> None:
+    assert (
+        service.resolve_scope(None, "Support Chat (June).json") == "support_chat_june"
+    )
+
+
+def test_a_picked_database_attaches_under_its_stored_spelling(
+    databases: list[str],
+) -> None:
+    databases.append("Sales DB")
+
+    assert service.resolve_scope("sales db", "x.json") == "Sales DB"
+
+
+def test_a_file_named_like_an_existing_database_attaches_to_it(
+    databases: list[str],
+) -> None:
+    databases.append("Sales_DB")
+
+    assert service.resolve_scope("", "sales_db.json") == "Sales_DB"
+
+
+def test_a_new_scope_name_is_normalised(databases: list[str]) -> None:
+    assert service.resolve_scope("My New Scope!", "x.json") == "my_new_scope"
+
+
+def test_a_name_with_nothing_usable_is_refused(databases: list[str]) -> None:
+    with pytest.raises(service.InvalidUploadError, match="scope name"):
+        service.resolve_scope("!!!", "x.json")
+
+
+def test_the_conversation_id_defaults_to_the_file_name_without_its_path() -> None:
+    assert service.resolve_conversation_id(None, "C:\\exports\\Chat 7.json") == "chat_7"
+    assert service.resolve_conversation_id(" Given ", "ignored.json") == "given"
+
+
+# -- upload_conversation ------------------------------------------------------
+
+
+class _Store:
+    """The DAL calls the service makes, recorded."""
+
+    def __init__(self, *, exists: bool = False) -> None:
+        self.exists = exists
+        self.calls: list[tuple[str, Any]] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        dal = service.uploads_dal
+        monkeypatch.setattr(dal, "find_database_name", lambda _name: None)
+        monkeypatch.setattr(dal, "conversation_exists", lambda *_: self.exists)
+        monkeypatch.setattr(dal, "start_upload", self.start)
+        monkeypatch.setattr(dal, "finish_ingest", self.finish)
+        monkeypatch.setattr(dal, "fail_upload", self.fail)
+        monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
+        monkeypatch.setattr(service, "_forget_vectors", self.forget)
+
+    def start(self, **values: Any) -> dict[str, Any]:
+        self.calls.append(("start", values))
+        return {"id": "u1", "status": "ingesting", **values}
+
+    def finish(self, upload_id: str, *, turns: int) -> dict[str, Any]:
+        self.calls.append(("finish", turns))
+        return {"id": upload_id, "status": "ingested", "turns": turns}
+
+    def fail(self, upload_id: str, *, error: str) -> dict[str, Any]:
+        self.calls.append(("fail", error))
+        return {"id": upload_id, "status": "failed", "error": error}
+
+    def drop_graph(self, database_name: str, conversation_id: str) -> int:
+        self.calls.append(("drop_graph", (database_name, conversation_id)))
+        return 3
+
+    def forget(self, database_name: str, conversation_id: str, **kw: Any) -> None:
+        self.calls.append(("forget", (database_name, conversation_id, kw)))
+
+    def names(self) -> list[str]:
+        return [name for name, _ in self.calls]
+
+
+def _upload(**overrides: Any) -> dict[str, Any]:
+    arguments: dict[str, Any] = {
+        "raw": _raw(CHAT),
+        "file_name": "Launch Plan.json",
+        "database_name": None,
+        "conversation_id": None,
+        "replace": False,
+        "uploaded_by": "admin-1",
+        **overrides,
+    }
+    return service.upload_conversation(**arguments)
+
+
+def test_an_upload_is_recorded_ingested_and_marked_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+    ingested: list[tuple[Any, str]] = []
+    monkeypatch.setattr(
+        service,
+        "run_conversation_ingest",
+        lambda conversation, *, database_name: ingested.append(
+            (conversation, database_name)
+        ),
+    )
+
+    upload = _upload()
+
+    assert upload == {"id": "u1", "status": "ingested", "turns": 2}
+    assert store.names() == ["start", "finish"]
+    start = store.calls[0][1]
+    assert start["database_name"] == "launch_plan"
+    assert start["conversation_id"] == "launch_plan"
+    assert start["uploaded_by"] == "admin-1"
+    conversation, scope = ingested[0]
+    assert scope == "launch_plan"
+    assert conversation.conversation_id == "launch_plan"
+    assert len(conversation.turns) == 2
+
+
+def test_an_unreadable_file_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+
+    with pytest.raises(service.InvalidUploadError):
+        _upload(raw=b"[]")
+
+    assert store.calls == []
+
+
+def test_an_existing_conversation_is_not_replaced_unasked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(exists=True)
+    store.install(monkeypatch)
+
+    with pytest.raises(service.ConversationExistsError, match="replace=true"):
+        _upload()
+
+    assert store.calls == []
+
+
+def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(exists=True)
+    store.install(monkeypatch)
+    monkeypatch.setattr(
+        service,
+        "run_conversation_ingest",
+        lambda *_a, **_k: store.calls.append(("ingest", None)),
+    )
+
+    _upload(replace=True)
+
+    assert store.names() == ["start", "drop_graph", "forget", "ingest", "finish"]
+    assert store.calls[2][1] == (
+        "launch_plan",
+        "launch_plan",
+        {"include_turns": False},
+    )
+
+
+def test_a_failed_ingest_is_recorded_on_the_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+
+    def explode(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("embedding endpoint returned 401 " + "x" * 1000)
+
+    monkeypatch.setattr(service, "run_conversation_ingest", explode)
+
+    with pytest.raises(service.IngestFailedError) as caught:
+        _upload()
+
+    assert store.names() == ["start", "fail"]
+    assert caught.value.upload["status"] == "failed"
+    assert str(caught.value).startswith("embedding endpoint returned 401")
+    assert len(store.calls[1][1]) == 500
+
+
+def test_deleting_clears_the_vectors_only_after_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    deleted = service.DeletedUpload(
+        database_name="scope", conversation_id="c1", scope_removed=True
+    )
+
+    def delete_rows(upload_id: str) -> service.DeletedUpload:
+        order.append(f"rows:{upload_id}")
+        return deleted
+
+    monkeypatch.setattr(service.uploads_dal, "delete_upload", delete_rows)
+    monkeypatch.setattr(
+        service,
+        "_forget_vectors",
+        lambda db, conv, *, include_turns: order.append(
+            f"vectors:{db}/{conv}:{include_turns}"
+        ),
+    )
+
+    assert service.delete_conversation_upload("u1") is deleted
+    assert order == ["rows:u1", "vectors:scope/c1:True"]
+
+
+def test_deleting_a_missing_upload_touches_no_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(service.uploads_dal, "delete_upload", lambda _id: None)
+    monkeypatch.setattr(
+        service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
+    )
+
+    assert service.delete_conversation_upload("missing") is None
+
+
+def test_a_vector_store_failure_does_not_fail_the_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.vdb as vdb
+
+    tried: list[str] = []
+
+    class Broken:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def delete_by_conversation(self, *_: str) -> int:
+            tried.append(self.name)
+            raise ConnectionError("pgvector down")
+
+    for factory in (
+        "get_conversation_vdb",
+        "get_conversation_semantic_vdb",
+        "get_one_hop_path_vdb",
+    ):
+        monkeypatch.setattr(vdb, factory, lambda name=factory: Broken(name))
+
+    service._forget_vectors("scope", "c1", include_turns=True)
+
+    assert tried == [
+        "get_conversation_vdb",
+        "get_conversation_semantic_vdb",
+        "get_one_hop_path_vdb",
+    ]

@@ -1,0 +1,134 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""HTTP routes for uploading conversation transcripts.
+
+Plain ``def`` handlers throughout: parsing, the store writes and the embedding
+calls are all blocking, and FastAPI runs a plain handler on a worker thread
+instead of the event loop.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Any
+
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+
+from auto_ontology.dal import conversation_uploads as uploads_dal
+from auto_ontology.dal.owners import EditSubject
+from auto_ontology.server.conversation_uploads import service
+from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.owners import enforce_edit
+from auto_ontology.server.responses import (
+    ConversationUploadListResponse,
+    ConversationUploadResponse,
+    DeletedConversationUploadResponse,
+)
+
+router = APIRouter()
+
+#: Uploading and deleting write memory every chat on the scope reads from, so
+#: they are an admin's: no owner group can grant them on one row.
+_MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
+
+
+@router.post(
+    "/conversation-uploads",
+    status_code=201,
+    response_model=ConversationUploadResponse,
+    responses={
+        409: {"description": "The conversation exists and replace was not set"},
+        413: {"description": "The file is larger than the upload limit"},
+        422: {"description": "The file is not a readable transcript"},
+        502: {"description": "The upload was recorded and its ingest failed"},
+    },
+)
+def upload_conversation(
+    request: Request,
+    file: UploadFile = File(...),
+    database_name: str | None = Form(
+        default=None,
+        description=(
+            "Scope to write the turns under: an existing database to attach to, "
+            "or a new name. Defaults to the file's name."
+        ),
+    ),
+    conversation_id: str | None = Form(
+        default=None,
+        description="The transcript's id in its scope. Defaults to the file's name.",
+    ),
+    replace: bool = Query(
+        default=False,
+        description="Replace the conversation if the scope already has it.",
+    ),
+) -> dict[str, Any]:
+    """Upload one transcript JSON file and ingest its turns.
+
+    Accepts ``{"chat": [[message, ...], ...]}`` (sessions) or a flat
+    ``{"messages": [...]}`` / ``[...]`` list, where each message has ``role``
+    and ``content``. Returns once the turns are written and embedded, with the
+    upload in status ``ingested``; turn search answers from it from then on.
+    """
+    enforce_edit(request, _MANAGE)
+    raw = file.file.read(service.MAX_UPLOAD_BYTES + 1)
+    if len(raw) > service.MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"The file is larger than {service.MAX_UPLOAD_BYTES} bytes.",
+        )
+    try:
+        upload = service.upload_conversation(
+            raw=raw,
+            file_name=file.filename or "conversation.json",
+            database_name=database_name,
+            conversation_id=conversation_id,
+            replace=replace,
+            uploaded_by=resolve_internal_user(request, required=False),
+        )
+    except service.InvalidUploadError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except service.ConversationExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.IngestFailedError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"data": upload}
+
+
+@router.get("/conversation-uploads", response_model=ConversationUploadListResponse)
+def list_conversation_uploads() -> dict[str, Any]:
+    """List uploaded conversations, newest first, with their status."""
+    uploads = uploads_dal.list_uploads()
+    return {"data": uploads, "count": len(uploads)}
+
+
+@router.get(
+    "/conversation-uploads/{upload_id}",
+    response_model=ConversationUploadResponse,
+    responses={404: {"description": "No such upload"}},
+)
+def get_conversation_upload(upload_id: str) -> dict[str, Any]:
+    """Read one uploaded conversation and its status."""
+    upload = uploads_dal.get_upload(upload_id)
+    if upload is None:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return {"data": upload}
+
+
+@router.delete(
+    "/conversation-uploads/{upload_id}",
+    response_model=DeletedConversationUploadResponse,
+    responses={404: {"description": "No such upload"}},
+)
+def delete_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
+    """Delete an uploaded conversation with its turns, graph and vectors.
+
+    When it was the last thing in a scope created for it, the scope's database
+    is deleted too, and ``scope_removed`` says so.
+    """
+    enforce_edit(request, _MANAGE)
+    deleted = service.delete_conversation_upload(upload_id)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return {"data": asdict(deleted)}

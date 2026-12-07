@@ -37,6 +37,18 @@
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "verify_connectivity": "() -> 'None'"
   },
+  "conversation_uploads": {
+    "DeletedUpload": "class(object)",
+    "conversation_exists": "(database_name: 'str', conversation_id: 'str') -> 'bool'",
+    "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
+    "delete_upload": "(upload_id: 'str') -> 'DeletedUpload | None'",
+    "fail_upload": "(upload_id: 'str', *, error: 'str') -> 'dict[str, Any] | None'",
+    "find_database_name": "(name: 'str') -> 'str | None'",
+    "finish_ingest": "(upload_id: 'str', *, turns: 'int') -> 'dict[str, Any] | None'",
+    "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "list_uploads": "() -> 'list[dict[str, Any]]'",
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None') -> 'dict[str, Any]'"
+  },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",
     "CustomAnalysisSqlConflict": "class(Exception)",
@@ -176,6 +188,7 @@
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {
+    "ConversationUploadStatus": "class(StrEnum)",
     "GroupRole": "class(StrEnum)"
   },
   "schema_version": {
