@@ -26,15 +26,16 @@ returns them in a different order on each run would make every such column's
 text differ, so those columns -- and nothing else -- would be re-embedded on
 each ingest even though the schema has not moved. The order-insensitivity
 lives in the builder, not the comparison: :func:`build_column_text` renders
-the values sorted, as whole values, so the comparison here is exact text and
+the values sorted, as whole values, encoded as a JSON list so distinct sets
+render distinctly, so the comparison here is exact text and
 a reordered pair still renders the same string. Sorting has to happen there:
 sorting the rendered text's pieces after the fact could not tell a reordered
 pair from a boundary shift -- ["Austin, TX", "Boston, MA"] and
 ["Austin, MA", "Boston, TX"] split on ", " into the same pieces -- and a
 description containing ", sample_values: " would be misread as the sample
 field. Nothing here parses the rendered text, so neither trap applies. Rows
-stored before the builder sorted render in source order and re-embed once
-where that order differs from sorted, then stay stable. A different sample
+stored before this rendering re-embed once under the new format, then stay
+stable. A different sample
 still counts as a change: the values themselves are part of what retrieval
 matches on, so which ones count as "the same" beyond their order is a
 decision to take on evidence. The sorting also only sees the five values the

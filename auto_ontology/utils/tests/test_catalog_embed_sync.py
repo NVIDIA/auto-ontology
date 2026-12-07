@@ -118,6 +118,21 @@ def test_sample_values_whose_boundaries_shift_still_re_embed() -> None:
     assert diff.replaced == {"a": ["row-t"]}
 
 
+def test_sample_values_joined_by_the_delimiter_still_re_embed() -> None:
+    """Values split by ", " must not collapse into one another when joined.
+
+    ["b", "a, b"] and ["a", "b, b"] both rendered as "a, b, b" under the
+    old ", "-join, so the sync called them unchanged and kept a stale
+    vector. The JSON encoding keeps each value's boundaries.
+    """
+    wanted = _column_text(["b", "a, b"])
+    stored = _column_text(["a", "b, b"])
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
+
+
 def test_description_containing_the_sample_marker_is_compared_exactly() -> None:
     """A description holding ", sample_values: " is text, not the sample field."""
     wanted = _column_text([], column_description="see, sample_values: 2, 1")
