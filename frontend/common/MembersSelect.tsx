@@ -105,6 +105,7 @@ export const MembersSelect = ({
 			<Popover
 				align={PopoverAlign.Left}
 				placement="auto"
+				restoreFocus
 				panelClassName="w-80 p-0"
 				onOpenChange={(open) => {
 					if (!open) setQuery('');
@@ -130,6 +131,7 @@ export const MembersSelect = ({
 								onChange={(event) => setQuery(event.target.value)}
 								placeholder="Search"
 								aria-label="Search users and groups"
+								autoFocus
 								autoComplete="off"
 								className="min-w-0 flex-1 bg-transparent text-sm leading-5 text-body outline-none placeholder:text-secondary"
 							/>

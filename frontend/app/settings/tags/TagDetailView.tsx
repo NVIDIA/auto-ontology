@@ -310,16 +310,22 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		}
 
 		const pending = [...removed.values()];
-		const pendingOnPage = items.filter((item) => removed.has(itemKey(item))).length;
 		const results = await Promise.all(
 			pending.map((item) => tagsApi.detach(tag.id, item.type, item.id)),
 		);
 		setSaving(false);
 		if (pending.length > 0) {
 			void invalidateTagVocabulary(queryClient);
-			// Taking every row off the last page leaves it empty: step back to the one before.
-			if (pendingOnPage >= items.length && page > 1) {
-				setPageState({ key: listingKey, page: page - 1 });
+			// A page left empty is stepped back from, to the last one the tag's remaining
+			// total allows; a page the reader moved to during the save is left alone.
+			const remaining = await tagsApi.getTargets(tag.id, { skip: 0, limit: 1 });
+			const lastPage = Math.max(1, Math.ceil((remaining.total ?? 0) / pageSize));
+			if (!remaining.error && page > lastPage) {
+				setPageState((prev) =>
+					prev.key === listingKey && prev.page === page
+						? { key: listingKey, page: lastPage }
+						: prev,
+				);
 			} else {
 				reload();
 			}
@@ -351,7 +357,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 	};
 
 	// Narrowed in the browser: the targets endpoint takes no query, so this
-	// searches the rows loaded so far.
+	// searches the page shown, and says so.
 	const visibleItems = useMemo(() => {
 		const needle = query.trim().toLowerCase();
 		return items.filter((item) => {
@@ -468,8 +474,8 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						<InputsSearch
 							value={query}
 							onChange={setQuery}
-							placeholder="Search…"
-							aria-label="Search tagged items"
+							placeholder="Search this page…"
+							aria-label="Search tagged items on this page"
 							className="min-w-0 flex-1"
 						/>
 						{editing ? (
@@ -585,7 +591,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						</div>
 					) : null}
 
-					{!itemsLoading && itemsError == null && items.length === 0 ? (
+					{!itemsLoading && itemsError == null && items.length === 0 && total === 0 ? (
 						<EmptyState
 							variant={EmptyStateVariant.Inline}
 							icon={IconName.Tag}
@@ -600,7 +606,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 							className="flex-1"
 							message={
 								query.trim()
-									? `'${query.trim()}' Not Found`
+									? `'${query.trim()}' Not Found on This Page`
 									: 'Every Item Was Removed'
 							}
 						/>

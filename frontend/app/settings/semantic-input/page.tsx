@@ -341,7 +341,9 @@ const CustomPromptsSection = ({
 		}
 	};
 
+	// Closing mid-write would let its completion close a reopened editor.
 	const handleCancel = () => {
+		if (saving) return;
 		setEditing(false);
 	};
 
@@ -402,6 +404,7 @@ const CustomPromptsSection = ({
 				icon={IconName.Pencil}
 				title={hasPrompts ? 'Edit Custom Prompt' : 'Add Custom Prompt'}
 				submitLabel="Save"
+				submitting={saving}
 				error={saveError ?? undefined}
 				onSubmit={handleSave}
 				canSubmit={!saving && (hasPrompts || draft.trim() !== '')}
@@ -415,6 +418,7 @@ const CustomPromptsSection = ({
 						onChange={(e) => setDraft(e.target.value)}
 						placeholder="Enter Your Custom Prompt Prefix…"
 						rows={5}
+						readOnly={saving}
 						autoFocus
 					/>
 				</div>
@@ -459,6 +463,15 @@ export default function SemanticInputSettingsPage() {
 			setPrompts((prev) => [created, ...prev]);
 			return true;
 		} catch {
+			// The create may have committed with its response lost: reload, so a retry
+			// edits that prompt instead of adding a second one.
+			try {
+				const current = await promptsApi.get();
+				setPrompts(current);
+				if (current.some((p) => p.content === content)) return true;
+			} catch {
+				// Keep the failure below.
+			}
 			setError('Failed to create custom prompt.');
 			return false;
 		}
@@ -479,7 +492,8 @@ export default function SemanticInputSettingsPage() {
 	const handleDelete = async (id: string): Promise<boolean> => {
 		try {
 			setError(null);
-			await promptsApi.delete(id);
+			const response = await promptsApi.delete(id);
+			if (!response.ok) throw new Error('Delete failed');
 			setPrompts((prev) => prev.filter((p) => p.id !== id));
 			return true;
 		} catch {

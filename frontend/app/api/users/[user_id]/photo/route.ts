@@ -24,7 +24,7 @@ export const GET = withPermission({ catalog: ['read'] })(async (_req, { params }
 	return new Response(new Uint8Array(photo.bytes), {
 		headers: {
 			'Content-Type': photo.type,
-			'Cache-Control': 'private, max-age=31536000, immutable',
+			'Cache-Control': 'private, no-cache',
 		},
 	});
 });
