@@ -440,9 +440,15 @@ class OracleDatabase(SQLDatabase):
 
         Schemas Oracle itself maintains (``SYS``, ``SYSTEM``, ``XDB``, ...) are
         left out; they hold the data dictionary, not anything to model. So are
-        schemas with no table or view this account can read: in Oracle every
-        database user is a schema, and a database that gives each person a
-        login has far more users than schemas worth offering.
+        schemas with no table or view this account can see in the dictionary:
+        in Oracle every database user is a schema, and a database that gives
+        each person a login has far more users than schemas worth offering.
+
+        "Can see" is any object privilege, not ``SELECT`` alone, so a schema
+        whose only grant is ``INSERT`` is still offered. Checking ``SELECT``
+        per schema (through roles and ``SELECT ANY TABLE`` too) would cost much
+        of what this filter saves, and picking such a schema reads nothing the
+        account's grants don't allow.
         """
         frame = self.execute(
             """
