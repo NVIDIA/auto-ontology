@@ -63,15 +63,27 @@ const levelColor = (palette: string[], level: number) => {
  * off, so the tower narrows until a drop misses. It is a layer on top of the
  * whole app, drawn in the theme's action colors, and Esc closes it.
  */
-export const LogoGame = ({ onClose }: LogoGameProps) => {
+export const LogoGame = ({ onClose, returnFocusRef }: LogoGameProps) => {
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const paletteRef = useRef<string[]>([]);
 	const game = useRef<ReturnType<typeof newGame> | null>(null);
 	const dropRef = useRef<() => void>(() => {});
+	const dialogRef = useRef<HTMLDivElement>(null);
+	const closeRef = useRef<HTMLButtonElement>(null);
 
 	const restart = useCallback(() => {
 		game.current = newGame(paletteRef.current);
 	}, []);
+
+	useEffect(() => {
+		// Take focus into the dialog, and hand it back on close. Some browsers
+		// (Safari) don't focus a button on click, so the opener is passed in.
+		const opener = returnFocusRef?.current ?? document.activeElement;
+		dialogRef.current?.focus();
+		return () => {
+			if (opener instanceof HTMLElement) opener.focus();
+		};
+	}, [returnFocusRef]);
 
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
@@ -81,6 +93,14 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 				onClose();
 				return;
 			}
+			// The only control is the close button: keep Tab inside the dialog.
+			if (event.key === 'Tab') {
+				event.preventDefault();
+				closeRef.current?.focus();
+				return;
+			}
+			// Let the close button keep its own Enter and Space activation.
+			if (event.target === closeRef.current && event.key !== 'ArrowDown') return;
 			if (event.key === ' ' || event.key === 'Enter' || event.key === 'ArrowDown') {
 				event.preventDefault();
 				// A held key would otherwise restart and drop in one go.
@@ -312,10 +332,12 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 
 	return createPortal(
 		<div
+			ref={dialogRef}
 			role="dialog"
 			aria-modal="true"
 			aria-label="Tower Blocks"
-			className="fixed inset-0 z-[10000] bg-surface-popup"
+			tabIndex={-1}
+			className="fixed inset-0 z-[10000] bg-surface-popup outline-none"
 		>
 			{/* A canvas has no keyboard role of its own: Space and Enter drive the game from the window. */}
 			<canvas
@@ -326,6 +348,7 @@ export const LogoGame = ({ onClose }: LogoGameProps) => {
 			{/* The X sits at the top-right of the play area, not the screen corner. */}
 			<div className="pointer-events-none absolute top-1/2 left-1/2 h-[min(520px,100%)] w-[min(400px,100%)] -translate-x-1/2 -translate-y-1/2">
 				<button
+					ref={closeRef}
 					type="button"
 					onClick={onClose}
 					aria-label="Close game"
