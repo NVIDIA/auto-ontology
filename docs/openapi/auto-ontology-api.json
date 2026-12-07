@@ -2159,6 +2159,42 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/connections/env": {
+      "get": {
+        "description": "connectionsApi.getEnv — CONNECTION_STRINGS entries with credentials masked.",
+        "operationId": "get_api_connections_env",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_str_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "summary": "List Env Connections",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/env/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
     "/api/connections/source": {
       "get": {
         "description": "connectionsApi.isEnvSource — whether connections come from env config.",
@@ -11184,6 +11220,25 @@
         },
         "required": ["data", "count"],
         "title": "ListResponse[PublicConnection]",
+        "type": "object"
+      },
+      "ListResponse_str_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data", "count"],
+        "title": "ListResponse[str]",
         "type": "object"
       },
       "ListResponse_TableSummary_": {
