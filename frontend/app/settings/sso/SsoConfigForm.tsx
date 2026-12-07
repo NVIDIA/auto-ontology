@@ -51,17 +51,6 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 			return;
 		}
 
-		// Changing the provider replaces it: the old one is removed once the new
-		// issuer has been discovered, so a bad issuer leaves it untouched.
-		if (providers[0]) {
-			const removed = await authApi.deleteProvider(providers[0].provider_id);
-			if (removed.error) {
-				setError(removed.error.message ?? 'Failed to update the SSO provider.');
-				setSubmitting(false);
-				return;
-			}
-		}
-
 		const result = await authApi.register({
 			providerId: SSO_PROVIDER_ID,
 			issuer,
@@ -114,11 +103,11 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	};
 
 	const provider = providers[0];
-	const editing = editMode;
-	const dirty =
-		issuer !== (provider?.issuer ?? '') ||
-		clientId !== (provider?.client_id ?? '') ||
-		clientSecret !== '';
+	// Only adding a provider is offered. Replacing one means deleting it first:
+	// a delete-then-register save would leave no provider, and no SSO sign-in,
+	// whenever the register step failed.
+	const editing = editMode && !provider;
+	const dirty = issuer !== '' || clientId !== '' || clientSecret !== '';
 
 	return (
 		<div className="h-full overflow-auto p-10">
@@ -160,11 +149,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 											aria-hidden
 										/>
 									)}
-									{submitting
-										? 'Saving…'
-										: provider
-											? 'Save Changes'
-											: 'Save Provider'}
+									{submitting ? 'Saving…' : 'Save Provider'}
 								</Button>
 							</div>
 						) : (
@@ -181,22 +166,23 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 											? 'Deleting…'
 											: 'Delete Provider'}
 									</Button>
-								) : null}
-								<Button
-									theme={ButtonTheme.Primary}
-									size={Size.REGULAR}
-									type="button"
-									iconPosition="left"
-									onClick={() => {
-										setIssuer(provider?.issuer ?? '');
-										setClientId(provider?.client_id ?? '');
-										setClientSecret('');
-										setEditMode(true);
-									}}
-								>
-									<Icon name={IconName.Edit} className="h-6 w-6" />
-									Edit
-								</Button>
+								) : (
+									<Button
+										theme={ButtonTheme.Primary}
+										size={Size.REGULAR}
+										type="button"
+										iconPosition="left"
+										onClick={() => {
+											setIssuer('');
+											setClientId('');
+											setClientSecret('');
+											setEditMode(true);
+										}}
+									>
+										<Icon name={IconName.Edit} className="h-6 w-6" />
+										Add Provider
+									</Button>
+								)}
 							</div>
 						)
 					}
