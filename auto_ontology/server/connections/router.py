@@ -7,16 +7,11 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, TypedDict
 
 from fastapi import APIRouter, HTTPException, Path
 from pydantic import BaseModel
 
-from auto_ontology.connectors.registry import (
-    parse_connection_strings,
-    redact_connection_string,
-)
 from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.server.connections import service
 from auto_ontology.server.responses import (
@@ -61,7 +56,7 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
 @router.get("/connections/source", response_model=bool)
 def is_env_source() -> bool:
     """Report whether connections are managed via the ``CONNECTION_STRINGS`` env."""
-    return bool(parse_connection_strings(os.environ.get("CONNECTION_STRINGS", "")))
+    return service.is_env_source()
 
 
 @router.get("/connections/env", response_model=EnvConnectionListResponse)
@@ -73,10 +68,7 @@ def list_env_connections() -> dict:
     tokens, passphrases) are replaced with ``***`` before they leave the server.
     Empty when the env var is unset.
     """
-    rows = [
-        redact_connection_string(cs)
-        for cs in parse_connection_strings(os.environ.get("CONNECTION_STRINGS", ""))
-    ]
+    rows = service.list_env_connections()
     return {"data": rows, "count": len(rows)}
 
 

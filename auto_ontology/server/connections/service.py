@@ -13,8 +13,10 @@ from typing import Any
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
+    configured_connection_strings,
     create_connector,
     invalidate_connectors_cache,
+    redact_connection_string,
 )
 from auto_ontology.connectors.vault import (
     delete_secrets,
@@ -30,6 +32,17 @@ from auto_ontology.dal.connections import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def is_env_source() -> bool:
+    """Whether connections are managed through the ``CONNECTION_STRINGS`` env."""
+    return bool(configured_connection_strings())
+
+
+def list_env_connections() -> list[str]:
+    """The ``CONNECTION_STRINGS`` entries with every credential masked."""
+    return [redact_connection_string(cs) for cs in configured_connection_strings()]
+
 
 # Credentials, stripped from every payload the UI receives. An edit form
 # therefore opens with these blank, which is why the update path reads blank as
