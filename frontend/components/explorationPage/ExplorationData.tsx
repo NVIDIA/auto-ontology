@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+'use client';
+
+import { Button } from '@/common/Button';
+import { Size, ButtonTheme } from '@/enums/button';
+import { Icon, IconName } from '@/common/icons';
+import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
+import { getTableType } from '@/components/dataPage/get-table-type';
+import { ExplorationLayer } from '@/enums/exploration';
+import { DetailLinkButton } from '@/common/DetailLinkButton';
+import { PropertyRow } from '@/common/PropertyRow';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
+import type {
+	DataExplorationGraph,
+	ExplorationDataNode,
+	ExplorationGraph,
+	ExplorationLink,
+} from '@/types/exploration';
+/** Build the data-layer graph (Tables/Views + their relationships) from the server DTO. */
+export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph => {
+	const nodes: ExplorationDataNode[] = graph.nodes.map((table) => ({
+		id: table.id,
+		name: table.name,
+		description: table.description ?? null,
+		layer: ExplorationLayer.Data,
+		nodeType: getTableType(table.table_type),
+		relationshipCount: table.relationship_count ?? 0,
+		databaseId: table.database_id,
+		databaseName: table.database_name,
+		schemaId: table.schema_id,
+		schemaName: table.schema_name,
+		columnsCount: table.columns_count,
+		sqlCount: table.sql_count ?? 0,
+		termsCount: table.terms_count ?? 0,
+		zones: table.zones ?? [],
+	}));
+
+	const tableIds = new Set(nodes.map((node) => node.id));
+	const links: ExplorationLink[] = graph.links
+		.filter(
+			(link) =>
+				tableIds.has(link.source) &&
+				tableIds.has(link.target) &&
+				(link.queries.length > 0 || link.via_foreign_key),
+		)
+		.map((link) => ({
+			source: link.source,
+			target: link.target,
+			queries: link.queries,
+			viaForeignKey: link.via_foreign_key,
+			foreignKeys: (link.foreign_keys ?? []).map((fk) => ({
+				sourceColumn: fk.source_column,
+				targetColumn: fk.target_column,
+				sourceSampleValues: fk.source_sample_values,
+				targetSampleValues: fk.target_sample_values,
+			})),
+			relationshipTypes: link.relationship_types ?? [],
+		}));
+
+	// `relationshipCount` is taken from the server rather than counted off
+	// `links`: the graph is capped at a fixed number of nodes, so a table can
+	// have neighbours that were never drawn — counting the drawn ones would
+	// disagree with the related-entities modal the card opens.
+	return { nodes, links };
+};
+
+type ActiveDataCardProps = {
+	node: ExplorationDataNode;
+	onClose: () => void;
+	onView: () => void;
+	onShowRelationships: () => void;
+	onShowColumns: () => void;
+	onShowQueries: () => void;
+	onShowTerms: () => void;
+};
+
+/** Detail card shown when a Table/View node is selected on the data graph. */
+export const ActiveDataCard = ({
+	node,
+	onClose,
+	onView,
+	onShowRelationships,
+	onShowColumns,
+	onShowQueries,
+	onShowTerms,
+}: ActiveDataCardProps) => (
+	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+		<header className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
+			<p className="text-xs font-semibold text-body">Showing info on this Data Object</p>
+			<Button
+				theme={ButtonTheme.IconNeutral}
+				size={Size.SMALL}
+				iconOnly
+				type="button"
+				onClick={onClose}
+				aria-label="Close data object details"
+			>
+				<Icon name={IconName.Close} className="h-6 w-6" />
+			</Button>
+		</header>
+		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+			<div className="flex items-start gap-2">
+				<Icon
+					name={catalogNodeInfo[node.nodeType].icon}
+					className="mt-0.5 h-6 w-6 shrink-0 text-obj-table"
+				/>
+				<div className="min-w-0 flex-1 space-y-1">
+					<Text as="h2" text={node.name} variant={TextVariant.Heading} />
+					<Text as="p" variant={TextVariant.Caption}>
+						{node.databaseName} • {node.schemaName}
+					</Text>
+				</div>
+			</div>
+			<div className="self-start">
+				<Button
+					theme={ButtonTheme.Primary}
+					size={Size.SMALL}
+					type="button"
+					onClick={onView}
+				>
+					View in Data
+				</Button>
+			</div>
+			<div className="flex flex-col gap-2">
+				<PropertyRow label="Name" value={node.name} />
+				<PropertyRow label="Description" value={node.description ?? ''} />
+				<PropertyRow label="ID" value={node.id} monospace />
+			</div>
+			<div className="grid grid-cols-2 gap-2">
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+					Columns: {node.columnsCount}
+					<DetailLinkButton
+						count={node.columnsCount}
+						onClick={onShowColumns}
+						label="View Columns"
+					/>
+				</span>
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+					SQL Queries: {node.sqlCount}
+					<DetailLinkButton
+						count={node.sqlCount}
+						onClick={onShowQueries}
+						label="View SQL queries"
+					/>
+				</span>
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+					Terms: {node.termsCount}
+					<DetailLinkButton
+						count={node.termsCount}
+						onClick={onShowTerms}
+						label="View Terms"
+					/>
+				</span>
+				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-body dark:border-zinc-700">
+					Related Tables: {node.relationshipCount}
+					<DetailLinkButton
+						count={node.relationshipCount}
+						onClick={onShowRelationships}
+						label="View Related Tables"
+					/>
+				</span>
+			</div>
+		</div>
+	</section>
+);

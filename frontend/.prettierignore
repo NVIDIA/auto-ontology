@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Build output
+.next/
+out/
+build/
+coverage/
+
+# Dependencies
+node_modules/
+
+# Auto-generated Prisma client
+generated/
+
+# Lockfiles (managed by package managers)
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+
+# Copies of the repo-root notice files, kept byte-identical (dev_tools/tests/test_licensing.py)
+THIRD_PARTY_NOTICES.md
+CONTAINER_THIRD_PARTY_NOTICES.md
+
+# Generated from auto_ontology/infra/feature_flags.json (dev_tools/generate_frontend_feature_flags.py)
+lib/featureFlags.generated.ts

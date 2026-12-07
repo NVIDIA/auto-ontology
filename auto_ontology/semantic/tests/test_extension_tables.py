@@ -1,0 +1,196 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Extension-table detection, on hand-built candidate rows with the LLM mocked."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from auto_ontology.semantic.extension_tables import (
+    accept_extensions,
+    resolve_extension_tables,
+    shortlist_parents,
+)
+from auto_ontology.semantic.models import ExtensionParentSelection
+
+_MODULE = "auto_ontology.semantic.extension_tables"
+
+
+def _row(
+    name: str,
+    *,
+    values: str | None = None,
+    attribute_ids: list[str] | None = None,
+    protected: bool = False,
+) -> dict[str, Any]:
+    return {
+        "table_id": f"t:{name}",
+        "table_name": name,
+        "schema_id": "dw",
+        "schema_name": "dw",
+        "description": None,
+        "pk_column_id": f"c:{name}.id",
+        "pk_column": "id",
+        "data_type": "text",
+        "distinct_values": values,
+        "attribute_ids": attribute_ids
+        if attribute_ids is not None
+        else [f"a:{name}.id"],
+        "protected": protected,
+        "key_attribute_id": f"a:{name}.id",
+    }
+
+
+def _names(rows: list[dict[str, Any]]) -> list[str]:
+    return [row["table_name"] for row in rows]
+
+
+def test_shortlist_matches_names_without_derivation_affixes() -> None:
+    table = _row("dim_customer")
+    candidates = [table, _row("customers"), _row("orders"), _row("customer_notes")]
+
+    assert _names(shortlist_parents(table, candidates, {})) == ["customers"]
+
+
+def test_shortlist_offers_a_parent_whose_name_the_table_adds_to() -> None:
+    table = _row("customer_profile")
+    candidates = [table, _row("customers"), _row("profile_customer_history")]
+
+    assert _names(shortlist_parents(table, candidates, {})) == ["customers"]
+
+
+def test_shortlist_offers_a_parent_whose_key_values_hold_the_tables() -> None:
+    table = _row("crm_accounts", values='["ACC-001", "ACC-002"]')
+    holder = _row("clients", values='["ACC-001", "ACC-002", "ACC-003"]')
+    stranger = _row("vendors", values='["VEN-001", "VEN-002"]')
+
+    (picked,) = shortlist_parents(table, [table, holder, stranger], {})
+
+    assert picked["table_name"] == "clients"
+    assert picked["values_contained"] is True
+
+
+def test_shortlist_ignores_values_too_short_to_tell_apart() -> None:
+    table = _row("crm_accounts", values="[1, 2, 3]")
+    holder = _row("clients", values="[1, 2, 3, 4]")
+
+    assert shortlist_parents(table, [table, holder], {}) == []
+
+
+def test_shortlist_ranks_exact_names_before_added_names_and_values() -> None:
+    table = _row("customer_clean", values='["C-100", "C-200"]')
+    candidates = [
+        _row("people", values='["C-100", "C-200"]'),
+        _row("customer"),
+    ]
+
+    assert _names(shortlist_parents(table, candidates, {})) == ["customer", "people"]
+
+
+def test_shortlist_excludes_twins_in_other_term_families() -> None:
+    table = _row("NEW_ROOMS", values='["R-101", "R-102"]')
+    twin = _row("OLD_ROOMS", values='["R-101", "R-102", "R-103"]')
+    families = {
+        "t:NEW_ROOMS": {("f:new", "ROOMS")},
+        "t:OLD_ROOMS": {("f:old", "ROOMS")},
+    }
+    rooms = _row("ROOMS")
+
+    assert _names(shortlist_parents(table, [table, twin, rooms], families)) == ["ROOMS"]
+
+
+def test_accept_refuses_mutual_picks_and_chains() -> None:
+    decisions = {"a": "b", "b": "a", "c": "d", "d": "e", "f": "g"}
+
+    assert accept_extensions(decisions) == {"d": "e", "f": "g"}
+
+
+def _resolve(
+    rows: list[dict[str, Any]], selection: ExtensionParentSelection | None
+) -> tuple[int, MagicMock, MagicMock]:
+    embedder = MagicMock()
+    with (
+        patch(f"{_MODULE}.fetch_extension_candidates", return_value=rows),
+        patch(f"{_MODULE}.fetch_table_families", return_value=[]),
+        patch(f"{_MODULE}.fetch_family_candidates", return_value=[]),
+        patch(f"{_MODULE}.get_llm_client"),
+        patch(f"{_MODULE}.invoke_with_structured_output", return_value=selection),
+        patch(
+            f"{_MODULE}.demote_extension_key",
+            side_effect=lambda column_id, ids, parent_id: list(ids),
+        ) as delete,
+    ):
+        count = resolve_extension_tables("warehouse", embedder)
+    return count, delete, embedder
+
+
+def test_resolve_points_a_confirmed_extension_at_its_parent() -> None:
+    rows = [_row("customers", protected=True), _row("dim_customer")]
+    selection = ExtensionParentSelection(
+        parent_table_id="t:customers", rationale="dimension over customers"
+    )
+
+    count, delete, embedder = _resolve(rows, selection)
+
+    assert count == 1
+    delete.assert_called_once_with(
+        "c:dim_customer.id", ["a:dim_customer.id"], "a:customers.id"
+    )
+    embedder.vdb.delete_by_id.assert_called_once_with("a:dim_customer.id")
+
+
+def test_resolve_skips_an_extension_whose_edge_is_refused() -> None:
+    rows = [_row("customers", protected=True), _row("dim_customer")]
+    embedder = MagicMock()
+    with (
+        patch(f"{_MODULE}.fetch_extension_candidates", return_value=rows),
+        patch(f"{_MODULE}.fetch_table_families", return_value=[]),
+        patch(f"{_MODULE}.fetch_family_candidates", return_value=[]),
+        patch(f"{_MODULE}.get_llm_client"),
+        patch(
+            f"{_MODULE}.invoke_with_structured_output",
+            return_value=ExtensionParentSelection(parent_table_id="t:customers"),
+        ),
+        patch(f"{_MODULE}.demote_extension_key", side_effect=ValueError("refused")),
+    ):
+        count = resolve_extension_tables("warehouse", embedder)
+
+    assert count == 0
+    embedder.vdb.delete_by_id.assert_not_called()
+
+
+def test_resolve_deletes_nothing_when_the_llm_declines() -> None:
+    rows = [_row("customers", protected=True), _row("dim_customer")]
+
+    count, delete, embedder = _resolve(
+        rows, ExtensionParentSelection(parent_table_id=None)
+    )
+
+    assert count == 0
+    delete.assert_not_called()
+    embedder.vdb.delete_by_id.assert_not_called()
+
+
+def test_resolve_discards_a_parent_outside_the_shortlist() -> None:
+    rows = [_row("customers", protected=True), _row("dim_customer"), _row("orders")]
+
+    count, delete, _ = _resolve(
+        rows, ExtensionParentSelection(parent_table_id="t:orders")
+    )
+
+    assert count == 0
+    delete.assert_not_called()
+
+
+def test_resolve_never_demotes_a_protected_table() -> None:
+    rows = [_row("customers"), _row("dim_customer", protected=True)]
+
+    count, delete, _ = _resolve(
+        rows, ExtensionParentSelection(parent_table_id="t:customers")
+    )
+
+    assert count == 0
+    delete.assert_not_called()

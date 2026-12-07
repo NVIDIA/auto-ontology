@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+'use client';
+
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { PopoverAlign } from '@/enums/popover';
+
+const DEFAULT_SURFACE =
+	'rounded-lg border border-zinc-200 bg-[var(--color-menu-surface)] shadow-lg dark:border-[#3a3a43]';
+
+/**
+ * Open popovers, oldest first. Escape closes only the last one, so a popover
+ * opened from another's panel is dismissed before the one it belongs to.
+ */
+const openPopovers: symbol[] = [];
+
+/** Distance between the trigger and the panel, in pixels. */
+const GAP = 4;
+
+type PanelPosition = {
+	top?: number;
+	bottom?: number;
+	left?: number;
+	right?: number;
+	width?: number;
+};
+
+type PopoverProps = {
+	trigger: (props: { open: boolean; toggle: (e: React.MouseEvent) => void }) => ReactNode;
+	/** Panel content. `close` is for a choice that ends the interaction. */
+	children: (props: { close: () => void }) => ReactNode;
+	align?: PopoverAlign;
+	/** The panel's own width and padding — its surface and position are set here. */
+	panelClassName?: string;
+	/** The panel's border, fill and shadow, for a panel that is not the default card. */
+	surfaceClassName?: string;
+	className?: string;
+	/**
+	 * Treats the panel as an ARIA menu: focus moves to the checked item (or the
+	 * first) when it opens, the arrow keys, Home and End move between the items
+	 * (`role` starting with `menuitem`), and focus returns to the trigger when it
+	 * closes from the keyboard or by choosing an item. Off for a panel with
+	 * controls of its own, such as a search field.
+	 */
+	menu?: boolean;
+	/**
+	 * Puts focus back on the control that opened the panel when it is dismissed from the
+	 * keyboard, without the arrow-key navigation of `menu`. Defaults to `menu`.
+	 */
+	restoreFocus?: boolean;
+	/** Keeps the panel closed, and closes it if it is open. */
+	disabled?: boolean;
+	/**
+	 * Where the panel opens relative to its trigger. Defaults to below it; `auto`
+	 * opens below unless the panel does not fit there and there is more room above.
+	 */
+	placement?: 'below' | 'above' | 'auto';
+	/**
+	 * Whether a press on *target* is on something that manages the panel itself —
+	 * a second surface that opens it on click — and so should not count as a press
+	 * outside, which would close the panel just before that click opened it again.
+	 */
+	ignorePress?: (target: Node) => boolean;
+	/**
+	 * Told whether the panel is showing, for a caller that has to react to it —
+	 * dimming what the panel covers, say. Reported for every way the panel
+	 * closes: the trigger, an outside click, Escape, anything that moves the
+	 * trigger, and the popover itself being unmounted with the panel up.
+	 */
+	onOpenChange?: (open: boolean) => void;
+};
+
+/**
+ * Panel anchored under its trigger, dismissed on an outside click, on Escape,
+ * and on anything that moves the trigger.
+ *
+ * The panel is rendered via a portal into `document.body` and positioned with
+ * `fixed` coordinates rather than as an `absolute` child of the trigger: an
+ * absolutely positioned panel is clipped by any `overflow-hidden`/`overflow-auto`
+ * ancestor, which hid it entirely when the trigger lived inside a scrolling
+ * table (see the certification column in `SinglePageComposer`'s data table).
+ * `Text` portals its tooltip for the same reason.
+ */
+export const Popover = ({
+	trigger,
+	children,
+	align = PopoverAlign.Right,
+	panelClassName = '',
+	surfaceClassName = DEFAULT_SURFACE,
+	className = '',
+	menu = false,
+	restoreFocus = menu,
+	disabled = false,
+	placement = 'below',
+	ignorePress,
+	onOpenChange,
+}: PopoverProps) => {
+	// Coordinates are captured together with the open state so the panel never
+	// paints a frame at a previous trigger's position.
+	const [position, setPosition] = useState<PanelPosition | null>(null);
+	const anchorRef = useRef<HTMLDivElement>(null);
+	const panelRef = useRef<HTMLDivElement>(null);
+	const open = position != null;
+
+	// Held in a ref so an inline callback does not re-subscribe the listeners on every render.
+	const ignorePressRef = useRef(ignorePress);
+	useEffect(() => {
+		ignorePressRef.current = ignorePress;
+	}, [ignorePress]);
+
+	// Held in a ref so an inline callback does not re-report on every render.
+	const onOpenChangeRef = useRef(onOpenChange);
+	useEffect(() => {
+		onOpenChangeRef.current = onOpenChange;
+	}, [onOpenChange]);
+
+	// `true` on the way in and `false` from the cleanup, rather than reporting
+	// `open` itself. The cleanup also runs when this component goes away, which
+	// is the close a caller would otherwise never hear about: reporting `open`
+	// covers every dismissal the panel performs and none of the ones performed
+	// *on* it, leaving a caller that dims what the panel covers dimmed for good.
+	// `RuleTagPopover` is rendered only while the search has results, so an
+	// emptying result list is exactly that case.
+	useEffect(() => {
+		if (!open) return;
+
+		onOpenChangeRef.current?.(true);
+		return () => {
+			onOpenChangeRef.current?.(false);
+		};
+	}, [open]);
+
+	// Closing from the keyboard puts focus back on the control that opened the panel.
+	const [openedBy, setTrigger] = useState<HTMLElement | null>(null);
+	const closeToTrigger = () => {
+		setPosition(null);
+		if (restoreFocus) openedBy?.focus();
+	};
+	const closeToTriggerRef = useRef(closeToTrigger);
+	useEffect(() => {
+		closeToTriggerRef.current = closeToTrigger;
+	});
+
+	// On open, focus the checked item or the first. `preventScroll`, since a scroll
+	// would dismiss the panel.
+	useEffect(() => {
+		if (!open || !menu) return;
+		const items = panelRef.current?.querySelectorAll<HTMLElement>(
+			'[role^="menuitem"]:not([disabled])',
+		);
+		const first = items?.[0];
+		const checked = panelRef.current?.querySelector<HTMLElement>('[aria-checked="true"]');
+		(checked ?? first)?.focus({ preventScroll: true });
+	}, [open, menu]);
+
+	useEffect(() => {
+		if (!open) return;
+
+		const id = Symbol('popover');
+		openPopovers.push(id);
+		const close = () => setPosition(null);
+		const handleMouseDown = (e: MouseEvent) => {
+			const target = e.target as Node;
+			if (anchorRef.current?.contains(target)) return;
+			if (panelRef.current?.contains(target)) return;
+			if (ignorePressRef.current?.(target)) return;
+			close();
+		};
+		// Escape is taken on the way down and stopped there, so a panel opened
+		// inside a modal is all it closes — the modal listens on the way back up.
+		const handleKeyDown = (e: KeyboardEvent) => {
+			if (e.key !== 'Escape') return;
+			if (openPopovers[openPopovers.length - 1] !== id) return;
+			e.stopPropagation();
+			closeToTriggerRef.current();
+		};
+		// Fixed coordinates don't follow the trigger, so dismiss instead of
+		// letting the panel drift away from it. Capture phase catches scrolling
+		// in nested containers rather than only the window — including the
+		// panel's own scroll, which has to be left alone.
+		const handleScroll = (e: Event) => {
+			if (panelRef.current?.contains(e.target as Node)) return;
+			close();
+		};
+		document.addEventListener('mousedown', handleMouseDown);
+		document.addEventListener('keydown', handleKeyDown, true);
+		window.addEventListener('scroll', handleScroll, true);
+		window.addEventListener('resize', close);
+		return () => {
+			openPopovers.splice(openPopovers.indexOf(id), 1);
+			document.removeEventListener('mousedown', handleMouseDown);
+			document.removeEventListener('keydown', handleKeyDown, true);
+			window.removeEventListener('scroll', handleScroll, true);
+			window.removeEventListener('resize', close);
+		};
+	}, [open]);
+
+	const handleMenuKeyDown = (e: React.KeyboardEvent) => {
+		if (e.key === 'Tab') {
+			// Tab leaves the menu, so it closes rather than hold the focus.
+			closeToTrigger();
+			return;
+		}
+		if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+		const items = [
+			...(panelRef.current?.querySelectorAll<HTMLElement>(
+				'[role^="menuitem"]:not([disabled])',
+			) ?? []),
+		];
+		if (items.length === 0) return;
+		e.preventDefault();
+		const at = items.indexOf(document.activeElement as HTMLElement);
+		const next =
+			e.key === 'Home'
+				? 0
+				: e.key === 'End'
+					? items.length - 1
+					: e.key === 'ArrowDown'
+						? (at + 1) % items.length
+						: (at - 1 + items.length) % items.length;
+		items[next].focus({ preventScroll: true });
+	};
+
+	// For `auto`: once the panel is on screen and its height is known, hang it above
+	// the trigger when it would run off the bottom and the top has more room.
+	const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+	useLayoutEffect(() => {
+		const rect = triggerRect;
+		const panel = panelRef.current;
+		if (placement !== 'auto' || position?.top == null || rect == null || panel == null) return;
+		const below = window.innerHeight - rect.bottom - GAP;
+		const above = rect.top - GAP;
+		if (panel.offsetHeight > below && above > below) {
+			setPosition({
+				...position,
+				top: undefined,
+				bottom: window.innerHeight - rect.top + GAP,
+			});
+		}
+	}, [placement, position, triggerRect]);
+
+	// A panel that is open when the popover is disabled closes.
+	const [wasDisabled, setWasDisabled] = useState(disabled);
+	if (disabled !== wasDisabled) {
+		setWasDisabled(disabled);
+		if (disabled && position != null) setPosition(null);
+	}
+
+	const toggle = (e: React.MouseEvent) => {
+		e.stopPropagation();
+		if (disabled) return;
+		setTrigger(e.currentTarget as HTMLElement);
+		const rect = e.currentTarget.getBoundingClientRect();
+		setTriggerRect(rect);
+		setPosition((prev) => {
+			if (prev != null) return null;
+			// Above the trigger the panel hangs from its bottom edge, so it grows upward.
+			const vertical =
+				placement === 'above'
+					? { bottom: window.innerHeight - rect.top + GAP }
+					: { top: rect.bottom + GAP };
+			if (align === PopoverAlign.Stretch) {
+				return { ...vertical, left: rect.left, width: rect.width };
+			}
+			if (align === PopoverAlign.Left) return { ...vertical, left: rect.left };
+			return { ...vertical, right: window.innerWidth - rect.right };
+		});
+	};
+
+	return (
+		<div ref={anchorRef} className={className}>
+			{trigger({ open, toggle })}
+			{position != null &&
+				createPortal(
+					<div
+						ref={panelRef}
+						style={position}
+						onKeyDown={menu ? handleMenuKeyDown : undefined}
+						className={`fixed z-[1000] ${surfaceClassName} ${panelClassName}`}
+					>
+						{children({ close: closeToTrigger })}
+					</div>,
+					document.body,
+				)}
+		</div>
+	);
+};

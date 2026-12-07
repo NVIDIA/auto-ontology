@@ -1,0 +1,360 @@
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""PostgreSQL connector implementing the :class:`~auto_ontology.connectors.base.SQLDatabase` ABC."""
+
+from __future__ import annotations
+
+import time
+import weakref
+from typing import Optional
+
+import pandas as pd
+import psycopg
+from psycopg.rows import tuple_row
+from psycopg_pool import ConnectionPool
+
+from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+
+
+def _fetch_frame(
+    conn: psycopg.Connection, sql: str, parameters: Optional[list]
+) -> pd.DataFrame:
+    with conn.cursor(row_factory=tuple_row) as cur:
+        cur.execute(sql, parameters)
+        if cur.description is None:
+            return pd.DataFrame()
+        rows = cur.fetchall()
+        columns = [column[0] for column in cur.description]
+    return pd.DataFrame(rows, columns=columns)
+
+
+class PostgresDatabase(SQLDatabase):
+    """Concrete :class:`SQLDatabase` backed by ``psycopg`` (v3).
+
+    Parameters
+    ----------
+    connection_string:
+        A ``libpq``-style connection URI.
+
+        Expected format::
+
+            postgresql://USER:PASSWORD@HOST:5432/DBNAME
+    """
+
+    supports_statement_timeout = True
+    supports_read_only = True
+
+    def __init__(self, connection_string: str) -> None:
+        self._connection_string = connection_string
+        # Pool transparently replaces connections killed by server timeouts or
+        # network middleboxes. `check_connection` runs a quick liveness probe
+        # before handing a connection out; `max_idle`/`max_lifetime` cap how
+        # long a connection can live, so stale ones are recycled before any
+        # plausible firewall idle timeout fires.
+        self._pool: ConnectionPool = ConnectionPool(
+            connection_string,
+            kwargs={"autocommit": True},
+            min_size=1,
+            max_size=4,
+            max_idle=300.0,
+            max_lifetime=1800.0,
+            check=ConnectionPool.check_connection,
+            open=True,
+        )
+        # Close the pool at GC or interpreter exit (whichever comes first) so its
+        # worker/scheduler threads stop gracefully. Without this, psycopg_pool's
+        # own finalizer warns ("couldn't stop thread ... within 5.0 seconds") and
+        # stalls shutdown ~5s per thread when a caller forgets to close(). Binding
+        # ``self._pool.close`` (not ``self``) keeps the connector GC-eligible.
+        self._finalizer = weakref.finalize(self, self._pool.close)
+        self._database_name: str = self.execute("SELECT current_database()").iloc[0, 0]
+
+    @property
+    def dialect(self) -> str:
+        """Return this engine's sqlglot dialect name.
+
+        Must be a member of ``sqlglot.dialects.DIALECTS`` — callers pass it
+        straight to sqlglot without translation. See ``CONNECTOR_REGISTRY``.
+        """
+        return "postgres"
+
+    @property
+    def database_name(self) -> str:
+        return self._database_name
+
+    # ------------------------------------------------------------------
+    # Execution
+    # ------------------------------------------------------------------
+
+    def execute(
+        self,
+        sql: str,
+        parameters: Optional[list] = None,
+        *,
+        timeout_s: float | None = None,
+        read_only: bool = False,
+    ) -> pd.DataFrame:
+        """Run *sql*; with *timeout_s*, the server cancels it after that long.
+
+        The cap is ``SET LOCAL statement_timeout`` inside a transaction, so it
+        ends with the statement and never leaks onto the pooled connection.
+        *read_only* makes that transaction ``READ ONLY`` the same way, so the
+        server refuses writes from DML in a CTE, ``SELECT INTO``, ``FOR
+        UPDATE``, ``nextval`` or a function that writes. It is set before
+        *sql* runs, so *sql* cannot turn it back off.
+
+        Raises:
+            StatementTimeout: the server cancelled the statement at the cap.
+        """
+        settings: list[tuple[str, str]] = []
+        if read_only:
+            settings.append(("transaction_read_only", "on"))
+        if timeout_s is not None:
+            settings.append(("statement_timeout", f"{max(1, int(timeout_s * 1000))}ms"))
+        with self._pool.connection() as conn:
+            if not settings:
+                return _fetch_frame(conn, sql, parameters)
+            started = time.monotonic()
+            try:
+                with conn.transaction():
+                    conn.execute(
+                        "SELECT "
+                        + ", ".join(
+                            f"set_config('{name}', %s, true)" for name, _ in settings
+                        ),
+                        tuple(value for _, value in settings),
+                    )
+                    return _fetch_frame(conn, sql, parameters)
+            except psycopg.errors.QueryCanceled as exc:
+                # QueryCanceled also covers pg_cancel_backend(); only the
+                # timeout we set is ours to relabel.
+                if timeout_s is None or "statement timeout" not in str(exc):
+                    raise
+                raise StatementTimeout.since(timeout_s, started) from exc
+
+    # ------------------------------------------------------------------
+    # Schema introspection
+    # ------------------------------------------------------------------
+
+    def get_tables(self) -> pd.DataFrame:
+        """Every relation a user can query, one row each.
+
+        Driven from ``pg_class`` rather than ``information_schema.tables``,
+        because that view omits materialized views entirely — so a matview could
+        never reach the catalog no matter what ``relkind`` was allowed through,
+        and :data:`TableTypes.MATERIALIZED_VIEW` was unreachable.
+
+        ``relkind`` cases, all of which are queryable and belong in the catalog:
+          r  ordinary table          p  partitioned table (the parent)
+          v  view                    m  materialized view
+          f  foreign table
+
+        ``relispartition = false`` drops partition *children*: they are an
+        implementation detail of their parent, and listing both would show the
+        same rows twice under names no one writes queries against. The parent
+        ``p`` must be kept for exactly that reason — excluding both, as this did
+        before, made partitioned tables invisible.
+        """
+        view_type = TableTypes.VIEW
+        materialized_view_type = TableTypes.MATERIALIZED_VIEW
+        base_table_type = TableTypes.BASE_TABLE
+        return self.execute(f"""
+            SELECT
+                n.nspname   AS table_schema,
+                c.relname   AS table_name,
+                CASE c.relkind
+                    WHEN 'v' THEN '{view_type}'
+                    WHEN 'm' THEN '{materialized_view_type}'
+                    ELSE '{base_table_type}'
+                END AS table_type
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_%'
+              AND c.relispartition = false
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              -- Restores what information_schema filtered for free: a relation
+              -- the ingesting role cannot read must not be catalogued, or
+              -- text-to-SQL will offer it and every query dies with
+              -- "permission denied".
+              AND has_table_privilege(c.oid, 'SELECT')
+            ORDER BY n.nspname, c.relname
+        """)
+
+    def get_columns(self) -> pd.DataFrame:
+        """Columns for every relation :meth:`get_tables` returns.
+
+        Also driven from ``pg_catalog``, and for the same reason: matview
+        columns are absent from ``information_schema.columns``, so a matview
+        that reached the catalog would arrive with no columns at all.
+
+        ``format_type(atttypid, NULL)`` gives the unqualified type name without
+        precision (``character varying``, not ``character varying(255)``). It is
+        **not** identical to ``information_schema.columns.data_type``, which
+        flattens a domain to its base type and reports ``ARRAY`` /
+        ``USER-DEFINED`` where this reports ``text[]`` / ``mpaa_rating``. The
+        more specific name is deliberate — it is what the text-to-SQL agent
+        needs to write a valid predicate against an enum or an array column.
+
+        ``ordinal_position`` is a row number, not ``attnum``. ``attnum`` keeps
+        the slots of dropped columns, so a table that has ever had a
+        ``DROP COLUMN`` would number its columns 1, 3, 4 and disagree with both
+        ``information_schema`` and the model-interchange export.
+
+        ``has_table_privilege`` restores the filtering ``information_schema``
+        applied for free: without it, a role with rights on one schema still
+        catalogues, embeds and offers every table it cannot read, and every
+        generated query against them dies with ``permission denied``.
+        """
+        return self.execute("""
+            SELECT
+                n.nspname                        AS table_schema,
+                c.relname                        AS table_name,
+                a.attname                        AS column_name,
+                format_type(a.atttypid, NULL)    AS data_type,
+                NOT a.attnotnull                 AS is_nullable,
+                row_number() OVER (
+                    PARTITION BY c.oid ORDER BY a.attnum
+                )                                AS ordinal_position
+            FROM pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_%'
+              AND c.relispartition = false
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND has_table_privilege(c.oid, 'SELECT')
+              AND a.attnum > 0
+              AND NOT a.attisdropped
+            ORDER BY n.nspname, c.relname, a.attnum
+        """)
+
+    def get_queries(self, hours: int = 24) -> pd.DataFrame:
+        """Return recent queries from ``pg_stat_activity``.
+
+        Uses ``state_change`` as ``end_time`` and filters to the last ``hours``
+        hours. Excludes the current backend and rows with no recorded query.
+        """
+        try:
+            # Todo: Add filter of exclude information schema and pg_catalog tables
+            return self.execute(
+                """
+                SELECT
+                    state_change AS end_time,
+                    query        AS query_text
+                FROM pg_stat_activity
+                WHERE pid != pg_backend_pid()
+                  AND query IS NOT NULL
+                  AND query <> ''
+                  AND state_change >= now() - make_interval(hours => %s)
+                ORDER BY state_change DESC
+                """,
+                [hours],
+            )
+        except psycopg.Error:
+            return pd.DataFrame(columns=["end_time", "query_text"])
+
+    def get_views(self) -> pd.DataFrame:
+        return self.execute("""
+            SELECT
+                v.table_schema     AS table_schema,
+                v.table_name       AS table_name,
+                v.view_definition  AS view_definition
+            FROM information_schema.views v
+            WHERE v.table_schema NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY v.table_schema, v.table_name
+        """)
+
+    def get_pks(self) -> pd.DataFrame:
+        """One row per column of every primary key, in key order.
+
+        Read from ``pg_constraint`` for the reason :meth:`get_fks` is:
+        ``information_schema.table_constraints`` hides constraints from a role
+        that only holds ``SELECT``. A read-only catalog user saw no primary keys
+        at all, and since a refresh resets every table's key before writing the
+        ones it read, each refresh cleared them without an error.
+
+        ``conkey`` lists the key's columns in declared order, so its ordinality
+        is the column's position within the key.
+        """
+        return self.execute("""
+            SELECT
+                ns.nspname          AS table_schema,
+                rel.relname         AS table_name,
+                col.attname         AS column_name,
+                key.ordinal_position AS ordinal_position
+            FROM pg_constraint con
+            CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY
+                AS key(attnum, ordinal_position)
+            JOIN pg_class rel     ON rel.oid = con.conrelid
+            JOIN pg_namespace ns  ON ns.oid = rel.relnamespace
+            JOIN pg_attribute col ON col.attrelid = con.conrelid
+                                 AND col.attnum = key.attnum
+            WHERE con.contype = 'p'
+              AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY table_schema, table_name, ordinal_position
+        """)
+
+    def get_fks(self) -> pd.DataFrame:
+        """One row per (column, referenced column) pair of every declared foreign key.
+
+        Read from ``pg_constraint`` rather than ``information_schema``, which got
+        three things wrong:
+
+        * ``constraint_column_usage`` has no owning table, so matching it by
+          constraint *name* paired columns across constraints that share a name
+          on different tables (names are only unique per table), and attached
+          a cross-schema reference to the wrong table.
+        * It has no column position either, so a composite key came back as
+          the cross product of its columns instead of position-matched pairs.
+        * ``information_schema.table_constraints`` hides constraints from a
+          role that only holds ``SELECT``, so a read-only user saw no foreign
+          keys at all.
+
+        ``conkey`` and ``confkey`` list the referencing and referenced columns
+        in declared order; ``unnest`` over both zips them by position. Foreign
+        keys whose tables are not catalogued are dropped later, in ``add_fks``.
+        """
+        return self.execute("""
+            SELECT
+                src_ns.nspname   AS table_schema,
+                src.relname      AS table_name,
+                src_col.attname  AS column_name,
+                ref_ns.nspname   AS referenced_schema,
+                ref.relname      AS referenced_table,
+                ref_col.attname  AS referenced_column
+            FROM pg_constraint con
+            CROSS JOIN LATERAL unnest(con.conkey, con.confkey)
+                AS key(src_attnum, ref_attnum)
+            JOIN pg_class src         ON src.oid = con.conrelid
+            JOIN pg_namespace src_ns  ON src_ns.oid = src.relnamespace
+            JOIN pg_attribute src_col ON src_col.attrelid = con.conrelid
+                                     AND src_col.attnum = key.src_attnum
+            JOIN pg_class ref         ON ref.oid = con.confrelid
+            JOIN pg_namespace ref_ns  ON ref_ns.oid = ref.relnamespace
+            JOIN pg_attribute ref_col ON ref_col.attrelid = con.confrelid
+                                     AND ref_col.attnum = key.ref_attnum
+            WHERE con.contype = 'f'
+              AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY table_schema, table_name, column_name,
+                     referenced_schema, referenced_table, referenced_column
+        """)
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def ping(self) -> None:
+        """Verify connectivity and that the catalog is readable."""
+        with psycopg.connect(self._connection_string) as conn:
+            conn.execute("SELECT schema_name FROM information_schema.schemata")
+
+    def close(self) -> None:
+        finalizer = getattr(self, "_finalizer", None)
+        if finalizer is not None:
+            finalizer.detach()
+        if self._pool and not self._pool.closed:
+            self._pool.close()
