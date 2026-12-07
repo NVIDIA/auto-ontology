@@ -45,9 +45,9 @@ const navItems: NavItem[] = [
 	},
 ];
 
-const TILE = 'relative block size-9 max-w-none shrink-0';
+const TILE = 'relative size-9 max-w-none shrink-0';
 
-const TILE_CLIP = 'block w-9 shrink-0';
+const TILE_CLIP = 'w-9 shrink-0';
 
 type Theme = 'light' | 'dark';
 

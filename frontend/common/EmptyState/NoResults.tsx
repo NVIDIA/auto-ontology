@@ -28,7 +28,7 @@ export const NoResults = ({
 			width={359}
 			height={166}
 			unoptimized
-			className="block dark:hidden"
+			className="dark:hidden"
 		/>
 		<Image
 			src="/empty-state/no-results-dark.svg"

@@ -10,6 +10,11 @@
 /* Dark mode follows `data-theme` on <html> (set from the Mode preference), not the OS directly. */
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
+/* Ensure light-only elements stay hidden in dark mode even if another rule sets display. */
+:root[data-theme='dark'] .dark\:hidden {
+	display: none;
+}
+
 @theme {
 	--color-foreground: #171b20;
 

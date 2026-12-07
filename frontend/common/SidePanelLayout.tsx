@@ -62,7 +62,7 @@ const ExpandButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: 
 			alt=""
 			width={24}
 			height={24}
-			className="block size-6 dark:hidden"
+			className="size-6 dark:hidden"
 		/>
 		<img
 			src="/side-panel/collapse-right-dark.svg"
