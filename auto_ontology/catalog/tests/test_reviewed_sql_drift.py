@@ -506,6 +506,34 @@ def test_certifying_sql_shared_by_two_sources_names_both(
     assert _status(target) == "pending"
 
 
+def test_recertifying_after_a_reset_keeps_the_reviewed_source(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    ddl = """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
+    """
+    shop = _sqlite_copy(None, tmp_path / f"{world.prefix}_shop.sqlite", "shop", ddl)
+    depot = _sqlite_copy(None, tmp_path / f"{world.prefix}_depot.sqlite", "depot", ddl)
+    world.sources.extend([shop, depot])
+    for source in world.sources:
+        ingest_catalog(source)
+    shared = "SELECT COUNT(*) FROM orders"
+    target = world.create(shop, "orders", "Shop orders", shared)
+    world.approve(target)
+    world.create(depot, "orders", "Depot orders", shared)
+    with write_transaction():
+        reset._delete_data_rows(shop.database_name)
+
+    with pytest.raises(ValueError, match="one catalog source"):
+        service.update_sql_attribute(attr_id=target, certified=True)
+    assert _last_review(target)["database_name"] == shop.database_name
+
+    ingest_catalog(shop)
+    world.approve(target)
+    assert _last_review(target)["database_name"] == shop.database_name
+
+
 def test_postgres_retype_reports_conflict_before_warehouse_error(
     world: ReviewWorld, datasets: Path | None
 ) -> None:

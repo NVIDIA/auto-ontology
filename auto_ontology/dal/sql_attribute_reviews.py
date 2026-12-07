@@ -56,16 +56,27 @@ def expression_hash(sql: str) -> str:
 def review_sources(attr_id: str, expression: str) -> list[tuple[str, str | None]]:
     """The saved statement's candidate sources, not the owning Term's source.
 
-    Statements are shared by text across sources, so another source's query
-    history can link the same row and yield more than one candidate.
-    A source reset cascades away the statement's table links, so without them
-    this falls back to the live source the last review was recorded against,
-    matched by name because a re-ingested source gets a new id.
+    Re-reviewing the statement the last review recorded keeps that review's
+    source, matched by name because a re-ingested source gets a new id; an
+    empty result means that source is gone. Otherwise the candidates come from
+    the statement's table links, or, when a reset cascaded those away, from the
+    last review's source. Statements are shared by text across sources, so the
+    links can belong to another source too: after a reset of this one they
+    would be the only links left, which is why they lose to the recorded review.
     """
     link = s.sql_attribute__sql
     query = s.sql_query
     query_table = s.sql_query__table
     database = s.catalog_database
+    reviewed = store().query_read(
+        select(database.c.name, database.c.dialect)
+        .select_from(
+            _review.outerjoin(database, database.c.name == _review.c.database_name)
+        )
+        .where(_review.c.attribute_id == attr_id, _review.c.expression == expression)
+    )
+    if reviewed:
+        return [(r["name"], r["dialect"]) for r in reviewed if r["name"] is not None]
     rows = store().query_read(
         select(database.c.name, database.c.dialect)
         .select_from(
