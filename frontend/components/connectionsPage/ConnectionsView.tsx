@@ -6,7 +6,8 @@
 
 import { UploadCleanupChoice } from './UploadedDatabaseFiles';
 import { describeCleanup, isUploadedPath, uploadVersion } from '@/lib/database-uploads';
-import { useState } from 'react';
+
+import { type ReactNode, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
 import { Button } from '@/common/Button';
@@ -30,7 +31,12 @@ import type { Connection } from '@/types/connection';
 
 type RemovalStage = 'confirm' | 'status' | 'cleanup' | 'review-file';
 
-export const ConnectionsView = () => {
+export type ConnectionsViewProps = {
+	/** Read-only CONNECTION_STRINGS list, shown above the UI-managed connections. */
+	envSection?: ReactNode;
+};
+
+export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => {
 	const queryClient = useQueryClient();
 
 	// Prefetched by the root layout, so the cards are usually drawn on the
@@ -231,6 +237,21 @@ export const ConnectionsView = () => {
 		}
 	};
 
+	const header = (
+		<>
+			<div className="mb-5 flex items-center gap-3">
+				<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
+				<h1 className="text-xl font-semibold text-heading">Connections</h1>
+			</div>
+			{envSection && <div className="mb-10">{envSection}</div>}
+		</>
+	);
+
+	// Settings displays deployment-managed connections read-only.
+	if (envSection) {
+		return header;
+	}
+
 	// Nothing of the page is shown until the list is known: the title and cards,
 	// or the empty state, would flash and then be swapped out.
 	if (loading) {
@@ -240,13 +261,6 @@ export const ConnectionsView = () => {
 			</div>
 		);
 	}
-
-	const header = (
-		<div className="mb-5 flex items-center gap-3">
-			<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
-			<h1 className="text-xl font-semibold text-heading">Connections</h1>
-		</div>
-	);
 
 	if (error) {
 		return (
@@ -312,6 +326,7 @@ export const ConnectionsView = () => {
 				)}
 
 				<ConfirmModal
+					dismissible
 					open={deletingConnection !== null}
 					title={prompt.title}
 					message={

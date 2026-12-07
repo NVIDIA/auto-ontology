@@ -5,8 +5,6 @@
 'use client';
 
 import { useCallback, useState, type ReactNode } from 'react';
-import { Button } from '@/common/Button';
-import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 
 export type BackPanelLayoutProps = {
@@ -32,20 +30,18 @@ const PanelCollapseToggle = ({
 	expandAriaLabel: string;
 	collapseAriaLabel: string;
 }) => (
-	<Button
-		theme={ButtonTheme.IconNeutral}
-		size={Size.SMALL}
-		iconOnly
+	<button
 		type="button"
 		onClick={onToggle}
 		aria-label={collapsed ? expandAriaLabel : collapseAriaLabel}
+		className="flex h-8 w-8 cursor-pointer items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text dark:text-[#f0f0f3] focus-visible:outline-none"
 	>
 		<Icon
 			name={collapsed ? IconName.CollapseRight : IconName.CollapseLeft}
 			className="h-6 w-6"
 			aria-hidden
 		/>
-	</Button>
+	</button>
 );
 
 export const BackPanelLayout = ({

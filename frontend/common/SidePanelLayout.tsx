@@ -13,6 +13,7 @@ import {
 	type PointerEvent,
 } from 'react';
 import type { SidePanelLayoutProps } from '@/types/sidePanelLayout';
+import { Icon, IconName } from '@/common/icons';
 
 // The design system's side panel colors: page background and the divider the
 // panel draws against the page and under its header.
@@ -29,51 +30,34 @@ const GRIP =
 
 const RESIZE_STEP = 16;
 
-// Collapse Left ships with no background, so it is painted through a mask in
-// the text color like the rest of the design icons.
+// The design system's Collapse Left / Right. Both draw in the current text
+// color, and the hover state turns the icon green on the light-green fill.
+const TOGGLE_CLASS =
+	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-2 focus-visible:outline-action dark:text-[#f0f0f3]';
+
 const CollapseButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: string }) => (
 	<button
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
 		data-side-panel-toggle
-		className="flex size-6 shrink-0 items-center justify-center rounded text-[#2b3036] focus-visible:outline-2 focus-visible:outline-action dark:text-[#f0f0f3]"
+		className={TOGGLE_CLASS}
 	>
-		<span
-			aria-hidden
-			className="block size-6 bg-current [mask-image:url(/side-panel/collapse-left.svg)] [mask-position:center] [mask-repeat:no-repeat]"
-		/>
+		<Icon name={IconName.CollapseLeft} className="size-6" aria-hidden />
 	</button>
 );
 
-// Collapse Right ships with the panel background baked in, one file per color
-// scheme, so both are drawn and CSS shows the one that matches.
-/* eslint-disable @next/next/no-img-element -- static 24px design icons that need no optimization */
 const ExpandButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: string }) => (
 	<button
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
 		data-side-panel-toggle
-		className="flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-action"
+		className={TOGGLE_CLASS}
 	>
-		<img
-			src="/side-panel/collapse-right-light.svg"
-			alt=""
-			width={24}
-			height={24}
-			className="block size-6 dark:hidden"
-		/>
-		<img
-			src="/side-panel/collapse-right-dark.svg"
-			alt=""
-			width={24}
-			height={24}
-			className="hidden size-6 dark:block"
-		/>
+		<Icon name={IconName.CollapseRight} className="size-6" aria-hidden />
 	</button>
 );
-/* eslint-enable @next/next/no-img-element */
 
 /** The design system's drag bar: a 12px strip with two grip lines at its middle. */
 const DragBar = ({
@@ -199,7 +183,7 @@ export const SidePanelLayout = ({
 				ref={asideRef}
 				// The dragged width is a runtime value, so it cannot be a class.
 				style={!collapsed && width != null ? { width } : undefined}
-				className={`flex h-full shrink-0 border-r font-sf ${DIVIDER_BORDER} ${PANEL_BG} ${collapsed ? collapsedWidthClass : expandedWidth}`}
+				className={`flex h-full shrink-0 border-r ${DIVIDER_BORDER} ${PANEL_BG} ${collapsed ? collapsedWidthClass : expandedWidth}`}
 			>
 				{collapsed ? (
 					<div className="flex h-full w-8 min-w-8 flex-col items-center py-1">

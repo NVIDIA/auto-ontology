@@ -4,10 +4,12 @@
 
 'use client';
 
+import { TextInput } from '@/common/Input';
 import { useState } from 'react';
 import { sqlQueryTimeoutApi } from '@/api/settings';
 import { Button } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
+import { Icon, IconName } from '@/common/icons';
 import {
 	DEFAULT_SQL_QUERY_TIMEOUT_SECONDS,
 	MAX_SQL_QUERY_TIMEOUT_SECONDS,
@@ -66,7 +68,7 @@ export const SqlQueryTimeoutCard = ({
 				</span>
 			</div>
 			<div className="flex shrink-0 items-center gap-2">
-				<input
+				<TextInput
 					id="sql-query-timeout"
 					type="number"
 					inputMode="numeric"
@@ -75,16 +77,18 @@ export const SqlQueryTimeoutCard = ({
 					step={1}
 					value={draft}
 					disabled={saving}
-					aria-invalid={!draftValid}
+					error={!draftValid}
+					className="w-24"
 					onChange={(e) => setDraft(e.target.value)}
-					className="h-9 w-24 rounded-lg border border-[#e9eaea] bg-white px-3 text-sm text-[#2b3036] outline-none transition-colors focus:border-[#d3d4d6] focus:ring-1 focus:ring-[#d3d4d6] disabled:cursor-not-allowed disabled:text-[#8d9096] aria-[invalid=true]:border-error dark:border-[#2e2e33] dark:bg-[#18181b] dark:text-[#f0f0f3] dark:focus:border-[#3f3f46] dark:focus:ring-[#3f3f46] dark:disabled:text-[#8a8a94]"
 				/>
 				<Button
 					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}
 					type="submit"
 					disabled={saving || !dirty}
+					iconPosition={saving ? undefined : 'left'}
 				>
+					{saving ? null : <Icon name={IconName.Save} className="h-6 w-6" aria-hidden />}
 					{saving ? 'Saving…' : 'Save'}
 				</Button>
 			</div>

@@ -568,6 +568,8 @@ export const ConnectionModal = ({
 	return (
 		<>
 			<ModalWithSteps
+				dismissible
+				contentClassName="h-[min(70vh,520px)]"
 				inert={confirmExit || pendingCleanup !== null}
 				open={open}
 				onClose={requestCancel}
@@ -643,6 +645,7 @@ export const ConnectionModal = ({
 			</ModalWithSteps>
 			{confirmExit && (
 				<ConfirmModal
+					dismissible
 					open={open}
 					title={editing ? 'Discard connection changes?' : 'Cancel new connection?'}
 					message={
@@ -667,6 +670,7 @@ export const ConnectionModal = ({
 			)}
 			{pendingCleanup && (
 				<ConfirmModal
+					dismissible
 					open={open}
 					title="Delete the selected database files?"
 					message={

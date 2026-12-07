@@ -7,7 +7,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Database, Schema, Table } from '@/types/datasources';
 import { DataModels, TableType } from '@/enums/datasources';
-import { Icon } from '@/common/icons';
+import { Checkbox } from '@/common/Checkbox';
+import { Icon, IconName } from '@/common/icons';
+import { Radio } from '@/common/Radio';
+import { Spinner } from '@/common/Spinner';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { getTableType } from '@/components/dataPage/get-table-type';
 import { Text } from '@/common/Text';
@@ -337,25 +340,32 @@ export const DataTreeSelect = ({
 				onClick={() => {
 					void onToggle();
 				}}
-				className="inline-flex w-4 shrink-0 cursor-pointer items-center justify-center rounded text-xs text-secondary hover:bg-zinc-200/80 dark:hover:bg-zinc-700/80"
+				className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-body"
 				aria-label={isOpen ? 'Collapse' : 'Expand'}
 			>
-				{loadingIds[id] ? '…' : hasChildren ? (isOpen ? '▼' : '▶') : '·'}
+				{loadingIds[id] ? (
+					<Spinner aria-label="Loading" />
+				) : hasChildren ? (
+					<Icon
+						name={isOpen ? IconName.ChevronDown : IconName.ChevronRight}
+						className="h-6 w-6"
+						aria-hidden
+					/>
+				) : null}
 			</button>
-			<input
-				type={singleSelect ? 'radio' : 'checkbox'}
-				name={singleSelect ? selectionName : undefined}
-				checked={selectionState.checked}
-				ref={(element) => {
-					if (element && !singleSelect) {
-						element.indeterminate = selectionState.indeterminate;
-					}
-				}}
-				onChange={onSelectionChange}
-				className={`h-4 w-4 cursor-pointer border-zinc-200 text-action focus:ring-action/40 dark:border-zinc-700 ${
-					singleSelect ? '' : 'rounded'
-				}`}
-			/>
+			{singleSelect ? (
+				<Radio
+					name={selectionName}
+					checked={selectionState.checked}
+					onChange={onSelectionChange}
+				/>
+			) : (
+				<Checkbox
+					checked={selectionState.checked}
+					indeterminate={selectionState.indeterminate}
+					onChange={onSelectionChange}
+				/>
+			)}
 			<span className="inline-flex shrink-0" title={catalogNodeInfo[node].title} aria-hidden>
 				<Icon name={catalogNodeInfo[node].icon} className="h-6 w-6 text-secondary" />
 			</span>

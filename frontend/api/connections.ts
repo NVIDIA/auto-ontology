@@ -48,6 +48,10 @@ export const connectionsApi = {
 			onProgress,
 		),
 
+	// CONNECTION_STRINGS entries, credentials replaced with `***` by the backend.
+	getEnv: (): Promise<ApiResponse<string[]>> =>
+		requests.get<ResponseWithCount<string[]>>('connections/env'),
+
 	create: (input: ConnectionInput): Promise<CreateResponse> =>
 		requests.post<{ data: Connection }>('connections', { connection: input }),
 

@@ -8,6 +8,8 @@ import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { Modal } from './Modal';
 
 export type StepperFooterAction = {
@@ -16,11 +18,15 @@ export type StepperFooterAction = {
 	disabled?: boolean;
 	loading?: boolean;
 	variant?: 'primary' | 'outline';
+	/** Drawn at the left of the label. */
+	icon?: IconName;
 };
 
 export type ModalWithStepsProps = {
 	open: boolean;
 	inert?: boolean;
+	dismissible?: boolean;
+	contentClassName?: string;
 	onClose: () => void;
 	title: string;
 	titleIcon?: IconName | ReactElement;
@@ -45,7 +51,7 @@ const stepStatusClass: Record<StepStatus, string> = {
 	[StepStatus.DISABLED]: 'pointer-events-none text-secondary dark:text-disabled',
 	[StepStatus.ACTIVE]: 'pointer-events-none font-semibold text-heading',
 	[StepStatus.COMPLETED]:
-		'cursor-pointer text-body hover:rounded-lg hover:bg-zinc-100 hover:text-action dark:text-secondary dark:hover:bg-zinc-800',
+		'cursor-pointer text-body hover:rounded-lg hover:bg-[var(--color-menu-header)] hover:text-action-text',
 	[StepStatus.INACTIVE]: 'pointer-events-none text-secondary',
 };
 
@@ -59,6 +65,8 @@ const getStepStatus = (index: number, activeStep: number, disabledSteps: number[
 export const ModalWithSteps = ({
 	open,
 	inert,
+	dismissible,
+	contentClassName = '',
 	onClose,
 	title,
 	titleIcon = IconName.Database,
@@ -69,7 +77,7 @@ export const ModalWithSteps = ({
 	children,
 	footerActions,
 	alert = null,
-	className = 'flex max-h-[calc(100dvh-2rem)] w-[650px] max-w-full flex-col',
+	className = 'flex max-h-[calc(100dvh-2rem)] w-[760px] max-w-full flex-col overflow-hidden',
 }: ModalWithStepsProps) => {
 	const contentRef = useRef<HTMLDivElement>(null);
 
@@ -78,15 +86,21 @@ export const ModalWithSteps = ({
 	}, [activeStep]);
 
 	return (
-		<Modal open={open} inert={inert} onClose={onClose} className={className}>
-			<div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
+		<Modal
+			open={open}
+			inert={inert}
+			dismissible={dismissible}
+			onClose={onClose}
+			className={className}
+		>
+			<div className="flex shrink-0 items-center justify-between rounded-t-xl border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex items-center gap-2">
 					{typeof titleIcon === 'string' ? (
 						<Icon name={titleIcon} className="h-6 w-6 text-body" />
 					) : (
 						titleIcon
 					)}
-					<h3 className="text-sm font-semibold text-heading">{title}</h3>
+					<Text as="h2" variant={TextVariant.Heading} text={title} />
 				</div>
 				<Button
 					onClick={onClose}
@@ -100,7 +114,7 @@ export const ModalWithSteps = ({
 			</div>
 
 			<nav
-				className="flex min-h-[42px] shrink-0 flex-wrap items-center gap-1 px-5 py-2"
+				className="flex min-h-[42px] shrink-0 flex-wrap items-center gap-1 border-b border-[var(--color-menu-divider)] bg-surface-default px-5 py-2"
 				aria-label="Connection wizard steps"
 			>
 				{steps.map((label, index) => {
@@ -131,18 +145,14 @@ export const ModalWithSteps = ({
 				})}
 			</nav>
 
-			<div className="shrink-0 border-t border-zinc-200 dark:border-zinc-700" />
-
 			<div
 				ref={contentRef}
-				className="flex h-[min(70vh,520px)] min-h-0 flex-col overflow-y-auto p-3"
+				className={`flex max-h-[min(70vh,520px)] min-h-0 flex-col overflow-y-auto bg-surface-system p-5 ${contentClassName}`}
 			>
 				{children}
 			</div>
 
-			<div className="shrink-0 border-t border-zinc-200 dark:border-zinc-700" />
-
-			<div className="flex min-h-[60px] shrink-0 flex-col items-stretch gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3">
+			<div className="flex min-h-[60px] shrink-0 flex-col items-stretch gap-2 rounded-b-xl bg-surface-default px-4 py-3 sm:flex-row sm:items-center sm:gap-3">
 				{alert != null && (
 					<div className="max-h-[24dvh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm wrap-anywhere text-error-text">
 						{alert}
@@ -153,6 +163,11 @@ export const ModalWithSteps = ({
 				>
 					{footerActions.map((action) => {
 						const isPrimary = action.variant !== 'outline';
+						const icon =
+							action.icon ??
+							(isPrimary && action.label.startsWith('Save')
+								? IconName.Save
+								: undefined);
 						return (
 							<Button
 								key={action.label}
@@ -161,7 +176,11 @@ export const ModalWithSteps = ({
 								disabled={action.disabled}
 								theme={isPrimary ? ButtonTheme.Primary : ButtonTheme.Outline}
 								size={Size.REGULAR}
+								iconPosition={icon ? 'left' : undefined}
 							>
+								{icon && !action.loading && (
+									<Icon name={icon} className="h-6 w-6" aria-hidden />
+								)}
 								{action.loading ? `${action.label}…` : action.label}
 							</Button>
 						);

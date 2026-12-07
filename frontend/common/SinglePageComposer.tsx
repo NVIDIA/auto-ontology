@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput, Textarea } from '@/common/Input';
 import {
 	forwardRef,
 	useEffect,
@@ -60,7 +61,7 @@ import {
 import { Toast } from '@/common/Toast';
 import { SortMenu } from '@/common/SortMenu';
 import type { SortDirection } from '@/types/sortMenu';
-import { Label } from '@/common/Label';
+import { Tag } from '@/common/Tag';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
@@ -76,7 +77,7 @@ export const LabelList = ({ values }: { values: string[] }) => {
 		<ul className="flex flex-wrap gap-1">
 			{nonEmptyValues.map((v, i) => (
 				<li key={`${v}-${i}`}>
-					<Label label={v} />
+					<Tag label={v} />
 				</li>
 			))}
 		</ul>
@@ -88,7 +89,7 @@ export const ZonesRow = ({ zones }: { zones: TermZone[] }) => (
 		<span className="text-xs text-secondary">Zones:</span>
 		{zones.length > 0 ? (
 			zones.map((zone) => (
-				<Label key={zone.id} label={zone.name} color={zone.color} muted={!zone.enabled} />
+				<Tag key={zone.id} label={zone.name} color={zone.color} muted={!zone.enabled} />
 			))
 		) : (
 			<span className="text-xs text-secondary">-</span>
@@ -215,7 +216,7 @@ const CatalogCard = ({
 					<button
 						type="button"
 						aria-label={`About ${title}`}
-						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]"
+						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
 					>
 						<Icon name={IconName.Info} className="h-6 w-6" />
 					</button>
@@ -408,7 +409,7 @@ const DescriptionSuggestion = ({
 									type="button"
 									aria-label="Copy suggestion"
 									onClick={() => void navigator.clipboard?.writeText(suggestion)}
-									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action dark:text-[#f0f0f3]"
+									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
 								>
 									<Icon name={IconName.Copy} className="h-6 w-6" />
 								</button>
@@ -442,7 +443,7 @@ const DescriptionSuggestion = ({
 	return (
 		<div className="mt-3 rounded-lg border border-action/40 bg-action/[0.06] p-4 dark:border-action/30 dark:bg-action-light-hover">
 			<div className="flex items-center justify-between gap-3">
-				<h3 className="text-xs font-semibold uppercase text-action-fill dark:text-action">
+				<h3 className="text-xs font-semibold uppercase text-action-fill dark:text-action-text">
 					Description Suggestion
 				</h3>
 				{suggestion != null && (
@@ -458,14 +459,16 @@ const DescriptionSuggestion = ({
 			</div>
 			<div className="mt-2 text-sm text-body">
 				{loading ? (
-					<span className="flex items-center gap-2 italic text-action-fill/70 dark:text-action/70">
+					<span className="flex items-center gap-2 italic text-action-fill/70 dark:text-action-text/70">
 						<Spinner aria-label="Generating suggestion" className="h-3.5 w-3.5" />
 						Generating suggestion…
 					</span>
 				) : suggestion != null ? (
 					suggestion
 				) : (
-					<span className="italic text-action-fill/70 dark:text-action/70">{error}</span>
+					<span className="italic text-action-fill/70 dark:text-action-text/70">
+						{error}
+					</span>
 				)}
 			</div>
 		</div>
@@ -517,14 +520,13 @@ const EditableTextCard = ({
 			>
 				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design. */}
 				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
-					<textarea
+					<Textarea
 						ref={textareaRef}
 						value={value}
 						onChange={handleChange}
 						rows={Math.max(3, value.split('\n').length)}
 						placeholder="Enter Description Text"
 						aria-label={section.title}
-						className="block min-h-[60px] w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 					/>
 				</div>
 				{section.suggestable === true && onSuggest != null && (
@@ -544,13 +546,7 @@ const EditableTextCard = ({
 				<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 				{certificationSlot}
 			</div>
-			<textarea
-				ref={textareaRef}
-				value={value}
-				onChange={handleChange}
-				rows={4}
-				className="mt-3 w-full resize-y rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
-			/>
+			<Textarea ref={textareaRef} value={value} onChange={handleChange} rows={4} />
 			{section.suggestable === true && onSuggest != null && (
 				<DescriptionSuggestion onSuggest={onSuggest} onApply={handleApplySuggestion} />
 			)}
@@ -570,7 +566,10 @@ const EditableTextCard = ({
 								Saving…
 							</>
 						) : (
-							'Save'
+							<>
+								<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+								Save
+							</>
 						)}
 					</Button>
 				</div>
@@ -663,7 +662,7 @@ const ReadOnlyTagList = ({
 				<ul className="mt-3 flex flex-wrap gap-1.5">
 					{nonEmptyValues.map((v, i) => (
 						<li key={`${v}-${i}`}>
-							<Label label={v} />
+							<Tag label={v} />
 						</li>
 					))}
 				</ul>
@@ -748,7 +747,7 @@ const EditableEntityTagsCard = ({
 				<ul className="mt-3 flex flex-wrap gap-2">
 					{tags.map((tag) => (
 						<li key={tag.id}>
-							<Label
+							<Tag
 								label={tag.name}
 								onRemove={() => apply(tags.filter((t) => t.id !== tag.id))}
 							/>
@@ -830,7 +829,7 @@ const EntityTagsSection = ({ section }: { section: ComposerEntityTagsSection }) 
 			<ul className="mt-3 flex flex-wrap gap-2">
 				{section.tags.map((tag) => (
 					<li key={tag.id}>
-						<Label label={tag.name} />
+						<Tag label={tag.name} />
 					</li>
 				))}
 			</ul>
@@ -852,7 +851,7 @@ const ZonesSection = ({ section }: { section: ComposerZonesSection }) => {
 				<ul className="mt-3 flex flex-wrap gap-2">
 					{displayedZones.map((zone) => (
 						<li key={zone.id}>
-							<Label label={zone.name} color={zone.color} muted={!zone.enabled} />
+							<Tag label={zone.name} color={zone.color} muted={!zone.enabled} />
 						</li>
 					))}
 				</ul>
@@ -971,7 +970,7 @@ function renderComposerSection(
 									{values.map((v, i) => (
 										<li
 											key={`${v}-${i}`}
-											className="max-w-full min-w-0 rounded-lg bg-action-light-hover px-2 py-0.5 text-action"
+											className="max-w-full min-w-0 rounded-lg bg-action-light-hover px-2 py-0.5 text-action-text"
 										>
 											<Text text={v} />
 										</li>
@@ -1061,7 +1060,7 @@ function renderComposerSection(
 					}
 					rowClassName={
 						catalog
-							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-action-light-hover hover:text-action dark:border-[#2e2e33] dark:hover:bg-[#27272e]'
+							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-action-light-hover hover:text-action-text dark:border-[#2e2e33] dark:hover:bg-[#27272e]'
 							: 'border-b border-zinc-100 transition-colors hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50'
 					}
 					columns={section.columns.map((col) => {
@@ -1262,7 +1261,7 @@ function renderComposerSection(
 						<ul className="mt-3 flex flex-wrap gap-2">
 							{section.terms.map((term) => (
 								<li key={term.id}>
-									<Label
+									<Tag
 										label={term.name}
 										onClick={
 											onTermClick ? () => onTermClick(term.id) : undefined
@@ -1286,7 +1285,7 @@ function renderComposerSection(
 						<ul className="mt-3 flex flex-wrap gap-2">
 							{section.entities.map((entity) => (
 								<li key={entity.id}>
-									<Label
+									<Tag
 										label={entity.name}
 										onClick={
 											onEntityClick
@@ -1646,7 +1645,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 							{inlineSaveSectionId == null && (
 								<Button
 									theme={ButtonTheme.Primary}
-									iconPosition={saving ? 'left' : undefined}
+									iconPosition="left"
 									disabled={saving || holdSave}
 									onClick={() => {
 										void handleSave();
@@ -1655,7 +1654,18 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 									{saving ? (
 										<Spinner aria-label="Saving" className="h-6 w-6" />
 									) : null}
-									{saving ? 'Saving…' : 'Save'}
+									{saving ? (
+										'Saving…'
+									) : (
+										<>
+											<Icon
+												name={IconName.Save}
+												className="h-6 w-6"
+												aria-hidden
+											/>
+											Save
+										</>
+									)}
 								</Button>
 							)}
 						</div>
@@ -1693,7 +1703,14 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 											Saving…
 										</>
 									) : (
-										'Save'
+										<>
+											<Icon
+												name={IconName.Save}
+												className="h-6 w-6"
+												aria-hidden
+											/>
+											Save
+										</>
 									)}
 								</Button>
 							)}
@@ -1721,7 +1738,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					<Icon name={headerIcon} className="h-6 w-6 shrink-0 text-body" />
 				) : null}
 				{isEditingActive && titleEditable ? (
-					<input
+					<TextInput
 						ref={titleInputRef}
 						key={title}
 						type="text"
@@ -1730,7 +1747,6 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 						onChange={(e) => {
 							pendingEditsRef.current.name = e.target.value;
 						}}
-						className="min-w-0 flex-1 rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-xl font-semibold text-heading outline-none transition-colors focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 						aria-label="Name"
 					/>
 				) : (

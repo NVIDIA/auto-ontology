@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Textarea } from '@/common/Input';
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import { useEffect, useMemo, useState } from 'react';
@@ -70,7 +71,7 @@ const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCard
 						name={IconName.Schema}
 						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
 					/>
-					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
 						{schema.schema_name}
 					</span>
 				</div>
@@ -112,7 +113,7 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 						name={IconName.Schema}
 						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
 					/>
-					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
 						{schema.schema_name}
 					</span>
 				</div>
@@ -127,14 +128,13 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 			</div>
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
 			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
-				<textarea
+				<Textarea
 					value={description}
 					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
 					aria-label={`Description of ${schema.schema_name}`}
-					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 				/>
 			</div>
 			<SchemaStats schema={schema} />
@@ -327,6 +327,7 @@ export const DatabaseSchemas = ({
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}
+				searchPlaceholder="Search Schemas…"
 				searchLabel={`Search schemas in ${database.name}`}
 				view={view}
 				onViewChange={setView}

@@ -16,7 +16,9 @@ first, while the semantic scheduler discovers database names from
 
 Add connections under **Settings → Connections**, or through the API
 (`POST /api/connections/test`, then `POST /api/connections`; permission
-`connection:manage`).
+`connection:manage`). When `CONNECTION_STRINGS` is configured, this page shows
+read-only deployment entries and hides **New Connection**. To manage sources
+in Settings, remove that variable from the deployment and restart its services.
 
 Each connection can be scoped with a schema allowlist plus
 `table_allow_regex` / `table_deny_regex`, applied at catalog extraction. Deny
@@ -287,7 +289,11 @@ all pending removals finish. If a removal is waiting for Vault, restore access
 and retry cleanup before decommissioning Vault or downgrading.
 A downgrade stops with an error if connection cleanup is pending or active
 managed file settings would lose their revision tracking. The API and ingestion startup schema checks also require
-their application's revision. Retained files alone do not block a downgrade. After upgrading again, reuse the retained snapshots, restore their settings, and ingest them again.
+their application's revision. When returning to the upstream zone-membership revision `41affc225f46`,
+run `alembic downgrade d50e546cf84f@93ba8e1ed7a0` after completing these
+checks. This removes only the file-connection migration branch. Confirm that
+`alembic current` reports `41affc225f46` before switching images. Existing
+zone owners and members are preserved. Retained files alone do not block a downgrade. After upgrading again, reuse the retained snapshots, restore their settings, and ingest them again.
 
 ### BigQuery
 

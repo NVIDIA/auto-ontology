@@ -26,6 +26,10 @@ export enum TextVariant {
 	Caption = 'caption',
 	/** Small print that still has to be read, such as a list item's description. */
 	Detail = 'detail',
+	/** Small print in the primary body colour, such as a limit shown beside a control. */
+	Note = 'note',
+	/** `Note` at semibold weight, such as a file name in a list of cards. */
+	NoteStrong = 'noteStrong',
 	/** Name of a field, shown above or beside its value. */
 	Label = 'label',
 	/** Uppercase eyebrow above a block of content. */

@@ -210,6 +210,8 @@ class Zone(ApiModel):
     color: str | None = None
     label: str | None = None
     enabled: bool | None = None
+    owner_id: str | None = None
+    members: list[str] = []
     items: list[ZoneItem | str] | None = None
 
 

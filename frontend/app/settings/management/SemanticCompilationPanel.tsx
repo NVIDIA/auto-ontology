@@ -109,7 +109,7 @@ export const SemanticCompilationPanel = ({
 					</div>
 					{running ? (
 						<span title="Semantic Compilation Is Running">
-							<Spinner className="h-4 w-4 shrink-0 text-action" />
+							<Spinner className="h-4 w-4 shrink-0 text-action-text" />
 						</span>
 					) : failed ? (
 						<span
@@ -120,7 +120,7 @@ export const SemanticCompilationPanel = ({
 						</span>
 					) : (
 						<span
-							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-action/15 text-action"
+							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-action/15 text-action-text"
 							title="Semantic Compilation Is Ready"
 						>
 							<Icon name={IconName.Check} className="h-6 w-6" />

@@ -4,7 +4,9 @@
 
 'use client';
 
-import { InfoHint } from '@/common/InfoHint';
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSession } from '@/auth/auth-client';
@@ -15,12 +17,13 @@ import { Button, CopyButton } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
-import { InvitationKind, InvitationStatus } from '@/enums/invitation';
+import { InvitationStatus } from '@/enums/invitation';
 import { ToastVariant } from '@/enums/toast';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { ProductSpinner } from '@/common/Spinner';
 import { Toast } from '@/common/Toast';
 import { PopoverMenu } from '@/common/PopoverMenu';
+import { UserAvatar } from '@/common/UserAvatar';
 import { ConfirmModal } from '@/common/modal';
 import type { TableColumn } from '@/types/table';
 import type { UpdateUserInput, User } from '@/types/auth';
@@ -28,15 +31,18 @@ import type { Invitation } from '@/types/invitation';
 import { invalidateOwners } from '@/lib/queries/owners';
 import { EditUserModal } from './EditUserModal';
 import { InviteUserModal, type InviteUserInput } from './InviteUserModal';
+import { initials } from '@/lib/initials';
 
 const invitationStatusLabel: Record<InvitationStatus, string> = {
 	[InvitationStatus.Active]: 'Active',
 	[InvitationStatus.Expired]: 'Expired',
 };
 
-const invitationKindLabel: Record<InvitationKind, string> = {
-	[InvitationKind.Invite]: 'Invite',
-	[InvitationKind.Reset]: 'Reset password',
+/** The link with the middle of its token elided, so a row stays short; copying still takes the whole link. */
+const shortLink = (url: string): string => {
+	const at = url.lastIndexOf('/') + 1;
+	const token = url.slice(at);
+	return token.length > 12 ? `${url.slice(0, at)}${token.slice(0, 6)}…${token.slice(-4)}` : url;
 };
 
 const actionErrorMessage = (error: unknown, fallback: string): string => {
@@ -190,7 +196,14 @@ export const UsersManager = () => {
 		{
 			key: 'name',
 			header: 'User Name',
-			cell: (user) => user.name || '—',
+			cell: (user) => (
+				<span className="flex min-w-0 items-center gap-2">
+					<UserAvatar size="sm" image={user.image}>
+						{initials(user.name || user.email || '')}
+					</UserAvatar>
+					<span className="min-w-0 truncate">{user.name || '—'}</span>
+				</span>
+			),
 		},
 		{
 			key: 'email',
@@ -206,10 +219,12 @@ export const UsersManager = () => {
 		},
 		{
 			key: 'actions',
-			header: 'Actions',
-			width: 'w-16',
+			header: <span className="sr-only">Actions</span>,
+			width: 'w-px',
 			nowrap: true,
-			headerClassName: 'text-right',
+			// Hugs its button: tighter side padding than the other columns.
+			headerClassName: 'px-2! text-right',
+			className: 'px-2!',
 			cell: (user) => {
 				const isAdmin = user.role === Role.Admin;
 				// Never let the last admin be demoted or deleted.
@@ -244,7 +259,7 @@ export const UsersManager = () => {
 							]}
 							trigger={({ toggle }) => (
 								<Button
-									theme={ButtonTheme.IconNeutral}
+									theme={ButtonTheme.Icon}
 									size={Size.SMALL}
 									iconOnly
 									type="button"
@@ -267,13 +282,6 @@ export const UsersManager = () => {
 			key: 'email',
 			header: 'Email',
 			cell: (invitation) => invitation.email,
-		},
-		{
-			key: 'kind',
-			header: 'Type',
-			width: 'w-36',
-			nowrap: true,
-			cell: (invitation) => invitationKindLabel[invitation.kind],
 		},
 		{
 			key: 'role',
@@ -304,12 +312,12 @@ export const UsersManager = () => {
 			title: (invitation) => invitation.url ?? '',
 			cell: (invitation) =>
 				invitation.url ? (
-					<div className="group flex min-w-0 items-center gap-1">
+					<div className="group flex min-w-0 items-center justify-between gap-1">
 						<code
-							className="min-w-0 truncate font-mono text-xs text-body"
+							className="min-w-0 flex-1 truncate font-mono text-xs"
 							title={invitation.url}
 						>
-							{invitation.url}
+							{shortLink(invitation.url)}
 						</code>
 						<CopyButton text={invitation.url} className="shrink-0 opacity-100" />
 					</div>
@@ -319,21 +327,37 @@ export const UsersManager = () => {
 		},
 		{
 			key: 'actions',
-			header: 'Actions',
-			width: 'w-28',
+			header: <span className="sr-only">Actions</span>,
+			width: 'w-px',
 			nowrap: true,
-			headerClassName: 'text-right',
+			// Hugs its button: tighter side padding than the other columns.
+			headerClassName: 'px-2! text-right',
+			className: 'px-2!',
 			cell: (invitation) => (
 				<div className="flex justify-end">
-					<Button
-						theme={ButtonTheme.DangerOutline}
-						size={Size.SMALL}
-						type="button"
-						disabled={busyId === invitation.id}
-						onClick={() => deleteInvitation(invitation)}
-					>
-						Delete
-					</Button>
+					<PopoverMenu
+						items={[
+							{
+								label: 'Delete Invite',
+								icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
+								onClick: () => deleteInvitation(invitation),
+								danger: true,
+								disabled: busyId === invitation.id,
+							},
+						]}
+						trigger={({ toggle }) => (
+							<Button
+								theme={ButtonTheme.Icon}
+								size={Size.SMALL}
+								iconOnly
+								type="button"
+								onClick={toggle}
+								aria-label={`Actions for ${invitation.email}`}
+							>
+								<Icon name={IconName.DotsVertical} className="h-6 w-6" />
+							</Button>
+						)}
+					/>
 				</div>
 			),
 		},
@@ -344,7 +368,7 @@ export const UsersManager = () => {
 	if (loading) {
 		return (
 			<div className="flex h-full flex-col overflow-auto p-10">
-				<div className="mx-auto flex w-full max-w-[900px] flex-1 items-center justify-center">
+				<div className="mx-auto flex w-full max-w-[1200px] flex-1 items-center justify-center">
 					<ProductSpinner aria-label="Loading users" />
 				</div>
 			</div>
@@ -353,56 +377,64 @@ export const UsersManager = () => {
 
 	return (
 		<div className="h-full overflow-auto p-10">
-			<div className="mx-auto max-w-[900px]">
+			<div className="mx-auto max-w-[1200px]">
 				<div className="mb-5">
 					<div className="flex items-center gap-2">
 						<Icon
 							name={IconName.UserManagement}
 							className="h-6 w-6 shrink-0 text-body"
 						/>
-						<h1 className="text-xl font-semibold text-heading">Users</h1>
-						<InfoHint hint="Admins manage users; viewers can read the other pages and use chat." />
+						<Text as="h1" variant={TextVariant.PageTitle}>
+							Users
+						</Text>
 					</div>
 				</div>
 
-				<Table
-					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
-					columns={columns}
-					rows={users}
-					rowKey={(user) => user.id}
-					layout="auto"
-					emptyMessage="No Users Found"
-				/>
+				<div className="flex flex-col gap-5">
+					<SettingsSection
+						title="Users"
+						hint="Admins manage users; viewers can read the other pages and use chat."
+					>
+						<Table
+							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+							columns={columns}
+							rows={users}
+							rowKey={(user) => user.id}
+							layout="auto"
+							emptyMessage="No Users Found"
+							emptyIcon={IconName.User}
+						/>
+					</SettingsSection>
 
-				<div className="mt-8">
-					<div className="mb-3 flex items-start justify-between gap-4">
-						<div className="min-w-0">
-							<div className="flex items-center gap-1">
-								<h2 className="text-sm font-semibold text-heading">Invitations</h2>
-								<InfoHint hint="Invite by email. Copy the link and send it yourself — they set a password on it. A join invite creates the account; a reset invite only changes the password." />
-							</div>
-						</div>
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.SMALL}
-							type="button"
-							onClick={() => {
-								setInviteError(null);
-								setInviteOpen(true);
-							}}
-						>
-							<Icon name={IconName.Plus} className="mr-1.5 h-6 w-6" />
-							Invite
-						</Button>
-					</div>
-					<Table
-						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
-						columns={invitationColumns}
-						rows={invitations}
-						rowKey={(invitation) => invitation.id}
-						layout="auto"
-						emptyMessage="No Invitations"
-					/>
+					<SettingsSection
+						title="Invitations"
+						hint="Create a one-time link for a specific user by email and send it yourself. The link expires in 2 days."
+						action={
+							<Button
+								theme={ButtonTheme.Primary}
+								size={Size.REGULAR}
+								iconPosition="left"
+								type="button"
+								onClick={() => {
+									setInviteError(null);
+									setInviteOpen(true);
+								}}
+							>
+								<Icon name={IconName.Envelope} className="h-6 w-6" />
+								Invite
+							</Button>
+						}
+					>
+						<Table
+							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
+							columns={invitationColumns}
+							rows={invitations}
+							rowKey={(invitation) => invitation.id}
+							layout="auto"
+							emptyMessage="No Invitations"
+							emptyIcon={IconName.Envelope}
+						/>
+					</SettingsSection>
 				</div>
 			</div>
 

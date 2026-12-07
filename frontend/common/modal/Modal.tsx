@@ -15,6 +15,8 @@ type ModalProps = {
 	className?: string;
 	overlayClassName?: string;
 	align?: 'center' | 'top';
+	/** When false, only the dialog's own controls close it: neither a click on the backdrop nor Escape does. */
+	dismissible?: boolean;
 };
 
 const lastFocused = new WeakMap<Element, HTMLElement>();
@@ -29,12 +31,13 @@ export const Modal = ({
 	className = '',
 	overlayClassName,
 	align = 'center',
+	dismissible = false,
 }: ModalProps) => {
 	const dialogRef = useRef<HTMLDivElement>(null);
-	const closeRef = useRef(onClose);
+	const closeRef = useRef<(() => void) | undefined>(dismissible ? onClose : undefined);
 	useLayoutEffect(() => {
-		closeRef.current = onClose;
-	}, [onClose]);
+		closeRef.current = dismissible ? onClose : undefined;
+	}, [dismissible, onClose]);
 
 	useLayoutEffect(() => {
 		if (!open) return;
@@ -72,7 +75,7 @@ export const Modal = ({
 		};
 		const keydown = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || !isTopDialog()) return;
-			if (event.key === 'Escape') {
+			if (event.key === 'Escape' && closeRef.current) {
 				event.preventDefault();
 				closeRef.current();
 			} else if (event.key === 'Tab') {
@@ -124,7 +127,7 @@ export const Modal = ({
 		>
 			<div
 				className="absolute inset-0 bg-black/40 transition-opacity"
-				onClick={onClose}
+				onClick={dismissible ? onClose : undefined}
 				aria-hidden
 			/>
 			<div

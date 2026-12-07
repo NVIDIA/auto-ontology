@@ -4,6 +4,7 @@
 
 'use client';
 
+import { UserAvatar } from '@/common/UserAvatar';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -16,7 +17,7 @@ import { isProtectedTag } from '@/lib/tags';
 import { Button } from '@/common/Button';
 import { Text } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
-import { Label } from '@/common/Label';
+import { Tag } from '@/common/Tag';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import { PopoverMenu } from '@/common/PopoverMenu';
@@ -34,6 +35,7 @@ import type {
 import type { Owner } from '@/types/owners';
 import type { TagAuthor } from '@/types/tags';
 import type { GlossaryActivity } from '@/types/terms';
+import { initials } from '@/lib/initials';
 
 export const SIDE_PANEL_WIDTH = '280px';
 
@@ -112,7 +114,7 @@ const useLiveOwnerOptions = (section: ComposerOwnerSection): ComposerOwnerOption
 
 /** "AO-IL Tags": the design's pill, in the action's green tint; a protected tag is semibold. */
 const AO_TAG_PILL =
-	'inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] px-2 text-sm text-action';
+	'inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
 
 /** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
 export const CatalogPanelContext = createContext(false);
@@ -183,16 +185,9 @@ const ActivityBody = ({ bulk }: { bulk: SidePanelActivity }) => {
 	return (
 		<div className="space-y-3">
 			<span className="flex min-w-0 items-center gap-2 text-sm text-body">
-				<span
-					aria-hidden="true"
-					className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
-						name === ''
-							? 'bg-zinc-200 text-secondary dark:bg-zinc-700'
-							: 'bg-action text-light'
-					}`}
-				>
-					{label.charAt(0).toUpperCase()}
-				</span>
+				<UserAvatar size="md" image={bulk.author?.image} muted={name === ''}>
+					{initials(label)}
+				</UserAvatar>
 				<span className="truncate">{label}</span>
 			</span>
 			{bulk.date != null && (
@@ -310,7 +305,7 @@ const TagEditor = ({
 				<ul className="flex w-full min-w-0 flex-wrap gap-1.5">
 					{tags.map((tag) => (
 						<li key={tag.id} className="flex max-w-full min-w-0">
-							<Label
+							<Tag
 								label={tag.name}
 								onRemove={() => apply(tags.filter((item) => item.id !== tag.id))}
 							/>
@@ -336,12 +331,12 @@ const TagList = ({ tags }: { tags: ComposerTagChip[] }) => {
 						// outline buttons are.
 						<Link
 							href={tagPath(tag.id)}
-							className={`${AO_TAG_PILL} transition-colors hover:bg-action-fill hover:text-on-action ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+							className={`${AO_TAG_PILL} transition-colors hover:bg-action-button hover:text-on-button ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 						>
 							<Text text={tag.name} />
 						</Link>
 					) : (
-						<Label label={tag.name} />
+						<Tag label={tag.name} />
 					)}
 				</li>
 			))}

@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput } from '@/common/Input';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from '@/auth/auth-client';
@@ -74,7 +75,7 @@ function ConversationItem({
 					}}
 					className="flex items-center gap-1 px-1 py-1"
 				>
-					<input
+					<TextInput
 						ref={inputRef}
 						value={editValue}
 						onChange={(e) => setEditValue(e.target.value)}
@@ -85,7 +86,6 @@ function ConversationItem({
 								setEditing(false);
 							}
 						}}
-						className="min-w-0 flex-1 rounded border border-zinc-200 bg-surface-default px-2 py-1 text-sm text-heading outline-none focus:border-action dark:border-zinc-700 dark:bg-zinc-800 dark:focus:border-action"
 					/>
 				</form>
 			</li>
@@ -208,7 +208,7 @@ export const ChatSidebar = ({
 			>
 				<div className="flex h-[65px] w-full shrink-0 items-center border-b border-zinc-200 px-4 dark:border-zinc-800">
 					<Link href="/" className="flex items-center gap-3">
-						<Icon name={IconName.NvidiaLogo} className="h-6 w-auto text-action" />
+						<Icon name={IconName.NvidiaLogo} className="h-6 w-auto text-action-text" />
 						<span className="text-sm font-semibold text-heading">Auto Ontology</span>
 					</Link>
 				</div>
@@ -222,7 +222,7 @@ export const ChatSidebar = ({
 						iconPosition="left"
 						full
 					>
-						<span className="text-xl text-action">+</span>
+						<span className="text-xl text-action-text">+</span>
 						New Chat
 					</Button>
 				</div>

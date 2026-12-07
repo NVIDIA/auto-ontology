@@ -14,8 +14,10 @@ export type AccentTheme =
 	| 'sushi'
 	| 'lagoon'
 	| 'waterfall'
+	| 'grass'
 	| 'purple'
 	| 'lollipop'
 	| 'flamingo'
 	| 'orange'
-	| 'yellow';
+	| 'yellow'
+	| 'black';

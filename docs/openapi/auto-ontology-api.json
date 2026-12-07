@@ -2304,6 +2304,42 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/connections/env": {
+      "get": {
+        "description": "connectionsApi.getEnv — CONNECTION_STRINGS entries with credentials masked.",
+        "operationId": "get_api_connections_env",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_str_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "summary": "List Env Connections",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/env/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
     "/api/connections/source": {
       "get": {
         "description": "connectionsApi.isEnvSource — whether connections come from env config.",
@@ -3644,7 +3680,7 @@
       "delete": {
         "tags": ["custom-prompts"],
         "summary": "Delete a custom prompt permanently.",
-        "description": "Delete a custom prompt permanently. Answers 204 with no body.",
+        "description": "Delete a custom prompt permanently. Answers 204 with no body, also when it is\nalready gone, so a retry after a lost response completes.",
         "operationId": "delete_api_custom_prompts_id_",
         "parameters": [
           {
@@ -8518,6 +8554,50 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/users/{user_id}/photo": {
+      "get": {
+        "tags": ["users"],
+        "summary": "A person's profile photo, as an image.",
+        "description": "A person's profile photo, as an image. Readable by anyone who can open the\ncatalog: the same people who may see who owns or authored something.\n\nThe address carries the photo's version (`?v=`), so it never changes under a\nURL and a browser may keep it.",
+        "operationId": "get_api_users_user_id_photo",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "name": "user_id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. This handler has custom logic; its schema is not yet declared.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/users/[user_id]/photo/route.ts",
+        "x-auto-ontology-permissions": {
+          "catalog": ["read"]
+        },
+        "x-auto-ontology-proxied": false
+      }
+    },
     "/api/zones": {
       "get": {
         "description": "zonesApi.getAll — list zones (viewable by all).",
@@ -11526,6 +11606,25 @@
         },
         "required": ["data", "count"],
         "title": "ListResponse[PublicConnection]",
+        "type": "object"
+      },
+      "ListResponse_str_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data", "count"],
+        "title": "ListResponse[str]",
         "type": "object"
       },
       "ListResponse_TableSummary_": {
@@ -14836,6 +14935,14 @@
             ],
             "title": "Label"
           },
+          "members": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
           "name": {
             "anyOf": [
               {
@@ -14846,6 +14953,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           }
         },
         "required": ["id"],
@@ -14926,9 +15044,28 @@
             "title": "Items",
             "type": "array"
           },
+          "members": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           }
         },
         "required": ["name", "color", "items", "created_by"],
@@ -15019,6 +15156,20 @@
             ],
             "title": "Items"
           },
+          "members": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Members"
+          },
           "name": {
             "anyOf": [
               {
@@ -15029,6 +15180,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           }
         },
         "title": "ZoneUpdate",

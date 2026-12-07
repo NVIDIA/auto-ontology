@@ -15,7 +15,7 @@ export const SemanticNotReady = () => (
 		variant={EmptyStateVariant.Welcome}
 		illustration={
 			<div className="flex h-12 w-12 items-center justify-center rounded-xl bg-action-light-hover">
-				<Icon name={IconName.NvidiaLogo} className="h-6 w-6 text-action" />
+				<Icon name={IconName.NvidiaLogo} className="h-6 w-6 text-action-text" />
 			</div>
 		}
 		title="Semantic Layer Not Ready"

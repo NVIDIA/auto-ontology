@@ -9,6 +9,9 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Modal } from './Modal';
 import { Icon, IconName } from '@/common/icons';
+import { Text } from '@/common/Text';
+import { Spinner } from '@/common/Spinner';
+import { TextVariant } from '@/enums/text';
 
 export type ModalSecondaryAction = {
 	label: string;
@@ -20,29 +23,47 @@ export type ModalCreateNewItemProps = {
 	open: boolean;
 	onClose: () => void;
 	title: string;
+	/** Icon drawn before the title in the header. */
+	icon?: IconName;
 	submitLabel: string;
 	onSubmit: () => void | Promise<void>;
 	canSubmit: boolean;
+	/** Shows the submit button's spinner while the request is in flight. */
+	submitting?: boolean;
 	children: ReactNode;
 	className?: string;
 	/** Optional secondary button rendered left of the submit button, e.g. "Validate SQL". */
 	secondaryAction?: ModalSecondaryAction;
+	/** Told in the footer, left of the buttons, as the file upload pop-up tells a failed upload. */
+	error?: string | null;
 };
 
+/**
+ * The settings pop-up: a header (icon, title, close), a body on the grey
+ * system background, and a footer with Cancel and the primary action.
+ */
 export const ModalCreateNewItem = ({
 	open,
 	onClose,
 	title,
+	icon,
 	submitLabel,
 	onSubmit,
 	canSubmit,
+	submitting = false,
 	children,
-	className = 'min-h-[400px] w-[800px] max-w-full',
+	className = 'w-[760px] max-w-full',
 	secondaryAction,
+	error,
 }: ModalCreateNewItemProps) => (
-	<Modal open={open} onClose={onClose} className={className}>
-		<div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-700">
-			<h3 className="text-base font-semibold text-heading">{title}</h3>
+	<Modal open={open} onClose={onClose} className={`flex flex-col overflow-hidden ${className}`}>
+		<div className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+			<div className="flex min-w-0 items-center gap-2">
+				{icon ? (
+					<Icon name={icon} className="h-6 w-6 shrink-0 text-body" aria-hidden />
+				) : null}
+				<Text as="h2" variant={TextVariant.Heading} text={title} />
+			</div>
 			<Button
 				onClick={onClose}
 				theme={ButtonTheme.Icon}
@@ -53,9 +74,17 @@ export const ModalCreateNewItem = ({
 				<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 			</Button>
 		</div>
-		<div className="space-y-4 p-6">
-			{children}
-			<div className="flex justify-end gap-3">
+		<div className="flex-1 space-y-4 bg-surface-system p-5">{children}</div>
+		<div className="flex items-center justify-between gap-4 bg-surface-default px-4 py-3">
+			{error ? (
+				<div role="alert" className="flex min-w-0 items-center gap-1">
+					<Icon name={IconName.StatusError} className="h-6 w-6 shrink-0" aria-hidden />
+					<Text variant={TextVariant.Body} text={error} focusable />
+				</div>
+			) : (
+				<span />
+			)}
+			<div className="flex shrink-0 items-center gap-2">
 				{secondaryAction && (
 					<Button
 						onClick={() => {
@@ -68,14 +97,24 @@ export const ModalCreateNewItem = ({
 						{secondaryAction.label}
 					</Button>
 				)}
+				<Button theme={ButtonTheme.Outline} size={Size.REGULAR} onClick={onClose}>
+					Cancel
+				</Button>
 				<Button
 					onClick={() => {
 						void onSubmit();
 					}}
 					disabled={!canSubmit}
+					loading={submitting}
 					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}
+					iconPosition={submitLabel.startsWith('Save') || submitting ? 'left' : undefined}
 				>
+					{submitting ? (
+						<Spinner />
+					) : submitLabel.startsWith('Save') ? (
+						<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+					) : null}
 					{submitLabel}
 				</Button>
 			</div>
