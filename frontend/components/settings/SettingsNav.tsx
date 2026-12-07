@@ -82,6 +82,16 @@ export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 
 	const sections: NavSection[] = [
 		{
+			title: 'System Configurations',
+			items: [
+				CONNECTIONS_NAV_ITEM,
+				SEMANTIC_INPUT_NAV_ITEM,
+				CONFIGURATION_NAV_ITEM,
+				THEMES_NAV_ITEM,
+			],
+		},
+		{ title: 'Settings', items: [TAGS_NAV_ITEM, RULES_NAV_ITEM] },
+		{
 			title: 'Management',
 			items: [
 				PROFILE_NAV_ITEM,
@@ -89,16 +99,6 @@ export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 				GROUPS_NAV_ITEM,
 				SSO_NAV_ITEM,
 				IMPORT_EXPORT_NAV_ITEM,
-			],
-		},
-		{ title: 'Settings', items: [TAGS_NAV_ITEM, RULES_NAV_ITEM] },
-		{
-			title: 'System Configurations',
-			items: [
-				CONNECTIONS_NAV_ITEM,
-				SEMANTIC_INPUT_NAV_ITEM,
-				CONFIGURATION_NAV_ITEM,
-				THEMES_NAV_ITEM,
 			],
 		},
 	];
