@@ -376,7 +376,7 @@ class OracleDatabase(SQLDatabase):
     def _owner_condition(self, column: str = "OWNER") -> str:
         """The ``WHERE`` condition selecting which schemas to introspect."""
         if not self._schema_names:
-            return f"{column} = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
+            return f"{column} = SYS_CONTEXT('USERENV', 'SESSION_USER')"
         return _in_list(column, self._resolved_schema_names())
 
     def _resolved_schema_names(self) -> list[str]:

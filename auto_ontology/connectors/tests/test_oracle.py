@@ -516,7 +516,7 @@ def test_introspection_defaults_to_the_connecting_users_schema(
     database.get_columns()
 
     statement = driver.connections[-1].executed[0][0]
-    assert "OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')" in statement
+    assert "OWNER = SYS_CONTEXT('USERENV', 'SESSION_USER')" in statement
 
 
 def test_execute_returns_dataframe_and_closes_connection(
