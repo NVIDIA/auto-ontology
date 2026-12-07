@@ -17,15 +17,11 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
 import { Toast } from '@/common/Toast';
 
-// Only one provider is supported; its id is a fixed constant. It's the DB key
-// and the providerId segment of the native callback (/api/auth/sso/callback/sso).
-const SSO_PROVIDER_ID = 'sso';
-
 const NOT_DEFINED = 'Not defined';
 
 export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvider[] }) => {
 	// Seeded from the server (see page.tsx) so the correct view renders on first
-	// paint; re-fetched after register/delete to stay in sync.
+	// paint; re-fetched after save/delete to stay in sync.
 	const [providers, setProviders] = useState<SsoProvider[]>(initialProviders);
 	const [issuer, setIssuer] = useState('');
 	const [clientId, setClientId] = useState('');
@@ -42,8 +38,23 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 		setError(null);
 		setMessage(null);
 
-		// Resolve the provider's endpoints server-side, then register with
-		// skipDiscovery (see api/auth.ts).
+		// A different issuer is a different identity provider: links made with
+		// the old one are kept but will not match the new one's subjects.
+		if (
+			providers[0] &&
+			providers[0].issuer !== issuer &&
+			!window.confirm(
+				'Changing the issuer points SSO at a different identity provider. Existing ' +
+					'users’ SSO links are kept but may no longer match, so they could be unable ' +
+					'to sign in with SSO. Keep a local admin sign-in available. Continue?',
+			)
+		) {
+			setSubmitting(false);
+			return;
+		}
+
+		// Resolve the provider's endpoints server-side; the server stores them
+		// without re-discovering.
 		const discovered = await authApi.discover(issuer);
 		if (discovered.error !== null) {
 			setError(discovered.error);
@@ -51,27 +62,17 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 			return;
 		}
 
-		// Changing the provider replaces it: the old one is removed once the new
-		// issuer has been discovered, so a bad issuer leaves it untouched.
-		if (providers[0]) {
-			const removed = await authApi.deleteProvider(providers[0].provider_id);
-			if (removed.error) {
-				setError(removed.error.message ?? 'Failed to update the SSO provider.');
-				setSubmitting(false);
-				return;
-			}
-		}
-
-		const result = await authApi.register({
-			providerId: SSO_PROVIDER_ID,
+		// Replaced in one server-side transaction (see PUT /api/sso-providers): a
+		// failure keeps the previous provider and users' sign-in links survive.
+		const result = await authApi.replaceProvider({
 			issuer,
-			clientId,
-			clientSecret,
+			client_id: clientId,
+			client_secret: clientSecret,
 			discovery: discovered.discovery,
 		});
 
 		if (result.error) {
-			setError(result.error.message ?? 'Failed to save the SSO provider.');
+			setError(result.message ?? 'Failed to save the SSO provider.');
 			setSubmitting(false);
 			return;
 		}

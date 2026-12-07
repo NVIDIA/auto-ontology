@@ -24,4 +24,31 @@ export const openapi: OpenApiRoute = {
 			},
 		},
 	},
+	put: {
+		body: {
+			description: 'The provider settings and the endpoints discovered from the issuer.',
+			schema: z.object({
+				issuer: z.string(),
+				client_id: z.string(),
+				client_secret: z.string(),
+				discovery: z.object({
+					issuer: z.string(),
+					authorization_endpoint: z.string(),
+					token_endpoint: z.string(),
+					userinfo_endpoint: z.string().nullable(),
+					jwks_uri: z.string().nullable(),
+					discovery_endpoint: z.string(),
+				}),
+			}),
+		},
+		responses: {
+			200: {
+				description:
+					'The provider was created or replaced in one transaction; existing user links are kept.',
+				schema: z.object({ provider_id: z.string(), issuer_changed: z.boolean() }),
+			},
+			400: { description: 'The settings are invalid.' },
+			500: { description: 'The write failed; the previous provider is unchanged.' },
+		},
+	},
 };

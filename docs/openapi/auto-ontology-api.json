@@ -6891,6 +6891,129 @@
         "x-auto-ontology-source": "frontend/app/api/sso-providers/route.ts",
         "x-auto-ontology-permissions": "public",
         "x-auto-ontology-proxied": false
+      },
+      "put": {
+        "tags": ["sso-providers"],
+        "summary": "Set the SSO provider, creating it or replacing the one in place, admin-only.",
+        "description": "Set the SSO provider, creating it or replacing the one in place, admin-only.\n\nOne transaction, and the existing row is updated rather than deleted and\nre-registered: a failure leaves the previous provider working, and the\naccount links that bind users to it survive. Better Auth's own\ndelete-provider drops those links, and its update-provider refuses to change\nthe client ID or endpoints while any exist.",
+        "operationId": "put_api_sso_providers",
+        "requestBody": {
+          "required": true,
+          "description": "The provider settings and the endpoints discovered from the issuer.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "issuer": {
+                    "type": "string"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string"
+                  },
+                  "discovery": {
+                    "type": "object",
+                    "properties": {
+                      "issuer": {
+                        "type": "string"
+                      },
+                      "authorization_endpoint": {
+                        "type": "string"
+                      },
+                      "token_endpoint": {
+                        "type": "string"
+                      },
+                      "userinfo_endpoint": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "jwks_uri": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "discovery_endpoint": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "issuer",
+                      "authorization_endpoint",
+                      "token_endpoint",
+                      "userinfo_endpoint",
+                      "jwks_uri",
+                      "discovery_endpoint"
+                    ]
+                  }
+                },
+                "required": [
+                  "issuer",
+                  "client_id",
+                  "client_secret",
+                  "discovery"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The provider was created or replaced in one transaction; existing user links are kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "provider_id": {
+                      "type": "string"
+                    },
+                    "issuer_changed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["provider_id", "issuer_changed"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The settings are invalid."
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "500": {
+            "description": "The write failed; the previous provider is unchanged."
+          }
+        },
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/sso-providers/route.ts",
+        "x-auto-ontology-permissions": {
+          "sso": ["manage"]
+        },
+        "x-auto-ontology-proxied": false
       }
     },
     "/api/tables/{schema_id}": {
