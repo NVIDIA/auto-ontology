@@ -135,16 +135,6 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		setDeletingConnection(null);
 	};
 
-	// Nothing of the page is shown until the list is known: the title and cards,
-	// or the empty state, would flash and then be swapped out.
-	if (loading) {
-		return (
-			<div className="flex flex-1 items-center justify-center">
-				<ProductSpinner aria-label="Loading connections" />
-			</div>
-		);
-	}
-
 	const header = (
 		<>
 			<div className="mb-5 flex items-center gap-3">
@@ -154,6 +144,22 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 			{envSection && <div className="mb-10">{envSection}</div>}
 		</>
 	);
+
+	// CONNECTION_STRINGS is what the app reads while it is set, so connections
+	// made here would not be used: only the connection strings are offered.
+	if (envSection) {
+		return header;
+	}
+
+	// Nothing of the page is shown until the list is known: the title and cards,
+	// or the empty state, would flash and then be swapped out.
+	if (loading) {
+		return (
+			<div className="flex flex-1 items-center justify-center">
+				<ProductSpinner aria-label="Loading connections" />
+			</div>
+		);
+	}
 
 	if (error) {
 		return (

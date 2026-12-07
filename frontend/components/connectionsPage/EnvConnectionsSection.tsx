@@ -30,10 +30,10 @@ export const EnvConnectionsSection = ({
 		>
 			<Icon name={IconName.Info} className="h-5 w-5 shrink-0" />
 			<p>
-				While <code>CONNECTION_STRINGS</code> is set, connections created below are not
-				ingested, and chat answers from them instead of these connection strings. To manage
-				connections here, remove <code>CONNECTION_STRINGS</code> and add every database as a
-				connection.
+				Connections are managed through the <code>CONNECTION_STRINGS</code> environment
+				variable. To add, change or remove a connection, update it in the deployment config.
+				To manage connections from this page instead, remove <code>CONNECTION_STRINGS</code>
+				.
 			</p>
 		</div>
 		{error ? (
