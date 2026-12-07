@@ -46,18 +46,20 @@ _APRIL = Window(
 _UNRESOLVED_QUOTE = "we switched the hashing over to argon2 last week"
 
 
-def _node(description: str, source_turns: list[int], **kwargs) -> NodeItem:
+def _node(description: str, source_turns: list[int], evidence: str = "") -> NodeItem:
     return NodeItem(
         name="Password hashing",
         type="Technology",
         kinds=["object"],
         description=description,
         source_turns=source_turns,
-        **kwargs,
+        evidence=evidence,
     )
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, *results: GraphExtractionResult):
+def _run(
+    monkeypatch: pytest.MonkeyPatch, *results: GraphExtractionResult
+) -> extract.GraphDraft:
     calls = iter(results)
     monkeypatch.setattr(extract, "_extract_window", lambda *_: next(calls))
     return extract_graph([_MARCH, _APRIL][: len(results)])
