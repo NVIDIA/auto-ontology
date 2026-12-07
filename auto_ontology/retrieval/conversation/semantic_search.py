@@ -329,14 +329,17 @@ def search_semantic(
     # that matched.
     half_edges = semantic_store.fetch_half_edges([str(row["id"]) for row in nodes])
 
+    to_read = nodes
     if cutoff is not None and nodes:
-        nodes, edges = _within_cutoff(nodes, edges, turn_anchors(database_name), cutoff)
+        anchors = turn_anchors(database_name)
+        to_read = _admitted_turns(nodes, anchors, cutoff)
+        nodes, edges = _within_cutoff(nodes, edges, anchors, cutoff)
         # The far end of a half-edge was never retrieved, so nothing says when
         # it was said, and a name first mentioned after the cutoff would be
         # listed as known before it.
         half_edges = []
 
-    picked = _node_turns(nodes, limit=node_turns)
+    picked = _node_turns(to_read, limit=node_turns)
     spans = [
         (conversation_id, max(0, index - widen), index + widen)
         for conversation_id, index in picked
@@ -439,6 +442,31 @@ def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
         return None
 
 
+def _admitted_turns(
+    nodes: list[dict[str, Any]],
+    anchors: dict[tuple[str, int], str | None],
+    cutoff: RecordedCutoff,
+) -> list[dict[str, Any]]:
+    """*nodes* citing only their turns *cutoff* admits, in the same order.
+
+    For picking turns to read, not for the note. A node :func:`_within_cutoff`
+    drops for its description still matched the question, and its early turns
+    are raw text from before the cutoff.
+    """
+    bounds = recorded_by(anchors)
+    trimmed = []
+    for node in nodes:
+        conversation_id = str(node.get("conversation_id") or "")
+        turns = [
+            index
+            for index in node.get("turn_indexes") or []
+            if cutoff.admits(bounds.get((conversation_id, int(index))))
+        ]
+        if turns:
+            trimmed.append({**node, "turn_indexes": turns})
+    return trimmed
+
+
 def _within_cutoff(
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
@@ -451,8 +479,8 @@ def _within_cutoff(
     is one text written from all of them -- merging two nodes joins their
     descriptions -- so a node cited from March 15 and April 25 can carry the
     April detail under a March citation, and no turn list says which words
-    came from which turn. The March turn itself is still found by search; the
-    note just no longer summarises it.
+    came from which turn. The March turn is still read (see
+    :func:`_admitted_turns`); the note just no longer summarises it.
 
     An edge needs both ends and every turn it cites. A revision whose newer
     side was said after the cutoff had not happened by it, so the edge goes

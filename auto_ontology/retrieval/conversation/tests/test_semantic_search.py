@@ -316,6 +316,49 @@ def test_a_node_also_cited_after_the_cutoff_is_dropped() -> None:
     assert nodes == []
 
 
+def test_a_dropped_node_still_leads_the_search_to_its_early_turns() -> None:
+    # The node leaves the note, but turn 3 is raw text from before the cutoff
+    # and the node is what matched; the vector route finds nothing here.
+    from auto_ontology.retrieval.conversation.semantic_search import search_semantic
+
+    node = {
+        **_graph_node("hashing", [3, 80]),
+        "name": "password hashing",
+        "description": "bcrypt, then Argon2 from April 25",
+    }
+
+    def turns_in(database_name: str, *, spans: list) -> list[dict[str, Any]]:
+        return [
+            {
+                "conversation_id": conversation_id,
+                "turn_index": index,
+                "session_index": None,
+                "time_anchor": _ANCHORS.get((conversation_id, index)),
+                "question": f"q{index}",
+                "answer": f"a{index}",
+            }
+            for conversation_id, first, last in spans
+            for index in range(first, last + 1)
+        ]
+
+    module = "auto_ontology.retrieval.conversation.semantic_search"
+    store = f"{module}.semantic_store"
+    with (
+        _stub([_hit("hashing", "concept", 0.1)]),
+        patch(f"{store}.fetch_nodes", return_value=[node]),
+        patch(f"{store}.fetch_edges", return_value=[]),
+        patch(f"{store}.fetch_half_edges", return_value=[]),
+        patch(f"{module}.turn_anchors", return_value=_ANCHORS),
+        patch(f"{module}.fetch_turns", side_effect=turns_in),
+        patch(f"{module}.search_turns", return_value=[]),
+    ):
+        hits = search_semantic("hashing", database_name="mem", cutoff=_APRIL_1)
+
+    assert "Argon2" not in hits.note
+    assert hits.nodes == []
+    assert [hit.turn_index for hit in hits.turns] == [3]
+
+
 def test_a_node_said_only_after_the_cutoff_is_dropped() -> None:
     nodes, _ = _within_cutoff([_graph_node("late", [30, 80])], [], _ANCHORS, _APRIL_1)
 
