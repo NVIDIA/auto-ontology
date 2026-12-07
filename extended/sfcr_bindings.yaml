@@ -1,0 +1,355 @@
+# ABOUTME: Hand-reviewed bindings from Solvency II public-disclosure cells (DPM 2.8.2) to Verum attributes, and the
+# ABOUTME: Verum rules each binding feeds. The pipeline proposes links per data point; this file decides what a page shows.
+#
+# A binding names one Verum attribute (Term.attribute, as in the pinned model) and the cells whose printed values make
+# its value: one cell, or several cells that are added (for example Tier 1 = unrestricted + restricted). "reason"
+# says why the cell is that attribute; "concept" is the plain sentence the page shows. "also_in" lists cells of other
+# templates that print the same figure; the page shows them as a cross-check. Status: drafted by the agent from the
+# DPM labels and the model definitions on 29 Nov 2026; a person must confirm every binding before a page is sent.
+
+model:
+  path: data/ontology/monoliths/ontology-primary-insurance.json   # relative to the incubator checkout ($VERUM_INCUBATOR, else ../incubator beside this repository)
+  version: v1.210
+
+bindings:
+  - id: scr
+    attribute: CapitalRequirement.solvencyCR
+    cells: [S.23.01.01/R0580/C0010]
+    also_in: [S.25.05.21/R0220/C0100, S.25.01.21/R0220/C0100, S.28.01.01/R0310/C0070]
+    concept: Solvency Capital Requirement
+    reason: S.23.01 row R0580 is the SCR the own funds are compared with; the attribute is the SCR in EUR.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: mcr
+    attribute: CapitalRequirement.minimumCR
+    cells: [S.23.01.01/R0600/C0010]
+    also_in: [S.28.01.01/R0400/C0070]
+    concept: Minimum Capital Requirement
+    reason: S.23.01 row R0600 is the MCR the own funds are compared with; the attribute is the MCR in EUR.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: mcr_floor
+    attribute: CapitalRequirement.mcrAbsoluteFloor
+    cells: [S.28.01.01/R0350/C0070]
+    alternatives: [[S.28.02.01/R0350/C0130]]
+    concept: Absolute floor of the MCR
+    reason: S.28.01 row R0350 is the Art.129(1)(d) absolute floor used in the MCR calculation; the attribute is that floor.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: eligible_own_funds_scr
+    attribute: OwnFunds.eligibleOwnFunds
+    cells: [S.23.01.01/R0540/C0010]
+    concept: Eligible own funds to meet the SCR
+    reason: S.23.01 row R0540 is the own funds eligible to cover the SCR after the tier limits; the attribute is that amount. Chosen by a person over CapitalRequirement.ownFundsAvailable (30 Nov 2026).
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: solvency_ratio
+    attribute: OwnFunds.solvencyCoverageRatio
+    cells: [S.23.01.01/R0620/C0010]
+    concept: Solvency ratio (eligible own funds / SCR)
+    reason: S.23.01 row R0620 is the ratio of eligible own funds to the SCR; the attribute is own funds divided by the SCR. Chosen by a person over CapitalRequirement.solvencyRatio (30 Nov 2026).
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: scr_coverage
+    attribute: OwnFunds.solvencyCoverageRatio
+    cells: [S.23.01.01/R0620/C0010]
+    concept: SCR coverage ratio of the report
+    reason: S.23.01 row R0620 is the ratio of eligible own funds to the SCR; the attribute is own funds divided by the SCR. Chosen by a person over SolvencyIIReport.scrCoverageRatio (30 Nov 2026).
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: mcr_ratio
+    attribute: OwnFunds.minimumCoverageRatio
+    cells: [S.23.01.01/R0640/C0010]
+    concept: MCR coverage ratio (eligible own funds / MCR)
+    reason: S.23.01 row R0640 is the ratio of eligible own funds to the MCR.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: own_funds_total
+    attribute: OwnFunds.totalOwnFunds
+    cells: [S.23.01.01/R0500/C0010]
+    group_cells: [S.23.01.22/R0520/C0010]   # Serge 2 Dec 2026 (L05): S.23.01.22 has no R0500; the consolidated part of the group SCR
+    concept: Total available own funds to meet the SCR
+    reason: The attribute is the sum of the three tiers; S.23.01 row R0500 column C0010 is the total of the tier columns.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: tier1
+    attribute: OwnFunds.tier1Funds
+    cells: [S.23.01.01/R0500/C0020, S.23.01.01/R0500/C0030]
+    group_cells: [S.23.01.22/R0520/C0020, S.23.01.22/R0520/C0030]   # Serge 2 Dec 2026 (L05): S.23.01.22 has no R0500; the consolidated part of the group SCR
+    concept: Tier 1 own funds (unrestricted + restricted)
+    reason: The model has one Tier 1 amount; S.23.01 splits Tier 1 into unrestricted (C0020) and restricted (C0030), so the value is their sum.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: tier2
+    attribute: OwnFunds.tier2Funds
+    cells: [S.23.01.01/R0500/C0040]
+    group_cells: [S.23.01.22/R0520/C0040]   # Serge 2 Dec 2026 (L05): S.23.01.22 has no R0500; the consolidated part of the group SCR
+    concept: Tier 2 own funds
+    reason: S.23.01 row R0500 column C0040 is the Tier 2 part of the available own funds.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: tier3
+    attribute: OwnFunds.tier3Funds
+    cells: [S.23.01.01/R0500/C0050]
+    group_cells: [S.23.01.22/R0520/C0050]   # Serge 2 Dec 2026 (L05): S.23.01.22 has no R0500; the consolidated part of the group SCR
+    concept: Tier 3 own funds
+    reason: S.23.01 row R0500 column C0050 is the Tier 3 part of the available own funds.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: own_funds_eligible
+    attribute: OwnFunds.eligibleOwnFunds
+    cells: [S.23.01.01/R0540/C0010]
+    group_cells: [S.23.01.22/R0560/C0010]   # Serge 2 Dec 2026 (L05): S.23.01.22 has no R0500; the consolidated part of the group SCR
+    concept: Eligible own funds to meet the SCR
+    reason: The attribute is the own funds that cover the SCR after the tier limits; S.23.01 row R0540 is that amount.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: own_funds_coverage
+    attribute: OwnFunds.solvencyCoverageRatio
+    cells: [S.23.01.01/R0620/C0010]
+    concept: Own funds coverage of the SCR
+    reason: The attribute is own funds divided by the SCR; S.23.01 row R0620 prints that ratio (on eligible own funds).
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: tp_nl
+    attribute: TechnicalProvision.technicalProvision
+    cells: [S.02.01.02/R0520/C0010]
+    concept: Technical provisions, non-life (excluding health)
+    reason: Balance-sheet row R0520 is the total technical provision of the non-life (excluding health) segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: be_nl
+    attribute: TechnicalProvision.bestEstimateLiability
+    cells: [S.02.01.02/R0540/C0010]
+    concept: Best estimate, non-life (excluding health)
+    reason: Balance-sheet row R0540 is the best estimate of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: rm_nl
+    attribute: TechnicalProvision.riskMargin
+    cells: [S.02.01.02/R0550/C0010]
+    concept: Risk margin, non-life (excluding health)
+    reason: Balance-sheet row R0550 is the risk margin of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: tp_hnl
+    attribute: TechnicalProvision.technicalProvision
+    cells: [S.02.01.02/R0560/C0010]
+    concept: Technical provisions, health (similar to non-life)
+    reason: Balance-sheet row R0560 is the total technical provision of the health (similar to non-life) segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: be_hnl
+    attribute: TechnicalProvision.bestEstimateLiability
+    cells: [S.02.01.02/R0580/C0010]
+    concept: Best estimate, health (similar to non-life)
+    reason: Balance-sheet row R0580 is the best estimate of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: rm_hnl
+    attribute: TechnicalProvision.riskMargin
+    cells: [S.02.01.02/R0590/C0010]
+    concept: Risk margin, health (similar to non-life)
+    reason: Balance-sheet row R0590 is the risk margin of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: tp_hl
+    attribute: TechnicalProvision.technicalProvision
+    cells: [S.02.01.02/R0610/C0010]
+    concept: Technical provisions, health (similar to life)
+    reason: Balance-sheet row R0610 is the total technical provision of the health (similar to life) segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: be_hl
+    attribute: TechnicalProvision.bestEstimateLiability
+    cells: [S.02.01.02/R0630/C0010]
+    concept: Best estimate, health (similar to life)
+    reason: Balance-sheet row R0630 is the best estimate of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: rm_hl
+    attribute: TechnicalProvision.riskMargin
+    cells: [S.02.01.02/R0640/C0010]
+    concept: Risk margin, health (similar to life)
+    reason: Balance-sheet row R0640 is the risk margin of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: tp_l
+    attribute: TechnicalProvision.technicalProvision
+    cells: [S.02.01.02/R0650/C0010]
+    concept: Technical provisions, life (excluding health and unit-linked)
+    reason: Balance-sheet row R0650 is the total technical provision of the life (excluding health and unit-linked) segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: be_l
+    attribute: TechnicalProvision.bestEstimateLiability
+    cells: [S.02.01.02/R0670/C0010]
+    concept: Best estimate, life (excluding health and unit-linked)
+    reason: Balance-sheet row R0670 is the best estimate of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: rm_l
+    attribute: TechnicalProvision.riskMargin
+    cells: [S.02.01.02/R0680/C0010]
+    concept: Risk margin, life (excluding health and unit-linked)
+    reason: Balance-sheet row R0680 is the risk margin of the same segment.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "term confirmed by person; attribute from draft", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: gwp
+    attribute: WrittenPremium.grossPremium
+    cells: [S.05.01.02/R0110/C0200, S.05.01.02/R0120/C0200, S.05.01.02/R0130/C0200]
+    concept: Gross written premium, non-life (direct + accepted reinsurance)
+    reason: S.05.01 splits the non-life gross written premium (C0200) into direct (R0110), accepted proportional (R0120) and accepted non-proportional (R0130), so the value is their sum; the attribute is the gross premium of WrittenPremium. Chosen by a person over WrittenPremium.grossWrittenPremium (30 Nov 2026).
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  - id: nwp
+    attribute: WrittenPremium.netWrittenPremium
+    cells: [S.05.01.02/R0200/C0200]
+    concept: Net written premium, non-life
+    reason: S.05.01 row R0200 column C0200 is the non-life written premium net of the reinsurers' share; the attribute is gross premium net of ceded reinsurance.
+    reviewed: {"value_ok": true, "binding": "pipeline", "note": "", "reviewer": "Serge", "at": "2026-11-30"}
+  # Rule inputs only (figure: false): the same cells as a figure above, under the attribute that a rule reads.
+  # Serge agreed to them on 1 Dec 2026 (FF-solvency top-100); a person has not checked their values.
+  - id: cr_own_funds_available
+    attribute: CapitalRequirement.ownFundsAvailable
+    cells: [S.23.01.01/R0540/C0010]
+    figure: false
+    concept: Eligible own funds to meet the SCR, as the capital requirement reads them
+    reason: The solvency-ratio identity reads CapitalRequirement.ownFundsAvailable; S.23.01 R0540 is the own funds eligible to cover the SCR. The page figure stays OwnFunds.eligibleOwnFunds.
+    reviewed: {"binding": "person decision", "note": "Serge agreed 1 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-01"}
+  - id: cr_solvency_ratio
+    attribute: CapitalRequirement.solvencyRatio
+    cells: [S.23.01.01/R0620/C0010]
+    figure: false
+    concept: Solvency ratio, as the capital requirement reads it
+    reason: The solvency-ratio identity reads CapitalRequirement.solvencyRatio; S.23.01 R0620 is eligible own funds divided by the SCR. The page figure stays OwnFunds.solvencyCoverageRatio.
+    reviewed: {"binding": "person decision", "note": "Serge agreed 1 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-01"}
+  - id: gwp_written
+    attribute: WrittenPremium.grossWrittenPremium
+    cells: [S.05.01.02/R0110/C0200, S.05.01.02/R0120/C0200, S.05.01.02/R0130/C0200]
+    figure: false
+    concept: Gross written premium, non-life, as the premium rule reads it
+    reason: The net-versus-gross premium rule reads WrittenPremium.grossWrittenPremium; it is the same sum of S.05.01 C0200 rows as the figure gwp (WrittenPremium.grossPremium). Proposal FF-14 says so in the model.
+    reviewed: {"binding": "person decision", "note": "Serge agreed 1 Dec 2026 to make this rule run; values not checked by a person", "reviewer": "Serge", "at": "2026-12-01"}
+  - id: sii_scr_coverage
+    attribute: SolvencyIIReport.scrCoverageRatio
+    cells: [S.23.01.01/R0620/C0010]
+    figure: false
+    concept: SCR coverage ratio, as the Solvency II report reads it
+    reason: The ORSA coverage rule reads SolvencyIIReport.scrCoverageRatio; reverse-feed fix SII-36 defines it as a copy of OwnFunds.solvencyCoverageRatio (S.23.01 R0620).
+    reviewed: {"binding": "person decision", "note": "Serge agreed 1 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-01"}
+
+  - id: tpw_nl
+    attribute: TechnicalProvision.tpCalculatedAsAWhole
+    cells: [S.02.01.02/R0530/C0010]
+    figure: false
+    concept: Technical provisions calculated as a whole, non-life (excluding health)
+    reason: Balance-sheet row R0530 is the part of the segment's technical provision calculated as a whole; the accepted TP identity (SII-20) adds it to best estimate and risk margin.
+    reviewed: {"binding": "person decision", "note": "Serge accepted the patch proposal on 2 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-02"}
+  - id: tpw_hnl
+    attribute: TechnicalProvision.tpCalculatedAsAWhole
+    cells: [S.02.01.02/R0570/C0010]
+    figure: false
+    concept: Technical provisions calculated as a whole, health (similar to non-life)
+    reason: Balance-sheet row R0570 is the part of the segment's technical provision calculated as a whole; the accepted TP identity (SII-20) adds it to best estimate and risk margin.
+    reviewed: {"binding": "person decision", "note": "Serge accepted the patch proposal on 2 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-02"}
+  - id: tpw_hl
+    attribute: TechnicalProvision.tpCalculatedAsAWhole
+    cells: [S.02.01.02/R0620/C0010]
+    figure: false
+    concept: Technical provisions calculated as a whole, health (similar to life)
+    reason: Balance-sheet row R0620 is the part of the segment's technical provision calculated as a whole; the accepted TP identity (SII-20) adds it to best estimate and risk margin.
+    reviewed: {"binding": "person decision", "note": "Serge accepted the patch proposal on 2 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-02"}
+  - id: tpw_l
+    attribute: TechnicalProvision.tpCalculatedAsAWhole
+    cells: [S.02.01.02/R0660/C0010]
+    figure: false
+    concept: Technical provisions calculated as a whole, life (excluding health and unit-linked)
+    reason: Balance-sheet row R0660 is the part of the segment's technical provision calculated as a whole; the accepted TP identity (SII-20) adds it to best estimate and risk margin.
+    reviewed: {"binding": "person decision", "note": "Serge accepted the patch proposal on 2 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-02"}
+  - id: cmcr
+    attribute: CapitalRequirement.combinedMcr
+    cells: [S.28.01.01/R0340/C0070]
+    alternatives: [[S.28.02.01/R0340/C0130]]
+    figure: false
+    concept: Combined MCR (linear MCR between its cap and floor)
+    reason: S.28.01 R0340 (S.28.02 R0340 for a composite) is the combined MCR; the accepted MCR corridor (SII-55) checks it against 25%-45% of the SCR and takes the MCR as the greater of it and the absolute floor.
+    reviewed: {"binding": "person decision", "note": "Serge accepted the patch proposal on 2 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-02"}
+  - id: rs_nl
+    attribute: WrittenPremium.reinsurersShare
+    cells: [S.05.01.02/R0140/C0200]
+    figure: false
+    concept: Reinsurers' share of the non-life written premium
+    reason: S.05.01 R0140 C0200 is the reinsurers' share; net = gross - share, so the accepted premium rule (RT-01) lets net exceed gross when the share is negative.
+    reviewed: {"binding": "person decision", "note": "Serge accepted the patch proposal on 2 Dec 2026; values not checked by a person", "reviewer": "Serge", "at": "2026-12-02"}
+
+# One entry per rule. Each row of a rule is one record of the rule's table; its inputs name a binding per column
+# (snake_case for violation-select rules, camelCase for predicate rules). A missing binding value means the row is
+# not evaluated. "plain" is the sentence the page shows; "fit" is what a reader must know about the rule against
+# public figures; "check" tells the report how to show the gap behind a result (sum, ratio or share of two inputs).
+rules:
+  - id: dq-technical-provision-identity
+    plain: Technical provisions equal best estimate plus risk margin, per segment.
+    check: {kind: sum, total: technical_provision, parts: [best_estimate_liability, risk_margin]}
+    rows:
+      - label: Non-life (excluding health)
+        inputs: {technical_provision: tp_nl, best_estimate_liability: be_nl, risk_margin: rm_nl}
+        optional: {tp_calculated_as_a_whole: tpw_nl}
+      - label: Health (similar to non-life)
+        inputs: {technical_provision: tp_hnl, best_estimate_liability: be_hnl, risk_margin: rm_hnl}
+        optional: {tp_calculated_as_a_whole: tpw_hnl}
+      - label: Health (similar to life)
+        inputs: {technical_provision: tp_hl, best_estimate_liability: be_hl, risk_margin: rm_hl}
+        optional: {tp_calculated_as_a_whole: tpw_hl}
+      - label: Life (excluding health and unit-linked)
+        inputs: {technical_provision: tp_l, best_estimate_liability: be_l, risk_margin: rm_l}
+        optional: {tp_calculated_as_a_whole: tpw_l}
+    fit: The pinned rule leaves out technical provisions calculated as a whole; the accepted rule (SII-20) adds them when the report prints them. Its tolerance is 1 EUR; the report rounds to EUR thousands.
+  - id: dq-own-funds-tier-reconciliation
+    plain: Total own funds equal the sum of Tier 1, Tier 2 and Tier 3.
+    check: {kind: sum, total: total_own_funds, parts: [tier1_funds, tier2_funds, tier3_funds]}
+    rows:
+      - label: Available own funds to meet the SCR
+        inputs: {total_own_funds: own_funds_total, tier1_funds: tier1, tier2_funds: tier2, tier3_funds: tier3}
+    fit: Its tolerance is 1 EUR; the report rounds to EUR thousands.
+  - id: dq-sii-art98-tier-eligibility-caps
+    plain: Eligible own funds do not exceed total own funds; Tier 3 is at most 15% and Tier 1 at least 50% of the SCR.
+    rows:
+      - label: Own funds against the SCR
+        inputs: {eligible_own_funds: own_funds_eligible, total_own_funds: own_funds_total, solvency_coverage_ratio: own_funds_coverage, tier1_funds: tier1, tier3_funds: tier3}
+    fit: The rule derives the SCR as total own funds divided by the coverage ratio, and the report prints the ratio rounded to a whole percent, so the derived SCR is approximate. It reads the available tier amounts; the limits apply to eligible amounts.
+  - id: dq-sii-art129-mcr-corridor
+    plain: The MCR lies between 25% and 45% of the SCR.
+    check: {kind: share, value: minimum_cr, of: solvency_cr}
+    rows:
+      - label: MCR against the SCR
+        inputs: {solvency_cr: scr, minimum_cr: mcr}
+        if_read: {combined_mcr: cmcr}
+        optional: {mcr_absolute_floor: mcr_floor}
+    fit: When the absolute floor sets the MCR, an MCR above 45% of the SCR is allowed; the rule text says so.
+  - id: dq-sii-art129-mcr-absolute-floor
+    plain: The MCR is at or above its absolute floor.
+    rows:
+      - label: MCR against its absolute floor
+        inputs: {minimum_cr: mcr, mcr_absolute_floor: mcr_floor}
+  - id: dq-capital-requirement-solvency-ratio-identity
+    plain: The solvency ratio equals eligible own funds divided by the SCR.
+    check: {kind: ratio, ratio: solvency_ratio, numerator: own_funds_available, denominator: solvency_cr}
+    rows:
+      - label: Solvency ratio against own funds / SCR
+        inputs: {solvency_cr: scr, own_funds_available: cr_own_funds_available, solvency_ratio: cr_solvency_ratio}
+    fit: Its tolerance is 0.0001; the report prints the ratio rounded to a whole percent.
+  - id: dq-orsa-coverage-above-100pct
+    plain: The SCR coverage ratio is at least 100%.
+    rows:
+      - label: SCR coverage of the report
+        inputs: {scrCoverageRatio: sii_scr_coverage}
+  - id: dq-written-premium-net-not-exceed-gross
+    plain: Net written premium does not exceed gross written premium.
+    rows:
+      - label: Non-life written premium
+        inputs: {netWrittenPremium: nwp, grossWrittenPremium: gwp_written}
+        optional: {reinsurersShare: rs_nl}
+
+# Proposed rules (not in the model yet): changes drafted for the ontology reviewer after the person review of 30 Nov 2026. They run
+# with the same bindings and are shown apart from the model's rules; the go / no-go counts only the model's rules.
+proposals:
+  path: initiatives/x10-ontology-extension-source-mappings/rules/proposed-dq-rules.yaml   # relative to the incubator checkout
+  rules:
+    - id: dq-own-funds-solvency-ratio-identity
+      rows:
+        - label: Solvency ratio against eligible own funds / SCR
+          inputs: {own_funds.eligible_own_funds: eligible_own_funds_scr, own_funds.solvency_coverage_ratio: solvency_ratio,
+                   capital_requirement.solvency_cr: scr}
+    - id: dq-own-funds-coverage-above-100pct
+      rows:
+        - label: SCR coverage of the own funds
+          inputs: {solvencyCoverageRatio: own_funds_coverage}
+    - id: dq-written-premium-net-not-exceed-gross
+      rows:
+        - label: Non-life written premium
+          inputs: {netWrittenPremium: nwp, grossPremium: gwp}
+    - id: dq-technical-provision-identity
+      rows:
+        - label: Non-life (excluding health)
+          inputs: {technical_provision: tp_nl, best_estimate_liability: be_nl, risk_margin: rm_nl}
+        - label: Health (similar to non-life)
+          inputs: {technical_provision: tp_hnl, best_estimate_liability: be_hnl, risk_margin: rm_hnl}
+        - label: Health (similar to life)
+          inputs: {technical_provision: tp_hl, best_estimate_liability: be_hl, risk_margin: rm_hl}
+        - label: Life (excluding health and unit-linked)
+          inputs: {technical_provision: tp_l, best_estimate_liability: be_l, risk_margin: rm_l}

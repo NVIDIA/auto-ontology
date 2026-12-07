@@ -1,0 +1,323 @@
+# ABOUTME: Reverse feed projection: which public SFCR cells (DPM 2.8.2) fill which attribute of the pinned Verum ontology,
+# ABOUTME: and the cross-template identities that the ontology's relationships imply. Read by sfcr_reverse.py.
+#
+# Direction: ontology first. Each instance is what one ontology entity would hold if it were filled from the report.
+# An attribute is filled only when its definition in the ontology says the same thing as the cell's DPM label; where
+# the ontology's wording allows two readings, both are projected as separate instances (see OwnFunds) so the report
+# shows how the result depends on the reading. Report facts that are not cells (approval, audit, publication date)
+# come from out/sfcr/<slug>/reverse-metadata.json, read from the narrative with page references.
+# Drafted by the agent on 30 Nov 2026 from the DPM labels and the ontology definitions; not yet reviewed by a person.
+
+model:
+  sha: bfe21f57b          # ontology commit of 29 Nov 2026 (prints version v1.210)
+  path: data/ontology/monoliths/ontology-primary-insurance.json
+
+instances:
+  - entity: SolvencyIIReport
+    label: QRT annex of the SFCR
+    attributes:
+      reportingDate: {value: "2025-12-31", source: "reference date printed in the report"}
+      reportScope: {value: solo, source: "solo undertaking (S.01 not public; scope from the report title)"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+      qrtSchedules: {templates_printed: true}
+
+  - entity: SFCRReport
+    label: the published SFCR
+    attributes:
+      reportingYear: {value: 2025, source: "report title"}
+      entityScope: {value: Solo, source: "report title"}
+      financialYearEnd: {value: "2025-12-31", source: "reference date printed in the report"}
+      filingDeadline: {value: "2026-04-08", source: "14 weeks after 31 Dec 2025 (Delegated Regulation (EU) 2015/35 Art.300(1))"}
+      filingStatus: {value: Published, source: "downloaded from the insurer's public website"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+
+  - entity: CapitalRequirement
+    label: undertaking
+    attributes:
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      solvencyCR: {cells: [S.23.01.01/R0580/C0010]}
+      minimumCR: {cells: [S.23.01.01/R0600/C0010]}
+      ownFundsAvailable: {cells: [S.23.01.01/R0540/C0010]}        # "Total eligible own funds (Tier 1 + 2 + 3)"
+      solvencyRatio: {cells: [S.23.01.01/R0620/C0010]}
+      mcrAbsoluteFloor: {alternatives: [[S.28.01.01/R0350/C0070], [S.28.02.01/R0350/C0130]]}
+      usesInternalModel: {template_present: S.25.05.21}
+      consolidationLevel: {value: solo, source: "solo undertaking"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+
+  # OwnFunds: the tier attributes are described as "eligible" funds, totalOwnFunds as their sum, and eligibleOwnFunds as
+  # the amount after the tier limits (so eligible <= total). Both readings are projected.
+  - entity: OwnFunds
+    label: available to meet the SCR (tiers = available amounts)
+    attributes:
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      tier1Funds: {cells: [S.23.01.01/R0500/C0020, S.23.01.01/R0500/C0030]}
+      tier2Funds: {cells: [S.23.01.01/R0500/C0040]}
+      tier3Funds: {cells: [S.23.01.01/R0500/C0050]}
+      totalOwnFunds: {cells: [S.23.01.01/R0500/C0010]}
+      eligibleOwnFunds: {cells: [S.23.01.01/R0540/C0010]}
+      solvencyCoverageRatio: {cells: [S.23.01.01/R0620/C0010]}
+      minimumCoverageRatio: {cells: [S.23.01.01/R0640/C0010]}
+      currency: {report_currency: true}
+  - entity: OwnFunds
+    label: eligible to meet the SCR (tiers = eligible amounts)
+    attributes:
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      tier1Funds: {cells: [S.23.01.01/R0540/C0020, S.23.01.01/R0540/C0030]}
+      tier2Funds: {cells: [S.23.01.01/R0540/C0040]}
+      tier3Funds: {cells: [S.23.01.01/R0540/C0050]}
+      totalOwnFunds: {cells: [S.23.01.01/R0540/C0010]}
+      eligibleOwnFunds: {cells: [S.23.01.01/R0540/C0010]}
+      solvencyCoverageRatio: {cells: [S.23.01.01/R0620/C0010]}
+      minimumCoverageRatio: {cells: [S.23.01.01/R0640/C0010]}
+      currency: {report_currency: true}
+
+  # TechnicalProvision: the ontology keys a provision by IFRS 17 contract group (mandatory contractGroupId); Solvency II
+  # reports it per balance-sheet block and per line of business. Blocks of S.02.01 first, then lines of S.17.01 / S.12.01.
+  - entity: TechnicalProvision
+    label: "S.02.01 non-life (excluding health)"
+    attributes:
+      technicalProvision: {cells: [S.02.01.02/R0520/C0010]}
+      bestEstimateLiability: {cells: [S.02.01.02/R0540/C0010]}
+      riskMargin: {cells: [S.02.01.02/R0550/C0010]}
+      valuationBasis: {value: SolvencyII, source: "Solvency II balance sheet"}
+      currency: {report_currency: true}
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+  - entity: TechnicalProvision
+    label: "S.02.01 health similar to non-life"
+    attributes:
+      technicalProvision: {cells: [S.02.01.02/R0560/C0010]}
+      bestEstimateLiability: {cells: [S.02.01.02/R0580/C0010]}
+      riskMargin: {cells: [S.02.01.02/R0590/C0010]}
+      valuationBasis: {value: SolvencyII, source: "Solvency II balance sheet"}
+      currency: {report_currency: true}
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+  - entity: TechnicalProvision
+    label: "S.02.01 health similar to life"
+    attributes:
+      technicalProvision: {cells: [S.02.01.02/R0610/C0010]}
+      bestEstimateLiability: {cells: [S.02.01.02/R0630/C0010]}
+      riskMargin: {cells: [S.02.01.02/R0640/C0010]}
+      valuationBasis: {value: SolvencyII, source: "Solvency II balance sheet"}
+      currency: {report_currency: true}
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+  - entity: TechnicalProvision
+    label: "S.02.01 life (excluding health, index-linked and unit-linked)"
+    attributes:
+      technicalProvision: {cells: [S.02.01.02/R0650/C0010]}
+      bestEstimateLiability: {cells: [S.02.01.02/R0670/C0010]}
+      riskMargin: {cells: [S.02.01.02/R0680/C0010]}
+      valuationBasis: {value: SolvencyII, source: "Solvency II balance sheet"}
+      currency: {report_currency: true}
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+  - entity: TechnicalProvision
+    label: "S.02.01 index-linked and unit-linked"
+    attributes:
+      technicalProvision: {cells: [S.02.01.02/R0690/C0010]}
+      bestEstimateLiability: {cells: [S.02.01.02/R0710/C0010]}
+      riskMargin: {cells: [S.02.01.02/R0720/C0010]}
+      valuationBasis: {value: SolvencyII, source: "Solvency II balance sheet"}
+      currency: {report_currency: true}
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+  - entity: TechnicalProvision
+    label: "S.17.01 line {col}"
+    per_column: {template: S.17.01.02, exclude: [C0180], skip_all_zero: true}
+    attributes:
+      bestEstimateLiability: {rows: [R0260]}
+      riskMargin: {rows: [R0280]}
+      technicalProvision: {rows: [R0320]}
+      valuationBasis: {value: SolvencyII, source: "Solvency II"}
+      currency: {report_currency: true}
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+  - entity: TechnicalProvision
+    label: "S.12.01 line {col}"
+    # Unit-linked (C0030), other life (C0060) and health (C0160) print their best estimate only in the sub-columns
+    # without / with options and guarantees; those sub-columns are part of the line, not lines of their own.
+    per_column: {template: S.12.01.02, exclude: [C0150, C0210, C0040, C0050, C0070, C0080, C0170, C0180], skip_all_zero: true}
+    attributes:
+      bestEstimateLiability: {rows: [R0030], sub_columns: {C0030: [C0040, C0050], C0060: [C0070, C0080], C0160: [C0170, C0180]}}
+      riskMargin: {rows: [R0100]}
+      technicalProvision: {rows: [R0200]}
+      valuationBasis: {value: SolvencyII, source: "Solvency II"}
+      currency: {report_currency: true}
+      reportingDate: {value: "2025-12-31", source: "reference date"}
+      jurisdiction: {value: ["EU"], source: "Solvency II undertaking"}
+
+  # WrittenPremium: the ontology holds one premium per policy (policyId, writingDate mandatory); S.05.01 gives one total
+  # per line of business. Lines with no premium at all are skipped.
+  - entity: WrittenPremium
+    label: "S.05.01 non-life line {col}"
+    per_column: {template: S.05.01.02, columns_from_rows: [R0110, R0120, R0130], exclude: [C0200], skip_all_zero: true}
+    attributes:
+      grossPremium: {rows: [R0110, R0120, R0130], sum_present: true}
+      grossWrittenPremium: {rows: [R0110, R0120, R0130], sum_present: true}
+      netWrittenPremium: {rows: [R0200]}
+      lineOfBusiness: {column_label: true}
+      currency: {report_currency: true}
+  - entity: WrittenPremium
+    label: "S.05.01 life line {col}"
+    per_column: {template: S.05.01.02, columns_from_rows: [R1410], exclude: [C0300], skip_all_zero: true}
+    attributes:
+      grossPremium: {rows: [R1410]}
+      grossWrittenPremium: {rows: [R1410]}
+      netWrittenPremium: {rows: [R1500]}
+      lineOfBusiness: {column_label: true}
+      currency: {report_currency: true}
+
+identities:
+  - id: scr-own-funds-vs-scr-template
+    relationship: OwnFunds COVERS CapitalRequirement
+    kind: sum
+    lhs: [S.23.01.01/R0580/C0010]
+    rhs: [S.25.05.21/R0220/C0100]
+    requires_template: S.25.05.21
+    plain: The SCR the own funds are compared with equals the SCR the internal-model template calculates.
+    ontology: one attribute, CapitalRequirement.solvencyCR; the ontology has no attribute for the S.25 risk modules
+  - id: mcr-own-funds-vs-mcr-template
+    relationship: OwnFunds COVERS CapitalRequirement
+    kind: sum
+    lhs: [S.23.01.01/R0600/C0010]
+    rhs: [S.28.01.01/R0400/C0070]
+    requires_template: S.28.01.01
+    plain: The MCR the own funds are compared with equals the MCR calculation (non-life or life-only undertaking).
+    ontology: CapitalRequirement.minimumCR
+  - id: mcr-own-funds-vs-composite-mcr-template
+    relationship: OwnFunds COVERS CapitalRequirement
+    kind: sum
+    lhs: [S.23.01.01/R0600/C0010]
+    rhs: [S.28.02.01/R0400/C0130]
+    requires_template: S.28.02.01
+    plain: The MCR the own funds are compared with equals the MCR calculation (composite undertaking).
+    ontology: CapitalRequirement.minimumCR
+  - id: mcr-calculation
+    relationship: CapitalRequirement (MCR corridor rule dq-sii-art129-mcr-corridor)
+    kind: mcr
+    templates: [S.28.01.01/C0070, S.28.02.01/C0130]
+    plain: MCR = max(combined MCR, absolute floor); combined MCR = min(max(linear MCR, 25% SCR), 45% SCR).
+    ontology: the ontology checks only 25% <= MCR/SCR <= 45%; it has no linear MCR, and the absolute floor can lift the MCR above 45%
+  - id: excess-of-assets-balance-sheet-vs-own-funds
+    relationship: OwnFunds DISCLOSES_CAPITAL_POSITION SolvencyIIReport
+    kind: sum
+    lhs: [S.02.01.02/R1000/C0010]
+    rhs: [S.23.01.01/R0700/C0060]
+    plain: The excess of assets over liabilities on the balance sheet is the starting point of the reconciliation reserve.
+    ontology: no attribute holds the excess of assets over liabilities or the reconciliation reserve
+  - id: balance-sheet-adds-up
+    relationship: SolvencyIIReport (balance sheet)
+    kind: sum
+    lhs: [S.02.01.02/R1000/C0010]
+    rhs: [S.02.01.02/R0500/C0010]
+    minus: [S.02.01.02/R0900/C0010]
+    plain: Excess of assets over liabilities = total assets - total liabilities.
+    ontology: no entity holds a Solvency II balance sheet total
+  - id: tp-non-life-balance-sheet-vs-lines
+    relationship: SolvencyIIReport INCLUDES TechnicalProvision
+    kind: sum
+    lhs: [S.02.01.02/R0510/C0010]
+    rhs: [S.17.01.02/R0320/C0180]
+    plain: Non-life technical provisions on the balance sheet equal the total of the non-life lines.
+    ontology: TechnicalProvision has no line-of-business attribute, so the per-line rows cannot be told apart
+  - id: tp-life-balance-sheet-vs-lines
+    relationship: SolvencyIIReport INCLUDES TechnicalProvision
+    kind: sum
+    lhs: [S.02.01.02/R0650/C0010, S.02.01.02/R0690/C0010]
+    rhs: [S.12.01.02/R0200/C0150]
+    plain: Life technical provisions (other than health, incl. index- and unit-linked) equal the S.12.01 total.
+    ontology: as above
+  - id: tp-health-slt-balance-sheet-vs-lines
+    relationship: SolvencyIIReport INCLUDES TechnicalProvision
+    kind: sum
+    lhs: [S.02.01.02/R0610/C0010]
+    rhs: [S.12.01.02/R0200/C0210]
+    plain: Health-similar-to-life technical provisions equal the S.12.01 health total.
+    ontology: as above
+  - id: tp-non-life-equals-whole-plus-be-plus-rm
+    relationship: TechnicalProvision identity (dq-technical-provision-identity reads BE + RM only)
+    kind: sum
+    lhs: [S.02.01.02/R0520/C0010]
+    rhs: [S.02.01.02/R0530/C0010, S.02.01.02/R0540/C0010, S.02.01.02/R0550/C0010]
+    plain: Non-life TP = TP calculated as a whole + best estimate + risk margin.
+    ontology: the ontology identity omits TP calculated as a whole (no attribute)
+  - id: tp-unit-linked-equals-whole-plus-be-plus-rm
+    relationship: TechnicalProvision identity (dq-technical-provision-identity reads BE + RM only)
+    kind: sum
+    lhs: [S.02.01.02/R0690/C0010]
+    rhs: [S.02.01.02/R0700/C0010, S.02.01.02/R0710/C0010, S.02.01.02/R0720/C0010]
+    plain: Index-linked and unit-linked TP = TP calculated as a whole + best estimate + risk margin.
+    ontology: as above
+  - id: eligible-ratio-to-scr
+    relationship: OwnFunds COVERS CapitalRequirement
+    kind: ratio
+    lhs: [S.23.01.01/R0620/C0010]
+    numerator: [S.23.01.01/R0540/C0010]
+    denominator: [S.23.01.01/R0580/C0010]
+    plain: Reported SCR ratio = eligible own funds / SCR (the Solvency II definition).
+    ontology: OwnFunds.solvencyCoverageRatio says totalOwnFunds / SCR; CapitalRequirement.solvencyRatio says ownFundsAvailable / solvencyCR
+  - id: ontology-ratio-definition-total-over-scr
+    relationship: OwnFunds.solvencyCoverageRatio definition
+    kind: ratio
+    lhs: [S.23.01.01/R0620/C0010]
+    numerator: [S.23.01.01/R0500/C0010]
+    denominator: [S.23.01.01/R0580/C0010]
+    plain: The ontology's stated formula (total own funds / SCR) against the reported ratio.
+    ontology: fails whenever available own funds exceed eligible own funds (tier limits bind)
+  - id: eligible-ratio-to-mcr
+    relationship: OwnFunds COVERS CapitalRequirement
+    kind: ratio
+    lhs: [S.23.01.01/R0640/C0010]
+    numerator: [S.23.01.01/R0550/C0010]
+    denominator: [S.23.01.01/R0600/C0010]
+    plain: Reported MCR ratio = eligible own funds for the MCR / MCR.
+    ontology: OwnFunds.minimumCoverageRatio says totalOwnFunds / MCR (Tier 3 is never eligible for the MCR)
+  - id: ontology-ratio-definition-total-over-mcr
+    relationship: OwnFunds.minimumCoverageRatio definition
+    kind: ratio
+    lhs: [S.23.01.01/R0640/C0010]
+    numerator: [S.23.01.01/R0500/C0010]
+    denominator: [S.23.01.01/R0600/C0010]
+    plain: The ontology's stated formula (total own funds / MCR) against the reported ratio.
+    ontology: differs as soon as Tier 2 is capped (20% of MCR) or Tier 3 exists
+  - id: available-own-funds-tiers-add-up
+    relationship: OwnFunds tier reconciliation (dq-own-funds-tier-reconciliation)
+    kind: sum
+    lhs: [S.23.01.01/R0500/C0010]
+    rhs: [S.23.01.01/R0500/C0020, S.23.01.01/R0500/C0030, S.23.01.01/R0500/C0040, S.23.01.01/R0500/C0050]
+    plain: Total available own funds = Tier 1 unrestricted + Tier 1 restricted + Tier 2 + Tier 3.
+    ontology: tier1Funds has no restricted / unrestricted split
+  - id: lgt-scr-vs-own-funds
+    relationship: CapitalRequirement / OwnFunds against SolvencyIIReport (S.22.01, long-term guarantee measures)
+    kind: sum
+    lhs: [S.22.01.21/R0090/C0010]
+    rhs: [S.23.01.01/R0580/C0010]
+    requires_template: S.22.01.21
+    plain: The SCR "with LTG measures and transitionals" in S.22.01 equals the SCR in S.23.01.
+    ontology: the ontology has a volatility-adjustment flag on TechnicalProvision but no amounts for the LTG impact
+  - id: lgt-eligible-own-funds
+    relationship: CapitalRequirement / OwnFunds against SolvencyIIReport (S.22.01)
+    kind: sum
+    lhs: [S.22.01.21/R0050/C0010]
+    rhs: [S.23.01.01/R0540/C0010]
+    requires_template: S.22.01.21
+    plain: Eligible own funds for the SCR in S.22.01 equal S.23.01.
+    ontology: as above
+  - id: lgt-technical-provisions
+    relationship: SolvencyIIReport INCLUDES TechnicalProvision (S.22.01)
+    kind: sum
+    lhs: [S.22.01.21/R0010/C0010]
+    rhs: [S.02.01.02/R0510/C0010, S.02.01.02/R0600/C0010, S.02.01.02/R0690/C0010]
+    requires_template: S.22.01.21
+    plain: Technical provisions in S.22.01 equal the balance-sheet total of technical provisions.
+    ontology: as above
+  - id: non-life-net-premium
+    relationship: WrittenPremium (dq-written-premium-net-not-exceed-gross)
+    kind: sum
+    lhs: [S.05.01.02/R0200/C0200]
+    rhs: [S.05.01.02/R0110/C0200, S.05.01.02/R0120/C0200, S.05.01.02/R0130/C0200]
+    minus: [S.05.01.02/R0140/C0200]
+    plain: Net written premium = gross direct + accepted proportional + accepted non-proportional - reinsurers' share.
+    ontology: WrittenPremium has gross and net but no reinsurers' share (CededPremium is in the reinsurance ontology)

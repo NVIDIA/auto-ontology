@@ -1,0 +1,196 @@
+<title>__TITLE__</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one reading column of findings; figures first, then coverage tables, gaps, agreement, the full mapping table. */
+:root {
+  --bg: #f5f6f4; --panel: #ffffff; --ink: #1b2021; --muted: #5d6766; --line: #dce1df;
+  --accent: #0f6e6a; --accent-soft: #dff0ee; --bar: #9cc9c5;
+  --good: #1f7a3f; --good-soft: #e2f2e7; --warn: #9a6a07; --warn-soft: #f7eed8; --bad: #a3402a; --bad-soft: #f8e6e0;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121615; --panel: #1a1f1e; --ink: #e3e8e6; --muted: #9aa5a3; --line: #2b3332;
+  --accent: #6fcbc4; --accent-soft: #19302e; --bar: #2f6a65;
+  --good: #79d39a; --good-soft: #17291e; --warn: #e2bb63; --warn-soft: #2e2715; --bad: #ee9a85; --bad-soft: #33201b; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121615; --panel: #1a1f1e; --ink: #e3e8e6; --muted: #9aa5a3; --line: #2b3332;
+  --accent: #6fcbc4; --accent-soft: #19302e; --bar: #2f6a65;
+  --good: #79d39a; --good-soft: #17291e; --warn: #e2bb63; --warn-soft: #2e2715; --bad: #ee9a85; --bad-soft: #33201b; color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--body); }
+.wrap { max-width: 1120px; margin: 0 auto; padding-block: 32px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 40px; }
+h1, h2, h3 { font-family: var(--display); margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(28px, 4vw, 40px); font-weight: 700; }
+h2 { font-size: 22px; font-weight: 600; }
+h3 { font-size: 16px; font-weight: 600; }
+p { margin: 0; max-width: 74ch; }
+.muted { color: var(--muted); }
+section { display: grid; gap: 14px; }
+.lede { display: grid; gap: 10px; }
+code, .mono { font-family: var(--mono); font-size: 0.86em; }
+.num { font-variant-numeric: tabular-nums; }
+.figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.fig { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 4px; align-content: start; }
+.fig b { font-family: var(--display); font-size: 30px; font-weight: 700; line-height: 1.1; }
+.fig span { color: var(--muted); font-size: 13.5px; }
+ol.steps { margin: 0; padding-left: 22px; display: grid; gap: 6px; max-width: 80ch; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 14px; }
+th { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar { position: relative; height: 10px; background: var(--line); border-radius: 5px; min-width: 120px; overflow: hidden; }
+.bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 5px; }
+tr.focus td:first-child { font-weight: 600; }
+tr.focus td:first-child::after { content: " · " var(--focus-label); color: var(--accent); font-weight: 500; font-size: 12px; }
+.chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; white-space: nowrap; }
+.c-agree-target { color: var(--good); background: var(--good-soft); }
+.c-agree-entity { color: var(--accent); background: var(--accent-soft); }
+.c-disagree { color: var(--bad); background: var(--bad-soft); }
+.c-a-only, .c-b-only { color: var(--warn); background: var(--warn-soft); }
+.c-agree-none { color: var(--muted); background: var(--line); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.two > * { min-width: 0; }
+.list { columns: 3 220px; column-gap: 20px; font-family: var(--mono); font-size: 13px; padding: 12px 16px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+.controls input, .controls select { font: inherit; font-size: 14px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+.controls input { flex: 1 1 240px; min-width: 0; }
+input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.why { color: var(--muted); font-size: 13px; max-width: 60ch; }
+.reach-note { max-width: 80ch; margin-bottom: 14px; }
+.reach-note p { margin: 0 0 10px; }
+ul.notes { margin: 0; padding-left: 20px; display: grid; gap: 6px; max-width: 80ch; }
+</style>
+
+<div class="wrap">
+  <header class="lede">
+    <h1 id="title"></h1>
+    <p id="lede"></p>
+    <p class="muted" id="source-line"></p>
+  </header>
+
+  <div class="figs" id="figs"></div>
+
+  <section>
+    <h2>How it ran</h2>
+    <ol class="steps" id="steps"></ol>
+  </section>
+
+  <section>
+    <h2>How much of Verum does <span class="src"></span> reach?</h2>
+    <p class="muted">Per Verum domain. A term is "matched" when a table from <span class="src"></span> maps to it, "reached" when at least one column maps to one of its attributes. Domains marked <span class="focus-label"></span> are the ones this source should cover.</p>
+    <div id="reach-note" class="reach-note"></div>
+    <div class="panel scroll"><table id="domains"></table></div>
+  </section>
+
+  <section>
+    <h2>How much of <span class="src"></span> has a home in Verum?</h2>
+    <p class="muted" id="bucket-note"></p>
+    <div class="panel scroll"><table id="buckets"></table></div>
+  </section>
+
+  <section>
+    <h2>Gaps</h2>
+    <div class="two">
+      <div class="panel scroll"><h3 style="padding:12px 12px 0">Largest <span class="src"></span> tables with no Verum term</h3><table id="unmatched"></table></div>
+      <div class="panel"><h3 style="padding:12px 16px 0"><span class="focus-label"></span> Verum terms nothing reached</h3><div class="list" id="missed"></div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Do the two passes agree?</h2>
+    <div class="two">
+      <div class="panel scroll"><table id="agree"></table></div>
+      <div class="panel scroll"><table id="conf"></table></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Mapping table</h2>
+    <div class="controls">
+      <input type="search" id="q" placeholder="Filter by column, target or reason" aria-label="Filter mappings">
+      <select id="ag" aria-label="Agreement"><option value="">All mapped</option></select>
+      <span class="muted num" id="count"></span>
+    </div>
+    <div class="panel scroll"><table id="rows"></table></div>
+  </section>
+
+  <section>
+    <h2>Read this before using the numbers</h2>
+    <ul class="notes" id="notes"></ul>
+  </section>
+</div>
+
+<script>
+const D = __DATA__;
+const A = D.analysis;
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt = n => Number(n).toLocaleString("en-US");
+const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
+const agreeLabel = {"agree-target":"Same attribute","agree-entity":"Same term, other attribute","disagree":"Different terms","a-only":"Only pass A","b-only":"Only pass B","agree-none":"Neither"};
+const ag = Object.fromEntries(A.agreement);
+const mappedRows = D.rows.filter(r => r.agreement !== "agree-none");
+const v = A.verum, pc = A.source, P = D.page;
+document.getElementById("title").textContent = P.title;
+document.getElementById("source-line").textContent = P.source_line;
+document.getElementById("bucket-note").textContent = P.bucket_note;
+document.getElementById("reach-note").innerHTML = (P.reach_note || []).map(p => `<p>${p}</p>`).join("");
+document.getElementById("steps").innerHTML = P.steps.map(s => `<li>${s}</li>`).join("");
+document.querySelectorAll(".src").forEach(e => e.textContent = P.short);
+document.querySelectorAll(".focus-label").forEach(e => e.textContent = P.focus_label);
+document.documentElement.style.setProperty("--focus-label", JSON.stringify(P.focus_label));
+const reached = Object.values(v.by_domain).reduce((s, d) => s + d.terms_reached_by_column, 0);
+const matched = Object.values(v.by_domain).reduce((s, d) => s + d.terms_matched_by_table, 0);
+
+document.getElementById("lede").textContent =
+  `${P.short}'s ${fmt(pc.tables)} tables were mapped onto the Verum ontology (${fmt(v.terms)} terms, ${fmt(v.attributes)} attributes). ` +
+  `${fmt(pc.tables_matched.either)} tables found at least one Verum term. ${fmt(mappedRows.length)} of ${fmt(pc.business_columns)} business columns map to a Verum attribute, ` +
+  `and the two independent passes picked the same attribute for ${fmt(ag["agree-target"] || 0)} of them.`;
+
+document.getElementById("figs").innerHTML = [
+  [fmt(pc.tables_matched.either) + " / " + fmt(pc.tables), `${P.short} tables with a Verum term (either pass)`],
+  [fmt(mappedRows.length), `business columns mapped, of ${fmt(pc.business_columns)}`],
+  [fmt(ag["agree-target"] || 0), "columns where both passes chose the same attribute"],
+  [fmt(reached) + " / " + fmt(v.terms), "Verum terms reached by at least one column"],
+].map(([b, s]) => `<div class="fig"><b class="num">${b}</b><span>${s}</span></div>`).join("");
+
+const focus = new Set(D.focus);
+document.getElementById("domains").innerHTML =
+  `<thead><tr><th>Domain</th><th class="n">Terms</th><th class="n">Matched by a table</th><th class="n">Reached by a column</th><th>Attributes reached</th><th class="n"></th></tr></thead><tbody>` +
+  Object.entries(v.by_domain).sort((a, b) => (focus.has(b[0]) - focus.has(a[0])) || b[1].attributes_reached - a[1].attributes_reached).map(([k, d]) =>
+    `<tr class="${focus.has(k) ? "focus" : ""}"><td>${esc(k)}</td><td class="n">${d.terms}</td><td class="n">${d.terms_matched_by_table}</td><td class="n">${d.terms_reached_by_column}</td>
+     <td><div class="bar" title="${d.attributes_reached} of ${d.attributes}"><i style="width:${Math.min(100, 100 * d.attributes_reached / Math.max(1, d.attributes))}%"></i></div></td>
+     <td class="n">${d.attributes_reached} / ${d.attributes}</td></tr>`).join("") + "</tbody>";
+
+document.getElementById("buckets").innerHTML =
+  `<thead><tr><th>Bucket</th><th class="n">Tables</th><th class="n">Pass A</th><th class="n">Pass B</th><th class="n">Both</th><th class="n">Business columns</th><th class="n">Columns mapped</th></tr></thead><tbody>` +
+  Object.entries(pc.per_bucket).map(([k, b]) => `<tr><td>${esc(k)}</td><td class="n">${b.tables}</td><td class="n">${b.tables_matched_a || 0}</td><td class="n">${b.tables_matched_b || 0}</td><td class="n">${b.tables_matched_both || 0}</td><td class="n">${fmt(b.business_columns || 0)}</td><td class="n">${fmt(b.columns_mapped || 0)} <span class="muted">${pct(b.columns_mapped || 0, b.business_columns || 0)}</span></td></tr>`).join("") + "</tbody>";
+
+document.getElementById("unmatched").innerHTML = `<thead><tr><th>Table</th><th>Bucket</th><th class="n">Columns</th></tr></thead><tbody>` +
+  pc.unmatched_tables.slice(0, 20).map(t => `<tr><td class="mono">${esc(t.table)}</td><td>${esc(t.bucket)}</td><td class="n">${t.business_columns}</td></tr>`).join("") + "</tbody>";
+document.getElementById("missed").innerHTML = v.focus_terms_missed.map(esc).join("<br>") || "none";
+
+document.getElementById("agree").innerHTML = `<thead><tr><th>Column outcome</th><th class="n">Columns</th></tr></thead><tbody>` +
+  A.agreement.map(([k, n]) => `<tr><td><span class="chip c-${k}">${esc(agreeLabel[k] || k)}</span></td><td class="n">${fmt(n)}</td></tr>`).join("") + "</tbody>";
+document.getElementById("conf").innerHTML = `<thead><tr><th>Mapped columns</th><th class="n">Count</th></tr></thead><tbody>` +
+  A.predicates.map(([k, n]) => `<tr><td>${esc(k)}</td><td class="n">${fmt(n)}</td></tr>`).join("") +
+  A.confidence_bands.sort().reverse().map(([k, n]) => `<tr><td class="muted">confidence ${esc(k)}</td><td class="n">${fmt(n)}</td></tr>`).join("") + "</tbody>";
+
+const sel = document.getElementById("ag");
+A.agreement.filter(([k]) => k !== "agree-none").forEach(([k]) => sel.insertAdjacentHTML("beforeend", `<option value="${k}">${esc(agreeLabel[k])}</option>`));
+function rows() {
+  const q = document.getElementById("q").value.toLowerCase(), f = sel.value;
+  const list = mappedRows.filter(r => (!f || r.agreement === f) && (!q || [r.subject_label, r.subject_id, r.a_target, r.b_target, r.justification].join(" ").toLowerCase().includes(q)));
+  document.getElementById("count").textContent = `${fmt(list.length)} rows${list.length > 400 ? ", first 400 shown" : ""}`;
+  document.getElementById("rows").innerHTML = `<thead><tr><th>${esc(P.short)} column</th><th>Pass A</th><th>Pass B</th><th>Outcome</th><th>Reason</th></tr></thead><tbody>` +
+    list.slice(0, 400).map(r => `<tr><td class="mono">${esc(r.subject_label)}</td><td class="mono">${esc(r.a_target)} <span class="muted">${esc(r.a_target ? r.a_confidence : "")}</span></td><td class="mono">${esc(r.b_target)} <span class="muted">${esc(r.b_target ? r.b_confidence : "")}</span></td><td><span class="chip c-${r.agreement}">${esc(agreeLabel[r.agreement])}</span></td><td class="why">${esc(r.justification)}</td></tr>`).join("") + "</tbody>";
+}
+document.getElementById("q").addEventListener("input", rows);
+sel.addEventListener("change", rows);
+rows();
+document.getElementById("notes").innerHTML = D.notes.map(n => `<li>${esc(n)}</li>`).join("");
+</script>

@@ -1,0 +1,42 @@
+{
+ "lede": [
+  "Value-level content from PolicyCenter and ClaimCenter, mapped onto Verum (504 terms) by a new third stage after tables and columns. 87 of 519 PolicyCenter typelists found a Verum home (52 agreed by both passes), 25 of 57 ClaimCenter typelists, and 376 of 377 product-model clause patterns landed on a Verum term. The source databases were also recompiled jointly with these additions."
+ ],
+ "source": [
+  "Typelists: PolicyCenter 10 configuration (.tti base plus .ttx extensions, 519 lists with 4,198 codes); ClaimCenter has no configuration in GW/, so its 57 lists are borrowed from PolicyCenter and TrainingApp. Product model: PolicyCenter 10 productmodel XML with display names (282 coverages, 68 exclusions, 27 conditions, 647 terms, 1,012 options). Built 18 Nov 2026."
+ ],
+ "steps": [
+  "<b>Co-locate.</b> Each typelist became a code table with its rows (<code>pctl_*</code> in <code>guidewire_pc</code>, <code>cctl_*</code> in <code>guidewire_cc</code>), with foreign keys from the typekey columns that use it (910 in PolicyCenter, 131 in ClaimCenter). The product model was loaded as rows into PolicyCenter's own empty pattern and lookup tables (<code>pc_etlclausepattern</code>, <code>pc_etlcovtermpattern</code>, <code>pc_etlcovtermoption</code>, <code>pc_*lookup</code>, about 5,500 rows).",
+  "<b>Joint compile.</b> The same clone stacks and ports as before (<code>:3013</code> PolicyCenter, <code>:3015</code> ClaimCenter) recompiled the whole source, old and new tables together, with Nemotron into a fresh app database each, so the earlier compile stays for comparison. Then <code>:3011</code> re-ingested both sources with compile off.",
+  "<b>Value units.</b> One unit per typelist (its codes, the typekey columns that use it, and the Verum attributes those columns were mapped to in the earlier column run) and one per clause pattern (its terms, options, lines and states).",
+  "<b>Two passes, Sonnet judges.</b> Pass A retrieved candidates by vector search over Verum on <code>:3011</code>; pass B by the mapping framework's word overlap, with judges free to search the full target list. Each judge chose a role: <i>value-domain</i> (the codes are the values of a Verum attribute), <i>instance</i> (the unit is one kind of a Verum term), or none. No predicate quota this time.",
+  "<b>Reconcile and import.</b> 488 proposals (463 PolicyCenter, 25 ClaimCenter) went to <code>:3011</code> as pending attributes: typelists on their code table's <code>typecode</code> column, clause patterns on <code>pc_etlclausepattern.codeidentifier</code>. Nothing is certified; Verum still has 504 terms."
+ ],
+ "compile": [
+  "<b>Auto-Ontology turned every code table into its own term</b>: 549 new terms for 519 PolicyCenter typelists and 57 for ClaimCenter's 57, so PolicyCenter went from 601 to 1,131 terms. It did not connect a code list to the column whose values it holds; the link exists only as a foreign key. Value domains are exactly what the compile does not produce, and what the judged value stage adds.",
+  "<b>The product-model rows enriched descriptions, not concepts.</b> The pattern tables still compile to about 15 terms (Clause Pattern, Coverage Lookup and so on), but their attribute descriptions now quote real values (\"such as Employee Benefits Liability, Earthquake, or Liability\"), because the compile reads five sample values per column. One term came out as \"Covariate Term Optimization Lookup\" for <code>pc_covtermoptlookup</code>, a reminder that the compile guesses at abbreviations.",
+  "<b>The original tables compiled much as before</b> (584 terms touching them before, 567 now). 28 of 1,086 PolicyCenter tables failed on Nemotron's output length limit."
+ ],
+ "typelists": [
+  "<b>Where a list has a home, it is usually an attribute Verum already has as free text.</b> Agreed examples: BillingPeriodicity \u2192 <code>Policy.billingFrequency</code>, CancellationSource \u2192 <code>Policy.cancellationInitiatedBy</code>, ReasonCode \u2192 <code>PolicyCancellation.cancellationReason</code>, ReinstateCode \u2192 <code>PolicyReinstatement.reinstatementReason</code>, LossEntryCause \u2192 <code>ClaimFile.causeOfLoss</code>, VehicleType \u2192 <code>MotorProduct.vehicleClass</code>, Country \u2192 <code>Territory.territoryCode</code> (all exact), plus PolicyPeriodStatus \u2192 <code>Policy.policyStatus</code> and five fire-protection lists \u2192 <code>LocationScheduleItem.copeProtection</code>.",
+  "<b>Most typelists have no home, and most of those should not have one.</b> Of the 432 PolicyCenter lists both passes left unmapped, 258 are used by no typekey column and most of the rest are platform lists (permissions, batch types, rating-engine operators, load and upgrade steps).",
+  "<b>But some business lists have nothing to land on.</b> Both passes found no Verum attribute for vehicle primary use, driver experience and accident counts, MVR incident types, additional-interest types, official ID types, non-renewal codes, marital status, homeowners roof, foundation, residence and garage types, swimming pools and diving boards, sprinklered and percent-occupied bands, and the US State list itself."
+ ],
+ "patterns": [
+  "<b>All 282 coverages map to one term, <code>Coverage</code>, and all 68 exclusions to <code>Exclusion</code></b> (broad match: each pattern is one specific kind). Both passes agree on 293 of the 350; the rest differ only because pass A's shortlist sometimes lacked the term. Verum has the class but no catalogue: no coverage types per line (Business Owners, General Liability, Homeowners, Personal and Business Auto, Inland Marine, Workers' Comp), no coverage-term model (limits, deductibles and their option sets), and no availability by line and state.",
+  "<b>Conditions have no clear Verum term.</b> Of the 27 condition patterns, the passes split between <code>UnderwritingCondition</code> and <code>EndorsementTemplate</code> on 13 and only agree on one. Verum has no policy-condition concept (insurance-to-value waivers, waiver of subrogation, loss payable clauses)."
+ ],
+ "grow": [
+  "<b>Value domains for existing attributes.</b> The 52 agreed PolicyCenter and 15 agreed ClaimCenter value-domain mappings are ready-made allowed-value lists for Verum attributes that today hold free text. That needs a code-list (enumeration) construct in Verum, which it does not have.",
+  "<b>A coverage catalogue.</b> Coverage and Exclusion are classes with no instances. The PolicyCenter product model gives a concrete starting set: 282 coverages, 68 exclusions and 27 conditions across nine lines, with 647 coverage terms and 1,012 option values. A <i>CoverageType</i> or <i>CoveragePattern</i> reference term, plus <i>CoverageTerm</i> and <i>CoverageTermOption</i>, would let Verum hold it.",
+  "<b>A policy-condition term</b>, separate from underwriting conditions and endorsement templates.",
+  "<b>New attributes for the unmapped business lists</b> above, mostly personal-auto driver and vehicle use, and homeowners dwelling characteristics."
+ ],
+ "notes": [
+  "Schema and reference data only, no transaction rows. The product-model rows and typelist codes are configuration, not business records.",
+  "ClaimCenter has no configuration of its own in GW/: its 57 typelists come from PolicyCenter and TrainingApp under the same names, and 127 of the 184 lists ClaimCenter uses have no codes at all. Domain lists such as LossCause (6 codes from PolicyCenter) may differ from ClaimCenter's own.",
+  "The joint compiles used fresh app databases on the same clone stacks; the earlier compiles are untouched for comparison. The earlier column mappings were not re-judged.",
+  "Clause-pattern judgements are near-uniform by nature (each pattern is one kind of Coverage or Exclusion), so several judges wrote templated justifications for them. One pass-B typelist judge gave the same reason for all its unmapped lists.",
+  "Judges were Claude Sonnet sub-agents on the Claude subscription, 11 per pass. Agreement between the passes is not correctness; every proposal on :3011 is pending approval."
+ ]
+}

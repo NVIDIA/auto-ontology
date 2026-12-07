@@ -1,543 +1,230 @@
 <!--
-SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
-All rights reserved.
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# Auto Ontology
+# Auto Ontology Extended
 
-[![#1 on the BEAVER leaderboard](https://img.shields.io/badge/BEAVER_leaderboard-%231-76b900)](https://beaverbench.github.io/#leaderboard)
-[![#1 on the BIRD-Interact leaderboard](https://img.shields.io/badge/BIRD--Interact_leaderboard-%231-76b900)](https://bird-interact.github.io/)
+**Four methods, one loop. Draft an ontology, map real sources to it, read public data into it, and let that data
+correct it.**
 
-Agents can retrieve documents and query databases, but reliability gates agentic analytics: a revenue metric answered faster is worth nothing if the number is wrong. Agents need context to answer accurately: what each business concept means, where it lives, how it connects, how to calculate it, where it comes from, and whether to trust it. An ontology holds that context: a shared, governed map from the concepts people ask about to the data behind them.
+This fork of [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) adds three methods to it. The first
+domain is insurance, and the target ontology is Verum, an insurance ontology with 500+ concepts, 1,500+
+relationships and 4,000+ data-quality and regulatory rules.
 
-NVIDIA Auto Ontology is an open library that drafts an ontology from existing context (schemas, metadata, query history), reconciles definitions across systems, and serves it to any agent harness through MCP, CLI, and API. It complements the semantic models you already own, and [Apache Ossie](https://ossie.apache.org/) keeps it portable. Structured data analytics (text-to-SQL) is the first use case; the library will expand to unstructured data and more kinds of grounded agentic analysis.
+| Method | Name | What it does | In one line |
+|---|---|---|---|
+| A | **Auto Ontology** (upstream) | Drafts an ontology from schemas, metadata and query history, and serves it to agents through MCP, CLI and API | The fast first draft |
+| B | **Concord** | Maps the tables, columns and code lists of a source onto a target ontology with two independent passes and two judges from different model families | Two passes agree, or a second judge decides |
+| FF | **Forward feed** | Reads a published regulatory report into cells, links each cell to the ontology, and runs the ontology's rules on real figures | Real data meets the model |
+| RF | **Reverse feed** | Puts a pinned ontology on the same cells, runs every rule and cross-template identity, and proves each fix with a before/after run | The data corrects the model |
 
-The *Auto* in the name covers the first draft. Expert edits and certification remain essential, especially for business logic that schemas and metadata don't capture, such as how finance recognizes revenue or which customers count as active. Auto Ontology reduces the effort so experts spend their time on the judgment calls.
+The three new methods run on top of Method A. They use its stack, its vector store and its ingest. The
+upstream README is kept in [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md).
 
-Judge an ontology by the lift it gives agent answers over the same agent without it: higher accuracy, with fewer tool calls and tokens. Measuring that lift takes evals, and good evals take domain expertise: the questions your users actually ask, with answers someone who knows the business has verified. On public benchmarks, Auto Ontology leads [BIRD-Interact](https://bird-interact.github.io/) and [BEAVER](https://beaverbench.github.io/#leaderboard), which test text-to-SQL accuracy in interactive flows with ambiguous user inputs and on large, messy databases.
+## Why combine them
 
-It enables developers to:
+An ontology that nobody tests against real data drifts away from the business it describes. Each method closes one
+part of that gap:
 
-- **Discover:** generate enterprise ontologies from metadata; connect existing ontologies and semantic models; build AI-ready knowledge graphs.
-- **Ground:** give agents trusted business meaning for metrics, entities, and relationships; reconcile inconsistent definitions across systems.
-- **Validate:** test a draft with real questions before experts certify it; check generated queries against the catalog and the definitions retrieval surfaced; return the SQL and steps with every answer.
-- **Expose:** serve context to any agent harness through MCP, CLI, and API.
-- **Learn:** fold certified corrections and usage back into the ontology, so shared context improves with use.
-
-An ontology matters most when:
-
-- questions are varied, open-ended, and ambiguous
-- data spans many disparate sources with overlapping or conflicting
-  definitions
-- meanings must be reused and governed across runs, teams, and agents
-- the model or its context budget can't hold the full documentation
-- users ask in business terms and need routing to the right source and grain
-
-With one well-modeled source and a fixed set of questions, direct SQL may be
-enough.
-
-## Quickstart
-
-This runs Auto Ontology with Docker Compose against Wide World Importers,
-Microsoft's sample sales database. You need Docker with Compose v2,
-[uv](https://docs.astral.sh/uv/), and an NVIDIA API key (`nvapi-...`) from
-[build.nvidia.com](https://build.nvidia.com).
-
-1. Clone the repository and create `.env`:
-
-   ```bash
-   git clone https://github.com/NVIDIA/auto-ontology.git && cd auto-ontology
-   cp .env.example .env
-   ```
-
-   Then set these values in `.env`:
-
-   ```dotenv
-   DEFAULT_MODELS_API_KEY=nvapi-...
-   AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
-   APP_URL=http://localhost:3000
-   POSTGRES_PASSWORD=<a new password>
-   CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters
-   AUTO_ONTOLOGY_ADMIN_PASSWORD=<a new password>
-   PGADMIN_PASSWORD=<a new password>
-   ```
-
-   Compose publishes every service on the host: the web app (3000), backend
-   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
-   trusted machine, and replace each default password before you start it.
-   `.env.example` also sets an API key per model role: replace each
-   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
-   back to `DEFAULT_MODELS_API_KEY`.
-
-2. Start Postgres and load the sample database. The seed script lives in
-   auto-ontology-eval; pass it the Postgres password you set:
-
-   ```bash
-   docker compose up -d --wait postgres
-   git clone https://github.com/NVIDIA/auto-ontology-eval.git ../auto-ontology-eval
-   (cd ../auto-ontology-eval && uv sync && cp .env.example .env && \
-     POSTGRES_PASSWORD='<the same password>' \
-     uv run python scripts/seed/seed_wwi.py --database-name wideworldimporters --drop)
-   ```
-
-3. Build and start the rest of the stack:
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-4. Open <http://localhost:3000> and sign in with `AUTO_ONTOLOGY_ADMIN_EMAIL` and
-   `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`. Go to **Settings → Semantic
-   Compilation** and turn it on. Ingestion runs at startup; compilation starts
-   immediately and reports **Semantic compilation is ready** when it finishes.
-
-5. Ask a question in **Chat**:
-
-   > What was revenue for the USB food flash drive - sushi roll in Pennsylvania
-   > in June 2015?
-
-   The agent resolves *revenue*, *product*, and *state* to terms in the
-   ontology, follows their relationships to the joins it needs, and runs the
-   query. The answer comes back with its SQL and the steps that produced it,
-   so you can check the result against the source:
-
-   ```text
-   Answer:  Revenue for USB food flash drive - sushi roll in Pennsylvania in
-            June 2015 was $588.80, from 3 invoice lines.
-
-   SQL:     SELECT SUM(il.extendedprice) AS revenue, COUNT(*) AS invoice_lines
-            FROM sales.invoicelines il
-            JOIN sales.invoices i             ON il.invoiceid = i.invoiceid
-            JOIN warehouse.stockitems si      ON il.stockitemid = si.stockitemid
-            JOIN sales.customers c            ON i.customerid = c.customerid
-            JOIN application.cities ct        ON c.deliverycityid = ct.cityid
-            JOIN application.stateprovinces sp ON ct.stateprovinceid = sp.stateprovinceid
-            WHERE si.stockitemname = 'USB food flash drive - sushi roll'
-              AND sp.stateprovincename = 'Pennsylvania'
-              AND i.invoicedate >= '2015-06-01' AND i.invoicedate < '2015-07-01'
-
-   Steps:   Resolved terms: Invoice Line (revenue), Stock Item, State Province, Invoice
-            Joined: invoice line -> invoice -> customer -> city -> state province
-            Validated the filter values against the data, then executed
-   ```
-
-6. Ask something the data can't answer. Wide World Importers has no
-   advertising data, so a question about ad spend has nothing to resolve
-   against. An agent connected through [MCP](#mcp-server) checks answerability
-   first and asks you to clarify:
-
-   ```text
-   You:    What was return on ad spend for the sushi roll flash drive in June 2015?
-   Agent:  check_answerable -> coverage 0.5; no term covers "ad spend"
-   Agent:  I can find revenue for that product, but this data has no
-           advertising spend, so I can't compute return on ad spend. Do you
-           want June 2015 revenue instead, or is ad spend tracked in another
-           source I should connect?
-   ```
-
-If the UI loads without its left navigation after a restart, the browser is
-holding a stale session cookie. Clear site data for `localhost:3000` and sign in
-again. For other setup failures, see the
-[setup skill's troubleshooting guide](./skills/nvidia-ontology-setup/references/troubleshooting.md).
-
-## How it works
-
-Auto Ontology works in two stages: it generates an ontology that people
-certify, and the agent answers questions from it.
-
-The ontology answers six questions, each with its own element:
-
-| Question                 | Element       | In Auto Ontology                                                                                                 |
-| ------------------------ | ------------- | ---------------------------------------------------------------------------------------------------------------- |
-| What does it mean?       | Concept       | A term, such as *Customer* or *Invoice Line*, with a description and synonyms                                    |
-| Where is it?             | Mapping       | Column attributes tie each term to the tables and columns that hold it                                           |
-| What's connected?        | Relationship  | Joins between tables, including bridge tables: declared keys, plus inferred links confirmed against the data     |
-| How do I calculate it?   | Metric        | SQL attributes: reviewed SQL under a term, such as a margin, reused so answers compute each measure the same way |
-| Where does it come from? | Lineage       | Each term and attribute links to its source tables and columns, and each answer returns its SQL                  |
-| Should I use it?         | Certification | Experts certify names, descriptions, and attributes, and certified elements are marked as reviewed               |
-
-**Generate:** the ingestion service builds a first draft from the source
-databases, and people refine it. Semantic compilation starts once you turn it
-on in **Settings → Management**.
-
-- **Catalog ingest:** read tables, columns, keys, views, and query history; tag
-  PII if you turn on PII detection; embed tables and columns in pgvector.
-- **Per table:** profile values with SQL. A model finds foreign key candidates
-  and junction tables, writes column descriptions, and names the terms.
-- **Across tables:** group copies of a schema into term families, and link
-  foreign keys to the terms they reference, keeping an inferred link only when
-  the data confirms it. A model attaches foreign key columns left unlinked,
-  suggests SQL attributes from query history and for bridge tables, and
-  describes each column attribute.
-- **Output:** the ontology in Postgres with embeddings in pgvector, which you
-  can import or export as Ossie YAML.
-- **Certify:** test the draft with real questions in Chat, or with
-  `check_answerable` and `ask_question` over MCP. Refine terms, descriptions,
-  and SQL attributes in the UI or through the API, and certify them once
-  they're correct. Edits are re-embedded and persisted.
-
-The [Generate tool flow](./docs/architecture.md#generate-an-ontology) shows
-which steps call a model and which are SQL or rules.
-
-The result is a semantic graph you can explore in the UI. In this example, one
-compilation of Wide World Importers produced 31 terms; selecting **Order** shows
-its description, related terms, mapped columns, and SQL attributes:
-
-<p>
-<img src="./docs/assets/ontology-graph.png" alt="Semantic graph of the Wide World Importers ontology, with the Order term selected" width="800">
-</p>
-
-**Answer:** the reasoning model answers each question in a loop, choosing one
-tool at a time:
-
-- **`retrieve`:** search the semantic layer by meaning and by name for business
-  concepts, column meanings, and named calculations. Results come back as
-  tables and columns with their descriptions and stored values, definitions
-  with their SQL, and join paths. The model searches again whenever something
-  is missing.
-- **`run_sql`:** look at stored values or test a draft. Before the query runs,
-  table and column names are checked against the catalog, and tables against
-  what `retrieve` showed.
-- **`submit`:** give the final query and an explanation. The query is checked
-  and run, and an error goes back to the model to fix. A question about the
-  data itself, such as which tables exist or what a term means, is answered in
-  words: `retrieve` looks it up with `purpose=information`, and `submit` returns
-  the answer without SQL.
-- **Result:** the answer comes back with its SQL and the steps it took, and a
-  chart in Chat.
-
-No tool calls a language model except `predict`, which answers predictive
-questions when predictions are enabled; see [Predictions](#predictions). If
-the model reaches its tool-call limit without an accepted query, the agent
-reports that the question can't be answered from this data. The
-[Answer tool flow](./docs/architecture.md#answer-a-question) shows the loop,
-its tools, and its limits.
-
-In Chat, each answer shows its SQL, and you can view the rows, download them as
-CSV, or read them as a chart:
-
-<p>
-<img src="./docs/assets/qa-example.png" alt="Chat answering which products drive the most revenue and highest customer count, with the generated SQL and a revenue chart" width="550">
-</p>
-
-Auto Ontology is compatible with [Apache Ossie](https://ossie.apache.org/), the
-open standard for exchanging semantic models. Ossie includes a
-[converter for Auto Ontology](https://github.com/apache/ossie-converters/tree/main/nvidia),
-which Auto Ontology uses to import and export model definitions as Ossie YAML.
-Use **Settings → Import / Export**, or `POST /api/model/import` and
-`POST /api/model/export`.
-
-If an import returns HTTP 409 with `detail.code: model_import_conflict`, inspect
-`detail.conflicts` for the proposed IDs, existing IDs, and object paths. Export
-the target catalog and use its IDs for the matching objects, updating all
-references in the incoming document as well. Same-name catalog objects are never
-implicitly merged. Catalog and semantic identity conflicts are checked before
-writes; integrity conflicts encountered during the import roll back the entire
-transaction. If export omits an object, confirm that the reported path is the
-intended match before binding the document to its single `existing_ids` value.
-Do not apply that shortcut to `identity_path_mismatch`: inspect the existing
-object's exported path first, then either correct the incoming object's parent
-path and references or give a genuinely new object a distinct ID and path. When
-the conflict is ambiguous or requires catalog repair, follow
-`detail.resolution` instead.
-
-The services behind both stages, and how clients reach them:
+- **A alone** gives a quick, generic draft. It knows the schema, not the domain.
+- **A + Concord** puts a domain ontology under that draft. Each source column gets a mapping with a predicate, a
+  confidence, a tier and a reason, and the gaps become proposals for new concepts.
+- **Concord + FF** links every cell of a public regulatory template to an attribute. The ontology's rules then run
+  on figures that real companies published.
+- **FF + RF** turns each misfit into a tested proposal: a rule that fails on correct published figures is a defect in
+  the model, not in the report.
+- **All four** make a yearly loop. Every spring, insurers in the EU publish a new set of reports in one shared
+  taxonomy. The loop reads them, tests the model, and returns patches that a person decides.
 
 ```mermaid
 flowchart LR
-  subgraph clients["Clients"]
-    direction TB
-    ui["Browser: web UI"]
-    rest["Scripts: REST API with API tokens"]
-    mcpc["MCP clients: Cursor, Claude Desktop, agents"]
-  end
-  mcp["MCP server: read-only tools (FastMCP, port 3003)"]
-  fe["Web app, auth, API gateway (Next.js, port 3000)"]
-  subgraph private["Private network"]
-    direction TB
-    be["Backend: text-to-SQL agent, catalog and ontology APIs (FastAPI, port 3001)"]
-    ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
-    pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
-  end
-  src[("Source databases: 11 connectors")]
-  models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
-  vault["Vault (optional): connection credentials"]
-  kumo["KumoRFM (optional): predictions"]
-  ui --> fe
-  rest --> fe
-  mcpc --> mcp
-  mcp -- "public API" --> fe
-  fe --> be
-  fe -- "users, sessions, settings" --> pg
-  be -- "trigger ingest and compile" --> ing
-  be --> pg
-  ing --> pg
-  be -- "run SQL" --> src
-  ing -- "read schema, sample values" --> src
-  be --> models
-  ing --> models
-  be -.-> vault
-  ing -.-> vault
-  be -.-> kumo
+  A["A · Auto Ontology<br/>draft from metadata"] --> B["Concord<br/>map sources to the ontology"]
+  B --> F["FF<br/>read public reports into cells,<br/>link cells, run rules"]
+  F --> R["RF<br/>project the model,<br/>run rules and identities"]
+  R --> P["Tested patch<br/>before / after on the same cells"]
+  P --> D{"A person decides"}
+  D -->|accepted| O["Ontology release"]
+  O --> B
+  O --> F
 ```
 
-| Component           | Technology                        | Role                                                                                 | Port |
-| ------------------- | --------------------------------- | ------------------------------------------------------------------------------------ | ---- |
-| Frontend            | Next.js, Better Auth, Prisma      | Web UI for chat, catalog, analytics, and settings; auth and RBAC; public API gateway | 3000 |
-| Backend             | FastAPI (Python 3.12+), LangChain | Text-to-SQL agent, catalog, ontology APIs                                            | 3001 |
-| Ingestion service   | FastAPI (Python 3.12+)            | Ingestion and semantic compilation                                                   | 3002 |
-| MCP server          | FastMCP                           | Read-only agent tools over the public API                                            | 3003 |
-| Postgres + pgvector | PostgreSQL 17                     | Catalog, ontology, app data, vector store                                            | 5432 |
-| HashiCorp Vault     | Optional                          | Connection credential storage                                                        | n/a  |
+## Method A: Auto Ontology (upstream)
 
-Browser and API clients go through the web app on port 3000, and MCP clients
-through the MCP server on port 3003, which calls the same public API. Keep
-ports 3001 and 3002 on a private network: FastAPI trusts the user identity the
-frontend forwards in the `x-auto-ontology-user-id` header, and the ingestion
-service's endpoints (ingest, delete, reset, compile) have no authentication of
-their own.
+NVIDIA's open library drafts an ontology from existing context, reconciles definitions across systems, and serves it
+to any agent harness. NVIDIA reports first place on the BIRD-Interact and BEAVER text-to-SQL leaderboards. In this
+fork it does three jobs. It compiles each source schema into terms. It holds the vector store that Concord's first
+pass searches. It serves the mapped ontology to agents.
 
-Full pipeline detail, with tool-flow diagrams for generating an ontology and
-answering a question: [docs/architecture.md](./docs/architecture.md).
+> **Highlight:** a working semantic layer from metadata alone, in one Docker Compose run.
 
-## Use it from your agent
+Full upstream documentation: [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md), [docs/architecture.md](docs/architecture.md),
+[docs/mcp.md](docs/mcp.md).
 
-### MCP server
+## Method B: Concord
 
-The [MCP](https://modelcontextprotocol.io) server gives any MCP client read-only
-tools over the ontology. Each user signs in through Auto Ontology, and every
-call runs with that user's permissions.
+Concord maps a source onto a target ontology, and keeps the reason for every decision.
 
-| Job           | Tools                                                         |
-| ------------- | ------------------------------------------------------------- |
-| Readiness     | `check_readiness`: can this deployment answer anything at all |
-| Terms         | `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`, `get_sql_attribute`, `describe_table` |
-| Answerability | `check_answerable`: does the ontology cover this question     |
-| Questions     | `ask_question`: the answer, the SQL, and the rows             |
+1. **Two passes.** Pass A searches the Auto Ontology vector store. Pass B uses BM25 over enriched text (expanded
+   names, synonyms, a one-line definition for every term and column). Different retrievers find different
+   candidates, so agreement removes retrieval error.
+2. **Two judges.** A first judge (DeepSeek on OpenRouter) decides each column. Rows where the passes disagree go to a
+   second judge from another model family (Claude), which sees the candidates shuffled and does not know which pass
+   chose which.
+3. **A checklist for every exact match:** the same set of things, the same granularity, the same code list. A row that
+   fails one question becomes a related match.
+4. **Tiers and statuses.** T1 = both passes agree with confidence; T2/T3 = a judge decided; T4 = a gap. Only
+   high-confidence rows become certified mappings and rows of an SSSOM file.
+5. **Extension channels.** Gaps become provisional attributes and terms (prefix `PROVISIONAL`), never silent edits to
+   the ontology.
+6. **Values, not only columns.** The same two passes map code lists, product-model clauses and the EIOPA Solvency II
+   data point model (metrics, domains, templates).
 
-Run the server against your deployment:
+Results on 12 insurance source schemas (Guidewire PolicyCenter, ClaimCenter, BillingCenter, ContactManager,
+Explore and InsuranceNow, OMG P&C, Socotra, BriteCore, Oasis, Open Insurance Brasil, an insurance CDM), the WCIO
+and IAIABC standards, and the EIOPA DPM:
 
-```bash
-AUTO_ONTOLOGY_API_URL=http://localhost:3000 \
-  uvx --from "git+https://github.com/NVIDIA/auto-ontology.git#subdirectory=mcp" auto-ontology-mcp
-```
+- 1,577 certified mappings, 1,607 SSSOM rows, 15 provisional terms and 882 reporting-measure instances.
+- 35,797 first-judge calls for about USD 4.60 on the nine largest sources.
 
-Cursor (`~/.cursor/mcp.json`):
+> **Highlight:** two retrievers, two model families and a checklist must agree before a mapping is certified. Cheap
+> enough to re-run on every release.
 
-```json
-{
-  "mcpServers": {
-    "auto-ontology": { "url": "http://localhost:3003/mcp" }
-  }
-}
-```
+Recent additions:
 
-Claude Desktop (`claude_desktop_config.json`), bridged with
-[`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
+- **Pass-A audit and fix.** An HNSW filter left the first pass with almost empty candidate pools on public cells.
+  An iterative index scan fixes it, and `pass_a_audit.py` finds every run that the gap touched.
+- **Re-embedding.** `reembed.py` rebuilds the vector store when an embedding model is retired, so stored and query
+  vectors always come from the same model.
+- **Attribute pass.** For data points mapped to an entity only, a judge picks the attribute, and a second judge
+  checks it (`attribute_pass.py`): 26 of 147 such points got an attribute.
+- **Cell-level regulatory mapping.** Every non-shaded cell of the public Solvency II templates has its own mapping,
+  which the forward feed uses as its linkage.
+- **No quota on any predicate.** Judges get no target share for exact matches; a quota made them drop real matches.
+- **Conventions.** Four fixed rules settle recurring cases (a generic table against a role-specific term, a timestamp
+  against a date, one verdict for the same field across sibling tables).
+- **Apache Ossie export.** `ossie_export.py` writes a compiled model as Ossie documents.
 
-```json
-{
-  "mcpServers": {
-    "auto-ontology": {
-      "command": "npx",
-      "args": ["mcp-remote", "http://localhost:3003/mcp"]
-    }
-  }
-}
-```
+Honest limit: a two-model proxy review measured tier-1 precision at 0.60 (both reviewers agree) to 0.79 (at least
+one agrees). A person still reviews before anything is promoted.
 
-Restart the client after editing its config, then sign in when it prompts.
-Sign-in, configuration, and troubleshooting are in [docs/mcp.md](./docs/mcp.md).
+## FF: the forward feed
 
-### Agent skills
+FF reads a published Solvency and Financial Condition Report (SFCR) into cells, links the cells to the ontology with
+Concord's cell-level mapping, and runs the ontology's rules on the real figures.
 
-Three skills teach a coding agent to work with Auto Ontology. Start at
-[AGENTS.md](./AGENTS.md).
+- **Five readers.** Two text readers that must agree, a font decoder, OCR, a row-label reader for annexes without
+  codes, and a workbook reader. A cell where the readers disagree holds no value.
+- **A missing input is "not evaluated", never "pass".** A blank cell of a published template is zero only when both
+  readers saw its row.
+- **Every misfit gets a class:** link gap, attribute gap, grain gap, rule wrong, rule ill-formed, or reader gap.
 
-| Skill                                                                | Covers                                               |
-| -------------------------------------------------------------------- | ---------------------------------------------------- |
-| [`nvidia-ontology-setup`](./skills/nvidia-ontology-setup/)           | Install, connect sources, compile, prove readiness   |
-| [`nvidia-ontology-management`](./skills/nvidia-ontology-management/) | Inspect, model, certify, import/export, and publish  |
-| [`nvidia-ontology-query`](./skills/nvidia-ontology-query/)           | Ask questions and validate the SQL, rows, and answer |
+Results on the [100 public reports](extended/sfcr-top100.md):
 
-### REST API
+- 86 of 100 annexes read (71 with the two text readers, 6 with row labels, 6 with OCR, 2 with the font decoder, 1
+  workbook).
+- 57,679 cells. 31,359 of them link to an ontology attribute.
+- 1,577 of 1,831 hand-keyed gold cells (86%) read exactly, on ten reports.
 
-Ask a question with `POST /api/chat/completions` on the web app's origin. Mint
-an API token under the user menu → **API Tokens**. The response is a
-server-sent event stream: a `result` event carries the answer, and
-`data: [DONE]` ends the stream.
+> **Highlight:** one taxonomy across the EU turns 100 annual reports into a free, yearly test set for any insurance
+> model.
 
-```bash
-curl -N http://localhost:3000/api/chat/completions \
-  -H "x-api-key: $AUTO_ONTOLOGY_API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"question": "How many orders shipped last week?"}'
-```
+Recent reader fixes: unit lines in six languages and a report-wide default unit; ratios printed without a percent
+sign, read against their own numerator and denominator; sub-columns that belong to one line of business; OCR commas
+read as decimal points; row codes printed under their label.
 
-```python
-import json
-import os
+## RF: the reverse feed
 
-import requests
+RF starts from the ontology. It projects a pinned version onto the same cells, runs every rule and every
+cross-template identity, and tests each proposed fix on a copy of the ontology: same cells, same projection, only the
+model changes.
 
-response = requests.post(
-    "http://localhost:3000/api/chat/completions",
-    headers={"x-api-key": os.environ["AUTO_ONTOLOGY_API_TOKEN"]},
-    json={"question": "How many orders shipped last week?"},
-    stream=True,
-    timeout=900,
-)
-response.raise_for_status()
+- **Proposals are patches.** Each one names its regulation, its evidence and its edits. `sfcr_fix.py` applies them
+  to a copy and logs the old values. The real ontology is never edited.
+- **Proof before decision.** A fix is accepted only when correct data passes, no row that passed gets worse, and
+  the identities still hold.
+- **Decisions stay with people.** A proposal marked `pending` stays out of a run with `--skip-pending`.
 
-for line in response.iter_lines(decode_unicode=True):
-    if not line or not line.startswith("data:"):
-        continue
-    payload = line.removeprefix("data:").strip()
-    if payload == "[DONE]":
-        break
-    event = json.loads(payload)
-    if event["type"] == "result":
-        print(event["answer"]["response"])
-        print(event["answer"]["sql_code"])
-    elif event["type"] == "error":
-        raise RuntimeError(event["message"])
-```
+Results on 86 reports (21 solo, 65 group), with 45 tested proposals in three patches:
 
-Event types, multi-turn conversations, and the gateway trust boundary are in
-[docs/conversation-api.md](./docs/conversation-api.md). Every other operation is
-in the [OpenAPI spec](./docs/openapi/auto-ontology-api.json).
+| Measure | Pinned ontology | With the patches |
+|---|---:|---:|
+| Rule checks that pass | 9,893 | 14,352 |
+| Rule checks that fail on published figures | 4,101 | 29 |
+| Rule checks that cannot run (an input has no value) | 7,241 | 1,621 |
+| Ill-formed rules in the slice | 8 | 0 |
 
-## Connectors, models, and predictions
+> **Highlight:** 4,101 false alarms down to 29, and every step of that drop has a before/after run behind it.
 
-### Sources
+## The 100 public reports
 
-Auto Ontology connects to 11 engines:
+The list of insurers, countries, report links and reading status is in
+[extended/sfcr-top100.md](extended/sfcr-top100.md). Every link goes to the insurer's own site; this repository hosts
+no report.
 
-- PostgreSQL
-- MySQL
-- Databricks
-- Snowflake
-- ClickHouse
-- Trino
-- Google BigQuery
-- Apache Kyuubi
-- HeavyDB
-- DuckDB
-- SQLite
+## Run it
 
-Add connections under **Settings → Connections**, or list them in
-`CONNECTION_STRINGS`. See [docs/connections.md](./docs/connections.md) for
-URL schemes, scoping, and credential storage.
+1. **Method A.** Follow the upstream quickstart in [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md#quickstart): set
+   `.env`, then `docker compose up -d --build`.
+2. **The extended methods** live in [`extended/`](extended/) and use this repository as their uv project. Set:
 
-### Models
+   | Variable | Use |
+   |---|---|
+   | `VERUM_INCUBATOR` | Path to a git checkout of the target ontology (Verum). The ontology is not part of this repository. |
+   | `OPENROUTER_API_KEY` or `OPENROUTER_ENV_FILE` | Key for the first judge (DeepSeek on OpenRouter). Default file: `extended/.env.openrouter`. |
+   | `VERUM_NAMESPACE` | IRI prefix of target terms in the SSSOM output (default `urn:verum:term:`). |
+   | `SFCR_FETCH_AGENT` | User agent of the report downloader (default: an honest client name). |
 
-Auto Ontology uses four model roles. With an `nvapi-` key, each defaults to an
-NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
+3. Commands, from `extended/`:
 
-| Role            | Default model                           | What it does                                                                                                             |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the answering agent and `check_answerable`, builds the ontology, and detects PII                                    |
-| `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
-| `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
-| `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
+   ```bash
+   # Concord: one source end to end (both passes, judge, reconcile, second-judge packets)
+   ./run_source.sh <source> 8
+   # FF: download the roster, then read and link every report
+   uv run --project .. --with pdfplumber python sfcr_fetch.py <roster.tsv> ...
+   uv run --project .. --with pdfplumber python sfcr_top100.py <roster.tsv> <run.json> <slug> ...
+   # RF: patch a copy (pending proposals left out), then project and run
+   uv run --project .. python sfcr_fix.py <patch.yaml> out/patched.json out/patch-log.json --skip-pending
+   uv run --project .. python sfcr_reverse.py <run.yaml> <slug> ...
+   ```
 
-To use self-hosted NIM or any OpenAI-compatible endpoint, set
-`<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave
-unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
-`DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
-to the legacy `NVIDIA_API_KEY`. Use models
-that support structured output, and keep the embedding model the same for
-ingestion and queries. [`.env.example`](./.env.example) documents every
-variable.
+   Each script starts with a usage block.
 
-### Predictions
+4. Tests, from `extended/`:
 
-Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires
-one) to point the agent at KumoRFM, then turn predictions on with the
-`kumo_prediction_enabled` feature flag, which is off by default: set
-`KUMO_PREDICTION_ENABLED=true` or a `configurations` row, which takes
-precedence. The URL alone does not enable predictions.
-KumoRFM runs at the endpoint you set, outside Auto Ontology: to answer, the
-agent sends it the rows of the tables its search turned up, up to
-`KUMO_MAX_TABLES` (20 by default). A prediction that exceeds its table,
-memory, or time budget is refused rather than truncated. Review what that
-sends, and complete your organization's data review, before you enable it.
+   ```bash
+   uv run --project .. --with pytest --with duckdb --with pyyaml --with pdfplumber --with openpyxl \
+     --with rank-bm25 python -m pytest tests -q
+   ```
 
-## Evaluate
+   Without the ontology checkout, the downloaded reports or a database, the tests that need them skip.
 
-[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval)
-measures the accuracy lift: it asks one model a fixed question set with and
-without the ontology on [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) and
-scores both. Run it on a public benchmark such as BIRD, or on
-[your own questions and gold SQL](https://github.com/NVIDIA/auto-ontology-eval#evaluate-your-own-data).
+## File map
 
-## Contributing
+| Method | Files in `extended/` |
+|---|---|
+| Concord | `map_schema.py`, `map_values.py`, `map_standards.py`, `judge.py`, `second_judge.py`, `rejudge_shared.py`, `checklist.py`, `conventions.py`, `enrich.py`, `extend_verum.py`, `extension_candidates.py`, `draft_extension.py`, `attribute_pass.py`, `pass_a_audit.py`, `reembed.py`, `retrieval_recall.py`, `review_sample.py`, `programme_stats.py`, `run_source.sh`, `finish_source.sh`, `run_values.sh` |
+| Source converters | `*_to_ddl.py` (Guidewire, OpenAPI, OMG P&C, Open Insurance Brasil, CDM, OED, typelists, standards), `productmodel_to_rows.py`, `dpm_units.py`, `dpm_measures.py`, `explore_measures.py` |
+| Method A bridge | `verum_to_autoontology.py`, `ossie_export.py`, `import_mappings.py`, `replace_proposals.py`, `compile_stack.sh`, `docker-compose.yml`, `stacks/` |
+| FF | `sfcr_fetch.py`, `sfcr_extract.py`, `sfcr_ocr.py`, `sfcr_labels.py`, `sfcr_xlsx.py`, `sfcr_triangle.py`, `sfcr_cells.py`, `sfcr_rules.py`, `sfcr_bindings.yaml`, `sfcr_measure.py`, `sfcr_methods.py`, `sfcr_batch.py`, `sfcr_top100.py`, `sfcr_report.py`, `sfcr_apply_review.py`, `ff_top100_report.py` |
+| RF | `sfcr_reverse.py`, `sfcr_projection.yaml`, `sfcr_fix.py`, `sfcr_fix_compare.py`, `sfcr_reverse_package.py`, `sfcr_reverse_ste.py`, `rf_top100_projection.py`, `rf_top100_summary.py` |
+| Reports | `report_schema.py`, `report_values.py`, `report_mapping.py`, `build_report.py`, `mapping_tables.py`, `report/` |
 
-We welcome contributions: bug fixes, connectors, documentation, and examples.
-Please read the
-[Contributing Guidelines](https://github.com/NVIDIA/auto-ontology/blob/main/CONTRIBUTING.md)
-before submitting pull requests.
+## Models
 
-To integrate an agent platform, application, or storage provider with
-Auto Ontology,
-[open an integration request](https://github.com/NVIDIA/auto-ontology/issues/new?template=integration.yml).
+| Use | Model | Where |
+|---|---|---|
+| Compile and embeddings (Method A) | NVIDIA Nemotron | NVIDIA API, set in `.env` |
+| Concord first judge, checklist, enrichment | DeepSeek | OpenRouter |
+| Concord second judge, review proxies | Claude | Run as agent sessions, not called by these scripts |
 
-## Reference
+## What is not in this repository
 
-| Topic                                   | Doc                                                  |
-| --------------------------------------- | ---------------------------------------------------- |
-| Kubernetes deployment with Helm         | [DEPLOYMENT.md](./DEPLOYMENT.md)                     |
-| Architecture and pipeline steps         | [docs/architecture.md](./docs/architecture.md)       |
-| Connections, scoping, and Vault         | [docs/connections.md](./docs/connections.md)         |
-| Authentication, SSO, and API tokens     | [docs/authentication.md](./docs/authentication.md)   |
-| Conversation API                        | [docs/conversation-api.md](./docs/conversation-api.md) |
-| MCP server                              | [docs/mcp.md](./docs/mcp.md)                         |
-| REST API                                | [docs/openapi/auto-ontology-api.json](./docs/openapi/auto-ontology-api.json) |
+- The Verum ontology itself. The methods read it from `VERUM_INCUBATOR`.
+- Vendor data dictionaries and specifications. The converters read them from your own copy.
+- The downloaded reports and all run output (git ignores `extended/out/`).
 
-## License
+## License, notice, security
 
-Auto Ontology is licensed under the [Apache License, Version 2.0](./LICENSE).
-SPDX identifier: `Apache-2.0`.
-
-Each NVIDIA-authored source file in this repository carries an SPDX header
-of the form:
-
-```text
-SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES.
-All rights reserved.
-SPDX-License-Identifier: Apache-2.0
-```
-
-Third-party open-source components used by Auto Ontology are enumerated, with their
-upstream licenses and project URLs, in
-[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md). Components added by the
-container images are listed separately in
-[`CONTAINER_THIRD_PARTY_NOTICES.md`](./CONTAINER_THIRD_PARTY_NOTICES.md).
-
-## Notice and Disclaimer
-
-NOTICE AND DISCLAIMER: This software automatically retrieves, accesses or
-interacts with external materials. Those retrieved materials are not
-distributed with this software and are governed solely by separate terms,
-conditions and licenses. You are solely responsible for finding, reviewing and
-complying with all applicable terms, conditions, and licenses, and for
-verifying the security, integrity and suitability of any retrieved materials
-for your specific use case. This software is provided "AS IS", without warranty
-of any kind. The author makes no representations or warranties regarding any
-retrieved materials, and assumes no liability for any losses, damages,
-liabilities or legal consequences from your use or inability to use this
-software or any retrieved materials. Use this software and the retrieved
-materials at your own risk.
-
-External materials Auto Ontology interacts with at run time:
-
-- Model endpoints you configure, by default the NVIDIA API catalog
-  (`integrate.api.nvidia.com`, `ai.api.nvidia.com`), under each provider's and
-  model's terms.
-- The KumoRFM service, only when `KUMO_RFM_API_URL` is set, under Kumo's terms.
-- Your source databases, under your agreements for those systems.
-
-## Security
-
-Report security vulnerabilities as described in [SECURITY.md](./SECURITY.md).
+Apache License 2.0: [LICENSE](LICENSE). NVIDIA's notice and disclaimer, security policy and third-party notices
+apply to the upstream code: [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md#notice-and-disclaimer),
+[SECURITY.md](SECURITY.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

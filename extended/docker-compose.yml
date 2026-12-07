@@ -1,0 +1,79 @@
+# ABOUTME: Clone of the local Auto-Ontology web env; defaults serve the Verum incubator ontology on :3011.
+# ABOUTME: Reuses the nvidia stack's images, Postgres and .env; STACK/APP_DB/SOURCE_CONNECTIONS/PORT make further clones.
+#
+# Service names are neutral on purpose: on the shared network every service name becomes a DNS alias, so
+# stack-prefixed service names would collide across clones. URLs use the unique ${STACK}- container names.
+#
+# Another clone: docker compose -p <name> --env-file .env --env-file stacks/<name>.env up -d
+#
+# Source data: database verum_ontology (empty tables built by verum_to_autoontology.py).
+# Semantic layer: imported from out/verum-ossie.yaml, not LLM-compiled.
+x-verum-env: &verum-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DATABASE: ${APP_DB:-auto_ontology_verum}
+  CONNECTION_STRINGS: ${SOURCE_CONNECTIONS:-postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/verum_ontology}
+  APP_URL: http://localhost:${PORT:-3011}
+  INGESTION_SERVICE_URL: http://${STACK:-verum}-ingestion-service:3002
+  PYTHON_API_URL: http://${STACK:-verum}-auto-ontology:3001
+
+services:
+  migrate-db:
+    image: auto-ontology:latest
+    container_name: ${STACK:-verum}-migrate
+    env_file: [.env, .env.verum]
+    environment: *verum-env
+    command: ["migrate"]
+    restart: "no"
+
+  migrate-frontend:
+    image: auto-ontology-frontend:latest
+    container_name: ${STACK:-verum}-frontend-migrate
+    working_dir: /app/migrate
+    env_file: [.env, .env.verum]
+    environment: *verum-env
+    command: ["sh", "prisma/migrate.sh"]
+    restart: "no"
+
+  ingestion:
+    image: auto-ontology:latest
+    container_name: ${STACK:-verum}-ingestion-service
+    restart: unless-stopped
+    command: ["ingestion_service"]
+    env_file: [.env, .env.verum]
+    environment: *verum-env
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3002/health/live', timeout=3).status == 200 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      migrate-db: {condition: service_completed_successfully}
+
+  backend:
+    image: auto-ontology:latest
+    container_name: ${STACK:-verum}-auto-ontology
+    restart: unless-stopped
+    env_file: [.env, .env.verum]
+    environment: *verum-env
+    depends_on:
+      migrate-db: {condition: service_completed_successfully}
+      ingestion: {condition: service_started}
+
+  frontend:
+    image: auto-ontology-frontend:latest
+    container_name: ${STACK:-verum}-frontend
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3011}:3000"
+    env_file: [.env, .env.verum]
+    environment: *verum-env
+    depends_on:
+      backend: {condition: service_healthy}
+      migrate-frontend: {condition: service_completed_successfully}
+
+networks:
+  default:
+    name: nvidia_default
+    external: true

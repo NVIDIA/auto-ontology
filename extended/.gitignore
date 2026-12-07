@@ -1,0 +1,9 @@
+# ABOUTME: Keeps secrets, environment files and generated run output out of git.
+# ABOUTME: Every run writes under out/; the env files hold model keys and must stay local.
+.env
+.env.*
+out/
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+__pycache__/

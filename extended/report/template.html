@@ -1,0 +1,229 @@
+<title>Workers' Comp to Verum Mapping</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column for findings, a full-width explorer at the end; cool paper, teal ink accent, predicate colors are semantic. */
+:root {
+  --bg: #f4f7f7; --surface: #ffffff; --ink: #14212a; --muted: #5a6a73; --rule: #d9e1e4; --accent: #0f6e74;
+  --exact: #2e7d4f; --broad: #2f5fa8; --related: #a86a12; --none: #8d999f; --gap: #b3412f;
+  --bar-bg: #e6ecee;
+  --f-display: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --f-body: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f171b; --surface: #16222a; --ink: #e3ebee; --muted: #9aabb3; --rule: #2a3a43; --accent: #4fb7bd;
+  --exact: #5fbf86; --broad: #7ea6ea; --related: #e0a64b; --none: #7f8d94; --gap: #e57a66; --bar-bg: #22323b; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f171b; --surface: #16222a; --ink: #e3ebee; --muted: #9aabb3; --rule: #2a3a43; --accent: #4fb7bd;
+  --exact: #5fbf86; --broad: #7ea6ea; --related: #e0a64b; --none: #7f8d94; --gap: #e57a66; --bar-bg: #22323b; color-scheme: dark }
+
+body { background: var(--bg); color: var(--ink); font: 15px/1.6 var(--f-body); }
+.wrap { max-width: 1040px; margin: 0 auto; padding-block: 40px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 44px; }
+h1, h2 { font-family: var(--f-display); text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: clamp(28px, 4.2vw, 40px); }
+h2 { font-size: 23px; }
+h3 { font-size: 15px; margin: 0; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+.eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.mono { font-family: var(--f-mono); font-size: 12.5px; }
+section { display: grid; gap: 16px; min-width: 0; }
+.lede { display: grid; gap: 14px; }
+.lede p { font-size: 16.5px; }
+.muted { color: var(--muted); }
+.figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.fig { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 16px; display: grid; gap: 4px; align-content: start; }
+.fig b { font: 600 30px/1.1 var(--f-display); font-variant-numeric: tabular-nums; }
+.fig span { font-size: 13px; color: var(--muted); }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; counter-reset: s; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 28px 1fr; gap: 12px; align-items: start; }
+.steps li::before { content: counter(s); font: 600 13px/26px var(--f-mono); width: 26px; height: 26px; text-align: center; border-radius: 50%; border: 1px solid var(--accent); color: var(--accent); }
+.steps p { max-width: none; }
+.tbl { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 600; white-space: nowrap; }
+td.n, th.n { text-align: right; }
+tr:last-child td { border-bottom: 0; }
+tr.ceiling td { color: var(--muted); font-style: italic; }
+.note { font-size: 13.5px; color: var(--muted); }
+.callout { border-left: 3px solid var(--gap); padding: 4px 0 4px 14px; display: grid; gap: 6px; }
+.bars { display: grid; gap: 7px; }
+.bar { display: grid; grid-template-columns: minmax(110px, 150px) 1fr 74px; gap: 10px; align-items: center; font-size: 13px; }
+.bar .track { height: 14px; background: var(--bar-bg); border-radius: 3px; display: flex; overflow: hidden; }
+.bar .m { background: var(--accent); }
+.bar .g { background: var(--gap); opacity: .85; }
+.bar .lab { font-family: var(--f-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; border: 1px solid currentColor; }
+.p-exact { color: var(--exact); } .p-broad, .p-narrow { color: var(--broad); } .p-related { color: var(--related); } .p-none { color: var(--none); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.shot { border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.shot img { display: block; width: 100%; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.controls label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.controls input, .controls select { font: 14px var(--f-body); padding: 7px 9px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); color: var(--ink); min-width: 0; }
+.controls input { width: min(320px, 100%); }
+.controls input:focus-visible, .controls select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button { font: 600 13px var(--f-body); padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; }
+#explorer td { font-size: 13px; }
+#explorer td.why { color: var(--muted); min-width: 260px; }
+.conf { display: inline-flex; align-items: center; gap: 6px; }
+.conf i { width: 40px; height: 6px; background: var(--bar-bg); border-radius: 3px; position: relative; overflow: hidden; }
+.conf i::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--w); background: var(--accent); }
+footer { font-size: 12.5px; color: var(--muted); display: grid; gap: 6px; border-top: 1px solid var(--rule); padding-top: 18px; }
+@media (max-width: 520px) { .bar { grid-template-columns: 96px 1fr 60px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<main class="wrap">
+  <header class="lede">
+    <div class="eyebrow">Mapping run · 13 November 2026 · Verum ontology v1.210</div>
+    <h1>WCIO and IAIABC mapped onto Verum, using NVIDIA Auto-Ontology's own machinery</h1>
+    <p id="summary"></p>
+  </header>
+
+  <section aria-label="Headline figures">
+    <div class="figs" id="figs"></div>
+  </section>
+
+  <section>
+    <h2>How the run worked</h2>
+    <ol class="steps">
+      <li><p><b>Standards modelled as databases.</b> WCIO's 1,012 elements became 12 tables, one per product (WCPOLS, WCSTAT, WCCDCI and the rest), with definitions as column comments. IAIABC's 255 elements became FROI and SROI tables. These are empty record layouts: 14 tables and 1,599 columns, standing in for two customer systems.</p></li>
+      <li><p><b>Auto-Ontology read them natively.</b> A staging instance ingested both databases and ran its semantic compilation in 169 seconds with no failures. It produced <span id="native"></span>.</p></li>
+      <li><p><b>Candidates from the Verum ontology.</b> Each element was embedded with the same model Auto-Ontology uses for Verum (Nemotron 3 Embed 1B), then matched against the Verum vector store: the 12 nearest attributes plus every attribute of the 5 nearest entities, about 105 candidates per element.</p></li>
+      <li><p><b>Judged against the September mapping spec.</b> A language model picked at most one target and a SKOS predicate, with a construct class and a calibrated confidence, through Auto-Ontology's own structured-output path.</p></li>
+      <li><p><b>Imported back as proposals.</b> Every mapped element was attached to its Verum term as an attribute marked pending review: <span id="imported"></span>. Nothing is certified.</p></li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>How far it agrees with earlier work</h2>
+    <p>The September run used 11 agents on ontology v1.206. Two annotators labelled a sample of 112 elements and agreed with each other on the target only two times in three. That pairing is the realistic ceiling.</p>
+    <div class="tbl"><table id="agree"></table></div>
+    <p class="note">"Same target" and "same entity" count only elements both sides mapped. Six of the annotators' 66 targets no longer exist in v1.210.</p>
+  </section>
+
+  <section>
+    <h2>The judge matters, and the default one fails</h2>
+    <p>The same 112 sample elements, the same candidates and the same instructions, with three different judge models. Auto-Ontology ships with Nemotron 3.5 Lightning.</p>
+    <div class="tbl"><table id="pilot"></table></div>
+    <p class="note">The sub-agent row ran the same packets through Sonnet sub-agents on the Claude subscription, with no API spend. They left more elements unmapped, but the targets they did choose were closer to the annotators'. Small sample: 37 mapped elements. The full run below used the paid API judge.</p>
+    <div class="callout"><p><b>Nemotron overclaims.</b> Both Nemotron models give mean confidence near 0.8 while agreeing with the annotators on the target less than one time in five, and they call far more pairs exact than the spec allows. Sonnet's confidence sits near 0.4, which matches how often it is right. Retrieval was the other limit: from the 12 nearest attributes alone, the annotators' target was on the list 31% of the time. Adding all attributes of the 5 nearest entities raised that to 57%.</p></div>
+  </section>
+
+  <section>
+    <h2>Gaps the run confirms</h2>
+    <p>The September run named three gaps. Checked again against v1.210, all three are still open. Where elements did get a target, it is usually the wrong scope.</p>
+    <div class="tbl"><table id="known"></table></div>
+    <h3>Unmapped elements by record layout</h3>
+    <div class="legend"><span><i style="background:var(--accent)"></i>Mapped</span><span><i style="background:var(--gap)"></i>No target in Verum</span></div>
+    <div class="bars" id="layouts"></div>
+    <p class="note" id="nonesplit"></p>
+  </section>
+
+  <section>
+    <h2>Many elements, one target</h2>
+    <p id="collapse"></p>
+    <div class="two">
+      <div class="tbl"><table id="targets"></table></div>
+      <div class="tbl"><table id="entities"></table></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What a reviewer sees in Auto-Ontology</h2>
+    <p>On port 3011 the Verum term <b>Policy</b> now spans its own table and 12 WCIO and IAIABC layouts. Each proposal is an attribute with the predicate, target and confidence in its description, and its own approval control. Review is one row at a time: there is no bulk approval, and an element used in five layouts appears five times.</p>
+    <div class="shot"><img src="__SCREENSHOT__" alt="Auto-Ontology term page for Policy, listing Verum attributes followed by WCIO proposals such as Billing Frequency Code, each marked pending review"></div>
+  </section>
+
+  <section>
+    <h2>Every mapping</h2>
+    <div class="controls">
+      <label for="q">Search element, target or reason<input id="q" type="search" placeholder="e.g. wage, Policy.effectiveDate"></label>
+      <label for="fstd">Standard<select id="fstd"><option value="">Both</option><option value="wcio">WCIO</option><option value="iaiabc">IAIABC</option></select></label>
+      <label for="fpred">Predicate<select id="fpred"><option value="">All</option><option>skos:exactMatch</option><option>skos:broadMatch</option><option>skos:narrowMatch</option><option>skos:relatedMatch</option><option>NONE</option></select></label>
+      <label for="fconf">Confidence<select id="fconf"><option value="">Any</option><option value="0.85">0.85 and up</option><option value="0.6">0.60 and up</option><option value="0.3">0.30 and up</option></select></label>
+    </div>
+    <p class="note" id="count"></p>
+    <div class="tbl"><table id="explorer"></table></div>
+    <div><button id="more" type="button">Show 100 more</button></div>
+  </section>
+
+  <footer>
+    <p>Sources: <span class="mono">nvidia-verum/out/mapping-sonnet/mapping.tsv</span> (this run), <span class="mono">mapping-framework/{wcio,iaiabc}/out/*.tsv</span> (September run), <span class="mono">mapping-framework/ontology/annotator-{A,B}.tsv</span>. Judge for the full run: Claude Sonnet 5.5 via OpenRouter. Embeddings: Nemotron 3 Embed 1B via NVIDIA. Auto-Ontology from NVIDIA/auto-ontology with local fixes.</p>
+  </footer>
+</main>
+
+<script>
+const DATA = __DATA__;
+const A = DATA.analysis, ROWS = DATA.rows;
+const pct = (x, d = 1) => (100 * x).toFixed(d) + "%";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const predClass = p => p === "NONE" ? "p-none" : "p-" + p.replace("skos:", "").replace("Match", "");
+const predLabel = p => p === "NONE" ? "No target" : p.replace("skos:", "").replace("Match", "");
+const pred = Object.fromEntries(A.predicates);
+
+const prior = A.prior_run;
+document.getElementById("summary").textContent =
+  `Auto-Ontology has no step that maps a new database onto an ontology you already own, so this run assembled one from its parts. `
+  + `Of ${A.elements.toLocaleString()} workers' compensation data elements, ${A.mapped} (${pct(A.mapped_rate)}) found a Verum target, against ${prior.mapped} in September. `
+  + `The three known gaps are still open, mapped elements still pile onto a few attributes, and the tool's default model is not fit to judge mappings.`;
+
+const figs = [
+  [pct(A.mapped_rate), `mapped (${A.mapped} of ${A.elements}); September ${pct(prior.mapped / prior.elements)}`],
+  [pct(pred["skos:exactMatch"] / A.elements), `exact matches (${pred["skos:exactMatch"]}); the spec allows under 10%`],
+  [pct(A.collapse.rows_sharing_a_target / A.mapped, 0), `of mapped elements share a target with another element (${A.collapse.distinct_targets} distinct targets)`],
+  [`${A.target_side.entities_hit} / ${A.target_side.verum_entities}`, "Verum entities reached by either standard"],
+];
+document.getElementById("figs").innerHTML = figs.map(([b, s]) => `<div class="fig"><b>${b}</b><span>${esc(s)}</span></div>`).join("");
+document.getElementById("native").textContent = "17 terms for 14 tables, about one coarse term per record layout, and 1,578 attributes. It found no relationships, because the tables hold no data to infer joins from";
+document.getElementById("imported").textContent = "767 attributes for 583 elements, since an element used in several layouts is attached once per layout";
+
+const ag = A.agreement;
+const agRow = (name, c) => { const bm = Math.max(1, c.both_mapped || 0);
+  return `<tr><td>${name}</td><td class="n">${c.both}</td><td class="n">${pct(c.same_mapped_or_none / c.both)}</td><td class="n">${pct((c.same_target || 0) / bm)}</td><td class="n">${pct((c.same_entity || 0) / bm)}</td></tr>`; };
+document.getElementById("agree").innerHTML = `<thead><tr><th>This run compared with</th><th class="n">Elements</th><th class="n">Agree mapped or not</th><th class="n">Same target</th><th class="n">Same entity</th></tr></thead><tbody>`
+  + agRow("September run, WCIO", ag.wcio) + agRow("September run, IAIABC", ag.iaiabc)
+  + agRow("Annotator A", ag["annotator-A"]) + agRow("Annotator B", ag["annotator-B"])
+  + `<tr class="ceiling"><td>Annotator A compared with B</td><td class="n">112</td><td class="n">83.0%</td><td class="n">67.3%</td><td class="n">76.4%</td></tr></tbody>`;
+
+document.getElementById("pilot").innerHTML = `<thead><tr><th>Judge</th><th class="n">Exact</th><th class="n">No target</th><th class="n">Mean confidence</th><th class="n">Same target as A / B</th><th class="n">Same entity as A / B</th></tr></thead><tbody>`
+  + DATA.pilot.map(p => `<tr><td>${esc(p.label)}</td><td class="n">${pct(p.exact)}</td><td class="n">${pct(p.none)}</td><td class="n">${p.mean_conf.toFixed(2)}</td><td class="n">${pct(p.scores["annotator-A"].same_target, 0)} / ${pct(p.scores["annotator-B"].same_target, 0)}</td><td class="n">${pct(p.scores["annotator-A"].same_entity, 0)} / ${pct(p.scores["annotator-B"].same_entity, 0)}</td></tr>`).join("") + "</tbody>";
+
+const gapNotes = {
+  "Wages and earnings": "No wage or earnings attribute exists. The two hits are a rate and a premium.",
+  "Party address and contact": "Party addresses land on RiskLocation, which describes insured sites, not people.",
+  "US jurisdiction and state": "Jurisdictions are EU, UK and CH only. Hits go to territory codes and filing references.",
+};
+document.getElementById("known").innerHTML = `<thead><tr><th>Gap from September</th><th class="n">Elements</th><th class="n">No target</th><th>Where the rest went</th></tr></thead><tbody>`
+  + Object.entries(A.known_gaps).map(([k, v]) => `<tr><td><b>${esc(k)}</b><br><span class="note">${esc(gapNotes[k] || "")}</span></td><td class="n">${v.elements}</td><td class="n">${v.none} (${pct(v.none / v.elements, 0)})</td><td class="mono">${v.targets.slice(0, 4).map(([t, n]) => `${esc(t)} ×${n}`).join("<br>")}</td></tr>`).join("") + "</tbody>";
+
+const maxL = Math.max(...A.gaps_by_layout.map(l => (l.mapped || 0) + (l.none || 0)));
+document.getElementById("layouts").innerHTML = A.gaps_by_layout.map(l => { const m = l.mapped || 0, g = l.none || 0;
+  return `<div class="bar"><span class="lab" title="${esc(l.layout)}">${esc(l.layout)}</span><span class="track" role="img" aria-label="${m} mapped, ${g} without a target"><span class="m" style="width:${100 * m / maxL}%"></span><span class="g" style="width:${100 * g / maxL}%"></span></span><span class="mono">${pct(g / (m + g), 0)} gap</span></div>`; }).join("");
+document.getElementById("nonesplit").textContent = `Of ${pred.NONE} elements with no target, ${A.none_split.absent_c5_or_other} are concepts Verum does not model and ${A.none_split.not_observed} were too thinly described to judge. IAIABC arrives with names only, no definitions, much like a legacy system would.`;
+
+document.getElementById("collapse").textContent = `${A.collapse.rows_sharing_a_target} of ${A.mapped} mapped elements land on an attribute another element also maps to. In September it was ${prior.collapse.rows_sharing_a_target} of ${prior.mapped}. When distinct source fields load into one attribute, the load still balances and nothing errors, but the distinction is gone. Auto-Ontology's one-term-per-table model has no way to express it either.`;
+document.getElementById("targets").innerHTML = `<thead><tr><th>Most-shared target</th><th class="n">Elements</th></tr></thead><tbody>` + A.collapse.top_targets.slice(0, 10).map(([t, n]) => `<tr><td class="mono">${esc(t)}</td><td class="n">${n}</td></tr>`).join("") + "</tbody>";
+document.getElementById("entities").innerHTML = `<thead><tr><th>Most-reached Verum entity</th><th class="n">Elements</th></tr></thead><tbody>` + A.target_side.top_entities.slice(0, 10).map(([t, n]) => `<tr><td class="mono">${esc(t)}</td><td class="n">${n}</td></tr>`).join("") + "</tbody>";
+
+let shown = 100;
+const q = document.getElementById("q"), fs = document.getElementById("fstd"), fp = document.getElementById("fpred"), fc = document.getElementById("fconf");
+function render() {
+  const s = q.value.trim().toLowerCase(), minC = parseFloat(fc.value || "0");
+  const rows = ROWS.filter(r => (!fs.value || r.standard === fs.value) && (!fp.value || r.predicate_id === fp.value)
+    && (!fc.value || (r.predicate_id !== "NONE" && parseFloat(r.confidence) >= minC))
+    && (!s || (r.subject_label + " " + r.object_label + " " + r.justification + " " + r.subject_id).toLowerCase().includes(s)));
+  document.getElementById("count").textContent = `${rows.length.toLocaleString()} of ${ROWS.length.toLocaleString()} elements`;
+  document.getElementById("explorer").innerHTML = `<thead><tr><th>Element</th><th>Predicate</th><th>Verum target</th><th>Confidence</th><th>Class</th><th>Reason</th></tr></thead><tbody>`
+    + rows.slice(0, shown).map(r => `<tr><td><span class="mono">${esc(r.standard.toUpperCase())} ${esc(r.subject_id)}</span><br>${esc(r.subject_label)}<br><span class="note">${esc(r.tables.replaceAll(";", ", "))}</span></td><td><span class="pill ${predClass(r.predicate_id)}">${predLabel(r.predicate_id)}</span></td><td class="mono">${esc(r.object_label) || "—"}</td><td><span class="conf"><i style="--w:${100 * parseFloat(r.confidence)}%"></i><span class="mono">${esc(r.confidence)}</span></span></td><td class="mono">${esc(r.construct_class)}</td><td class="why">${esc(r.justification)}</td></tr>`).join("") + "</tbody>";
+  document.getElementById("more").hidden = rows.length <= shown;
+}
+[q, fs, fp, fc].forEach(el => el.addEventListener("input", () => { shown = 100; render(); }));
+document.getElementById("more").addEventListener("click", () => { shown += 100; render(); });
+render();
+</script>
