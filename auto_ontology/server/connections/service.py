@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
@@ -16,7 +17,6 @@ from auto_ontology.connectors.registry import (
     configured_connection_strings,
     create_connector,
     invalidate_connectors_cache,
-    redact_connection_string,
 )
 from auto_ontology.connectors.vault import (
     delete_secrets,
@@ -39,9 +39,24 @@ def is_env_source() -> bool:
     return bool(configured_connection_strings())
 
 
+def _display_connection_string(connection_string: str) -> str:
+    """Only the scheme and user of a connection string, e.g. ``postgresql://postgres:***``.
+
+    Host, path and query are dropped rather than masked: the query is where
+    keys, passphrases and truststores travel, and no name-based mask can be
+    trusted to catch every spelling of them.
+    """
+    parsed = urlsplit(connection_string)
+    if not parsed.scheme:
+        return "***"
+    if parsed.username:
+        return f"{parsed.scheme}://{parsed.username}:***"
+    return f"{parsed.scheme}://***"
+
+
 def list_env_connections() -> list[str]:
-    """The ``CONNECTION_STRINGS`` entries with every credential masked."""
-    return [redact_connection_string(cs) for cs in configured_connection_strings()]
+    """The ``CONNECTION_STRINGS`` entries, reduced to their scheme and user."""
+    return [_display_connection_string(cs) for cs in configured_connection_strings()]
 
 
 # Credentials, stripped from every payload the UI receives. An edit form

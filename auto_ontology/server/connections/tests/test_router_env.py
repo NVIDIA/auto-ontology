@@ -13,17 +13,19 @@ def test_env_connections_are_listed_without_credentials(
     monkeypatch.setenv(
         "CONNECTION_STRINGS",
         "postgresql://user:hunter2@db:5432/sales,\n"
-        "snowflake://u@acct?warehouse=WH&private_key=PEMBODY",
+        "snowflake://u@acct?warehouse=WH&%70rivate_key=PEMBODY,\n"
+        "sqlite:///tmp/local.db",
     )
 
     body = list_env_connections()
 
     assert body == {
         "data": [
-            "postgresql://user:***@db:5432/sales",
-            "snowflake://u@acct?warehouse=WH&private_key=***",
+            "postgresql://user:***",
+            "snowflake://u:***",
+            "sqlite://***",
         ],
-        "count": 2,
+        "count": 3,
     }
     assert is_env_source() is True
 

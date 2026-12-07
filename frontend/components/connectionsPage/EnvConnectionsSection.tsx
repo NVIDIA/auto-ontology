@@ -5,7 +5,7 @@
 import { Icon, IconName } from '@/common/icons';
 
 export type EnvConnectionsSectionProps = {
-	/** Already masked by the backend — never a raw credential. */
+	/** Reduced to `scheme://user:***` by the backend — never a raw credential. */
 	connectionStrings: string[];
 	error?: string | null;
 };
@@ -21,7 +21,7 @@ export const EnvConnectionsSection = ({
 			</h2>
 			<p className="text-sm text-secondary">
 				Set by the <code>CONNECTION_STRINGS</code> environment variable. View only — change
-				them in the deployment config. Credentials are hidden.
+				them in the deployment config. Only the type and user are shown.
 			</p>
 		</div>
 		<div

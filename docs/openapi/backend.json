@@ -6772,7 +6772,7 @@
     },
     "/api/connections/env": {
       "get": {
-        "description": "List the ``CONNECTION_STRINGS`` entries with every credential masked.\n\nThese connections are fixed by deployment config, so the UI can show them\nbut not edit or remove them. Passwords and secret query parameters (keys,\ntokens, passphrases) are replaced with ``***`` before they leave the server.\nEmpty when the env var is unset.",
+        "description": "List the ``CONNECTION_STRINGS`` entries, reduced to their scheme and user.\n\nThese connections are fixed by deployment config, so the UI can show them\nbut not edit or remove them. Each entry is returned as\n``scheme://user:***``: the password, host, path and query string never\nleave the server. Empty when the env var is unset.",
         "operationId": "list_env_connections_api_connections_env_get",
         "responses": {
           "200": {

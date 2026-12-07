@@ -61,12 +61,12 @@ def is_env_source() -> bool:
 
 @router.get("/connections/env", response_model=EnvConnectionListResponse)
 def list_env_connections() -> dict:
-    """List the ``CONNECTION_STRINGS`` entries with every credential masked.
+    """List the ``CONNECTION_STRINGS`` entries, reduced to their scheme and user.
 
     These connections are fixed by deployment config, so the UI can show them
-    but not edit or remove them. Passwords and secret query parameters (keys,
-    tokens, passphrases) are replaced with ``***`` before they leave the server.
-    Empty when the env var is unset.
+    but not edit or remove them. Each entry is returned as
+    ``scheme://user:***``: the password, host, path and query string never
+    leave the server. Empty when the env var is unset.
     """
     rows = service.list_env_connections()
     return {"data": rows, "count": len(rows)}
