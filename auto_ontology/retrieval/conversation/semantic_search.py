@@ -445,61 +445,49 @@ def _within_cutoff(
     anchors: dict[tuple[str, int], str | None],
     cutoff: RecordedCutoff,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The subgraph as it stood by *cutoff*, judged turn by turn.
+    """The subgraph whose every source was recorded by *cutoff*.
 
-    A node keeps the turns it cites that *cutoff* admits and is dropped when
-    none are left: "runs on Python 3.11" cited from March 15 and April 25 still
-    held on April 1, from the March turn, while a node said only after the
-    cutoff had not been said yet. Its text is kept as written, because it was
-    written from the node's first turn.
+    A node is kept only when every turn it cites is admitted. Its description
+    is one text written from all of them -- merging two nodes joins their
+    descriptions -- so a node cited from March 15 and April 25 can carry the
+    April detail under a March citation, and no turn list says which words
+    came from which turn. The March turn itself is still found by search; the
+    note just no longer summarises it.
 
-    An edge needs both ends. A revision whose newer side was said after the
-    cutoff had not happened by it, so the edge goes and the older side stays
-    as a plain statement. An edge that cites turns of its own and has none
-    left was stated only after the cutoff and goes too; one citing none was
+    An edge needs both ends and every turn it cites. A revision whose newer
+    side was said after the cutoff had not happened by it, so the edge goes
+    and the older side stays as a plain statement. One citing no turns was
     derived from its ends, which are both in.
 
     A turn with no readable date is judged by the dated turns after it (see
     :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`); one
-    nothing bounds is not admitted, so a node resting only on such turns is
-    dropped like a late one.
+    nothing bounds is not admitted, so a node citing it is dropped like a late
+    one.
     """
     bounds = recorded_by(anchors)
 
-    def admitted(conversation_id: str, indexes: Any) -> list[int]:
-        return [
-            int(index)
+    def all_admitted(conversation_id: str, indexes: Any) -> bool:
+        return all(
+            cutoff.admits(bounds.get((conversation_id, int(index))))
             for index in indexes or []
-            if cutoff.admits(bounds.get((conversation_id, int(index))))
-        ]
+        )
 
     kept: list[dict[str, Any]] = []
     conversation_of: dict[str, str] = {}
     for node in nodes:
         conversation_id = str(node.get("conversation_id") or "")
-        turns = admitted(conversation_id, node.get("turn_indexes"))
-        if turns:
-            kept.append({**node, "turn_indexes": turns})
+        turns = node.get("turn_indexes") or []
+        if turns and all_admitted(conversation_id, turns):
+            kept.append(node)
             conversation_of[str(node["id"])] = conversation_id
-    turns_of = {str(node["id"]): node["turn_indexes"] for node in kept}
 
-    kept_edges: list[dict[str, Any]] = []
-    for edge in edges:
-        source, target = str(edge.get("source_id")), str(edge.get("target_id"))
-        if source not in turns_of or target not in turns_of:
-            continue
-        cited = edge.get("turn_indexes") or []
-        turns = admitted(conversation_of[source], cited)
-        if cited and not turns:
-            continue
-        kept_edges.append(
-            {
-                **edge,
-                "turn_indexes": turns,
-                "source_turns": turns_of[source],
-                "target_turns": turns_of[target],
-            }
-        )
+    kept_edges = [
+        edge
+        for edge in edges
+        if (source := str(edge.get("source_id"))) in conversation_of
+        and str(edge.get("target_id")) in conversation_of
+        and all_admitted(conversation_of[source], edge.get("turn_indexes"))
+    ]
     return kept, kept_edges
 
 

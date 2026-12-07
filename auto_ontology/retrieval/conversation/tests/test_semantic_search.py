@@ -297,12 +297,23 @@ def _edge(
     }
 
 
-def test_a_node_keeps_only_the_turns_said_by_the_cutoff() -> None:
-    nodes, _ = _within_cutoff(
-        [_graph_node("python", [3, 20, 30, 80])], [], _ANCHORS, _APRIL_1
-    )
+def test_a_node_said_only_by_the_cutoff_is_kept_whole() -> None:
+    nodes, _ = _within_cutoff([_graph_node("python", [3, 20])], [], _ANCHORS, _APRIL_1)
 
     assert nodes == [_graph_node("python", [3, 20])]
+
+
+def test_a_node_also_cited_after_the_cutoff_is_dropped() -> None:
+    # Its description was written from turn 80 as well, and nothing says which
+    # words came from which turn.
+    node = {
+        **_graph_node("hashing", [3, 80]),
+        "description": "bcrypt, then Argon2 from April 25",
+    }
+
+    nodes, _ = _within_cutoff([node], [], _ANCHORS, _APRIL_1)
+
+    assert nodes == []
 
 
 def test_a_node_said_only_after_the_cutoff_is_dropped() -> None:
@@ -337,17 +348,27 @@ def test_a_revision_made_after_the_cutoff_is_dropped_and_the_old_value_stays() -
     assert edges == []
 
 
-def test_an_edge_between_two_kept_nodes_shows_only_their_kept_turns() -> None:
-    _, edges = _within_cutoff(
-        [_graph_node("python", [3, 20, 30, 80]), _graph_node("python 3.11.2", [18])],
+def test_an_edge_to_a_node_also_cited_later_is_dropped_with_it() -> None:
+    nodes, edges = _within_cutoff(
+        [_graph_node("python", [3, 80]), _graph_node("python 3.11.2", [18])],
         [_edge("python", "python 3.11.2")],
         _ANCHORS,
         _APRIL_1,
     )
 
-    assert len(edges) == 1
-    assert edges[0]["source_turns"] == [3, 20]
-    assert edges[0]["target_turns"] == [18]
+    assert [node["id"] for node in nodes] == ["python 3.11.2"]
+    assert edges == []
+
+
+def test_an_edge_citing_a_late_turn_among_early_ones_is_dropped() -> None:
+    _, edges = _within_cutoff(
+        [_graph_node("api", [3]), _graph_node("jest", [18])],
+        [_edge("api", "jest", role="tested_with", turns=[20, 80])],
+        _ANCHORS,
+        _APRIL_1,
+    )
+
+    assert edges == []
 
 
 def test_an_edge_stated_only_after_the_cutoff_is_dropped() -> None:
