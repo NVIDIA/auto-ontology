@@ -5,6 +5,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
@@ -383,3 +385,35 @@ def test_create_connection_drops_the_schema_shorthand() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert "schema" not in stored
     assert stored["schemas"] == ["sales"]
+
+
+@pytest.mark.parametrize(
+    "connection",
+    [
+        {"type": "sqlite", "path": "/tmp/x.db"},
+        {"type": "sqlite", "path": "/tmp/x.db", "database": None},
+        {"type": "sqlite", "path": "/tmp/x.db", "database": "   "},
+    ],
+    ids=["missing", "null", "blank"],
+)
+def test_create_connection_rejects_missing_database(
+    connection: dict[str, object],
+) -> None:
+    """A missing database name must fail before anything is persisted.
+
+    ``str(None)`` is ``"None"`` — a truthy string — so the old guard never
+    fired and a catalog database row literally named ``"None"`` was created.
+    """
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "invalidate_connectors_cache"),
+        patch.object(service, "refresh_chat_workers"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="Database name is required"):
+            service.create_connection(connection=connection)
+
+    insert_connection.assert_not_called()
+    trigger_ingest.assert_not_called()
