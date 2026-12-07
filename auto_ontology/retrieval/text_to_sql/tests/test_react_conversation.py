@@ -38,8 +38,12 @@ class FakeHits:
     turns: list = None  # type: ignore[assignment]
     by_relevance: list = None  # type: ignore[assignment]
     nodes: list = None  # type: ignore[assignment]
+    withheld_turns: list = None  # type: ignore[assignment]
+    withheld_entries: int = 0
 
     def __post_init__(self) -> None:
+        if self.withheld_turns is None:
+            self.withheld_turns = []
         if self.turns is None:
             self.turns = []
         if self.by_relevance is None:
@@ -400,6 +404,69 @@ def test_a_turn_left_out_is_neither_shown_nor_received(
 
     assert {reference.locator for reference in ctx.shown} == {"1", "2"}
     assert {reference.locator for reference in ctx.received} == {"1", "2"}
+
+
+def test_turns_and_entries_the_graph_withheld_are_counted(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Turn 3 was never fetched: the node citing it left the note first.
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(
+            turns=[_dated(1, "May-18-2024")],
+            withheld_turns=[("c1", 3)],
+            withheld_entries=1,
+        ),
+        memory=list(_AROUND_MAY_19),
+    )
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn recorded "
+        "later and 1 graph entry left out."
+    )
+
+
+def test_a_turn_both_routes_excluded_is_counted_once(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(turns=list(_AROUND_MAY_19[:3]), withheld_turns=[("c1", 3)]),
+        memory=list(_AROUND_MAY_19),
+    )
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn recorded "
+        "later left out."
+    )
+
+
+def test_an_undated_turn_only_the_graph_cited_is_counted_as_undated(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(
+            turns=[_dated(1, "May-18-2024")],
+            withheld_turns=[("c1", 4)],
+            withheld_entries=1,
+        ),
+        memory=list(_AROUND_MAY_19),
+    )
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn with no "
+        "recorded date and 1 graph entry left out."
+    )
 
 
 def test_a_note_after_the_limit_line_is_still_read(

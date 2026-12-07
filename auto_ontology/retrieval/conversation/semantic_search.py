@@ -102,6 +102,12 @@ class SemanticHits:
     #: print them. Widened neighbours are absent -- a neighbour is context for
     #: a match, not a match.
     by_relevance: list[tuple[str, int]] = field(default_factory=list)
+    #: Under a cutoff, the turns the matched nodes and edges cite that it
+    #: excludes, and how many nodes and edges it took out of the note. The
+    #: graph filter runs before any turn is fetched, so a caller counting what
+    #: was left out cannot see these in *turns*.
+    withheld_turns: list[tuple[str, int]] = field(default_factory=list)
+    withheld_entries: int = 0
 
     @property
     def node_turns(self) -> int:
@@ -330,10 +336,15 @@ def search_semantic(
     half_edges = semantic_store.fetch_half_edges([str(row["id"]) for row in nodes])
 
     to_read = nodes
+    withheld_turns: list[tuple[str, int]] = []
+    withheld_entries = 0
     if cutoff is not None and nodes:
         anchors = turn_anchors(database_name)
         to_read = _admitted_turns(nodes, anchors, cutoff)
+        withheld_turns = _excluded_turns(nodes, edges, anchors, cutoff)
+        entries = len(nodes) + len(edges)
         nodes, edges = _within_cutoff(nodes, edges, anchors, cutoff)
+        withheld_entries = entries - len(nodes) - len(edges)
         # The far end of a half-edge was never retrieved, so nothing says when
         # it was said, and a name first mentioned after the cutoff would be
         # listed as known before it.
@@ -391,6 +402,8 @@ def search_semantic(
         nodes=nodes,
         edges=edges,
         via_paths=via_paths,
+        withheld_turns=withheld_turns,
+        withheld_entries=withheld_entries,
     )
 
 
@@ -465,6 +478,30 @@ def _admitted_turns(
         if turns:
             trimmed.append({**node, "turn_indexes": turns})
     return trimmed
+
+
+def _excluded_turns(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    anchors: dict[tuple[str, int], str | None],
+    cutoff: RecordedCutoff,
+) -> list[tuple[str, int]]:
+    """The turns *nodes* and *edges* cite that *cutoff* excludes, once each."""
+    bounds = recorded_by(anchors)
+    conversation_of = {
+        str(node["id"]): str(node.get("conversation_id") or "") for node in nodes
+    }
+    cited = {
+        (str(node.get("conversation_id") or ""), int(index))
+        for node in nodes
+        for index in node.get("turn_indexes") or []
+    } | {
+        (conversation_of[source], int(index))
+        for edge in edges
+        if (source := str(edge.get("source_id"))) in conversation_of
+        for index in edge.get("turn_indexes") or []
+    }
+    return sorted(key for key in cited if not cutoff.admits(bounds.get(key)))
 
 
 def _within_cutoff(

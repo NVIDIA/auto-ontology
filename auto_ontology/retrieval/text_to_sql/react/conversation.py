@@ -26,7 +26,6 @@ import html
 import re
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date
 
 from auto_ontology.conversations.store import fetch_turns, turn_anchors
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
@@ -184,11 +183,12 @@ def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
 def _within_cutoff(
     hits: SemanticHits,
     cutoff: RecordedCutoff,
-    bounds: dict[tuple[str, int], date | None],
+    anchors: dict[tuple[str, int], str | None],
 ) -> tuple[SemanticHits, str]:
     """*hits* without the turns *cutoff* excludes, and a line saying so.
 
-    *bounds* is the latest day each turn can have been said on (see
+    *anchors* is every turn's stored date. A turn is judged by the latest day
+    it can have been said on (see
     :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`), so an
     undated turn followed by one dated in time is kept. One that nothing
     bounds in time is left out and counted apart from the later ones: nothing
@@ -197,17 +197,23 @@ def _within_cutoff(
 
     Filtered after the search, so a limit can leave fewer turns than were
     asked for; the line says how many went, which is what tells the reader to
-    search again rather than conclude nothing was said.
+    search again rather than conclude nothing was said. The count includes
+    the turns the graph filter withheld before any were fetched, each turn
+    once however many routes reached it, and the graph entries it took out of
+    the note.
     """
+    bounds = recorded_by(anchors)
     kept: list[TurnHit] = []
-    later = undated = 0
+    excluded = set(hits.withheld_turns)
     for hit in hits.turns:
-        if cutoff.admits(bounds.get((hit.conversation_id, hit.turn_index))):
+        key = (hit.conversation_id, hit.turn_index)
+        if cutoff.admits(bounds.get(key)):
             kept.append(hit)
-        elif read_recorded(hit.time_anchor) is None:
-            undated += 1
         else:
-            later += 1
+            excluded.add(key)
+    undated = sum(1 for key in excluded if read_recorded(anchors.get(key)) is None)
+    later = len(excluded) - undated
+    entries = hits.withheld_entries
     left_out = []
     if later:
         left_out.append(f"{later} turn{'s' if later != 1 else ''} recorded later")
@@ -215,8 +221,11 @@ def _within_cutoff(
         left_out.append(
             f"{undated} turn{'s' if undated != 1 else ''} with no recorded date"
         )
+    if entries:
+        left_out.append(f"{entries} graph entr{'ies' if entries != 1 else 'y'}")
+    listed = ", ".join(left_out[:-1]) + " and " if len(left_out) > 1 else ""
     line = f"Limited to evidence {cutoff.phrase()}" + (
-        f": {' and '.join(left_out)} left out." if left_out else "."
+        f": {listed}{left_out[-1]} left out." if left_out else "."
     )
     keys = {(hit.conversation_id, hit.turn_index) for hit in kept}
     return (
@@ -253,7 +262,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
     limited = ""
     if ctx.recorded_cutoff is not None:
         hits, limited = _within_cutoff(
-            hits, ctx.recorded_cutoff, recorded_by(turn_anchors(ctx.database_name))
+            hits, ctx.recorded_cutoff, turn_anchors(ctx.database_name)
         )
     if not hits.note and not hits.turns:
         nothing = (

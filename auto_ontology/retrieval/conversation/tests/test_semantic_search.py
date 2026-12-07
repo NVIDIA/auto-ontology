@@ -357,6 +357,8 @@ def test_a_dropped_node_still_leads_the_search_to_its_early_turns() -> None:
     assert "Argon2" not in hits.note
     assert hits.nodes == []
     assert [hit.turn_index for hit in hits.turns] == [3]
+    assert hits.withheld_turns == [("1", 80)]
+    assert hits.withheld_entries == 1
 
 
 def test_a_node_said_only_after_the_cutoff_is_dropped() -> None:
