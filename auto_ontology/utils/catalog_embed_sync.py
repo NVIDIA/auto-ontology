@@ -43,9 +43,11 @@ it removes the catalog and the user-authored semantic layer too.) Every writer o
 :func:`~auto_ontology.utils.embedding.stamp_embed_model`, or it hides the next
 model change the same way.
 
-Two syncs of one database never overlap (a Postgres advisory lock): one that read
-the catalog before the other added a node, then read the vectors after, would
-take the new node's vector for a removed one and delete it.
+Nothing serialises two syncs of one database. Their writes are upserts under a
+deterministic row id, so overlapping runs cannot duplicate a row, but one that read
+the catalog before the other added a node, then read the vectors after, takes
+the new node's vector for a removed one and deletes it. That is a narrow window
+and the next sync re-embeds the node; it is accepted rather than locked against.
 
 A changed row is replaced without a gap: the new row is written first (upsert),
 and only then are the older copies of that node deleted, so a crash between the
@@ -55,17 +57,12 @@ node.
 
 from __future__ import annotations
 
-import hashlib
 import logging
-from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterator
-
-import psycopg
+from typing import Any
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
-from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.utils.embedding import (
     EmbedParams,
     batch_embed_chunks,
@@ -140,26 +137,6 @@ def diff_rows(
     )
 
 
-def _lock_key(database_name: str) -> int:
-    """A stable signed 64-bit key for *database_name*'s advisory lock."""
-    digest = hashlib.sha256(f"catalog-embed:{database_name}".encode()).digest()
-    return int.from_bytes(digest[:8], "big", signed=True)
-
-
-@contextmanager
-def _database_lock(database_name: str) -> Iterator[None]:
-    """Hold *database_name*'s sync lock, waiting for a sync already running.
-
-    A session-level advisory lock on a connection of its own, so it spans the
-    process boundary (the scheduler and a connection-triggered ingest share a
-    process, but a second service replica would not). Closing the connection
-    releases it even if the holder dies.
-    """
-    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
-        conn.execute("SELECT pg_advisory_lock(%s)", (_lock_key(database_name),))
-        yield
-
-
 class IncompleteSyncError(RuntimeError):
     """Rows that needed embedding were not written, or there was nothing to read.
 
@@ -170,6 +147,19 @@ class IncompleteSyncError(RuntimeError):
     def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+
+
+def _nothing_to_sync(reason: str, strict: bool) -> int:
+    """Leave the embeddings alone because the catalog read is not to be trusted.
+
+    An ordinary sync warns and carries on. A strict one is a request to rebuild
+    something, so rebuilding nothing is a failure: it is also what a misspelt
+    database name looks like.
+    """
+    if strict:
+        raise IncompleteSyncError(f"{reason}; its embeddings were not rebuilt")
+    logger.warning("%s; leaving its embeddings untouched", reason)
+    return 0
 
 
 def sync_catalog_embeddings(
@@ -190,24 +180,6 @@ def sync_catalog_embeddings(
     caller that reports completion (the rebuild command): written rows alone say
     nothing about the ones that were not.
     """
-    with _database_lock(database_name):
-        return _sync(database_name, params, force=force, strict=strict)
-
-
-def _nothing_to_sync(reason: str, strict: bool) -> int:
-    """Leave the embeddings alone because the catalog read is not to be trusted.
-
-    An ordinary sync warns and carries on. A strict one is a request to rebuild
-    something, so rebuilding nothing is a failure: it is also what a misspelt
-    database name looks like.
-    """
-    if strict:
-        raise IncompleteSyncError(f"{reason}; its embeddings were not rebuilt")
-    logger.warning("%s; leaving its embeddings untouched", reason)
-    return 0
-
-
-def _sync(database_name: str, params: EmbedParams, *, force: bool, strict: bool) -> int:
     tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
     if tables_df.empty:
         # An empty catalog is a failed or empty extract far more often than a

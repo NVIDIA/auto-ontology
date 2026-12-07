@@ -139,14 +139,6 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     }
 
 
-@pytest.fixture(autouse=True)
-def _no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The lock opens its own connection; its behaviour has its own test."""
-    from contextlib import nullcontext
-
-    monkeypatch.setattr(mod, "_database_lock", lambda database_name: nullcontext())
-
-
 def _params() -> Any:
     return SimpleNamespace(model_name=MODEL)
 
@@ -382,32 +374,6 @@ def test_a_complete_strict_sync_is_not_an_error(
     _embed_everything(monkeypatch)
 
     assert mod.sync_catalog_embeddings("db", _params(), strict=True) > 0
-
-
-def test_the_sync_runs_inside_the_lock_and_passes_force_through(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Without the lock a second sync can delete a node the first just added."""
-    events: list[Any] = []
-
-    class _Lock:
-        def __enter__(self) -> None:
-            events.append("enter")
-
-        def __exit__(self, *exc: Any) -> None:
-            events.append("exit")
-
-    def sync(database_name: str, params: Any, *, force: bool, strict: bool) -> int:
-        events.append(("sync", database_name, force, strict))
-        return 7
-
-    monkeypatch.setattr(mod, "_database_lock", lambda database_name: _Lock())
-    monkeypatch.setattr(mod, "_sync", sync)
-
-    written = mod.sync_catalog_embeddings("db", _params(), force=True)
-
-    assert written == 7
-    assert events == ["enter", ("sync", "db", True, False), "exit"]
 
 
 def test_a_strict_sync_of_a_database_with_no_stored_tables_fails(
