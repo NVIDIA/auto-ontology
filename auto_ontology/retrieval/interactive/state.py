@@ -139,6 +139,12 @@ class InteractiveSessionState:
     # Callers that already refine evidence can disable the text-to-SQL graph's
     # second evidence-refinement pass.
     skip_evidence_refinement: bool = False
+    # Opt-in: show the clarify decision what the semantic layer defines for the
+    # question's terms and how their tables join (semantic_probe.py). Reads only
+    # Auto-Ontology's own store, never a connector.
+    semantic_probe: bool = False
+    _semantic_context: str = ""  # rendered block for working_question below
+    _semantic_context_for: Optional[str] = None
     data_retriever: Any = None
     semantic_retriever: Any = None
     connectors: list = field(default_factory=list)

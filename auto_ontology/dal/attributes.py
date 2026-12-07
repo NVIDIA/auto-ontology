@@ -1612,6 +1612,81 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     return hops
 
 
+def fetch_direct_join_edges(table_ids: list[str]) -> list[dict[str, str]]:
+    """Every one-hop join between two of *table_ids*, declared or semantic.
+
+    One row per column pair, so two tables joined by more than one key (an
+    order's billing and shipping customer) come back as several rows. Only
+    semantic FKs marked ``use_in_join_paths`` count. Returns ``[]`` on failure.
+    """
+    ids = list(dict.fromkeys(table_ids))
+    if len(ids) < 2:
+        return []
+
+    def _edge_select(kind: str, edges: FromClause, fk_col_id, owner_col_id):
+        return (
+            select(
+                literal(kind).label("kind"),
+                _fk_table.c.id.label("source_table_id"),
+                _fk_table.c.name.label("source_table"),
+                _fk_column.c.name.label("source_column"),
+                _owner_table.c.id.label("target_table_id"),
+                _owner_table.c.name.label("target_table"),
+                _owner_column.c.name.label("target_column"),
+            )
+            .select_from(
+                edges.join(_fk_column, _fk_column.c.id == fk_col_id)
+                .join(_fk_table, _fk_table.c.id == _fk_column.c.table_id)
+                .join(_owner_column, _owner_column.c.id == owner_col_id)
+                .join(_owner_table, _owner_table.c.id == _owner_column.c.table_id)
+            )
+            .where(
+                _fk_table.c.id.in_(ids),
+                _owner_table.c.id.in_(ids),
+                _fk_table.c.id != _owner_table.c.id,
+            )
+        )
+
+    declared = _edge_select(
+        "declared",
+        s.column__foreign_key,
+        s.column__foreign_key.c.source_column_id,
+        s.column__foreign_key.c.target_column_id,
+    )
+    semantic = _edge_select(
+        "semantic",
+        s.column__semantic_fk.join(
+            s.column__has_attribute,
+            s.column__has_attribute.c.attribute_id
+            == s.column__semantic_fk.c.attribute_id,
+        ),
+        s.column__semantic_fk.c.column_id,
+        s.column__has_attribute.c.column_id,
+    ).where(s.column__semantic_fk.c.use_in_join_paths.is_(True))
+    statement = declared.union(semantic)
+    try:
+        rows = store().query_read(statement)
+    except Exception:
+        logger.warning("fetch_direct_join_edges: query failed", exc_info=True)
+        return []
+    # A key both declared and inferred is one join, not two.
+    edges: dict[tuple[str, str, str, str], dict[str, str]] = {}
+    for row in sorted(
+        (dict(row) for row in rows), key=lambda r: r["kind"] != "declared"
+    ):
+        pair = (
+            row["source_table_id"],
+            row["source_column"],
+            row["target_table_id"],
+            row["target_column"],
+        )
+        edges.setdefault(pair, row)
+    return sorted(
+        edges.values(),
+        key=lambda r: (r["source_table"], r["source_column"], r["target_column"]),
+    )
+
+
 def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
     """Find a genuine shared-identity hub connecting two FK columns that
     :func:`find_join_path` cannot reach.

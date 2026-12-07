@@ -209,6 +209,39 @@ def test_the_table_aggregation_flag_does_not_turn_on_the_history_stage(
     assert not stages["history"].called
 
 
+@pytest.mark.parametrize("probe", [True, False])
+def test_probe_source_data_reaches_both_source_reading_stages(probe: bool) -> None:
+    layer = MagicMock(return_value=1)
+    fks = MagicMock(return_value=0)
+    with (
+        patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
+        patch.object(
+            semantic_compile, "build_semantic_embedder", return_value=MagicMock()
+        ),
+        patch.object(semantic_compile, "compile_semantic_layer", layer),
+        patch.object(semantic_compile, "is_cancelled", return_value=False),
+        patch.object(semantic_compile, "resolve_term_families", return_value=0),
+        patch.object(semantic_compile, "resolve_extension_tables", return_value=0),
+        patch.object(semantic_compile, "resolve_semantic_fks", fks),
+        patch.object(semantic_compile, "attach_unmatched_fk_columns", return_value=0),
+        patch(
+            "auto_ontology.semantic.sql_attribute_suggester.suggest_sql_attributes",
+            return_value=0,
+        ),
+        patch.object(
+            semantic_compile, "build_bridge_tables_sql_attributes", return_value=0
+        ),
+        patch.object(semantic_compile, "describe_column_attributes", return_value=0),
+        patch.object(
+            semantic_compile, "fetch_fallback_term_names_for_database", return_value=[]
+        ),
+    ):
+        semantic_compile.run_semantic_compilation("db", probe_source_data=probe)
+
+    assert layer.call_args.kwargs["probe_source_data"] is probe
+    fks.assert_called_once_with("db", validate_with_source=probe)
+
+
 def test_the_history_flag_alone_runs_only_the_history_stage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

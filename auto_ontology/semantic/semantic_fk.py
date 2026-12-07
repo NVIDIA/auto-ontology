@@ -197,18 +197,24 @@ the schema context is genuinely insufficient. Never invent an ID.
 """
 
 
-def resolve_semantic_fks(database_name: str) -> int:
+def resolve_semantic_fks(
+    database_name: str, *, validate_with_source: bool = True
+) -> int:
     """Create SEMANTIC_FK edges for all unlinked FK columns.
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
+    *validate_with_source* False skips every warehouse query, as the
+    ``semantic_fk_validation_enabled`` flag does when off.
     Returns the total number of SEMANTIC_FK edges created.
     """
-    created = _resolve_semantic_fks(database_name)
+    created = _resolve_semantic_fks(
+        database_name, validate_with_source=validate_with_source
+    )
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
-def _resolve_semantic_fks(database_name: str) -> int:
+def _resolve_semantic_fks(database_name: str, *, validate_with_source: bool) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(database_name)
     if not candidates:
@@ -316,9 +322,11 @@ def _resolve_semantic_fks(database_name: str) -> int:
         )
         return declared_written
     keys: _KeyIndex | None = None
-    if not is_flag_enabled("semantic_fk_validation_enabled"):
+    if not validate_with_source or not is_flag_enabled(
+        "semantic_fk_validation_enabled"
+    ):
         logger.info(
-            "resolve_semantic_fks: semantic_fk_validation is off — "
+            "resolve_semantic_fks: source validation is off — "
             "inferred FKs are neither confirmed by values nor validated by a join"
         )
     else:

@@ -5,7 +5,7 @@
 """CLI entry point for semantic layer compilation.
 
 Usage:
-    python -m auto_ontology.semantic --database-name <database_name>
+    python -m auto_ontology.semantic --database-name <database_name> [--no-source-probes]
 """
 
 from __future__ import annotations
@@ -28,6 +28,12 @@ def main() -> None:
         help="Database name — must match the SQL connector and tabular ingest.",
     )
     parser.add_argument(
+        "--no-source-probes",
+        dest="probe_source_data",
+        action="store_false",
+        help="Do not sample or probe source values (no queries against the source).",
+    )
+    parser.add_argument(
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -42,7 +48,9 @@ def main() -> None:
 
     from auto_ontology.semantic.compile import run_semantic_compilation
 
-    run_semantic_compilation(args.database_name)
+    run_semantic_compilation(
+        args.database_name, probe_source_data=args.probe_source_data
+    )
 
 
 if __name__ == "__main__":

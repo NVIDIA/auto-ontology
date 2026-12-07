@@ -353,6 +353,34 @@ def test_sampling_flags_are_read_once_and_passed_to_every_table(
         assert call.kwargs["detect_date_formats"] is True
 
 
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_probe_source_data_off_turns_every_value_read_off(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+) -> None:
+    mock_fetch_tables.return_value = [{"id": "t1", "name": "orders", "description": ""}]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "amount"}], "fks": []}
+
+    with patch("auto_ontology.semantic.pipeline.is_flag_enabled", return_value=True):
+        compile_semantic_layer("dbx", probe_source_data=False)
+
+    (call,) = mock_process.call_args_list
+    for key in (
+        "probe_distinct_values",
+        "probe_key_values",
+        "profile_uniqueness",
+        "capture_sample_values",
+        "detect_date_formats",
+    ):
+        assert call.kwargs[key] is False
+    assert call.kwargs["generate_descriptions"] is True
+
+
 @pytest.mark.parametrize(
     ("enabled", "expected"),
     [

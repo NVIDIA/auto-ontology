@@ -26,6 +26,7 @@ from .entity_resolution import (
     _KB_VDB_DISAMBIG_THRESHOLD,
 )
 from .kb_coverage import _compact_column_meanings, _compact_schema, _parse_kb_entries
+from .semantic_probe import semantic_context
 
 if TYPE_CHECKING:
     from .state import InteractiveSessionState
@@ -82,7 +83,7 @@ Terms not found in the database schema or external knowledge (ask the user to de
 Formulas or conditions whose exact specification is still missing, ranked most-critical first (ask about the first unasked item before proceeding):
 {incomplete_formulas_note}
 
-Clarification questions you can still ask: {turns_remaining}
+{semantic_context}Clarification questions you can still ask: {turns_remaining}
 
 {sort_direction_note}
 
@@ -428,6 +429,17 @@ def should_clarify(
 
     resolved_schema_text = _format_resolved_schema_terms(resolved_hits) or "None"
 
+    if (
+        session.semantic_probe
+        and session._semantic_context_for != session.working_question
+    ):
+        session._semantic_context = semantic_context(
+            all_unresolvable + [entity for entity, *_ in resolved_hits],
+            resolved_hits,
+            session.db_name,
+        )
+        session._semantic_context_for = session.working_question
+
     sort_direction_note = (
         ""  # Sort direction is handled by the default DESC hint at SQL gen time.
     )
@@ -497,6 +509,7 @@ def should_clarify(
         unanswered_topics=unanswered_topics_text,
         unresolvable_terms=unresolvable_text,
         incomplete_formulas_note=incomplete_formulas_note,
+        semantic_context=session._semantic_context if session.semantic_probe else "",
         turns_remaining=max(turns_remaining, 0),
         sort_direction_note=sort_direction_note,
     )

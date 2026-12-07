@@ -617,6 +617,7 @@ def create_session(
     skip_evidence_refinement: bool = False,
     numeric_type_alignment: bool = False,
     column_meanings: str = "",
+    semantic_probe: bool = False,
 ) -> InteractiveSessionState:
     return InteractiveSessionState(
         session_id=session_id,
@@ -631,6 +632,7 @@ def create_session(
         external_kb_children_map=external_kb_children_map or {},
         skip_evidence_refinement=skip_evidence_refinement,
         numeric_type_alignment=numeric_type_alignment,
+        semantic_probe=semantic_probe,
         data_retriever=data_retriever,
         semantic_retriever=semantic_retriever,
         connectors=connectors,
