@@ -693,6 +693,26 @@ def _catalog_names_by_label(
     }
 
 
+def _unsampled_column_names(
+    columns: list[dict[str, Any]], connector: "SQLDatabase"
+) -> set[str]:
+    """Columns whose declared type the connector keeps out of the row sample.
+
+    See :attr:`SQLDatabase.unsampled_column_types`. The type is compared in
+    upper case without its length, so ``LONG RAW`` and ``TIMESTAMP(6)`` read
+    as the catalog stores them.
+    """
+    types = getattr(connector, "unsampled_column_types", None)
+    if not isinstance(types, (set, frozenset)) or not types:
+        return set()
+    return {
+        name
+        for col in columns
+        if (name := col.get("name"))
+        and str(col.get("data_type") or "").split("(", 1)[0].strip().upper() in types
+    }
+
+
 def calculate_columns_profiling(
     table: dict[str, Any],
     columns: list[dict[str, Any]],
@@ -790,16 +810,18 @@ def calculate_columns_profiling(
 
     if pii_columns is None:
         pii_columns = pii_column_names(columns)
-    if pii_columns:
+    skipped = set(pii_columns) | _unsampled_column_names(columns, connector)
+    if skipped:
         dialect = getattr(connector, "dialect", None)
         selected = [
             quoted_identifier(name, dialect)
             for col in columns
-            if (name := col.get("name")) and name not in pii_columns
+            if (name := col.get("name")) and name not in skipped
         ]
         if not selected:
             logger.info(
-                "[%s] every column is tagged PII — skipping value sampling",
+                "[%s] every column is tagged PII or too large to sample — "
+                "skipping value sampling",
                 table_name,
             )
             return {}

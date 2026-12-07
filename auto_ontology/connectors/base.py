@@ -134,6 +134,12 @@ class SQLDatabase(ABC):
     #: ``CLOB``, which ``=`` rejects.
     text_cast_type: str = "TEXT"
 
+    #: Declared column types (upper case, without a length) that profiling
+    #: leaves out of its row sample. The sample is up to 1,000 rows, and a
+    #: driver that reads a large-object column in full would hold every value
+    #: in memory. Empty by default, so existing connectors sample as before.
+    unsampled_column_types: frozenset[str] = frozenset()
+
     #: Optional regex allow/deny filter over relation names, set from the
     #: connection by :func:`auto_ontology.connectors.registry.create_connector`.
     #: Connectors do not read it themselves — it is enforced centrally in

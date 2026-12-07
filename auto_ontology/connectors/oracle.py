@@ -249,6 +249,13 @@ class OracleDatabase(SQLDatabase):
     # that join unconfirmed, as before.
     text_cast_type = "VARCHAR2(4000)"
 
+    # ``_output_type_handler`` reads LOBs in full, so a 1,000-row profiling
+    # sample of a table with large BLOBs would load all of them at once.
+    # LONG and LONG RAW hold up to 2 GB and are read in full too.
+    unsampled_column_types = frozenset(
+        {"CLOB", "NCLOB", "BLOB", "BFILE", "LONG", "LONG RAW"}
+    )
+
     def __init__(
         self,
         connection_string: str,
