@@ -454,24 +454,48 @@ to the legacy `NVIDIA_API_KEY`. Use models that support structured output, and
 keep the embedding model the same for ingestion and queries.
 [`.env.example`](./.env.example) documents every variable.
 
-Both chat roles and embeddings can instead use native Amazon Bedrock models.
+Chat, embeddings, and reranking can instead use native Amazon Bedrock models.
 Set `MODEL_PROVIDER=bedrock`, provide standard AWS credentials through the
 boto3 credential chain, and set each role's model to a Bedrock model or
 inference-profile id. The built-in Bedrock defaults use
-`anthropic.claude-sonnet-5-5` for chat and
-`amazon.nova-2-multimodal-embeddings-v1:0` for embeddings, with the latter
-configured for the existing 2048-dimensional pgvector collections.
+`anthropic.claude-sonnet-5-5` for chat, `cohere.embed-v4:0` for embeddings
+(1536 dimensions), and `cohere.rerank-v3-5:0` for reranking.
 `BEDROCK_REGION`, `BEDROCK_PROFILE`, and `BEDROCK_EMBED_DIMENSIONS` override
 the corresponding settings; in Compose, mount the AWS config and credentials
 files and set `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` if you use a
-profile. Use `REASONING_PROVIDER`, `NON_REASONING_PROVIDER`, or
-`EMBED_PROVIDER` to mix providers per role.
+profile. Use `REASONING_PROVIDER`, `NON_REASONING_PROVIDER`, `EMBED_PROVIDER`,
+or `RERANK_PROVIDER` to mix providers per role.
+
+For Bedrock embeddings and reranking while keeping the existing chat provider,
+replace the `EMBED_*` and `RERANK_*` settings with:
+
+```dotenv
+EMBED_PROVIDER=bedrock
+EMBED_MODEL=cohere.embed-v4:0
+EMBED_ENDPOINT=
+EMBED_API_KEY=
+BEDROCK_EMBED_DIMENSIONS=1536
+RERANK_PROVIDER=bedrock
+RERANK_MODEL=cohere.rerank-v3-5:0
+RERANK_ENDPOINT=
+RERANK_API_KEY=
+BEDROCK_REGION=us-west-2
+```
+
+Bedrock reranking uses the standard AWS credential chain and accepts a model ID
+or foundation-model ARN. `RERANK_ENDPOINT` can optionally override the native AWS
+endpoint; it must not be an NVIDIA ranking URL.
+`BEDROCK_EMBED_DIMENSIONS` configures both the Bedrock embedder and newly created
+vector collections. Existing NVIDIA collections retain their 2048 dimensions:
+switching embedding models requires rebuilding the affected collections and
+re-embedding their data, even if the dimensions match. A dimension mismatch is
+rejected with a rebuild message; vectors are never resized automatically.
 
 The default `MODEL_PROVIDER=auto` keeps existing deployments unchanged:
 OpenAI-compatible model prefixes (`openai/`, `azure/`, `aws/`) keep using the
 gateway; direct Bedrock ids use Bedrock; everything else uses NVIDIA.
-Reranking keeps its endpoint configuration because Bedrock has no equivalent
-model used by the compilation pipeline.
+Set `RERANK_PROVIDER=nvidia` to keep endpoint-based reranking when
+`MODEL_PROVIDER=bedrock` is selected globally.
 
 ### Predictions
 

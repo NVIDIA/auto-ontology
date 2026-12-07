@@ -12,6 +12,7 @@ which failures are retried.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 from typing import Any, Callable
@@ -196,8 +197,9 @@ def test_bedrock_run_and_query_embeddings_are_kept_in_input_order(
     assert client.queries == ["question"]
 
 
-def test_bedrock_adapter_uses_native_credentials_and_2048_dimensions(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("configured", [None, "1024"])
+def test_bedrock_adapter_uses_native_credentials_and_configured_dimensions(
+    monkeypatch: pytest.MonkeyPatch, configured: str | None
 ) -> None:
     built: dict[str, Any] = {}
 
@@ -216,15 +218,16 @@ def test_bedrock_adapter_uses_native_credentials_and_2048_dimensions(
     )
     monkeypatch.setenv("BEDROCK_PROFILE", "analysis")
     monkeypatch.setenv("BEDROCK_REGION", "eu-north-1")
+    monkeypatch.setenv("EMBED_PROVIDER", "bedrock")
     monkeypatch.delenv("BEDROCK_EMBED_DIMENSIONS", raising=False)
+    if configured:
+        monkeypatch.setenv("BEDROCK_EMBED_DIMENSIONS", configured)
 
-    embedding._BedrockEmbeddings(
-        _params(model_name="amazon.nova-2-multimodal-embeddings-v1:0")
-    )
+    embedding._BedrockEmbeddings(_params(model_name="cohere.embed-v4:0"))
 
     assert built == {
-        "model_id": "amazon.nova-2-multimodal-embeddings-v1:0",
-        "dimensions": 2048,
+        "model_id": "cohere.embed-v4:0",
+        "dimensions": int(configured) if configured else 1536,
         "credentials_profile_name": "analysis",
         "region_name": "eu-north-1",
     }
@@ -256,9 +259,43 @@ def test_bedrock_adapter_rejects_an_invalid_dimension(
         type("_AwsModule", (), {"BedrockEmbeddings": object})(),
     )
     monkeypatch.setenv("BEDROCK_EMBED_DIMENSIONS", configured)
+    monkeypatch.setenv("EMBED_PROVIDER", "bedrock")
 
     with pytest.raises(ValueError, match="BEDROCK_EMBED_DIMENSIONS"):
         embedding._BedrockEmbeddings(_params())
+
+
+def test_cohere_v4_sends_document_and_query_modes_with_the_chosen_dimensions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import langchain_aws
+
+    real_embeddings = langchain_aws.BedrockEmbeddings
+    requests: list[dict[str, Any]] = []
+
+    class _Client:
+        def invoke_model(self, **kwargs: Any) -> dict[str, Any]:
+            requests.append(kwargs)
+            body = {"embeddings": {"float": [[0.5] * 1024]}}
+            return {"body": io.BytesIO(json.dumps(body).encode())}
+
+    def _build(**kwargs: Any) -> Any:
+        return real_embeddings(client=_Client(), **kwargs)
+
+    monkeypatch.setattr(langchain_aws, "BedrockEmbeddings", _build)
+    monkeypatch.setenv("EMBED_PROVIDER", "bedrock")
+    monkeypatch.setenv("BEDROCK_EMBED_DIMENSIONS", "1024")
+    adapter = embedding._BedrockEmbeddings(_params(model_name="cohere.embed-v4:0"))
+
+    assert len(adapter.embed_documents(["orders table"])[0]) == 1024
+    assert len(adapter.embed_query("which orders?")) == 1024
+    bodies = [json.loads(request["body"]) for request in requests]
+    assert [body["input_type"] for body in bodies] == [
+        "search_document",
+        "search_query",
+    ]
+    assert [body["output_dimension"] for body in bodies] == [1024, 1024]
+    assert [request["modelId"] for request in requests] == ["cohere.embed-v4:0"] * 2
 
 
 def test_batches_and_reassembles_in_input_order(endpoint) -> None:

@@ -23,6 +23,7 @@ import yaml
 from ossie_nvidia_auto_ontology import (
     AutoOntologyConversionError,
     convert_auto_ontology_to_ossie,
+    convert_ossie_to_auto_ontology,
 )
 from pydantic import ValidationError
 
@@ -519,6 +520,138 @@ def test_export_ossie_documents_zips_the_model_its_ontology_and_mapping(
     references = yaml.safe_load(files[mapping])
     assert references["ontology_ref"]["iri"] == f"./{ontology}"
     assert references["semantic_model_ref"]["iri"] == f"./{semantic_model}"
+
+
+@pytest.mark.parametrize("include_ontology", [False, True])
+def test_ossie_export_disambiguates_duplicate_column_and_sql_field_names(
+    include_ontology: bool,
+) -> None:
+    rows = _export_rows()
+    rows["catalog"].extend(
+        [
+            {**rows["catalog"][0], "column_id": "col-2", "column_name": "target_path"},
+            {**rows["catalog"][0], "column_id": "col-3", "column_name": "other_path"},
+        ]
+    )
+    rows["foreign_keys"] = []
+    rows["semantic_fks"] = []
+    rows["terms"][0]["name"] = "active_directory_event_clm_clm_active_directory_dist"
+    rows["terms"][0]["columns_attributes"] = [
+        {"id": "attr-1", "name": "File Path", "column_id": "col-1"},
+        {"id": "attr-2", "name": "File Path", "column_id": "col-2"},
+        {"id": "attr-3", "name": "File Path (2)", "column_id": "col-3"},
+    ]
+    for attribute in rows["sql_attributes"]:
+        attribute["name"] = "File Path"
+        attribute["sql"] = "SELECT id + 1 FROM orders"
+    document = assemble_export_document(
+        rows,
+        dialect_by_db_name={},
+        sql_column_resolver=lambda _sql, _db: [],
+    )
+    original = document.model_dump(mode="python")
+    request = ExportRequest(format=ModelFormat.OSSIE, include_ontology=include_ontology)
+
+    with patch.object(service, "_export_document", return_value=document):
+        if include_ontology:
+            with zipfile.ZipFile(
+                io.BytesIO(service.export_ossie_documents(request))
+            ) as zf:
+                semantic_model, ontology, mapping = service.OSSIE_EXPORT_FILES
+                exported_yaml = zf.read(semantic_model).decode("utf-8")
+                assert yaml.safe_load(zf.read(ontology))["ontology"]
+                assert yaml.safe_load(zf.read(mapping))["concept_mappings"]
+            assert exported_yaml == service.export_model(request)
+        else:
+            exported_yaml = service.export_model(request)
+        native = yaml.safe_load(service.export_model(ExportRequest()))
+
+    fields = yaml.safe_load(exported_yaml)["datasets"][0]["fields"]
+    assert [field["name"] for field in fields] == [
+        "file_path",
+        "file_path_3",
+        "file_path_2",
+        "file_path_4",
+        "file_path_5",
+        "file_path_6",
+        "file_path_7",
+    ]
+    assert fields[0]["expression"]["nonportable_dialects"][0]["expression"] == "id"
+    assert (
+        fields[1]["expression"]["nonportable_dialects"][0]["expression"]
+        == "target_path"
+    )
+    assert {
+        field["nonportable_extensions"][0]["data"]["id"] for field in fields[3:]
+    } == {"sa-manual", "sa-table", "sa-sql", "sa-bridge"}
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(exported_yaml))
+    restored_columns = restored["semantic_layer"]["terms"][0]["columns_attributes"]
+    assert {
+        attribute["id"]: attribute["column_id"] for attribute in restored_columns
+    } == {
+        "attr-1": "col-1",
+        "attr-2": "col-2",
+        "attr-3": "col-3",
+    }
+    assert [attribute["name"] for attribute in restored_columns] == [
+        "File Path",
+        "File Path (3)",
+        "File Path (2)",
+    ]
+    assert document.model_dump(mode="python") == native == original
+
+
+def test_ossie_export_disambiguates_a_column_name_fallback() -> None:
+    rows = _export_rows()
+    rows["terms"][0]["columns_attributes"] = [
+        {"id": "attr-1", "name": "", "column_id": "col-1"},
+        {"id": "attr-2", "name": "id", "column_id": "col-1"},
+    ]
+    document = assemble_export_document(
+        rows,
+        dialect_by_db_name={},
+        sql_column_resolver=lambda _sql, _db: [],
+    )
+
+    with patch.object(service, "_export_document", return_value=document):
+        payload = yaml.safe_load(
+            service.export_model(ExportRequest(format=ModelFormat.OSSIE))
+        )
+
+    assert [field["name"] for field in payload["datasets"][0]["fields"]][:2] == [
+        "id",
+        "id_2",
+    ]
+    assert document.semantic_layer.terms[0].columns_attributes[0].name == ""
+
+
+def test_ossie_export_keeps_matching_field_names_in_different_terms() -> None:
+    rows = _export_rows()
+    rows["terms"].append(
+        {
+            "id": "term-2",
+            "name": "Other Order",
+            "represents": ["tbl-1"],
+            "columns_attributes": [
+                {"id": "attr-2", "name": "order id", "column_id": "col-1"}
+            ],
+        }
+    )
+    document = assemble_export_document(
+        rows,
+        dialect_by_db_name={},
+        sql_column_resolver=lambda _sql, _db: [],
+    )
+
+    with patch.object(service, "_export_document", return_value=document):
+        payload = yaml.safe_load(
+            service.export_model(ExportRequest(format=ModelFormat.OSSIE))
+        )
+
+    assert [dataset["fields"][0]["name"] for dataset in payload["datasets"]] == [
+        "order_id",
+        "order_id",
+    ]
 
 
 def test_include_ontology_requires_the_ossie_format() -> None:

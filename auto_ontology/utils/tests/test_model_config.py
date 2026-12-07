@@ -22,6 +22,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
             monkeypatch.delenv(f"{prefix}_{field}", raising=False)
     for name in _LEGACY:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("BEDROCK_EMBED_DIMENSIONS", raising=False)
     return monkeypatch
 
 
@@ -95,7 +96,7 @@ def test_a_direct_bedrock_model_id_is_detected(
     assert model_config.model_provider("REASONING") == "bedrock"
 
 
-def test_global_provider_applies_to_chat_and_embedding_roles(
+def test_global_provider_applies_to_all_roles(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
     clean_env.setenv("MODEL_PROVIDER", "bedrock")
@@ -103,6 +104,7 @@ def test_global_provider_applies_to_chat_and_embedding_roles(
     assert model_config.model_provider("REASONING") == "bedrock"
     assert model_config.model_provider("NON_REASONING") == "bedrock"
     assert model_config.model_provider("EMBED") == "bedrock"
+    assert model_config.model_provider("RERANK") == "bedrock"
 
 
 def test_role_provider_overrides_the_global_provider(
@@ -124,9 +126,8 @@ def test_bedrock_models_do_not_require_an_nvidia_api_key(
     assert model_config.resolve("NON_REASONING", "MODEL") == (
         "anthropic.claude-sonnet-5-5"
     )
-    assert model_config.resolve("EMBED", "MODEL") == (
-        "amazon.nova-2-multimodal-embeddings-v1:0"
-    )
+    assert model_config.resolve("EMBED", "MODEL") == "cohere.embed-v4:0"
+    assert model_config.resolve("RERANK", "MODEL") == "cohere.rerank-v3-5:0"
 
 
 def test_invalid_provider_is_rejected(clean_env: pytest.MonkeyPatch) -> None:
@@ -136,15 +137,16 @@ def test_invalid_provider_is_rejected(clean_env: pytest.MonkeyPatch) -> None:
         model_config.model_provider("REASONING")
 
 
+@pytest.mark.parametrize("role", ["REASONING", "NON_REASONING", "EMBED", "RERANK"])
 def test_bedrock_does_not_inherit_nvidia_endpoint_or_key(
-    clean_env: pytest.MonkeyPatch,
+    clean_env: pytest.MonkeyPatch, role: str
 ) -> None:
     clean_env.setenv("MODEL_PROVIDER", "bedrock")
     clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "https://nvidia.example/v1")
     clean_env.setenv("DEFAULT_MODELS_API_KEY", "nvapi-test")
 
-    assert model_config.resolve("REASONING", "ENDPOINT") == ""
-    assert model_config.resolve("REASONING", "API_KEY") == ""
+    assert model_config.resolve(role, "ENDPOINT") == ""
+    assert model_config.resolve(role, "API_KEY") == ""
 
 
 def test_bedrock_role_specific_endpoint_is_still_available_for_custom_endpoints(
@@ -154,3 +156,54 @@ def test_bedrock_role_specific_endpoint_is_still_available_for_custom_endpoints(
     clean_env.setenv("REASONING_API_KEY", "bedrock-api-key")
 
     assert model_config.resolve("REASONING", "API_KEY") == "bedrock-api-key"
+
+
+def test_reranking_can_keep_nvidia_when_the_other_roles_use_bedrock(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("MODEL_PROVIDER", "bedrock")
+    clean_env.setenv("RERANK_PROVIDER", "nvidia")
+    clean_env.setenv("DEFAULT_MODELS_API_KEY", "nvapi-test")
+
+    assert model_config.model_provider("RERANK") == "nvidia"
+    assert (
+        model_config.resolve("RERANK", "MODEL") == NVAPI_DEFAULTS[("RERANK", "MODEL")]
+    )
+
+
+def test_a_direct_bedrock_reranker_id_is_detected(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("RERANK_MODEL", "cohere.rerank-v3-5:0")
+
+    assert model_config.model_provider("RERANK") == "bedrock"
+
+
+@pytest.mark.parametrize("configured", [None, "", "1024"])
+def test_bedrock_embedding_dimensions(
+    clean_env: pytest.MonkeyPatch, configured: str | None
+) -> None:
+    clean_env.setenv("EMBED_PROVIDER", "bedrock")
+    if configured is not None:
+        clean_env.setenv("BEDROCK_EMBED_DIMENSIONS", configured)
+
+    assert model_config.embedding_dimensions() == (1024 if configured else 1536)
+
+
+@pytest.mark.parametrize("configured", ["0", "-1", "not-a-number"])
+def test_invalid_bedrock_dimensions_are_rejected(
+    clean_env: pytest.MonkeyPatch, configured: str
+) -> None:
+    clean_env.setenv("EMBED_PROVIDER", "bedrock")
+    clean_env.setenv("BEDROCK_EMBED_DIMENSIONS", configured)
+
+    with pytest.raises(ValueError, match="BEDROCK_EMBED_DIMENSIONS"):
+        model_config.embedding_dimensions()
+
+
+def test_nvidia_dimensions_do_not_use_the_bedrock_override(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("BEDROCK_EMBED_DIMENSIONS", "1024")
+
+    assert model_config.embedding_dimensions() == 2048

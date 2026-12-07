@@ -26,6 +26,8 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
 
+from auto_ontology.utils.model_config import embedding_dimensions
+
 logger = logging.getLogger(__name__)
 
 _DATABASE_METADATA_COLUMN = "database_name"
@@ -192,7 +194,9 @@ class PostgresVDB:
 
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
+        self.vector_size: Optional[int] = (
+            kwargs["vector_size"] if "vector_size" in kwargs else embedding_dimensions()
+        )
         # Resetting the database embeddings prior to ingestion
         # In order to support without recreate:
         # 1. The ingestion should return which tables/columns were added/updated/deleted
@@ -266,6 +270,32 @@ class PostgresVDB:
                 )
             conn.commit()
 
+    def _validate_vector_dimensions(self) -> None:
+        """Reject a model/collection mismatch without resizing stored vectors."""
+        if self.vector_size is None:
+            return
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT a.atttypmod
+                    FROM pg_attribute a
+                    JOIN pg_class c ON c.oid = a.attrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = %s AND c.relname = %s
+                      AND a.attname = 'embedding' AND NOT a.attisdropped
+                    """,
+                    (self.schema_name, self.collection_name),
+                )
+                row = cur.fetchone()
+        if row is not None and row[0] > 0 and row[0] != self.vector_size:
+            raise ValueError(
+                f"Vector collection {self.schema_name}.{self.collection_name} has "
+                f"{row[0]} dimensions, but the embedding configuration requires "
+                f"{self.vector_size}. Rebuild the collection and re-embed its data "
+                "before using the new embedding model."
+            )
+
     def _get_store(self) -> Optional[PGVectorStore]:
         """Return the vector store, creating the table on first write.
 
@@ -288,6 +318,8 @@ class PostgresVDB:
                 ],
             )
             self._create_vector_index()
+        else:
+            self._validate_vector_dimensions()
 
         self._store = PGVectorStore.create_sync(
             engine=engine,

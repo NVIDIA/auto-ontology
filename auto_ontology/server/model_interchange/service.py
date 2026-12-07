@@ -37,7 +37,9 @@ from auto_ontology.server.model_interchange.embed import (
 from auto_ontology.server.model_interchange.schemas import (
     ExportRequest,
     AutoOntologyModelDocument,
+    ModelColumnAttribute,
     ModelFormat,
+    ModelSqlAttribute,
 )
 
 logger = logging.getLogger(__name__)
@@ -216,6 +218,59 @@ def _dump_yaml(document: AutoOntologyModelDocument) -> str:
     )
 
 
+def _disambiguate_ossie_field_names(document: AutoOntologyModelDocument) -> None:
+    """Give fields unique labels within each term of an export-only copy.
+
+    The converter rejects identical display names even though Auto Ontology
+    permits them across column and SQL attributes. Keep every attribute and
+    its binding, adding a numeric suffix to later occurrences. Native exports
+    retain the original labels; an Ossie re-import keeps the suffixed labels.
+    """
+    column_names = {
+        column.id: column.name
+        for database in document.data_layer.databases
+        for schema in database.schemas
+        for table in schema.tables
+        for column in table.columns
+    }
+    fields_by_term: dict[
+        str, list[tuple[ModelColumnAttribute | ModelSqlAttribute, str]]
+    ] = {
+        term.id: [
+            (attribute, attribute.name or column_names.get(attribute.column_id, ""))
+            for attribute in term.columns_attributes
+        ]
+        for term in document.semantic_layer.terms
+    }
+    sql_attributes = document.semantic_layer.sql_attributes
+    for source in type(sql_attributes).model_fields:
+        for attribute in getattr(sql_attributes, source):
+            if attribute.term_id in fields_by_term:
+                fields_by_term[attribute.term_id].append((attribute, attribute.name))
+
+    for term in document.semantic_layer.terms:
+        fields = fields_by_term[term.id]
+        # Reserve existing labels so a suffix cannot rename an unrelated field.
+        reserved = {name for _, name in fields}
+        seen: set[str] = set()
+        for attribute, name in fields:
+            if not name or name not in seen:
+                seen.add(name)
+                continue
+            suffix = 2
+            while (candidate := f"{name} ({suffix})") in reserved:
+                suffix += 1
+            attribute.name = candidate
+            reserved.add(candidate)
+            logger.warning(
+                "Term %r has duplicate field name %r; exporting attribute %s as %r",
+                term.name,
+                name,
+                attribute.id,
+                candidate,
+            )
+
+
 def _validate_ossie_metric_names(document: AutoOntologyModelDocument) -> None:
     """Reject custom analyses that Ossie's global metric namespace cannot hold."""
     counts = Counter(
@@ -246,7 +301,9 @@ def _export_document(request: ExportRequest) -> AutoOntologyModelDocument:
 def _ossie_source(document: AutoOntologyModelDocument) -> str:
     """Return the native YAML the Ossie converter reads for *document*."""
     _validate_ossie_metric_names(document)
-    return _dump_yaml(_project_terms_onto_one_table(document))
+    projected = _project_terms_onto_one_table(document)
+    _disambiguate_ossie_field_names(projected)
+    return _dump_yaml(projected)
 
 
 def export_model(request: ExportRequest) -> str:

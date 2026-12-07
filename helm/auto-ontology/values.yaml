@@ -49,11 +49,14 @@ modelProvider: ""
 reasoningProvider: ""
 nonReasoningProvider: ""
 embedProvider: ""
+rerankProvider: ""
 # Native Bedrock settings. Credentials otherwise follow boto3's standard chain,
 # including mounted web-identity or IRSA credentials.
 bedrockRegion: ""
 bedrockProfile: ""
-bedrockEmbedDimensions: "2048"
+# Empty selects 1536 for Bedrock; NVIDIA collections keep their 2048 dimensions.
+# Rebuild collections and re-embed data when changing the model or dimensions.
+bedrockEmbedDimensions: ""
 # Legacy value names (pre-triplet). Still honored so existing
 # --set nvidiaApiKey / baseUrl / modelName configs keep working.
 nvidiaApiKey: ""
@@ -69,6 +72,10 @@ kumoRfmApiUrl: ""
 # auto-derive from the API key prefix; set to override just the embedder.
 embedEndpoint: ""
 embedModel: ""
+# Reranker endpoint/model. Native Bedrock accepts a model ID or foundation-model
+# ARN and uses AWS credentials; leave the endpoint empty for AWS's default.
+rerankEndpoint: ""
+rerankModel: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.

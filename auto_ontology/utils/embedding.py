@@ -33,7 +33,11 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
 import httpx
 from openai import APIStatusError, Omit, OpenAI
 
-from auto_ontology.utils.model_config import model_provider, resolve
+from auto_ontology.utils.model_config import (
+    embedding_dimensions,
+    model_provider,
+    resolve,
+)
 from auto_ontology.vdb.records import write_embedded_rows
 
 if TYPE_CHECKING:
@@ -165,12 +169,7 @@ class _BedrockEmbeddings:
                 "Auto Ontology."
             ) from exc
 
-        try:
-            dimensions = int(os.environ.get("BEDROCK_EMBED_DIMENSIONS", "2048"))
-        except ValueError as exc:
-            raise ValueError("BEDROCK_EMBED_DIMENSIONS must be an integer") from exc
-        if dimensions <= 0:
-            raise ValueError("BEDROCK_EMBED_DIMENSIONS must be a positive integer")
+        dimensions = embedding_dimensions()
         kwargs: dict[str, Any] = {
             "model_id": params.model_name,
             "dimensions": dimensions,
@@ -213,10 +212,7 @@ class _BedrockEmbeddings:
 
 def _bedrock_client(params: EmbedParams) -> _BedrockEmbeddings:
     """One Bedrock adapter per region/profile/model/dimension combination."""
-    try:
-        dimensions = int(os.environ.get("BEDROCK_EMBED_DIMENSIONS", "2048"))
-    except ValueError as exc:
-        raise ValueError("BEDROCK_EMBED_DIMENSIONS must be an integer") from exc
+    dimensions = embedding_dimensions()
     key = (
         os.environ.get("BEDROCK_REGION", ""),
         os.environ.get("BEDROCK_PROFILE", ""),

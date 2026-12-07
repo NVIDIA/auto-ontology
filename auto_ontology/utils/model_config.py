@@ -4,9 +4,9 @@
 
 """Shared resolution of model and model-endpoint environment variables.
 
-Chat and embedding roles can use NVIDIA NIM or Amazon Bedrock.
+Chat, embedding, and reranking roles can use NVIDIA NIM or Amazon Bedrock.
 ``MODEL_PROVIDER`` selects the provider, while ``REASONING_PROVIDER``,
-``NON_REASONING_PROVIDER``, and ``EMBED_PROVIDER`` override that choice
+``NON_REASONING_PROVIDER``, ``EMBED_PROVIDER``, and ``RERANK_PROVIDER`` override it
 independently. Supported values are ``nvidia`` and ``bedrock``; ``auto``
 preserves the previous behavior by honoring OpenAI-compatible gateway model
 prefixes (``openai/``, ``azure/``, and ``aws/``) and otherwise selecting NVIDIA.
@@ -64,16 +64,16 @@ _DEFAULTS_BY_KEY_PREFIX: dict[str, dict[str, str]] = {
 _FALLBACK_KEY_PREFIX = "sk-"
 
 
-# Role built-in defaults for Amazon Bedrock. The default embedder emits the 2048
-# dimensions required by the existing pgvector collections. Reranking remains on
-# its endpoint because Bedrock has no equivalent model used by this pipeline.
+# Role built-in defaults for Amazon Bedrock. Existing collections must be rebuilt
+# and re-embedded when switching embedding models or dimensions.
 _BEDROCK_DEFAULTS: dict[str, str] = {
     "REASONING_MODEL": "anthropic.claude-sonnet-5-5",
     "NON_REASONING_MODEL": "anthropic.claude-sonnet-5-5",
-    "EMBED_MODEL": "amazon.nova-2-multimodal-embeddings-v1:0",
+    "EMBED_MODEL": "cohere.embed-v4:0",
+    "RERANK_MODEL": "cohere.rerank-v3-5:0",
 }
 
-_PROVIDER_PREFIXES = frozenset({"REASONING", "NON_REASONING", "EMBED"})
+_PROVIDER_PREFIXES = frozenset({"REASONING", "NON_REASONING", "EMBED", "RERANK"})
 _SUPPORTED_PROVIDERS = frozenset({"nvidia", "bedrock", "auto"})
 _GATEWAY_MODEL_PREFIXES = ("openai/", "azure/", "aws/")
 _BEDROCK_MODEL_PREFIXES = (
@@ -140,9 +140,6 @@ def model_provider(prefix: str) -> str:
     ``auto`` retains existing deployments: gateway-style model prefixes continue
     to use the OpenAI-compatible path, direct Bedrock ids select Bedrock, and
     everything else selects NVIDIA.
-
-    Reranking remains on its resolved endpoint because Bedrock has no equivalent
-    model used by the compilation pipeline.
     """
     if prefix not in _PROVIDER_PREFIXES:
         return "nvidia"
@@ -167,6 +164,23 @@ def model_provider(prefix: str) -> str:
     if model.startswith(_GATEWAY_MODEL_PREFIXES):
         return "gateway"
     return "nvidia"
+
+
+def embedding_dimensions() -> int:
+    """Use one dimension setting for Bedrock embeddings and vector collections.
+
+    Endpoint-based NVIDIA deployments retain their existing 2048 dimensions.
+    """
+    if model_provider("EMBED") != "bedrock":
+        return 2048
+    configured = os.environ.get("BEDROCK_EMBED_DIMENSIONS", "").strip() or "1536"
+    try:
+        dimensions = int(configured)
+    except ValueError as exc:
+        raise ValueError("BEDROCK_EMBED_DIMENSIONS must be an integer") from exc
+    if dimensions <= 0:
+        raise ValueError("BEDROCK_EMBED_DIMENSIONS must be a positive integer")
+    return dimensions
 
 
 def resolve(prefix: str, field: str) -> str:
