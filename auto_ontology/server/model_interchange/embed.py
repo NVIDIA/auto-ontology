@@ -20,7 +20,7 @@ from auto_ontology.utils.embedding_rows import (
 from auto_ontology.semantic.constants import LABEL_SQL_ATTRIBUTE
 from auto_ontology.semantic.embed import _build_rows
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import embed_rows
+from auto_ontology.utils.embedding import embed_rows, stamp_embed_model
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
 from auto_ontology.vdb.records import write_embedded_rows
@@ -255,7 +255,9 @@ def _doc_to_embed_row(
 def _embed_and_ingest_rows(rows: list[dict[str, Any]], vdb: Any) -> int:
     if not rows:
         return 0
-    embedded = embed_rows(rows, get_embed_params(), what="imported")
+    params = get_embed_params()
+    stamp_embed_model(rows, params)
+    embedded = embed_rows(rows, params, what="imported")
     write_embedded_rows(vdb, embedded)
     return len(embedded)
 

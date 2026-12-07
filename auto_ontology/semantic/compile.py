@@ -84,7 +84,7 @@ def _run_semantic_compilation(
     summary = domain_summary or load_domain_summary(database_name)
 
     started = time.monotonic()
-    embedder = build_semantic_embedder(database_name, reset=False)
+    embedder = build_semantic_embedder(database_name)
 
     logger.info("=" * 60)
     logger.info(

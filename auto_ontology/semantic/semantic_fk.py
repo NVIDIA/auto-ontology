@@ -93,12 +93,11 @@ from auto_ontology.semantic.visit_enter import (
     execute_capped,
     probe_ascending_distinct_values,
 )
-from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.utils.embedding import get_embed_params
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
 )
-from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.utils.sample_values import (
     parse_sample_values,
@@ -113,9 +112,6 @@ from auto_ontology.vdb import get_semantic_vdb
 
 logger = logging.getLogger(__name__)
 
-_EMBED_ENDPOINT = resolve("EMBED", "ENDPOINT")
-_EMBED_MODEL = resolve("EMBED", "MODEL")
-_NVIDIA_API_KEY = resolve("EMBED", "API_KEY")
 _WORKERS = 2
 _SYSTEM_PROMPT = """\
 You are a database schema expert. You will be given a foreign-key column \
@@ -584,17 +580,13 @@ def _resolve_connector(database_name: str) -> SQLDatabase | None:
 
 def _build_retriever(database_name: str) -> Retriever | None:
     """Build a Retriever backed by the semantic VDB, or None when the API key is absent."""
-    if not _NVIDIA_API_KEY:
+    # Resolved per call: a `python -m` entry point imports this module before
+    # it loads `.env`, so import-time settings would be the defaults.
+    params = get_embed_params()
+    if not params.api_key:
         return None
 
-    return Retriever(
-        get_semantic_vdb(database_name=database_name),
-        EmbedParams(
-            model_name=_EMBED_MODEL,
-            embed_invoke_url=_EMBED_ENDPOINT,
-            api_key=_NVIDIA_API_KEY,
-        ),
-    )
+    return Retriever(get_semantic_vdb(), params)
 
 
 def _build_query_text(col: dict[str, Any]) -> str:
