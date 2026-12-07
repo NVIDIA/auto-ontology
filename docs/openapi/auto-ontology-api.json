@@ -3354,7 +3354,7 @@
       "delete": {
         "tags": ["custom-prompts"],
         "summary": "Delete a custom prompt permanently.",
-        "description": "Delete a custom prompt permanently. Answers 204 with no body.",
+        "description": "Delete a custom prompt permanently. Answers 204 with no body, also when it is\nalready gone, so a retry after a lost response completes.",
         "operationId": "delete_api_custom_prompts_id_",
         "parameters": [
           {
