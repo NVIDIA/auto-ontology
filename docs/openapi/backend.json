@@ -4034,6 +4034,23 @@
             ],
             "title": "Owner Id"
           },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "untracked",
+                  "current",
+                  "incompatible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Status"
+          },
           "source": {
             "anyOf": [
               {

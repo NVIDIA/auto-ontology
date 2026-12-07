@@ -1023,6 +1023,43 @@ sql_attribute = Table(
     ),
 )
 
+# The last explicit review is separate from live SQL edges, which can cascade.
+sql_attribute_review = Table(
+    "sql_attribute_review",
+    METADATA,
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(sql_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    # No catalog FK: a dropped source, table or column is evidence of drift,
+    # not a reason to erase the last review.
+    Column("database_id", Text, nullable=False),
+    # A reset source comes back under a new id but the same name; the name is
+    # how a refresh and the agent's check still find the old review.
+    Column("database_name", Text, nullable=False),
+    Column("expression", Text, nullable=False),
+    # sha256 of the canonical statement (`sql_attribute_reviews.expression_hash`).
+    # Computed in Python with sqlglot, so it cannot be derived in SQL; changing
+    # the canonical form needs a migration that rehashes every row.
+    Column("expression_hash", Text, nullable=False),
+    Column("bindings", JSONB, nullable=False),
+    Column("incompatible", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "reviewed_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    # Leads with the source for a refresh's scan; the hash serves the agent's check.
+    Index(
+        "ix_sql_attribute_review_database_expression_hash",
+        "database_name",
+        "expression_hash",
+    ),
+)
+
 # PROPERTY_OF: SqlAttribute -> Term.
 #
 # `UNIQUE(attribute_id)` for the reason given on `column_attribute__term`: the
@@ -1831,6 +1868,7 @@ __all__ = [
     "custom_analysis__sql",
     "pql_analysis",
     "sql_attribute",
+    "sql_attribute_review",
     "sql_attribute__sql",
     "sql_attribute__term",
     "sql_query",

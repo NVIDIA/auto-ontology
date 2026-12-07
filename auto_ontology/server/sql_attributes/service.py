@@ -21,6 +21,12 @@ from auto_ontology.catalog.constants import Props
 from auto_ontology.connectors import get_connectors
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal.pii import realign_sql_attribute_pii
+from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.sql_attribute_reviews import (
+    lock_review_target,
+    record_review,
+    review_sources,
+)
 from auto_ontology.dal.sql_attributes import (
     SqlAttributeExpressionConflict,
     SqlAttributeNameConflict,
@@ -206,6 +212,49 @@ def _reembed_sql_attribute(attr_id: str, database_name: str | None) -> None:
     )
 
 
+def _validate_for_review(attr_id: str, expression: str | None) -> tuple[str, Any]:
+    """Parse the saved SQL against its source; kept outside the review lock."""
+    sources = review_sources(attr_id, expression) if expression else []
+    if len(sources) > 1:
+        raise ValueError(
+            "The same SQL text is linked to tables in more than one source "
+            f"({', '.join(name for name, _ in sources)}), so the source to "
+            "review it against is ambiguous. Change the SQL text, for example "
+            "by qualifying its tables with their schema, then certify it again."
+        )
+    if not sources:
+        raise ValueError("Review requires SQL linked to one catalog source")
+    [(database_name, dialect)] = sources
+    query = validate_sql(
+        expression,
+        [dialect] if dialect else get_dialects(database_name),
+        get_schemas(database_name),
+    )
+    # A review records every table the SQL reads, so one the catalog lacks
+    # would leave the bindings incomplete.
+    if query.unresolved_tables:
+        raise SqlAttributeSqlError(
+            "SQL references tables the catalog does not have: "
+            f"{', '.join(query.unresolved_tables)}. Use the tables of its source; "
+            "if the source schema changed, re-ingest it first."
+        )
+    return expression, query
+
+
+def _relink_reviewed_sql(attr_id: str, name: str, expression: str, query: Any) -> None:
+    """Rebuild the statement's catalog links, which a source reset cascades away.
+
+    The attribute row already exists, so ``add_query`` leaves it untouched.
+    """
+    attr_node = CatalogNode(
+        name=name,
+        label=LABEL_SQL_ATTRIBUTE,
+        props={"name": name},
+        existing_id=attr_id,
+    )
+    _persist_attr_with_sql(attr_node, expression, query)
+
+
 # ---------------------------------------------------------------------------
 # Write API
 # ---------------------------------------------------------------------------
@@ -280,6 +329,7 @@ def create_sql_attribute(
 
     row = _persist_attr_with_sql(attr_node, expression, query_obj)
     link_to_term(row["id"], term_id)
+    row["review_status"] = "pending"
     row["term_name"] = term["name"]
     row["term_id"] = term_id
     row["database_name"] = database_name
@@ -364,19 +414,6 @@ def update_sql_attribute(
             get_schemas(database_name),
         )
 
-        detach_existing_sql_edges(attr_id)
-        if name_changed or expression_changed:
-            clear_sql_attribute_description_suggestion(attr_id)
-        sql_attr_dal.update_sql_attribute(
-            attr_id,
-            name=next_name,
-            description=next_description,
-            expression=expression,
-            source=source,
-            modified_by=modified_by,
-            touch=touch,
-        )
-
         attr_node = CatalogNode(
             name=next_name,
             label=LABEL_SQL_ATTRIBUTE,
@@ -390,29 +427,31 @@ def update_sql_attribute(
             existing_id=attr_id,
         )
 
-        _persist_attr_with_sql(attr_node, expression, query_obj)
-        link_to_term(attr_id, term_id)
-        if expression_changed:
-            pii_tag = get_tag_by_name(PII_TAG_NAME)
-            realign_sql_attribute_pii(
+        with write_transaction():
+            # Update the owner row first, acquiring the same lock as approval.
+            sql_attr_dal.update_sql_attribute(
                 attr_id,
-                str(pii_tag["id"]) if pii_tag else None,
+                name=next_name,
+                description=next_description,
+                expression=expression,
+                source=source,
+                modified_by=modified_by,
+                touch=touch,
             )
+            detach_existing_sql_edges(attr_id)
+            if name_changed or expression_changed:
+                clear_sql_attribute_description_suggestion(attr_id)
+            _persist_attr_with_sql(attr_node, expression, query_obj)
+            link_to_term(attr_id, term_id)
+            if expression_changed:
+                pii_tag = get_tag_by_name(PII_TAG_NAME)
+                realign_sql_attribute_pii(
+                    attr_id,
+                    str(pii_tag["id"]) if pii_tag else None,
+                )
         _reembed_sql_attribute(attr_id, database_name)
-
-        return {
-            "id": attr_id,
-            "name": next_name,
-            "description": next_description,
-            "expression": expression,
-            "source": source,
-            "database_name": database_name,
-            "term_name": term["name"],
-            "term_id": term_id,
-            "sql": expression,
-            "certified": existing.get("certified", False),
-            "owner_id": existing.get("owner_id"),
-        }
+        row = get_full_sql_attribute_by_id(attr_id)
+        return {**row, "database_name": database_name} if row is not None else None
 
     next_name = name.strip() if name is not None else existing.get("name", "")
     if not next_name:
@@ -441,18 +480,38 @@ def update_sql_attribute(
                 f"SqlAttribute with name {next_name!r} already exists "
                 f"(id={conflict['id']!r})"
             )
-        clear_sql_attribute_description_suggestion(attr_id)
 
-    sql_attr_dal.update_sql_attribute(
-        attr_id,
-        name=next_name if name_changed else None,
-        description=next_description if description_changed else None,
-        certified=certified,
-        owner_id=owner_id,
-        set_owner=set_owner,
-        modified_by=modified_by,
-        touch=touch,
+    review = (
+        _validate_for_review(attr_id, existing.get("expression"))
+        if certified is True
+        else None
     )
+    with write_transaction():
+        if review is not None:
+            reviewed_sql, query = review
+            locked = lock_review_target(attr_id)
+            if locked is None:
+                return None
+            if locked["expression"] != reviewed_sql:
+                raise ValueError(
+                    "The SQL changed while it was being reviewed; review it again"
+                )
+            _relink_reviewed_sql(attr_id, next_name, reviewed_sql, query)
+            record_review(
+                attr_id, reviewed_sql, query.get_tables_ids(), query.get_column_ids()
+            )
+        if name_changed:
+            clear_sql_attribute_description_suggestion(attr_id)
+        sql_attr_dal.update_sql_attribute(
+            attr_id,
+            name=next_name if name_changed else None,
+            description=next_description if description_changed else None,
+            certified=certified,
+            owner_id=owner_id,
+            set_owner=set_owner,
+            modified_by=modified_by,
+            touch=touch,
+        )
     if name_changed or description_changed:
         _reembed_sql_attribute(attr_id, existing.get("database_name"))
 

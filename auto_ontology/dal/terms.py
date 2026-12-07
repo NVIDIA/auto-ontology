@@ -26,6 +26,7 @@ previous version of this code had two copies of it that drifted:
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from sqlalchemy import (
@@ -45,6 +46,7 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.attributes import fetch_column_attribute_columns_map
 from auto_ontology.dal.datasources import fetch_col_table_contexts
 from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.sql_attribute_reviews import effective_certified, with_review
 from auto_ontology.dal.tags import TARGET_COLUMN_ATTRIBUTE, TARGET_TERM, fetch_tags_map
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
@@ -264,7 +266,11 @@ def _attribute_counts(
     """
 
     def counts(
-        link_table: Any, attribute_table: Any, extra: Any | None = None
+        link_table: Any,
+        attribute_table: Any,
+        is_certified: Any,
+        extra: Any | None = None,
+        certified_from: Callable[[Any], Any] = lambda source: source,
     ) -> tuple[Any, Any]:
         conditions = [
             link_table.c.term_id == s.term.c.id,
@@ -272,17 +278,18 @@ def _attribute_counts(
         ]
         if extra is not None:
             conditions.append(extra)
+        source = link_table.join(attribute_table, conditions[1])
         total = (
             select(func.count())
-            .select_from(link_table.join(attribute_table, conditions[1]))
+            .select_from(source)
             .where(*conditions)
             .correlate(s.term)
             .scalar_subquery()
         )
         certified = (
             select(func.count())
-            .select_from(link_table.join(attribute_table, conditions[1]))
-            .where(*conditions, attribute_table.c.certified.is_(True))
+            .select_from(certified_from(source))
+            .where(*conditions, is_certified)
             .correlate(s.term)
             .scalar_subquery()
         )
@@ -310,10 +317,17 @@ def _attribute_counts(
         )
 
     column_total, column_certified = counts(
-        s.column_attribute__term, s.column_attribute, column_visible
+        s.column_attribute__term,
+        s.column_attribute,
+        s.column_attribute.c.certified.is_(True),
+        column_visible,
     )
     sql_total, sql_certified = counts(
-        s.sql_attribute__term, s.sql_attribute, sql_visible
+        s.sql_attribute__term,
+        s.sql_attribute,
+        effective_certified(),
+        sql_visible,
+        certified_from=with_review,
     )
 
     return column_total, column_certified, sql_total, sql_certified
