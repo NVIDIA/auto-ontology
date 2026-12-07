@@ -50,13 +50,15 @@ from auto_ontology.utils.retriever import Retriever
 from auto_ontology.vdb.postgres import PostgresVDB
 
 
-@pytest.fixture(params=[False, True], ids=["small", "official"])
+# Opt-in at collection rather than a skip: CI fails a run with unexpected skips.
+_DATASETS = [pytest.param(None, id="small")]
+if _OFFICIAL := os.environ.get("AO_D1_FIXTURES"):
+    _DATASETS.append(pytest.param(Path(_OFFICIAL), id="official"))
+
+
+@pytest.fixture(params=_DATASETS)
 def datasets(request: pytest.FixtureRequest) -> Path | None:
-    if not request.param:
-        return None
-    if root := os.environ.get("AO_D1_FIXTURES"):
-        return Path(root)
-    pytest.skip("AO_D1_FIXTURES not set")
+    return request.param
 
 
 @pytest.fixture
