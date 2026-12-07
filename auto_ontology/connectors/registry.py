@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
 from time import monotonic
+from typing import NamedTuple
 from urllib.parse import unquote, unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -73,19 +74,43 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 }
 
 
-@dataclass
-class _PendingFile:
+class _ConnectionSpec(NamedTuple):
     url: str
-    schemas: list[str] | None
+    schemas: tuple[str, ...]
     table_filter: TableFilter
-    retry_at: float
-    file_revision: str | None = None
-    catalog_connection_name: str | None = None
+    file_revision: str | None
+    catalog_name: str | None
+
+
+@dataclass(repr=False)
+class _CachedSource:
+    spec: _ConnectionSpec
+    connector: SQLDatabase | None = None
+    retry_at: float = 0.0
     delay: float = 1.0
+
+    def open(self) -> SQLDatabase | None:
+        if self.connector is None and monotonic() >= self.retry_at:
+            url, schemas, table_filter, revision, catalog_name = self.spec
+            try:
+                connector = create_connector(
+                    url, schemas=list(schemas) or None, table_filter=table_filter
+                )
+            except Exception:
+                if not _managed_file_url(url):
+                    raise
+                self.retry_at = monotonic() + self.delay
+                self.delay = min(60.0, self.delay * 2)
+            else:
+                connector.catalog_connection_name = catalog_name
+                connector.file_revision = revision
+                connector._cache_owned = True
+                self.connector = connector
+        return self.connector
 
 
 _cache_lock = RLock()
-_connectors: list[SQLDatabase | _PendingFile] | None = None
+_connectors: list[_CachedSource] | None = None
 
 
 _SECRET_QUERY_NAME = re.compile(
@@ -170,16 +195,8 @@ def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
     global _connectors
     with _cache_lock:
-        if _connectors is not None:
-            for connector in _connectors:
-                if isinstance(connector, _PendingFile):
-                    continue
-                try:
-                    connector.close()
-                except Exception:
-                    logger.exception(
-                        "Failed to close connector during cache invalidation"
-                    )
+        # Callers may still be profiling or querying with one of these handles.
+        # Release only the registry's reference. A cached handle closes on last use.
         _connectors = None
 
 
@@ -339,11 +356,20 @@ def get_connectors_for_subject_token(
             if target and unquote(urlparse(url).path.lstrip("/")).casefold() != target:
                 continue
             loaded.append(create_connector(url))
+    saved_files = {
+        (conn.get("database"), conn.get("_file_revision"))
+        for conn in connections
+        if is_file_database(conn.get("type"))
+    }
     loaded.extend(
         c
         for c in cached
         if not isinstance(c, DatabricksDatabase)
         and c.database_name.casefold() not in federated_names
+        and (
+            not isinstance(getattr(c, "file_revision", None), str)
+            or (c.catalog_connection_name, c.file_revision) in saved_files
+        )
     )
     return loaded
 
@@ -399,9 +425,9 @@ def get_connectors() -> list[SQLDatabase]:
         # sources, including files which could not yet be opened and the empty
         # cache on a replica where the first file has just been added.
         cached = {
-            entry.file_revision
+            entry.spec.file_revision
             for entry in (_connectors or ())
-            if isinstance(getattr(entry, "file_revision", None), str)
+            if entry.spec.file_revision
         }
         try:
             revisions = file_ingestion_revisions()
@@ -416,19 +442,15 @@ def get_connectors() -> list[SQLDatabase]:
         if cached != {saved for saved, _ in revisions.values()} or any(
             _shared_source_changed(c) for c in connectors
         ):
-            invalidate_connectors_cache()
-            connectors = _load_connectors()
+            connectors = _load_connectors(refresh=True)
         saved_names = {name.casefold() for name in revisions}
         return [c for c in connectors if _published_source(c, revisions, saved_names)]
 
 
-def get_ingestion_connectors() -> list[SQLDatabase]:
+def get_ingestion_connectors(*, refresh: bool = False) -> list[SQLDatabase]:
     """Workers must be able to open a source before its index is ready."""
     with _cache_lock:
-        return _load_connectors()
-
-
-_ConnectionSpec = tuple[str, list[str] | None, TableFilter, str | None, str | None]
+        return _load_connectors(refresh=refresh)
 
 
 def _connection_specs() -> list[_ConnectionSpec]:
@@ -441,9 +463,9 @@ def _connection_specs() -> list[_ConnectionSpec]:
     # likewise ingestion-only, but applies to every connector.
     try:
         specs: list[_ConnectionSpec] = [
-            (
+            _ConnectionSpec(
                 build_connection_string(conn),
-                _schema_filter(conn),
+                tuple(_schema_filter(conn) or ()),
                 _table_filter(conn),
                 conn.get("_file_revision")
                 if is_file_database(conn.get("type"))
@@ -459,7 +481,7 @@ def _connection_specs() -> list[_ConnectionSpec]:
         # CONNECTION_STRINGS carries no connection dict, so an env-configured
         # connection cannot express a table filter.
         specs = [
-            (connection_string, None, TableFilter(), None, None)
+            _ConnectionSpec(connection_string, (), TableFilter(), None, None)
             for connection_string in configured_connection_strings()
         ]
     return specs
@@ -509,7 +531,7 @@ def open_notified_connector(
             continue
         try:
             connector = create_connector(
-                url, schemas=schemas, table_filter=table_filter
+                url, schemas=list(schemas) or None, table_filter=table_filter
             )
         except Exception:
             # The factory logged the failure. Another configured source can still match.
@@ -524,68 +546,44 @@ def open_notified_connector(
     yield None
 
 
-def _load_connectors() -> list[SQLDatabase]:
+def _load_connectors(*, refresh: bool = False) -> list[SQLDatabase]:
     global _connectors
-    if _connectors is None:
-        specs = _connection_specs()
-        if not specs:
+    if _connectors is None or refresh:
+        previous = {
+            entry.spec: entry
+            for entry in (_connectors or ())
+            if entry.connector is None or not _shared_source_changed(entry.connector)
+        }
+        # If a refreshed configuration fails to open, retry it on the next
+        # read instead of serving the previous credentials or source list.
+        _connectors = None
+        entries = [
+            previous.pop(spec, None) or _CachedSource(spec)
+            for spec in _connection_specs()
+        ]
+        if not entries:
+            _connectors = None
             logger.warning(
                 "No connections configured. Add CONNECTION_STRINGS to your .env "
                 "or create a connection in Settings → Connections."
             )
             return []
-
-        loaded: list[SQLDatabase | _PendingFile] = []
-        seen_database_names: set[str] = set()
-        for cs, schemas, table_filter, revision, catalog_name in specs:
-            try:
-                connector = create_connector(
-                    cs, schemas=schemas, table_filter=table_filter
-                )
-            except Exception:
-                # A removed or writer-locked source file must not take the other
-                # databases offline. create_connector already logs the failure.
-                if _managed_file_url(cs):
-                    loaded.append(
-                        _PendingFile(
-                            cs,
-                            schemas,
-                            table_filter,
-                            monotonic() + 1,
-                            revision,
-                            catalog_name,
-                        )
-                    )
-                    continue
-                raise
-            if catalog_name:
-                connector.catalog_connection_name = catalog_name
-            if revision:
-                connector.file_revision = revision
-            database_name = connector.database_name
-            if database_name in seen_database_names:
+        loaded = [
+            connector for entry in entries if (connector := entry.open()) is not None
+        ]
+        _connectors = entries
+        seen_names: set[str] = set()
+        for connector in loaded:
+            name = connector.database_name
+            if name in seen_names:
                 logger.warning(
                     "Duplicate connector database_name %r — NeMo routes SQL by "
                     "database_name, so only one connector per name can be used. "
                     "Set metadata_database on the connection string to disambiguate.",
-                    database_name,
+                    name,
                 )
-            seen_database_names.add(database_name)
-            loaded.append(connector)
-        _connectors = loaded
-    else:
-        for index, entry in enumerate(_connectors):
-            if not isinstance(entry, _PendingFile) or monotonic() < entry.retry_at:
-                continue
-            try:
-                connector = create_connector(
-                    entry.url, schemas=entry.schemas, table_filter=entry.table_filter
-                )
-                connector.catalog_connection_name = entry.catalog_connection_name
-                if entry.file_revision:
-                    connector.file_revision = entry.file_revision
-                _connectors[index] = connector
-            except Exception:
-                entry.delay = min(60.0, 2 * entry.delay)
-                entry.retry_at = monotonic() + entry.delay
-    return [entry for entry in _connectors if not isinstance(entry, _PendingFile)]
+            seen_names.add(name)
+        return loaded
+    return [
+        connector for entry in _connectors if (connector := entry.open()) is not None
+    ]

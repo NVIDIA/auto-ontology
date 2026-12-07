@@ -77,7 +77,7 @@ type PopoverProps = {
  * Panel anchored under its trigger, dismissed on an outside click, on Escape,
  * and on anything that moves the trigger.
  *
- * The panel is rendered via a portal into `document.body` and positioned with
+ * The panel is portaled to its owning modal dialog, or to the document body, and positioned with
  * `fixed` coordinates rather than as an `absolute` child of the trigger: an
  * absolutely positioned panel is clipped by any `overflow-hidden`/`overflow-auto`
  * ancestor, which hid it entirely when the trigger lived inside a scrolling
@@ -283,7 +283,7 @@ export const Popover = ({
 					>
 						{children({ close: closeToTrigger })}
 					</div>,
-					document.body,
+					openedBy?.closest('[role="dialog"][aria-modal="true"]') ?? document.body,
 				)}
 		</div>
 	);

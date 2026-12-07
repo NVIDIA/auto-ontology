@@ -38,6 +38,118 @@ def file_source(
     return {"type": kind, "file_path": str(path.relative_to(root))}
 
 
+@pytest.mark.parametrize("stem", [" orders", "orders "])
+def test_file_stem_whitespace_is_rejected_before_test_or_save(
+    file_source: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stem: str,
+) -> None:
+    root = tmp_path / "sources"
+    original = root / file_source["file_path"]
+    renamed = original.with_stem(stem)
+    original.rename(renamed)
+    settings = {**file_source, "file_path": str(renamed.relative_to(root))}
+    insert = Mock()
+    monkeypatch.setattr(service, "insert_connection", insert)
+    for operation in (service.test_connection, service.create_connection):
+        with pytest.raises(ValueError, match="leading or trailing whitespace"):
+            operation(connection=settings)
+    insert.assert_not_called()
+
+
+def test_detached_file_does_not_join_operator_databricks_fallback(
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal import connections
+
+    network = build_connection_string(
+        {
+            "type": "databricks",
+            "host": "example.invalid",
+            "http_path": "/sql/warehouse",
+            "database": "orders",
+            "password": "fixture",
+        }
+    )
+    local = tmp_path / "operator.sqlite"
+    with closing(sqlite3.connect(local)) as db:
+        db.execute("CREATE TABLE operator_table (id INTEGER)")
+    operator = f"sqlite:///{local}"
+    monkeypatch.setenv("CONNECTION_STRINGS", f"{network},{operator}")
+    monkeypatch.setattr(connections, "list_connections", lambda: [])
+    with (
+        create_connector(build_connection_string(file_source)) as removed,
+        create_connector(operator) as configured,
+    ):
+        removed.catalog_connection_name = removed.database_name
+        removed.file_revision = "detached"
+        monkeypatch.setattr(registry, "get_connectors", lambda: [removed, configured])
+        result = registry.get_connectors_for_subject_token("fixture")
+        assert [c.database_name for c in result] == ["orders", "operator"]
+        assert (
+            isinstance(result[0], registry.DatabricksDatabase)
+            and result[1] is configured
+        )
+        result[0].close()
+
+
+def test_borrowed_file_survives_cache_refresh_until_released(
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+    import hashlib
+    import weakref
+    from auto_ontology.dal import connections
+
+    root = tmp_path / "sources"
+    original = root / file_source["file_path"]
+    sibling = original.with_stem("sibling")
+    sibling.write_bytes(original.read_bytes())
+    digest = hashlib.sha256(original.read_bytes()).hexdigest()
+    settings = [
+        dict(
+            file_source,
+            file_path=str(path.relative_to(root)),
+            database=path.stem,
+            _file_revision=f"{path.stem}:{digest}",
+        )
+        for path in (original, sibling)
+    ]
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(connections, "list_connections", lambda: settings)
+    monkeypatch.setattr(
+        connections,
+        "file_ingestion_revisions",
+        lambda: {
+            item["database"]: (item["_file_revision"], item["_file_revision"])
+            for item in settings
+        },
+    )
+    first, retired = registry.get_connectors()
+    old_ref = weakref.ref(retired)
+    closed = []
+    driver = type(retired)
+    close = driver.close
+
+    def track_close(connector: registry.SQLDatabase) -> None:
+        closed.append(id(connector))
+        close(connector)
+
+    monkeypatch.setattr(driver, "close", track_close)
+    settings[1]["_file_revision"] = f"next:{digest}"
+    healthy, replacement = registry.get_connectors()
+    assert healthy is first and replacement is not retired
+    assert int(first.execute("SELECT id FROM orders").iloc[0, 0]) == 1
+    assert int(retired.execute("SELECT id FROM orders").iloc[0, 0]) == 1
+    retired_id = id(retired)
+    del retired
+    gc.collect()
+    assert old_ref() is None and closed == [retired_id]
+    registry.invalidate_connectors_cache()
+    assert int(replacement.execute("SELECT id FROM orders").iloc[0, 0]) == 1
+
+
 def test_test_save_reopen_and_edit_file(
     file_source: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -145,6 +145,10 @@ def _validated_file(
         connector.get_tables()
         name = connector.database_name
         kind = connector.dialect
+    if not name.strip() or name != name.strip():
+        raise ValueError(
+            "Rename the file so its database name has no leading or trailing whitespace."
+        )
     if connection.get("database") and connection["database"] != name:
         raise ValueError(f"The database file belongs to {name!r}.")
     return {**connection, "type": kind, "database": name}, connector.shared_file

@@ -33,6 +33,7 @@ Example
 
 from __future__ import annotations
 
+import logging
 import time
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Optional
@@ -134,6 +135,8 @@ class SQLDatabase(ABC):
     #: :func:`auto_ontology.catalog.extract.create_dataframe`, so every
     #: connector honours it without implementing anything.
     table_filter: "TableFilter | None" = None
+    # The registry manages the lifetime of cached handles.
+    _cache_owned: bool = False
     # Assigned by the registry for a saved file configuration.
     file_revision: str | None = None
     shared_file: SharedFile | None = None
@@ -284,6 +287,17 @@ class SQLDatabase(ABC):
     @abstractmethod
     def close(self) -> None:
         """Release any resources held by this connector."""
+
+    def __del__(self) -> None:
+        # Shared handles can outlive their cache entry when a caller retains one.
+        # Context-managed and per-request connectors keep their existing ownership.
+        if self._cache_owned:
+            try:
+                self.close()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Failed to close a retired cached connector"
+                )
 
     def __enter__(self) -> "SQLDatabase":
         return self

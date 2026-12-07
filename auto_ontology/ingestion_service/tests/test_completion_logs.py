@@ -420,8 +420,7 @@ def _patch_data_scheduler(
     import auto_ontology.ingestion_service.data_scheduler as mod
 
     monkeypatch.setattr(mod, "retry_detached_resets", lambda: None)
-    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_ingestion_connectors", lambda: connectors)
+    monkeypatch.setattr(mod, "get_ingestion_connectors", lambda *, refresh: connectors)
 
     def run_successfully(connector: _Connector, *, scheduled: bool) -> bool:
         assert scheduled
