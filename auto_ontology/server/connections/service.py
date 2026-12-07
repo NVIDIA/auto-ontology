@@ -125,7 +125,10 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
     scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
-    if connection.get("type") == "oracle" and not schemas:
+    # Read the type the way ``build_connection_string`` does: the create path
+    # stores it as sent, so ``"Oracle"`` is a valid Oracle connection too.
+    connection_type = str(connection.get("type") or "").strip().lower()
+    if connection_type == "oracle" and not schemas:
         user = str(connection.get("user") or "").strip()
         if not user.startswith('"'):
             user = user.upper()

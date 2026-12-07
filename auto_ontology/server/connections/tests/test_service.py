@@ -314,6 +314,9 @@ def _oracle_connection(**overrides: object) -> dict[str, object]:
         ({}, {"user": "hr"}, False),
         ({}, {"user": '"hr"'}, True),
         ({}, {"password": "rotated"}, False),
+        # The create path stores the type as sent; the factory reads it
+        # case-insensitively, so this is still an Oracle connection.
+        ({"type": "Oracle"}, {"user": "SALES"}, True),
         # With an allowlist the user no longer decides what is ingested.
         ({"schemas": ["HR"]}, {"user": "SALES"}, False),
     ],
