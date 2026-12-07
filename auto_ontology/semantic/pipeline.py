@@ -171,7 +171,6 @@ def compile_semantic_layer(
     *,
     domain_summary: DomainSummary | None = None,
     embedder: SemanticEmbedder | None = None,
-    probe_source_data: bool = True,
 ) -> int:
     """Run full taxonomy compilation over every table in the store.
 
@@ -179,9 +178,6 @@ def compile_semantic_layer(
     extraction run concurrently). Term commits run in canonical table order,
     making ownership of an unqualified colliding name deterministic while
     leaving the expensive LLM work parallel.
-
-    *probe_source_data* False forces every flag that reads source values off
-    for this run, so no table is sampled or probed.
 
     Returns the number of tables compiled. A table that raises does not stop
     the others; once every table has run, :class:`TableCompilationError` is
@@ -229,16 +225,6 @@ def compile_semantic_layer(
     is_profile_uniqueness = is_flag_enabled("data_profiling_enabled")
     is_capture_sample_values = is_flag_enabled("columns_sample_values_enabled")
     is_detect_date_formats = is_flag_enabled("date_time_format_detection_enabled")
-    if not probe_source_data:
-        logger.info(
-            "probe_source_data is off — no value sampling, DISTINCT or "
-            "key-value probes against the source this run"
-        )
-        is_probe_distinct_values = False
-        is_probe_key_values = False
-        is_profile_uniqueness = False
-        is_capture_sample_values = False
-        is_detect_date_formats = False
     if is_generate_descriptions:
         logger.info(
             "description_generation is on — writing LLM descriptions for "

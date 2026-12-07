@@ -63,14 +63,8 @@ def run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
-    probe_source_data: bool = True,
 ) -> int:
     """Compile semantic taxonomy, embed all nodes into the VDB, then resolve FK edges.
-
-    *probe_source_data* False keeps the pass off the source database: no value
-    sampling, DISTINCT probes or semantic FK value checks, whatever the
-    settings say. A caller charged per source query (BIRD-Interact) turns it
-    off. Semantic FKs are still inferred, from names and meanings alone.
 
     Returns the number of tables processed. Raises
     :class:`~auto_ontology.semantic.pipeline.TableCompilationError` when any
@@ -78,18 +72,13 @@ def run_semantic_compilation(
     compile.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(
-            database_name,
-            domain_summary=domain_summary,
-            probe_source_data=probe_source_data,
-        )
+        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
 
 
 def _run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
-    probe_source_data: bool = True,
 ) -> int:
     """Body of :func:`run_semantic_compilation`, run under the concurrency bound."""
     summary = domain_summary or load_domain_summary(database_name)
@@ -114,7 +103,6 @@ def _run_semantic_compilation(
             database_name,
             domain_summary=summary,
             embedder=embedder,
-            probe_source_data=probe_source_data,
         )
     except TableCompilationError as exc:
         table_failure = exc
@@ -169,9 +157,7 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
-        fk_count = resolve_semantic_fks(
-            database_name, validate_with_source=probe_source_data
-        )
+        fk_count = resolve_semantic_fks(database_name)
         logger.info("Semantic FK edges created: %d", fk_count)
 
         later_stage = "unmatched FK attachment"

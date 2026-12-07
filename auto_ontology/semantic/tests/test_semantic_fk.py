@@ -1516,11 +1516,7 @@ def test_resolution_always_normalizes_join_defaults() -> None:
 
 
 def _run_inferred_resolution(
-    *,
-    join_ok: bool,
-    prevented: bool = False,
-    guard_ok: bool = True,
-    validate_with_source: bool = True,
+    *, join_ok: bool, prevented: bool = False, guard_ok: bool = True
 ) -> tuple[int, MagicMock, MagicMock, MagicMock]:
     candidates = [{"id": "col-1", "name": "customer_ref", "table_name": "orders"}]
     with (
@@ -1567,9 +1563,7 @@ def _run_inferred_resolution(
             return_value=[],
         ),
     ):
-        created = semantic_fk.resolve_semantic_fks(
-            "database", validate_with_source=validate_with_source
-        )
+        created = semantic_fk.resolve_semantic_fks("database")
     return created, resolve_connector, join, merge
 
 
@@ -1600,17 +1594,6 @@ def test_inferred_fk_is_dropped_when_the_coincidence_guard_rejects_it() -> None:
 def test_prevented_db_queries_store_the_pick_without_validation() -> None:
     created, resolve_connector, join, merge = _run_inferred_resolution(
         join_ok=False, prevented=True
-    )
-
-    assert created == 1
-    resolve_connector.assert_not_called()
-    join.assert_not_called()
-    merge.assert_called_once_with("col-1", "attr")
-
-
-def test_a_caller_can_skip_source_validation_with_the_flag_on() -> None:
-    created, resolve_connector, join, merge = _run_inferred_resolution(
-        join_ok=False, validate_with_source=False
     )
 
     assert created == 1
