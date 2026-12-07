@@ -365,6 +365,28 @@ def test_a_capped_count_backs_the_pick_but_not_its_chance_check(
     beats.assert_not_called()
 
 
+def test_a_pick_backed_by_a_capped_count_records_no_containment() -> None:
+    keys = _keys([_key_row("player-id", "table-2", [f"aa{i:02d}" for i in range(20)])])
+    values = ["actama99", "adairbi99"]
+    trace = semantic_fk._Trace()
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        return_value=semantic_fk._Counts(950, 1000, complete=False),
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column(values),
+            values,
+            [_hit("player-id", "table-2")],
+            "player-id",
+            keys,
+            trace=trace,
+        )
+
+    assert selected == "player-id"
+    assert trace.method == "value_confirmed"
+    assert trace.containment is None
+
+
 def test_pick_beyond_the_stored_values_is_decided_by_the_full_columns() -> None:
     """``manager.player_id`` starts after ``player.player_id``'s 20 lowest ids."""
     key_values = [f"aa{i:02d}" for i in range(20)]

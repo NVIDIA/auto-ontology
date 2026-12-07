@@ -737,7 +737,7 @@ class _Trace:
         hits: list[dict[str, Any]],
         attribute_id: str,
         selected: str | None,
-        share: float,
+        share: float | None,
     ) -> None:
         self.method = "value_confirmed"
         self.containment = share
@@ -964,7 +964,9 @@ def _confirm_by_values(
                 full * 100,
             )
         if trace is not None:
-            trace.confirmed(hits, attribute_id, selected, full)
+            # A capped count's share is over an arbitrary subset of the values.
+            share = full if counts and counts.complete else None
+            trace.confirmed(hits, attribute_id, selected, share)
         return attribute_id
     if selected:
         logger.info(
