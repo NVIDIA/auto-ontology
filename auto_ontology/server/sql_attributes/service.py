@@ -25,7 +25,7 @@ from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.sql_attribute_reviews import (
     lock_review_target,
     record_review,
-    review_source,
+    review_sources,
 )
 from auto_ontology.dal.sql_attributes import (
     SqlAttributeExpressionConflict,
@@ -214,9 +214,17 @@ def _reembed_sql_attribute(attr_id: str, database_name: str | None) -> None:
 
 def _validate_for_review(attr_id: str, expression: str | None) -> tuple[str, Any]:
     """Parse the saved SQL against its source; kept outside the review lock."""
-    if not expression or (source := review_source(attr_id, expression)) is None:
+    sources = review_sources(attr_id, expression) if expression else []
+    if len(sources) > 1:
+        raise ValueError(
+            "The same SQL text is linked to tables in more than one source "
+            f"({', '.join(name for name, _ in sources)}), so the source to "
+            "review it against is ambiguous. Change the SQL text, for example "
+            "by qualifying its tables with their schema, then certify it again."
+        )
+    if not sources:
         raise ValueError("Review requires SQL linked to one catalog source")
-    database_name, dialect = source
+    [(database_name, dialect)] = sources
     query = validate_sql(
         expression,
         [dialect] if dialect else get_dialects(database_name),

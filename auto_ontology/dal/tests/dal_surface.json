@@ -213,7 +213,7 @@
     "mark_incompatible_reviews": "(database_name: str) -> list[str]",
     "mark_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
     "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]) -> None",
-    "review_source": "(attr_id: str, expression: str) -> tuple[str, str | None] | None",
+    "review_sources": "(attr_id: str, expression: str) -> list[tuple[str, str | None]]",
     "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
     "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },

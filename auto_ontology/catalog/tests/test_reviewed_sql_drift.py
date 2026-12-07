@@ -483,6 +483,29 @@ def test_certifying_refuses_sql_that_names_a_table_the_catalog_lacks(
     assert {b["table_name"] for b in _last_review(with_cte)["bindings"]} == {"orders"}
 
 
+def test_certifying_sql_shared_by_two_sources_names_both(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    ddl = """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
+    """
+    shop = _sqlite_copy(None, tmp_path / f"{world.prefix}_shop.sqlite", "shop", ddl)
+    depot = _sqlite_copy(None, tmp_path / f"{world.prefix}_depot.sqlite", "depot", ddl)
+    world.sources.extend([shop, depot])
+    for source in world.sources:
+        ingest_catalog(source)
+    shared = "SELECT COUNT(*) FROM orders"
+    world.create(depot, "orders", "Depot orders", shared)
+    target = world.create(shop, "orders", "Shop orders", shared)
+
+    with pytest.raises(ValueError, match="more than one source") as refused:
+        service.update_sql_attribute(attr_id=target, certified=True)
+    assert shop.database_name in str(refused.value)
+    assert depot.database_name in str(refused.value)
+    assert _status(target) == "pending"
+
+
 def test_postgres_retype_reports_conflict_before_warehouse_error(
     world: ReviewWorld, datasets: Path | None
 ) -> None:

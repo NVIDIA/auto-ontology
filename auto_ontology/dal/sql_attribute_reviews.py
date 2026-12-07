@@ -53,9 +53,11 @@ def expression_hash(sql: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def review_source(attr_id: str, expression: str) -> tuple[str, str | None] | None:
-    """Resolve the saved statement's source, not the owning Term's source.
+def review_sources(attr_id: str, expression: str) -> list[tuple[str, str | None]]:
+    """The saved statement's candidate sources, not the owning Term's source.
 
+    Statements are shared by text across sources, so another source's query
+    history can link the same row and yield more than one candidate.
     A source reset cascades away the statement's table links, so without them
     this falls back to the live source the last review was recorded against,
     matched by name because a re-ingested source gets a new id.
@@ -83,7 +85,7 @@ def review_source(attr_id: str, expression: str) -> tuple[str, str | None] | Non
             )
             .where(_review.c.attribute_id == attr_id)
         )
-    return (rows[0]["name"], rows[0]["dialect"]) if len(rows) == 1 else None
+    return sorted((row["name"], row["dialect"]) for row in rows)
 
 
 def lock_review_target(attr_id: str) -> dict[str, Any] | None:
