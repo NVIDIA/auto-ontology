@@ -83,8 +83,9 @@ _LABELS = [Labels.TABLE, Labels.COLUMN]
 @dataclass(frozen=True)
 class EmbedDiff:
     to_embed: list[dict[str, Any]]
-    #: Ids whose existing rows must go: changed ones, ahead of the replacement.
-    replaced: set[str]
+    #: Changed nodes, mapped to the ids of the stored rows that were read for
+    #: them: exactly the rows to delete once the replacement is written.
+    replaced: dict[str, list[str]]
     #: Ids of rows whose node is no longer in the catalog.
     removed: set[str]
     unchanged: int
@@ -97,7 +98,7 @@ def _row_id(row: dict[str, Any]) -> str | None:
 
 def diff_rows(
     wanted: list[dict[str, Any]],
-    stored: dict[str, list[tuple[str, str | None]]],
+    stored: dict[str, list[tuple[str, str | None, str]]],
     embed_model: str,
     *,
     force: bool = False,
@@ -107,7 +108,7 @@ def diff_rows(
     With *force* every wanted row is embedded, and replaces its stored one.
     """
     to_embed: list[dict[str, Any]] = []
-    replaced: set[str] = set()
+    replaced: dict[str, list[str]] = {}
     unchanged = 0
     seen: set[str] = set()
 
@@ -124,11 +125,11 @@ def diff_rows(
         # docstring for why that can re-embed unchanged columns every run.
         text = str(row.get("text", "")).strip()
         clean = len(existing) == 1 and (existing[0][0] or "").strip() == text
-        current = all(model in (None, embed_model) for _, model in existing)
+        current = all(model in (None, embed_model) for _, model, _ in existing)
         if clean and current and not force:
             unchanged += 1
             continue
-        replaced.add(node_id)
+        replaced[node_id] = [row_id for _, _, row_id in existing]
         to_embed.append(row)
 
     return EmbedDiff(
@@ -159,19 +160,33 @@ def _database_lock(database_name: str) -> Iterator[None]:
         yield
 
 
+class IncompleteSyncError(RuntimeError):
+    """Some rows that needed embedding were not written."""
+
+
 def sync_catalog_embeddings(
-    database_name: str, params: EmbedParams, *, force: bool = False
+    database_name: str,
+    params: EmbedParams,
+    *,
+    force: bool = False,
+    strict: bool = False,
 ) -> int:
     """Embed what changed in *database_name*'s catalog; returns rows written.
 
     With *force*, re-embed every row regardless: the way to rebuild the vectors
     under a new embedding model without touching the catalog.
+
+    The embed step skips a chunk it cannot embed rather than failing the run, so
+    an ordinary ingest finishes with those rows still to do -- the next one picks
+    them up. With *strict*, that is an :class:`IncompleteSyncError` instead, for a
+    caller that reports completion (the rebuild command): written rows alone say
+    nothing about the ones that were not.
     """
     with _database_lock(database_name):
-        return _sync(database_name, params, force=force)
+        return _sync(database_name, params, force=force, strict=strict)
 
 
-def _sync(database_name: str, params: EmbedParams, *, force: bool) -> int:
+def _sync(database_name: str, params: EmbedParams, *, force: bool, strict: bool) -> int:
     tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
     if tables_df.empty:
         # An empty catalog is a failed or empty extract far more often than a
@@ -232,11 +247,22 @@ def _sync(database_name: str, params: EmbedParams, *, force: bool) -> int:
         # the new row the id that delete_superseded keeps.
         written += vdb.run(records, upsert=True)
         vdb.delete_superseded(
-            [
-                str(r["metadata"]["id"])
-                for r in records[0]
-                if str(r["metadata"]["id"]) in diff.replaced
-            ]
+            {
+                node_id: diff.replaced[node_id]
+                for node_id in (str(r["metadata"]["id"]) for r in records[0])
+                if node_id in diff.replaced
+            }
         )
+
+    if written < len(diff.to_embed):
+        message = (
+            f"{len(diff.to_embed) - written} of {len(diff.to_embed)} row(s) of "
+            f"{database_name} were not embedded"
+        )
+        if strict:
+            raise IncompleteSyncError(message)
+        # New and changed rows come up again on the next sync. A row re-embedded
+        # only because of *force* does not: its old vector still matches.
+        logger.warning("%s; new or changed rows are retried on the next sync", message)
 
     return written

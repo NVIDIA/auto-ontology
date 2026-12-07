@@ -24,7 +24,7 @@ def _row(node_id: str, text: str) -> dict[str, Any]:
 
 
 def test_unchanged_rows_are_skipped() -> None:
-    diff = diff_rows([_row("a", "t")], {"a": [("t", MODEL)]}, MODEL)
+    diff = diff_rows([_row("a", "t")], {"a": [("t", MODEL, "row-t")]}, MODEL)
 
     assert diff.to_embed == []
     assert diff.unchanged == 1
@@ -34,18 +34,19 @@ def test_new_row_is_embedded_without_a_replacement() -> None:
     diff = diff_rows([_row("a", "t")], {}, MODEL)
 
     assert [r["metadata"]["id"] for r in diff.to_embed] == ["a"]
-    assert diff.replaced == set()
+    assert diff.replaced == {}
 
 
 def test_changed_text_is_embedded_and_replaces_the_old_row() -> None:
-    diff = diff_rows([_row("a", "new")], {"a": [("old", MODEL)]}, MODEL)
+    diff = diff_rows([_row("a", "new")], {"a": [("old", MODEL, "row-old")]}, MODEL)
 
     assert [r["metadata"]["id"] for r in diff.to_embed] == ["a"]
-    assert diff.replaced == {"a"}
+    # The exact stored row that was read, so only it is deleted afterwards.
+    assert diff.replaced == {"a": ["row-old"]}
 
 
 def test_rows_gone_from_the_catalog_are_removed() -> None:
-    stored = {"a": [("t", MODEL)], "b": [("x", MODEL)]}
+    stored = {"a": [("t", MODEL, "row-t")], "b": [("x", MODEL, "row-x")]}
 
     diff = diff_rows([_row("a", "t")], stored, MODEL)
 
@@ -54,19 +55,21 @@ def test_rows_gone_from_the_catalog_are_removed() -> None:
 
 
 def test_duplicate_stored_rows_are_replaced_by_one() -> None:
-    diff = diff_rows([_row("a", "t")], {"a": [("t", MODEL), ("t", MODEL)]}, MODEL)
+    diff = diff_rows(
+        [_row("a", "t")], {"a": [("t", MODEL, "r1"), ("t", MODEL, "r2")]}, MODEL
+    )
 
-    assert diff.replaced == {"a"}
+    assert diff.replaced == {"a": ["r1", "r2"]}
 
 
 def test_other_embedding_model_forces_a_re_embed() -> None:
-    diff = diff_rows([_row("a", "t")], {"a": [("t", "embed-v0")]}, MODEL)
+    diff = diff_rows([_row("a", "t")], {"a": [("t", "embed-v0", "row-t")]}, MODEL)
 
-    assert diff.replaced == {"a"}
+    assert diff.replaced == {"a": ["row-t"]}
 
 
 def test_unstamped_rows_count_as_current() -> None:
-    diff = diff_rows([_row("a", "t")], {"a": [("t", None)]}, MODEL)
+    diff = diff_rows([_row("a", "t")], {"a": [("t", None, "row-t")]}, MODEL)
 
     assert diff.unchanged == 1
 
@@ -75,7 +78,7 @@ class _Vdb:
     def __init__(self, stored: dict[str, list[tuple[str, str | None]]]) -> None:
         self.stored = stored
         self.deleted: list[list[str]] = []
-        self.superseded: list[list[str]] = []
+        self.superseded: list[dict[str, list[str]]] = []
         self.order: list[str] = []
         self.written: list[str] = []
 
@@ -86,10 +89,10 @@ class _Vdb:
         self.deleted.append(list(ids))
         return len(ids)
 
-    def delete_superseded(self, ids: list[str]) -> int:
+    def delete_superseded(self, old_rows: dict[str, list[str]]) -> int:
         self.order.append("delete")
-        self.superseded.append(list(ids))
-        return len(ids)
+        self.superseded.append(old_rows)
+        return len(old_rows)
 
     def run(self, records: list, *, upsert: bool = False) -> int:
         assert upsert, "a changed row is replaced through an upsert"
@@ -130,7 +133,10 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     frames = _frames()
     monkeypatch.setattr(mod, "fetch_tables_and_columns_by_database", lambda db: frames)
     rows = CatalogEmbeddingRowsOp(database_name="db").process(frames)
-    return {r["metadata"]["id"]: [(r["text"], MODEL)] for r in rows.to_dict("records")}
+    return {
+        r["metadata"]["id"]: [(r["text"], MODEL, "row-" + r["metadata"]["id"])]
+        for r in rows.to_dict("records")
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -177,8 +183,10 @@ def test_nothing_is_embedded_when_the_catalog_is_unchanged(
 def test_a_changed_column_re_embeds_it_and_its_table_only(
     catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    catalog["c1"] = [("a column that used to read differently", MODEL)]
-    catalog["t1"] = [("a table that listed the old column", MODEL)]
+    catalog["c1"] = [
+        ("a column that used to read differently", MODEL, "row-a-column-tha")
+    ]
+    catalog["t1"] = [("a table that listed the old column", MODEL, "row-a-table-that")]
     vdb = _Vdb(catalog)
     _use(monkeypatch, vdb)
     _embed_everything(monkeypatch)
@@ -194,7 +202,7 @@ def test_a_changed_column_re_embeds_it_and_its_table_only(
 def test_dropped_nodes_are_deleted(
     catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    catalog["gone"] = [("x", MODEL)]
+    catalog["gone"] = [("x", MODEL, "row-x")]
     vdb = _Vdb(catalog)
     _use(monkeypatch, vdb)
     _embed_everything(monkeypatch)
@@ -208,8 +216,8 @@ def test_dropped_nodes_are_deleted_before_anything_is_embedded(
     catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A run interrupted mid-embed must not leave vectors of gone nodes behind."""
-    catalog["gone"] = [("x", MODEL)]
-    catalog["c1"] = [("old", MODEL)]
+    catalog["gone"] = [("x", MODEL, "row-x")]
+    catalog["c1"] = [("old", MODEL, "row-old")]
     vdb = _Vdb(catalog)
     _use(monkeypatch, vdb)
 
@@ -228,7 +236,7 @@ def test_dropped_nodes_are_deleted_before_anything_is_embedded(
 def test_a_failed_embed_leaves_the_old_rows(
     catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    catalog["c1"] = [("old", MODEL)]
+    catalog["c1"] = [("old", MODEL, "row-old")]
     vdb = _Vdb(catalog)
     _use(monkeypatch, vdb)
     # Every row comes back without an embedding.
@@ -312,12 +320,12 @@ def test_a_node_built_twice_is_embedded_once(
 
 
 def test_force_re_embeds_rows_that_have_not_changed() -> None:
-    stored = {"a": [("t", MODEL)], "b": [("x", MODEL)]}
+    stored = {"a": [("t", MODEL, "row-t")], "b": [("x", MODEL, "row-x")]}
 
     diff = diff_rows([_row("a", "t")], stored, MODEL, force=True)
 
     assert [r["metadata"]["id"] for r in diff.to_embed] == ["a"]
-    assert diff.replaced == {"a"}
+    assert diff.replaced == {"a": ["row-t"]}
     assert diff.unchanged == 0
     # Forcing rebuilds what exists; a node that is gone is still just removed.
     assert diff.removed == {"b"}
@@ -334,3 +342,68 @@ def test_force_re_embeds_the_whole_catalog(
 
     assert written == len(catalog)
     assert sorted(vdb.superseded[0]) == sorted(catalog)
+
+
+def test_only_the_rows_that_were_read_are_deleted_after_the_replacement(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row another writer added for the node meanwhile is not one of them."""
+    catalog["c1"] = [("old", MODEL, "row-read-by-the-sync")]
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    mod.sync_catalog_embeddings("db", _params())
+
+    assert vdb.superseded == [{"c1": ["row-read-by-the-sync"]}]
+
+
+def test_an_incomplete_sync_is_an_error_only_when_asked_to_be(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vdb = _Vdb({})
+    _use(monkeypatch, vdb)
+    # Nothing comes back embedded, so no row is written.
+    monkeypatch.setattr(
+        mod, "batch_embed_chunks", lambda rows, params, label="": iter(())
+    )
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+    with pytest.raises(mod.IncompleteSyncError, match="were not embedded"):
+        mod.sync_catalog_embeddings("db", _params(), strict=True)
+
+
+def test_a_complete_strict_sync_is_not_an_error(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vdb = _Vdb({})
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    assert mod.sync_catalog_embeddings("db", _params(), strict=True) > 0
+
+
+def test_the_sync_runs_inside_the_lock_and_passes_force_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the lock a second sync can delete a node the first just added."""
+    events: list[Any] = []
+
+    class _Lock:
+        def __enter__(self) -> None:
+            events.append("enter")
+
+        def __exit__(self, *exc: Any) -> None:
+            events.append("exit")
+
+    def sync(database_name: str, params: Any, *, force: bool, strict: bool) -> int:
+        events.append(("sync", database_name, force, strict))
+        return 7
+
+    monkeypatch.setattr(mod, "_database_lock", lambda database_name: _Lock())
+    monkeypatch.setattr(mod, "_sync", sync)
+
+    written = mod.sync_catalog_embeddings("db", _params(), force=True)
+
+    assert written == 7
+    assert events == ["enter", ("sync", "db", True, False), "exit"]

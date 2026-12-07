@@ -34,11 +34,20 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
 
     from auto_ontology.utils import get_embed_params
-    from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
-
-    written = sync_catalog_embeddings(
-        args.database_name, get_embed_params(), force=args.force
+    from auto_ontology.utils.catalog_embed_sync import (
+        IncompleteSyncError,
+        sync_catalog_embeddings,
     )
+
+    try:
+        written = sync_catalog_embeddings(
+            args.database_name, get_embed_params(), force=args.force, strict=True
+        )
+    except IncompleteSyncError as exc:
+        # Not a success: the skipped rows still carry their old vectors, and
+        # without --force they would look current, so the retry needs it too.
+        again = " Run it again with --force." if args.force else " Run it again."
+        raise SystemExit(f"Incomplete: {exc}.{again}") from exc
     print(f"{written} row(s) written for {args.database_name}")
 
 

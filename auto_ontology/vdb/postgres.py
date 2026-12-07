@@ -527,13 +527,15 @@ class PostgresVDB:
 
     def fetch_rows_for_diff(
         self, database_name: str, labels: list[str]
-    ) -> dict[str, list[tuple[str, str | None]]]:
-        """``{metadata id: [(content, embed_model), ...]}`` for a database's rows.
+    ) -> dict[str, list[tuple[str, str | None, str]]]:
+        """``{metadata id: [(content, embed_model, row id), ...]}`` for a database.
 
         One entry per stored row, so an id with more than one row -- left by an
         interrupted run -- shows as a list longer than one and can be told apart
         from a clean row. ``embed_model`` is ``None`` for rows written before the
-        marker existed. Empty when the collection table does not exist yet.
+        marker existed. The row id names exactly the version that was read, which
+        is what :meth:`delete_superseded` removes. Empty when the collection table
+        does not exist yet.
         """
         if not self._table_exists():
             return {}
@@ -545,7 +547,8 @@ class PostgresVDB:
                         """
                         SELECT langchain_metadata ->> 'id',
                                {content},
-                               langchain_metadata ->> 'embed_model'
+                               langchain_metadata ->> 'embed_model',
+                               langchain_id::text
                         FROM {table}
                         WHERE {database} = %s AND {label} = ANY(%s)
                         """
@@ -557,10 +560,12 @@ class PostgresVDB:
                     ),
                     (database_name, list(labels)),
                 )
-                rows: dict[str, list[tuple[str, str | None]]] = {}
-                for node_id, content, embed_model in cur.fetchall():
+                rows: dict[str, list[tuple[str, str | None, str]]] = {}
+                for node_id, content, embed_model, row_id in cur.fetchall():
                     if node_id is not None:
-                        rows.setdefault(node_id, []).append((content, embed_model))
+                        rows.setdefault(node_id, []).append(
+                            (content, embed_model, row_id)
+                        )
                 return rows
 
     def delete_by_ids(self, node_ids: list[str], batch_size: int = 1000) -> int:
@@ -596,42 +601,52 @@ class PostgresVDB:
         )
         return deleted
 
-    def delete_superseded(self, node_ids: list[str], batch_size: int = 1000) -> int:
-        """Delete every row of *node_ids* except the one an upsert writes for it.
+    def delete_superseded(
+        self, old_rows: dict[str, list[str]], batch_size: int = 1000
+    ) -> int:
+        """Delete the given old rows of each node, sparing the row an upsert wrote.
 
-        The counterpart of ``run(..., upsert=True)`` for replacing a row without
-        a window in which the node has none: write the new row first, then drop
-        the older copies. The row an upsert writes has the id :func:`_row_id`
-        derives from the node id; rows written before upserts existed have
-        random ids, so everything else under the node id is the old copy.
+        *old_rows* maps a node id to the ids of the rows that were read for it
+        before the replacement was written (:meth:`fetch_rows_for_diff`). Only
+        those exact rows go, never "everything else under the node id": a writer
+        that appended its own row for the node in the meantime has made the node's
+        newer vector, and deleting it would leave the node with none.
+
+        The row an upsert writes has the id :func:`_row_id` derives from the node
+        id, and an earlier upsert's row has that same id, so it is kept even when
+        it is among the rows read.
         """
-        if not node_ids or not self._table_exists():
+        pairs = [
+            (node_id, row_id) for node_id, rows in old_rows.items() for row_id in rows
+        ]
+        if not pairs or not self._table_exists():
             return 0
 
         deleted = 0
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
-                for start in range(0, len(node_ids), batch_size):
-                    batch = list(node_ids[start : start + batch_size])
-                    keep = [str(_row_id({"id": node_id})) for node_id in batch]
+                for start in range(0, len(pairs), batch_size):
+                    batch = pairs[start : start + batch_size]
+                    old = [row_id for _, row_id in batch]
+                    keep = [str(_row_id({"id": node_id})) for node_id, _ in batch]
                     cur.execute(
                         sql.SQL(
                             """
                             DELETE FROM {table}
-                            WHERE langchain_metadata ->> 'id' = ANY(%s)
+                            WHERE langchain_id::text = ANY(%s)
                               AND langchain_id::text <> ALL(%s)
                             """
                         ).format(
                             table=sql.Identifier(self.schema_name, self.collection_name)
                         ),
-                        (batch, keep),
+                        (old, keep),
                     )
                     deleted += cur.rowcount
         logger.info(
-            "PostgresVDB.delete_superseded: deleted %d old rows from %s for %d id(s)",
+            "PostgresVDB.delete_superseded: deleted %d old rows from %s for %d node(s)",
             deleted,
             self.collection_name,
-            len(node_ids),
+            len(old_rows),
         )
         return deleted
 
