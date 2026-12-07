@@ -114,7 +114,7 @@ const LABEL_COLOR_DARK = '#f0f0f3';
 // Matches the `bg-surface-header`/`` canvas backdrop set by
 // `ExplorationData.tsx`, so dimmed nodes below can be pre-mixed toward it.
 const CANVAS_BACKGROUND_LIGHT = '#f5f7f9';
-const CANVAS_BACKGROUND_DARK = '#0b0b0d';
+const CANVAS_BACKGROUND_DARK = '#121214';
 
 // Matches the light/dark surface colors used by HoverNodeCard and other
 // panels (`bg-surface-default` / ``), so Sigma's own hover label

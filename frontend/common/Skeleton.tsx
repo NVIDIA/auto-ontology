@@ -6,7 +6,7 @@ import { SkeletonVariant } from '@/enums/skeleton';
 
 /**
  * Skeleton blocks follow the design system's "Skeleton" loaders: pill-shaped bars (20px radius)
- * filled with the system surface (`--color-surface-system`, #f5f7f9 light / #0b0b0d dark), set on
+ * filled with the system surface (`--color-surface-system`, #f5f7f9 light / #121214 dark), set on
  * cards that use the default surface and the backdrop shadow.
  */
 type SkeletonBlockProps = {

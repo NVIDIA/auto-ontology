@@ -204,11 +204,11 @@
 	--color-link: #589bf2;
 	--color-link-hover: #80bfff;
 
-	--color-surface-system: #0b0b0d;
+	--color-surface-system: #121214;
 	--color-surface-notification: #1b1b1d;
 	--color-surface-default: #202026;
 	--color-surface-code: #0d0d0f;
-	--color-surface-text-edit: rgb(120 170 235 / 0.12);
+	--color-surface-text-edit: rgb(155 189 190 / 0.12);
 	--color-surface-popup: #2a2a31;
 
 	--color-surface-header: #27272e;
