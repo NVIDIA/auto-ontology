@@ -9,15 +9,13 @@ from typing import Generator
 from langchain_core.messages import HumanMessage
 
 from auto_ontology.retrieval.text_to_sql.pipeline import create_steps, run_steps
+from auto_ontology.infra import feature_flags
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_target_database_name,
 )
 from auto_ontology.retrieval.text_to_sql.node_labels import NODE_LABELS
 from auto_ontology.retrieval.text_to_sql.react.agent import STEP_NAME as REACT_STEP
-from auto_ontology.retrieval.text_to_sql.react.config import (
-    prediction_enabled,
-    submit_tool_enabled,
-)
+from auto_ontology.retrieval.text_to_sql.react.config import submit_tool_enabled
 from auto_ontology.retrieval.text_to_sql.react.prompts import custom_prompts_section
 from auto_ontology.retrieval.text_to_sql.state import (
     AgentState,
@@ -91,10 +89,12 @@ def _build_state(payload: AgentRequest) -> AgentState:
         )
 
     prediction_override = payload.get("prediction")
-    if prediction_override is True and not prediction_enabled():
+    if prediction_override is True and not feature_flags.is_flag_enabled(
+        "kumo_prediction_enabled"
+    ):
         raise ValueError(
             "prediction=true was requested but the prediction flow is not "
-            "configured on this deployment (KUMO_RFM_API_URL is unset)."
+            "enabled on this deployment (the kumo_prediction_enabled flag is off)."
         )
 
     initial_path_state = dict(payload.get("path_state") or {})

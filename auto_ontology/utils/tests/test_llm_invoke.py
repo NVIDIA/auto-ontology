@@ -78,6 +78,22 @@ def test_a_client_exposing_model_instead_of_model_name_still_matches() -> None:
     assert _structured_output_kwargs(_AltModel())["tool_choice"] is None
 
 
+def test_chatnvidia_client_gets_the_configured_timeout(monkeypatch: Any) -> None:
+    # ChatNVIDIA sends its own timeout (default 60 s) with every request, so
+    # LLM_INVOKE_TIMEOUT_S only takes effect if it is passed to the client.
+    monkeypatch.setattr(llm_invoke, "LLM_INVOKE_TIMEOUT_S", 321)
+
+    client = llm_invoke._build_client(
+        model="nvidia/some-model",
+        api_key="nvapi-test",
+        base_url="http://localhost:9/v1",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert client._client.timeout == 321
+
+
 def _interleaved() -> list[BaseMessage]:
     """An interleaved shape: system, user, system, system, user."""
     return [

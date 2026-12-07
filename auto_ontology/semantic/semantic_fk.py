@@ -45,9 +45,9 @@ Algorithm
       stored only when an LLM shown names and descriptions, but no values,
       judges that the column refers to the target.
 
-``PREVENT_SEMANTIC_FK_DB_QUERIES`` turns off everything that queries the
-warehouse — on-demand probes, the value-only fallback, the join check and the
-coincidence guard — leaving the LLM's vector-search pick unconfirmed.
+Turning the ``semantic_fk_validation_enabled`` flag off turns off everything that
+queries the warehouse — on-demand probes, the value-only fallback, the join check
+and the coincidence guard — leaving the LLM's vector-search pick unconfirmed.
 """
 
 from __future__ import annotations
@@ -74,13 +74,14 @@ from auto_ontology.dal.attributes import (
     find_column_attribute_by_column_id,
     find_unlinked_fk_columns,
     merge_semantic_fk,
-    set_semantic_fk_join_default,
+    not_useful_column_ids,
+    set_semantic_fk_join_defaults,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
-from auto_ontology.infra.feature_flags import is_semantic_fk_db_query_prevented
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
@@ -92,12 +93,11 @@ from auto_ontology.semantic.visit_enter import (
     execute_capped,
     probe_ascending_distinct_values,
 )
-from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.utils.embedding import get_embed_params
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
 )
-from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.utils.sample_values import (
     parse_sample_values,
@@ -112,9 +112,6 @@ from auto_ontology.vdb import get_semantic_vdb
 
 logger = logging.getLogger(__name__)
 
-_EMBED_ENDPOINT = resolve("EMBED", "ENDPOINT")
-_EMBED_MODEL = resolve("EMBED", "MODEL")
-_NVIDIA_API_KEY = resolve("EMBED", "API_KEY")
 _WORKERS = 2
 _SYSTEM_PROMPT = """\
 You are a database schema expert. You will be given a foreign-key column \
@@ -191,12 +188,12 @@ winner, a captain, a manager) can still point at the entity that plays the role.
 
 _JOIN_DEFAULT_SYSTEM_PROMPT = """\
 You are choosing the default foreign-key relationship used to join two database
-tables. Several columns on the same source table reference the same target column,
-but each column can represent a different business role.
+tables. Several relationships connect the same pair of tables, in either direction,
+and each can represent a different business role.
 
 Choose the relationship that most naturally represents an unqualified join between
-the source and target tables. Return exactly one supplied source_column_id. Return
-null only when the schema context is genuinely insufficient. Never invent an ID.
+the two tables. Return exactly one supplied relationship_id. Return null only when
+the schema context is genuinely insufficient. Never invent an ID.
 """
 
 
@@ -220,6 +217,30 @@ def _resolve_semantic_fks(database_name: str) -> int:
     pii = pii_tagged_column_ids([col["id"] for col in candidates])
     for col in candidates:
         col["is_pii"] = col["id"] in pii
+    # A declared FK into a not-useful column is not re-pointed at a guessed
+    # target; the column stays unlinked and is attached as a plain attribute.
+    not_useful_targets = not_useful_column_ids(
+        [col["fk_target_col_id"] for col in candidates if col.get("fk_target_col_id")]
+    )
+    if not_useful_targets:
+        skipped = [
+            col
+            for col in candidates
+            if col.get("fk_target_col_id") in not_useful_targets
+        ]
+        logger.info(
+            "resolve_semantic_fks: %d declared FK(s) point at a not-useful "
+            "column — no semantic FK: %s",
+            len(skipped),
+            [f"{col.get('table_name')}.{col.get('name')}" for col in skipped],
+        )
+        candidates = [
+            col
+            for col in candidates
+            if col.get("fk_target_col_id") not in not_useful_targets
+        ]
+        if not candidates:
+            return 0
 
     logger.info(
         "resolve_semantic_fks: %d candidate column(s) to process", len(candidates)
@@ -295,9 +316,9 @@ def _resolve_semantic_fks(database_name: str) -> int:
         )
         return declared_written
     keys: _KeyIndex | None = None
-    if is_semantic_fk_db_query_prevented():
+    if not is_flag_enabled("semantic_fk_validation_enabled"):
         logger.info(
-            "resolve_semantic_fks: PREVENT_SEMANTIC_FK_DB_QUERIES is set — "
+            "resolve_semantic_fks: semantic_fk_validation is off — "
             "inferred FKs are neither confirmed by values nor validated by a join"
         )
     else:
@@ -357,15 +378,48 @@ def _resolve_semantic_fks(database_name: str) -> int:
     return total
 
 
-def select_semantic_fk_join_defaults(database_name: str) -> int:
-    """Persist exactly one join-path default for every semantic FK group."""
-    rows = fetch_semantic_fk_join_groups(database_name)
-    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for row in rows:
-        key = (row["source_table_id"], row["target_attribute_id"])
-        grouped.setdefault(key, []).append(row)
+def _edge(row: dict[str, Any]) -> tuple[str, str]:
+    return (row["source_column_id"], row["target_attribute_id"])
 
-    ambiguous = [group for group in grouped.values() if len(group) > 1]
+
+def _join_default_groups(
+    rows: list[dict[str, Any]],
+) -> dict[frozenset[str], list[dict[str, Any]]]:
+    """Each semantic FK under the unordered pair of tables it joins, once per pair.
+
+    A FK whose attribute has owner columns in several tables joins each of them,
+    so it is a candidate in each of those pairs.
+    """
+    grouped: dict[frozenset[str], dict[tuple[str, str], dict[str, Any]]] = {}
+    for row in rows:
+        pair = frozenset((row["source_table_id"], row["target_table_id"]))
+        candidates = grouped.setdefault(pair, {})
+        seen = candidates.get(_edge(row))
+        if seen is None:
+            candidates[_edge(row)] = dict(row)
+        elif row.get("is_declared_fk"):
+            seen["is_declared_fk"] = True
+    return {pair: list(candidates.values()) for pair, candidates in grouped.items()}
+
+
+def _join_default_pool(group: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The candidates a default may come from: the declared FKs, when there are any."""
+    declared = [row for row in group if row.get("is_declared_fk")]
+    return declared or group
+
+
+def select_semantic_fk_join_defaults(database_name: str) -> int:
+    """Persist exactly one join-path default for every pair of joined tables.
+
+    A declared FK beats any inferred one between the same two tables: the
+    database asserts it, while an inferred FK only matched values.
+    """
+    rows = fetch_semantic_fk_join_groups(database_name)
+    grouped = _join_default_groups(rows)
+
+    ambiguous = [
+        group for group in grouped.values() if len(_join_default_pool(group)) > 1
+    ]
     llm = None
     if ambiguous:
         try:
@@ -383,66 +437,88 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
                 len(ambiguous),
             )
 
-    for (source_table_id, target_attribute_id), group in grouped.items():
-        selected_column_id = group[0]["source_column_id"]
-        if len(group) > 1:
-            llm_selected = _select_join_default_with_llm(group, llm)
+    edges: list[tuple[str, str]] = []
+    enabled: set[tuple[str, str]] = set()
+    for group in grouped.values():
+        edges.extend(_edge(row) for row in group)
+        pool = _join_default_pool(group)
+        selected = pool[0]
+        if len(pool) > 1:
+            llm_selected = _select_join_default_with_llm(pool, llm)
             if llm_selected is None:
-                selected_column_id = _deterministic_join_default(group)
+                selected = _deterministic_join_default(pool)
                 logger.warning(
-                    "Semantic FK join-default selection fell back to %s for %s -> %s",
-                    selected_column_id,
-                    group[0]["source_table_name"],
-                    group[0]["target_table_name"],
+                    "Semantic FK join-default selection fell back to %s.%s for %s",
+                    selected["source_table_name"],
+                    selected["source_column_name"],
+                    _pair_label(group),
                 )
             else:
-                selected_column_id = llm_selected
+                selected = llm_selected
 
-        set_semantic_fk_join_default(
-            source_table_id,
-            target_attribute_id,
-            selected_column_id,
-        )
+        enabled.add(_edge(selected))
         logger.info(
-            "Semantic FK join default: %s.%s -> %s.%s",
-            group[0]["source_table_name"],
-            next(
-                row["source_column_name"]
-                for row in group
-                if row["source_column_id"] == selected_column_id
-            ),
-            group[0]["target_table_name"],
-            group[0]["target_column_name"],
+            "Semantic FK join default for %s: %s%s",
+            _pair_label(group),
+            _relationship_label(selected),
+            " (declared)" if selected.get("is_declared_fk") else "",
         )
 
+    set_semantic_fk_join_defaults(edges, enabled)
     return len(grouped)
+
+
+def _pair_label(group: list[dict[str, Any]]) -> str:
+    first = group[0]
+    return " <-> ".join(
+        sorted({first["source_table_name"], first["target_table_name"]})
+    )
+
+
+def _relationship_label(row: dict[str, Any]) -> str:
+    return (
+        f"{row['source_table_name']}.{row['source_column_name']} -> "
+        f"{row['target_table_name']}.{row['target_column_name']}"
+    )
 
 
 def _select_join_default_with_llm(
     group: list[dict[str, Any]],
     llm: object | None,
-) -> str | None:
-    """Return an exact source-column ID selected by the LLM, or ``None``."""
+) -> dict[str, Any] | None:
+    """Return the candidate the LLM selected, or ``None``."""
     if llm is None:
         return None
 
-    first = group[0]
-    candidates = "\n".join(
-        (
-            f"- source_column_id: {row['source_column_id']}\n"
-            f"  column: {row['source_column_name']}\n"
-            f"  description: {row.get('source_column_description') or '(none)'}"
+    by_id = {f"r{index}": row for index, row in enumerate(group, start=1)}
+    tables = {
+        row[f"{side}_table_id"]: (
+            row[f"{side}_table_name"],
+            row.get(f"{side}_table_description"),
         )
         for row in group
+        for side in ("source", "target")
+    }
+    table_lines = "\n".join(
+        f"- {name}: {description or '(no description)'}"
+        for name, description in sorted(tables.values(), key=lambda t: t[0])
     )
+    candidates = "\n".join(
+        (
+            f"- relationship_id: {relationship_id}\n"
+            f"  join: {_relationship_label(row)}\n"
+            f"  source column description: "
+            f"{row.get('source_column_description') or '(none)'}\n"
+            f"  target column description: "
+            f"{row.get('target_column_description') or '(none)'}\n"
+            f"  target semantic attribute: {row.get('target_attribute_name') or '(none)'}"
+        )
+        for relationship_id, row in by_id.items()
+    )
+    first = group[0]
     prompt = f"""\
-Source table: {first["source_table_name"]}
-Source table description: {first.get("source_table_description") or "(none)"}
-Target table: {first["target_table_name"]}
-Target table description: {first.get("target_table_description") or "(none)"}
-Target column: {first["target_column_name"]}
-Target column description: {first.get("target_column_description") or "(none)"}
-Target semantic attribute: {first.get("target_attribute_name") or "(none)"}
+Tables:
+{table_lines}
 
 Candidate relationships:
 {candidates}
@@ -458,33 +534,33 @@ Candidate relationships:
         )
     except Exception:
         logger.exception(
-            "Semantic FK join-default LLM failed for %s -> %s",
-            first["source_table_name"],
-            first["target_table_name"],
+            "Semantic FK join-default LLM failed for %s",
+            _pair_label([first]),
         )
         return None
 
-    selected = result.selected_column_id if result is not None else None
-    valid_ids = {row["source_column_id"] for row in group}
-    if selected not in valid_ids:
+    selected = result.selected_relationship_id if result is not None else None
+    if selected not in by_id:
         if selected is not None:
             logger.warning(
-                "Semantic FK join-default LLM returned unknown column id %r",
+                "Semantic FK join-default LLM returned unknown relationship id %r",
                 selected,
             )
         return None
-    return selected
+    return by_id[selected]
 
 
-def _deterministic_join_default(group: list[dict[str, Any]]) -> str:
+def _deterministic_join_default(group: list[dict[str, Any]]) -> dict[str, Any]:
     """Choose a stable fallback when the LLM cannot decide."""
     return min(
         group,
         key=lambda row: (
+            str(row.get("source_table_name") or "").casefold(),
             str(row.get("source_column_name") or "").casefold(),
             str(row["source_column_id"]),
+            str(row["target_attribute_id"]),
         ),
-    )["source_column_id"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -504,17 +580,13 @@ def _resolve_connector(database_name: str) -> SQLDatabase | None:
 
 def _build_retriever(database_name: str) -> Retriever | None:
     """Build a Retriever backed by the semantic VDB, or None when the API key is absent."""
-    if not _NVIDIA_API_KEY:
+    # Resolved per call: a `python -m` entry point imports this module before
+    # it loads `.env`, so import-time settings would be the defaults.
+    params = get_embed_params()
+    if not params.api_key:
         return None
 
-    return Retriever(
-        get_semantic_vdb(database_name=database_name),
-        EmbedParams(
-            model_name=_EMBED_MODEL,
-            embed_invoke_url=_EMBED_ENDPOINT,
-            api_key=_NVIDIA_API_KEY,
-        ),
-    )
+    return Retriever(get_semantic_vdb(), params)
 
 
 def _build_query_text(col: dict[str, Any]) -> str:

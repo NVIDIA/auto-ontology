@@ -608,3 +608,22 @@ def test_a_split_that_finds_no_refused_text_says_so(
     assert "embed_error" not in out.attrs
     [warning] = [r.getMessage() for r in caplog.records]
     assert "none of the texts on its own" in warning and "413" in warning
+
+
+def test_embed_settings_are_read_when_asked_for_not_when_the_module_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``python -m`` imports this module (through its package) before it loads
+    ``.env``; settings captured at import would be the defaults, and every row the
+    command wrote would carry the wrong model."""
+    from auto_ontology.utils.embedding import get_embed_params
+
+    monkeypatch.setenv("EMBED_MODEL", "a-model-set-after-import")
+    monkeypatch.setenv("EMBED_ENDPOINT", "https://embed.example/v1")
+    monkeypatch.setenv("EMBED_API_KEY", "a-key")
+
+    params = get_embed_params()
+
+    assert params.model_name == "a-model-set-after-import"
+    assert params.embed_invoke_url == "https://embed.example/v1"
+    assert params.api_key == "a-key"

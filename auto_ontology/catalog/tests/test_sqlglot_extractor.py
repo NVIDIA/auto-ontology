@@ -125,6 +125,159 @@ def test_extract_tables_and_columns_cte_with_count_star_from_real_table() -> Non
     assert "cte" not in result.tables
 
 
+def test_extract_tables_and_columns_ctes_reusing_an_alias_resolve_per_scope() -> None:
+    """Two CTEs aliasing different tables as `t` keep their own columns."""
+    result = extract_tables_and_columns(
+        """WITH a AS (SELECT t.order_id, t.amount FROM orders t),
+                b AS (SELECT t.customer_id, t.region FROM customers t)
+           SELECT * FROM a CROSS JOIN b""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"order_id", "amount"}
+    assert result.tables["customers"].columns == {"customer_id", "region"}
+
+
+def test_extract_tables_and_columns_correlated_subquery_reusing_the_outer_alias() -> (
+    None
+):
+    """A correlated subquery reusing the outer alias resolves in its own scope."""
+    result = extract_tables_and_columns(
+        """SELECT o.id, c.name
+           FROM orders o JOIN customers c ON o.customer_id = c.id
+           WHERE NOT EXISTS (SELECT 1 FROM returns o WHERE o.order_id = 42)""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"id", "customer_id"}
+    assert result.tables["customers"].columns == {"name", "id"}
+    assert result.tables["returns"].columns == {"order_id"}
+    assert [
+        (j.left_table, j.left_column, j.right_table, j.right_column)
+        for j in result.joins
+    ] == [("customers", "id", "orders", "customer_id")]
+
+
+def test_extract_tables_and_columns_derived_alias_shadowing_the_outer_alias() -> None:
+    """A derived table reusing the outer alias resolves in its own scope.
+
+    The ``d`` inside the EXISTS subquery is the derived table, not the outer
+    ``orders d``: the join must pair ``customers.id`` with the derived
+    column's real source, ``returns.customer_id``.
+    """
+    result = extract_tables_and_columns(
+        """SELECT d.id
+           FROM orders d
+           WHERE EXISTS (
+             SELECT 1
+             FROM (SELECT d.customer_id FROM returns d) d
+             JOIN customers c ON d.customer_id = c.id
+           )""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"id"}
+    assert result.tables["returns"].columns == {"customer_id"}
+    assert result.tables["customers"].columns == {"id"}
+    assert [
+        (j.left_table, j.left_column, j.right_table, j.right_column)
+        for j in result.joins
+    ] == [("customers", "id", "returns", "customer_id")]
+
+
+def test_extract_tables_and_columns_cte_alias_shadowing_the_outer_alias() -> None:
+    """A CTE reference reusing the outer alias resolves in its own scope.
+
+    The ``o`` inside the EXISTS subquery is the CTE, not the outer
+    ``orders o``: the join must pair ``customers.id`` with the CTE
+    column's real source, ``returns.customer_id``.
+    """
+    result = extract_tables_and_columns(
+        """WITH cte AS (SELECT r.customer_id FROM returns r)
+           SELECT o.id
+           FROM orders o
+           WHERE EXISTS (
+             SELECT 1 FROM cte o JOIN customers c ON o.customer_id = c.id
+           )""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"id"}
+    assert result.tables["returns"].columns == {"customer_id"}
+    assert result.tables["customers"].columns == {"id"}
+    assert [
+        (j.left_table, j.left_column, j.right_table, j.right_column)
+        for j in result.joins
+    ] == [("customers", "id", "returns", "customer_id")]
+
+
+def test_extract_tables_and_columns_cte_qualified_column_uses_schema_lookup() -> None:
+    """A column qualified by a CTE name is still attributed through all_schemas.
+
+    ``events`` is not in the catalog, so ``c.amount`` cannot be resolved by
+    qualify.  With a non-empty ``all_schemas`` it falls to the schema-assisted
+    lookup, which finds ``amount`` on the one catalogued table the query reads.
+    Per-scope alias resolution must not drop that path.
+    """
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "orders", "column_name": "id"},
+            {"table_name": "orders", "column_name": "amount"},
+        ]
+    )
+    result = extract_tables_and_columns(
+        """WITH c AS (SELECT * FROM events e)
+           SELECT c.amount FROM c JOIN orders o ON o.id = c.id""",
+        ["postgres"],
+        {"public": schema},
+    )
+    assert result.tables["orders"].columns == {"id", "amount"}
+
+
+def test_extract_tables_and_columns_nested_derived_alias_shadowing_the_outer_alias() -> (
+    None
+):
+    """A nested derived table reusing the outer alias is not the outer table.
+
+    ``t`` inside the derived table ``x`` is ``(SELECT customer_id FROM
+    returns) t``, not the outer ``customers t``.  The derived column ``x.v``
+    must not be traced back to ``customers``, and no join is paired.
+    """
+    result = extract_tables_and_columns(
+        """SELECT 1
+           FROM customers t
+           JOIN (SELECT t.customer_id AS v
+                 FROM (SELECT customer_id FROM returns) t) x ON t.id = x.v""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["customers"].columns == {"id"}
+    assert result.tables["returns"].columns == {"customer_id"}
+    assert result.joins == []
+
+
+def test_extract_tables_and_columns_union_branch_derived_alias_shadowing_another() -> (
+    None
+):
+    """A union branch whose alias is a derived table is not paired with a real table.
+
+    The right branch reads ``d.customer_id`` from the derived table
+    ``(SELECT customer_id FROM returns) d``; the left branch's ``d`` is the real
+    ``orders d``.  The flat alias map must not turn the right ``d`` into ``orders``.
+    """
+    result = extract_tables_and_columns(
+        """SELECT d.id FROM orders d
+           UNION ALL
+           SELECT d.customer_id FROM (SELECT customer_id FROM returns) d""",
+        ["postgres"],
+        {},
+    )
+    assert result.tables["orders"].columns == {"id"}
+    assert result.tables["returns"].columns == {"customer_id"}
+    assert result.unions == []
+
+
 def test_parse_query_single_succeeds_for_count_star() -> None:
     """parse_query_single returns a Query object for COUNT(*) over a catalogued table."""
     schema = MagicMock()

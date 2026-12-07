@@ -44,15 +44,15 @@ const TYPE_LABEL: Record<ExpansionEntityKind, string> = {
 };
 
 const TYPE_ICON_COLOR: Record<ExpansionEntityKind, string> = {
-	schema: 'text-[#8b7fd6]',
-	column: 'text-[#8a94a6]',
-	term: 'text-[#76b900]',
-	table: 'text-[#3b82b6]',
-	columnAttribute: 'text-[#c99a2e]',
-	sqlAttribute: 'text-[#c2577a]',
-	sql: 'text-[#4f83cc]',
-	customAnalysis: 'text-[#d17a3f]',
-	connection: 'text-[#76b900]',
+	schema: 'text-obj-schema',
+	column: 'text-obj-column',
+	term: 'text-action',
+	table: 'text-obj-table',
+	columnAttribute: 'text-obj-visualization',
+	sqlAttribute: 'text-obj-metric',
+	sql: 'text-obj-project',
+	customAnalysis: 'text-obj-analysis',
+	connection: 'text-action',
 };
 
 // The graph id `ExplorationView.tsx` gives most expansion node kinds is
@@ -102,10 +102,10 @@ const PATH_NODE_ICON: Record<string, IconName> = {
 };
 
 const PATH_NODE_ICON_COLOR: Record<string, string> = {
-	term: 'text-[#76b900]',
-	table: 'text-[#3b82b6]',
-	column: 'text-[#8a94a6]',
-	columnAttribute: 'text-[#c99a2e]',
+	term: 'text-action',
+	table: 'text-obj-table',
+	column: 'text-obj-column',
+	columnAttribute: 'text-obj-visualization',
 };
 
 /** One Term/Table/Column/ColumnAttribute stop, connected to the next by its own relationship type. */
@@ -122,14 +122,14 @@ const PathChain = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
 					<div className="flex items-center gap-2">
 						<Icon
 							name={PATH_NODE_ICON[node.type] ?? IconName.Connection}
-							className={`h-4 w-4 shrink-0 ${PATH_NODE_ICON_COLOR[node.type] ?? 'text-secondary'}`}
+							className={`h-6 w-6 shrink-0 ${PATH_NODE_ICON_COLOR[node.type] ?? 'text-secondary'}`}
 						/>
 						<Text as="p" text={node.name ?? node.id} variant={TextVariant.Label} />
 					</div>
 					{index < hops.length && (
 						<div className="ml-2 flex items-center gap-1.5 py-1 pl-[7px]">
-							<div className="h-4 w-px bg-zinc-300 dark:bg-zinc-600" />
-							<span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-secondary dark:bg-zinc-800 dark:text-zinc-400">
+							<div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
+							<span className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs font-semibold text-secondary dark:bg-zinc-800">
 								{hops[index].relationship}
 							</span>
 						</div>
@@ -199,9 +199,9 @@ type ActiveExpansionCardProps = {
  * button entirely since it doesn't name a single entity to view.
  */
 export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCardProps) => (
-	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
 		<header className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
-			<p className="text-xs font-semibold text-body dark:text-zinc-300">
+			<p className="text-xs font-semibold text-body">
 				Showing info on this {TYPE_LABEL[node.kind]}
 			</p>
 			<Button
@@ -212,14 +212,14 @@ export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCa
 				onClick={onClose}
 				aria-label={`Close ${TYPE_LABEL[node.kind].toLowerCase()} details`}
 			>
-				<Icon name={IconName.Close} className="h-4 w-4" />
+				<Icon name={IconName.Close} className="h-6 w-6" />
 			</Button>
 		</header>
 		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
 			<div className="flex items-start gap-2">
 				<Icon
 					name={TYPE_ICON[node.kind]}
-					className={`mt-0.5 h-5 w-5 shrink-0 ${TYPE_ICON_COLOR[node.kind]}`}
+					className={`mt-0.5 h-6 w-6 shrink-0 ${TYPE_ICON_COLOR[node.kind]}`}
 				/>
 				<div className="min-w-0 flex-1 space-y-1">
 					<Text as="h2" text={node.name} variant={TextVariant.Heading} />

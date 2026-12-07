@@ -62,6 +62,8 @@ export type TableProps<T> = {
 	textClassName?: string;
 	/** Padding applied to every header and body cell. Defaults to `px-4 py-3`. */
 	cellClassName?: string;
+	/** Overrides `cellClassName` for the header cells, for a table whose header is not as tall as its rows. */
+	headerCellClassName?: string;
 	/** Minimum table width, e.g. `min-w-[28rem]`. */
 	minWidthClass?: string;
 	/** Replaces the default outer card classes when set. */

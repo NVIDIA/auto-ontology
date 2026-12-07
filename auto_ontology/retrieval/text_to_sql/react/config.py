@@ -24,6 +24,11 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    value = os.environ.get(name, "").strip().lower()
+    return value in _TRUTHY if value else default
+
+
 def max_tool_calls() -> int:
     """Tool calls an episode may make before it has to answer.
 
@@ -104,8 +109,18 @@ def siblings_enabled() -> bool:
     On by default; ``TEXT_TO_SQL_REACT_SIBLINGS=false`` turns it off so the
     two can be compared on the same questions.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_SIBLINGS", "").strip().lower()
-    return value in _TRUTHY or not value
+    return _bool_env("TEXT_TO_SQL_REACT_SIBLINGS", True)
+
+
+def attribute_descriptions_enabled() -> bool:
+    """Whether a column's description may come from its ColumnAttribute.
+
+    Off by default: a column shows only its own catalog description.
+    ``TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS=true`` picks between the
+    column's and its attribute's by certification instead.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "")
+    return value.strip().lower() in _TRUTHY
 
 
 def max_sibling_counts() -> int:
@@ -128,27 +143,64 @@ def submit_tool_enabled() -> bool:
     On by default; ``TEXT_TO_SQL_REACT_SUBMIT_TOOL=false`` drops it, and the
     model answers with ``run_sql(final=true)`` instead.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_SUBMIT_TOOL", "").strip().lower()
+    return _bool_env("TEXT_TO_SQL_REACT_SUBMIT_TOOL", True)
+
+
+def citations_recorded() -> bool:
+    """Whether ``submit`` asks what the answer rests on, and records the reply.
+
+    On by default; ``TEXT_TO_SQL_REACT_CITATIONS=false`` drops ``cited``
+    from ``submit``. With it on, what the answer named is written beside the
+    submission, so every answer says where it came from; what is refused on
+    it is :func:`citations_read_first`'s to decide. An answer may rest on a
+    turn, on the conversation note, or on neither -- a day count or a summary
+    is in no single turn -- so a rule that demanded a turn would refuse
+    correct answers.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS", "").strip().lower()
     return value in _TRUTHY or not value
+
+
+def citations_read_first() -> bool:
+    """Whether ``submit`` refuses, once, an answer citing what nothing shown supports.
+
+    On by default; ``TEXT_TO_SQL_REACT_CITATIONS_READ=false`` turns it off,
+    and it is off whenever :func:`citations_recorded` is, since without
+    ``cited`` there is nothing to check. A cited turn is supported when its
+    text reached the model or a note line it read was taken from it; one seen
+    only by its question is not. The refusal names those turns, and the next
+    submission is accepted whatever it cites, so an answer is never held back
+    for good.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS_READ", "").strip().lower()
+    return citations_recorded() and (value in _TRUTHY or not value)
 
 
 def fanout_check_enabled() -> bool:
     """Whether fanout profiling, refusals and advisory notes are enabled.
 
-    Off by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=true`` turns all three on
-    so deployments can opt in or measure an evaluation arm.
+    On by default; ``TEXT_TO_SQL_REACT_FANOUT_CHECK=false`` turns all three off
+    so deployments can opt out or measure an evaluation arm.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_FANOUT_CHECK", "").strip().lower()
-    return value in _TRUTHY
+    return _bool_env("TEXT_TO_SQL_REACT_FANOUT_CHECK", True)
 
 
 def empty_result_check_enabled() -> bool:
-    """Whether empty-result filter probes and their retry are enabled.
+    """Whether to diagnose empty results and keep their source queries replayable.
 
-    Off by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=true`` turns on
-    probing and may consume another model turn.
+    On by default; ``TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false`` turns off
+    probing, which may otherwise consume another model turn.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "").strip().lower()
+    return _bool_env("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", True)
+
+
+def requirements_check_enabled() -> bool:
+    """Whether ``submit`` checks the SQL against what the question states.
+
+    Off by default; ``TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK=true`` turns on one
+    extraction call per question and may consume another model turn.
+    """
+    value = os.environ.get("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "").strip().lower()
     return value in _TRUTHY
 
 
@@ -158,8 +210,7 @@ def answer_synthesis_enabled() -> bool:
     Off by default: the answer is the pre-execution draft until
     ``TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true`` turns synthesis on.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "").strip().lower()
-    return value in _TRUTHY
+    return _bool_env("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", False)
 
 
 def grep_enabled() -> bool:
@@ -168,8 +219,7 @@ def grep_enabled() -> bool:
     Off by default. ``TEXT_TO_SQL_REACT_GREP=true`` turns it on: such a result
     is then saved as a page and the model gets a ``grep`` tool to search it.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_GREP", "").strip().lower()
-    return value in _TRUTHY
+    return _bool_env("TEXT_TO_SQL_REACT_GREP", False)
 
 
 def ask_user_enabled() -> bool:
@@ -178,8 +228,7 @@ def ask_user_enabled() -> bool:
     Off by default. ``TEXT_TO_SQL_REACT_ASK_USER=true`` turns it on; the tool
     is still offered only when the caller sets ``ToolContext.ask_user``.
     """
-    value = os.environ.get("TEXT_TO_SQL_REACT_ASK_USER", "").strip().lower()
-    return value in _TRUTHY
+    return _bool_env("TEXT_TO_SQL_REACT_ASK_USER", False)
 
 
 def max_page_rows() -> int:
@@ -203,15 +252,6 @@ def max_columns_per_table() -> int:
     that reference other tables; the rest are reachable by a narrower query.
     """
     return _int_env("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", 25)
-
-
-def prediction_enabled() -> bool:
-    """Whether this deployment can answer with a KumoRFM prediction.
-
-    ``KUMO_RFM_API_URL`` must name a Universal TFM NIM serving the
-    ``kumo-relational`` model; without it the ``predict`` tool is never offered.
-    """
-    return bool(os.environ.get("KUMO_RFM_API_URL", "").strip())
 
 
 def max_predict_calls() -> int:
