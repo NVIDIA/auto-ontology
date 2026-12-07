@@ -482,10 +482,11 @@ def _within_cutoff(
     came from which turn. The March turn is still read (see
     :func:`_admitted_turns`); the note just no longer summarises it.
 
-    An edge needs both ends and every turn it cites. A revision whose newer
-    side was said after the cutoff had not happened by it, so the edge goes
-    and the older side stays as a plain statement. One citing no turns was
-    derived from its ends, which are both in.
+    An edge needs both ends and at least one cited turn, every one admitted. A
+    revision whose newer side was said after the cutoff had not happened by
+    it, so the edge goes and the older side stays as a plain statement. Relate
+    and derive cite their ends' turns; an edge citing none is one extraction
+    could not attribute, and nothing then says when it was stated.
 
     A turn with no readable date is judged by the dated turns after it (see
     :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`); one
@@ -514,6 +515,7 @@ def _within_cutoff(
         for edge in edges
         if (source := str(edge.get("source_id"))) in conversation_of
         and str(edge.get("target_id")) in conversation_of
+        and edge.get("turn_indexes")
         and all_admitted(conversation_of[source], edge.get("turn_indexes"))
     ]
     return kept, kept_edges

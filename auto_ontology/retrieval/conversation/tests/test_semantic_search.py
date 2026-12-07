@@ -425,10 +425,25 @@ def test_an_edge_stated_only_after_the_cutoff_is_dropped() -> None:
     assert edges == []
 
 
-def test_an_edge_citing_no_turns_stays_when_both_ends_do() -> None:
+def test_an_edge_citing_no_turns_is_dropped_even_when_both_ends_stay() -> None:
+    # Extraction leaves an edge uncited when its quote is not found; nothing
+    # then says when the relationship was stated.
+    nodes, edges = _within_cutoff(
+        [_graph_node("auth service", [3]), _graph_node("bcrypt", [18])],
+        [_edge("auth service", "bcrypt", role="migrated_from")],
+        _ANCHORS,
+        _APRIL_1,
+    )
+
+    assert len(nodes) == 2
+    assert edges == []
+
+
+def test_an_edge_carrying_its_ends_turns_stays_when_both_ends_do() -> None:
+    # As relate and derive write them.
     _, edges = _within_cutoff(
         [_graph_node("a", [3]), _graph_node("b", [18])],
-        [_edge("a", "b", role="precedes")],
+        [_edge("a", "b", role="precedes", turns=[3, 18])],
         _ANCHORS,
         _APRIL_1,
     )
