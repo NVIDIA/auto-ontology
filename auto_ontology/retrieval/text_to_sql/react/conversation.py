@@ -340,6 +340,8 @@ def _remember(
         ctx.shown.add(reference)
         ctx.received.add(reference)
         ctx.noted |= _noted(hits, note)
+        if ctx.recorded_cutoff is not None:
+            ctx.note_within_cutoff = True
     for hit in hits.turns:
         if f"<turn{_turn_attributes(hit)}>" not in rendered:
             continue
@@ -594,7 +596,9 @@ def cutoff_refusal(ctx: ToolContext) -> str | None:
     limit is the user's, not a measurement's.
 
     This catches what the search could not: a turn shown by a search made
-    before the limit was stated, and cited from that.
+    before the limit was stated, and cited from that. The note likewise, when
+    every note shown came before the limit; one shown within it was filtered
+    and stays citable.
     """
     record = ctx.citations
     if (
@@ -608,7 +612,18 @@ def cutoff_refusal(ctx: ToolContext) -> str | None:
     reasons: list[str] = []
     for text in record.cited:
         reference = _cited_reference(ctx, text)
-        if reference is None or reference.kind != TURNS:
+        if reference is None:
+            continue
+        if reference.kind == NOTE:
+            if reference in ctx.shown and not ctx.note_within_cutoff:
+                outside.append(text)
+                reasons.append(
+                    "the note you cite came from a search made before the "
+                    "limit and may hold later turns; search again to get one "
+                    "within it"
+                )
+            continue
+        if reference.kind != TURNS:
             continue
         reason = _outside_cutoff(ctx, reference.source_id, int(reference.locator))
         if reason:

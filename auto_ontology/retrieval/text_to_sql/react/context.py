@@ -139,6 +139,9 @@ class ToolContext:
     and one stating a different day is refused, because the question named one
     limit and a second can only be a misreading of it. ``cutoff_refused`` holds
     the citations ``submit`` refused once for naming turns outside it.
+    ``note_within_cutoff`` is whether a note was shown while the cutoff held:
+    one shown before it was stated may carry later turns, and ``note`` names
+    no turn the check could place.
     """
 
     connectors: list[SQLDatabase]
@@ -188,6 +191,7 @@ class ToolContext:
     unread_refused: tuple[str, ...] = ()
     recorded_cutoff: RecordedCutoff | None = None
     cutoff_refused: tuple[str, ...] = ()
+    note_within_cutoff: bool = False
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

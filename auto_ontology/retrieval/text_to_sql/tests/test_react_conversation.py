@@ -1052,6 +1052,47 @@ def test_citations_inside_the_cutoff_or_without_one_pass(
     assert conv_module.cutoff_refusal(limited) is None
 
 
+def _note_search(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    _found(
+        monkeypatch,
+        FakeHits(
+            note="Booked, then cancelled (turns 1, 3)", turns=list(_AROUND_MAY_19)
+        ),
+    )
+    conversation(ctx, "reservations")
+
+
+def test_a_note_shown_only_before_the_cutoff_is_refused(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first search stated no limit, so its note was not filtered.
+    _note_search(ctx, monkeypatch)
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    ctx.citations = citations(ctx, ["note"])
+
+    refused = conv_module.cutoff_refusal(ctx)
+
+    assert refused == (
+        "Not accepted. This question is limited to evidence recorded through "
+        "2024-05-19, and the note you cite came from a search made before the "
+        "limit and may hold later turns; search again to get one within it. "
+        "Answer without them, take them out of cited, then submit again."
+    )
+    assert ctx.cutoff_refused == ("note",)
+
+
+def test_a_note_shown_within_the_cutoff_stays_citable(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _note_search(ctx, monkeypatch)
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _note_search(ctx, monkeypatch)
+    ctx.citations = citations(ctx, ["note"])
+
+    assert ctx.note_within_cutoff is True
+    assert conv_module.cutoff_refusal(ctx) is None
+
+
 def test_the_last_answer_attempt_is_not_refused_for_the_cutoff(
     limited: ToolContext,
 ) -> None:
