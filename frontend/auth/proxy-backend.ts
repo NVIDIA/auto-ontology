@@ -23,7 +23,7 @@ const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 export async function fileGrantHeaders(
 	userId: string,
 	method: string,
-	pathname: string,
+	resource: string,
 ): Promise<Record<string, string>> {
 	const secret = process.env.AUTH_SECRET ?? '';
 	if (Buffer.byteLength(secret) < 32) return {};
@@ -32,7 +32,7 @@ export async function fileGrantHeaders(
 		.setProtectedHeader({ alg: 'HS256' })
 		.setSubject(userId)
 		.setIssuer('auto-ontology-frontend')
-		.setAudience(method + ' ' + decodeURIComponent(pathname).replace(/\/$/, ''))
+		.setAudience(method + ' ' + decodeURIComponent(resource).replace(/\/$/, ''))
 		.setIssuedAt()
 		.setExpirationTime('60s')
 		.sign(key);

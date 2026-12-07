@@ -41,6 +41,11 @@ def resolve_internal_user(request: Request, *, required: bool) -> str | None:
 
 def require_file_grant(request: Request) -> str:
     """Verify the frontend checked permission for this exact method and route."""
+    return verify_file_grant(request, resource=request.url.path.rstrip("/"))
+
+
+def verify_file_grant(request: Request, *, resource: str) -> str:
+    """Return the subject of a frontend grant for the method and expected resource."""
     try:
         key = signing_key(b"auto-ontology:connection-uploads:v1")
     except ValueError as exc:
@@ -51,7 +56,7 @@ def require_file_grant(request: Request) -> str:
             key,
             algorithms=["HS256"],
             issuer="auto-ontology-frontend",
-            audience=f"{request.method} {request.url.path.rstrip('/')}",
+            audience=f"{request.method} {resource}",
             options={"require": ["exp", "iat", "sub", "aud", "iss"]},
         )
         return claims["sub"]
@@ -65,6 +70,7 @@ def require_file_grant(request: Request) -> str:
 
 __all__ = [
     "require_file_grant",
+    "verify_file_grant",
     "INTERNAL_USER_HEADER",
     "resolve_internal_user",
 ]

@@ -4,18 +4,27 @@
 
 """Tests for the trusted Next.js-to-FastAPI identity contract."""
 
+import asyncio
+from time import time
+from unittest.mock import Mock
+from uuid import uuid4
+
+import jwt
 import pytest
 from fastapi import HTTPException, Request
 
+from auto_ontology.infra.auth_settings import signing_key
 from auto_ontology.server.identity import resolve_internal_user
 
 
-def _request(headers: dict[str, str]) -> Request:
+def _request(
+    headers: dict[str, str], method: str = "POST", path: str = "/api/chat/completions"
+) -> Request:
     return Request(
         {
             "type": "http",
-            "method": "POST",
-            "path": "/api/chat/completions",
+            "method": method,
+            "path": path,
             "headers": [
                 (key.lower().encode("ascii"), value.encode("ascii"))
                 for key, value in headers.items()
@@ -44,6 +53,20 @@ def test_stateless_request_without_identity_remains_supported() -> None:
     assert resolve_internal_user(_request({}), required=False) is None
 
 
+def _grant(subject: str, audience: str) -> str:
+    return jwt.encode(
+        {
+            "iss": "auto-ontology-frontend",
+            "sub": subject,
+            "aud": audience,
+            "iat": int(time()),
+            "exp": int(time()) + 60,
+        },
+        signing_key(b"auto-ontology:connection-uploads:v1"),
+        algorithm="HS256",
+    )
+
+
 @pytest.mark.parametrize(
     ("subject", "audience", "allowed"),
     [
@@ -55,27 +78,54 @@ def test_stateless_request_without_identity_remains_supported() -> None:
 def test_chat_grant_is_bound_to_user_and_route(
     monkeypatch: pytest.MonkeyPatch, subject: str, audience: str, allowed: bool
 ) -> None:
-    from time import time
-
-    import jwt
-    from auto_ontology.infra.auth_settings import signing_key
     from auto_ontology.server.chat.router import _has_file_access
 
     monkeypatch.setenv("AUTH_SECRET", "fixture-secret-32-bytes-long-for-test")
-    token = jwt.encode(
-        {
-            "iss": "auto-ontology-frontend",
-            "sub": subject,
-            "aud": audience,
-            "iat": int(time()),
-            "exp": int(time()) + 60,
-        },
-        signing_key(b"auto-ontology:connection-uploads:v1"),
-        algorithm="HS256",
-    )
+    token = _grant(subject, audience)
     assert (
         _has_file_access(_request({"x-auto-ontology-upload-grant": token}), "reader")
         is allowed
     )
     assert not _has_file_access(_request({}), "reader")
     assert not _has_file_access(_request({"x-auto-ontology-upload-grant": token}), None)
+
+
+@pytest.mark.parametrize(
+    ("file_access", "grant", "allowed"),
+    [
+        (True, "owner", True),
+        (True, "another conversation", False),
+        (True, "another reader", False),
+        (True, None, False),
+        (False, None, True),
+    ],
+)
+def test_watch_authorizes_the_conversation_before_streaming(
+    monkeypatch: pytest.MonkeyPatch, file_access: bool, grant: str | None, allowed: bool
+) -> None:
+    from auto_ontology.server.chat import router
+
+    monkeypatch.setenv("AUTH_SECRET", "fixture-secret-32-bytes-long-for-test")
+    conversation_id = uuid4()
+    slot = Mock(file_access=file_access)
+    stream = Mock(return_value=iter(()))
+    monkeypatch.setattr(router, "_active_slots", {f"reader:{conversation_id}": slot})
+    monkeypatch.setattr(router, "_stream_slot", stream)
+    headers = {"x-auto-ontology-user-id": "reader"}
+    if grant:
+        selected = uuid4() if grant == "another conversation" else conversation_id
+        subject = "different-reader" if grant == "another reader" else "reader"
+        headers["x-auto-ontology-upload-grant"] = _grant(
+            subject, f"GET /api/chat/watch?conversation_id={selected}"
+        )
+    request = _request(headers, "GET", "/api/chat/watch")
+    if allowed:
+        assert (
+            asyncio.run(router.chat_watch(conversation_id, request)).status_code == 200
+        )
+        stream.assert_called_once_with(slot)
+    else:
+        with pytest.raises(HTTPException) as denied:
+            asyncio.run(router.chat_watch(conversation_id, request))
+        assert denied.value.status_code == 403
+        stream.assert_not_called()

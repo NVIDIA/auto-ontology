@@ -159,7 +159,9 @@ The frontend, API and ingestion service must share a randomly generated `AUTH_SE
 of at least 32 bytes. Settings signs its authorized requests for managed files,
 including connection listing. The public chat API also signs each authorized
 ask. A query whose selected connectors include a managed snapshot requires
-that chat grant, for both targeted and untargeted questions. A private caller
+that chat grant, for both targeted and untargeted questions. To reconnect to
+such a live chat, the frontend checks conversation ownership and signs a fresh
+watch grant for that user and conversation. A private caller
 can still query an explicitly selected network source under its existing rules.
 Use authenticated TLS for the frontend-to-API connection when it crosses
 hosts or an untrusted network. Set `PYTHON_API_URL` to an HTTPS endpoint
