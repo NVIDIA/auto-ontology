@@ -15,11 +15,9 @@ from concurrent.futures import ThreadPoolExecutor
 from .clarify import (
     should_clarify,
     refresh_grounded_knowledge,
-    prune_resolved_terms,
     _STUCK_PHRASES,
     should_inject_default_sort,
     _DEFAULT_SORT_HINT,
-    _format_resolved_schema_terms,
 )
 from .kb_coverage import expand_kb_with_children
 from .output_type import (
@@ -31,7 +29,6 @@ from .output_type import (
 from .conditional_output import conditional_output_enabled, get_conditional_output_hint
 from .completeness import detect_incomplete_formulas
 from .evidence import (
-    build_grounded_terms_hint,
     generate_evidence,
 )
 from .followup_merge import merge_follow_up_question
@@ -171,24 +168,6 @@ def _apply_follow_up_seed(
     # then reset so Phase 2 accumulates its own entries fresh.
     session.prior_round_grounded_knowledge = session.cumulative_grounded_knowledge
     session.cumulative_grounded_knowledge = ""
-    # Phase 2 asks a different question — don't carry Phase 1's cross-turn
-    # KB/VDB disambiguation bookkeeping into it (see clarify.py).
-    session._ever_kb_covered_norms = set()
-    session._ever_vdb_hit_norms = {}
-    session._ever_term_to_kb_entry = {}
-    session._kb_vdb_adjudicated_norms = set()
-    # Same reasoning for collision-resolution notes: unlike _collision_hit_verdicts
-    # (keyed by stable column id — a schema fact, still valid across phases),
-    # these are injected verbatim into Evidence and reference Phase 1's specific
-    # entities/columns, which are usually irrelevant to Phase 2's question.
-    session._collision_resolution_notes = []
-    # Same reasoning again for pending-ambiguity resolution: the notes are injected
-    # verbatim into Evidence and reference Phase 1's specific entities, and the
-    # one-shot guard must be re-armed so Phase 2's own ambiguous entities (a fresh
-    # working_question can surface new ones) actually get resolved instead of being
-    # silently skipped because Phase 1 already flipped the flag.
-    session._ambiguity_resolved = False
-    session._ambiguity_resolution_notes = []
     # scalar_hint is one-way (False→True) per question — Phase 1's verdict on
     # its question says nothing about Phase 2's, and leaving it True would
     # force SCALAR_HINT into Phase 2's Evidence (steering toward an aggregate
@@ -254,8 +233,6 @@ def _run_sql_generation(session: InteractiveSessionState) -> str:
     p1_question = session.prior_round_question or ""
 
     # Build Evidence from the union of: Phase 1 carry-over + this-phase KB turns + debug extra.
-    # VDB resolved hits are column descriptions, not formulas — the SQL generator
-    # rediscovers schema mappings via its own VDB; they only benefit the decide-LLM prompt.
     combined_knowledge = "\n".join(
         filter(
             None,
@@ -312,32 +289,7 @@ def _run_sql_generation(session: InteractiveSessionState) -> str:
         )
     user_clarifications_note = _format_user_clarifications(session)
 
-    resolved_terms_section = build_grounded_terms_hint(session)
-    evidence = generate_evidence(
-        evidence_question, combined_knowledge, resolved_terms_section
-    )
-    if session._collision_resolution_notes:
-        # Injected directly rather than left to evidence-gen's LLM to relay —
-        # that step isn't reliable about preserving instructions passed through it.
-        evidence = "\n".join(
-            filter(None, [evidence, *session._collision_resolution_notes])
-        )
-        logger.info(
-            "[%s] SQL gen — injected %d collision-resolution note(s)",
-            session.task_id,
-            len(session._collision_resolution_notes),
-        )
-    if session._ambiguity_resolution_notes:
-        # Same reasoning as _collision_resolution_notes above — injected
-        # directly, not left to evidence-gen's LLM to relay.
-        evidence = "\n".join(
-            filter(None, [evidence, *session._ambiguity_resolution_notes])
-        )
-        logger.info(
-            "[%s] SQL gen — injected %d ambiguity-resolution note(s)",
-            session.task_id,
-            len(session._ambiguity_resolution_notes),
-        )
+    evidence = generate_evidence(evidence_question, combined_knowledge)
     if should_inject_default_sort(session.working_question):
         evidence = "\n".join(filter(None, [evidence, _DEFAULT_SORT_HINT]))
         logger.info("[%s] SQL gen — injected default DESC sort hint", session.task_id)
@@ -617,7 +569,6 @@ def create_session(
     skip_evidence_refinement: bool = False,
     numeric_type_alignment: bool = False,
     column_meanings: str = "",
-    semantic_probe: bool = False,
 ) -> InteractiveSessionState:
     return InteractiveSessionState(
         session_id=session_id,
@@ -632,7 +583,6 @@ def create_session(
         external_kb_children_map=external_kb_children_map or {},
         skip_evidence_refinement=skip_evidence_refinement,
         numeric_type_alignment=numeric_type_alignment,
-        semantic_probe=semantic_probe,
         data_retriever=data_retriever,
         semantic_retriever=semantic_retriever,
         connectors=connectors,
@@ -735,53 +685,6 @@ def step(
         # No clarification allowed (Phase 2 or budget exhausted) but still run
         # KB coverage to update cumulative_grounded_knowledge for Evidence generation.
         refresh_grounded_knowledge(session)
-
-    # Decision to proceed (whatever the reason — turn budget exhausted, or
-    # should_clarify judging PROCEED above) — resolve any still-open ambiguous
-    # entities from the final working_question, so the SQL generator gets a real
-    # decision instead of the vague "choose whichever fits" note. Gated on the
-    # proceed decision itself, not on turn count, so it isn't tied to the
-    # max_clarify_turns mechanic specifically.
-    #
-    # _ambiguity_resolved guards this to run once per *phase*, not once per
-    # handle_turn call: a DEBUG turn (SQL rejected, "fix it") re-enters this same
-    # function and falls through to _run_sql_generation again after the flag is
-    # already True from the first pass, so it correctly skips re-resolving —
-    # there's nothing turn-loop-specific about the guard itself, it's the same
-    # "already did this, don't repeat" flag as any one-shot-per-phase step.
-    if not session._ambiguity_resolved:
-        session._ambiguity_resolved = True
-        # Collision resolution (clarify._resolve_collisions, runs earlier in the
-        # same _find_unresolvable_entities call this turn — see entity_resolution.py)
-        # may have already settled some of these same entities on its own, more
-        # mature logic (KB-covered exclusion, composite-column handling, LLM
-        # fallback). Its outcome lands in _cached_resolved_hits. Without this
-        # check, both mechanisms could independently decide the same term and,
-        # if they disagree, inject contradicting notes into evidence with no
-        # arbitration between them — whichever landed later in the text would
-        # win by accident. Defer to collision's answer where one already exists.
-        already_resolved = {
-            entity for entity, *_ in session._cached_resolved_hits or []
-        }
-        pending = {
-            e: hits
-            for e, hits in session._last_ambiguous_hits.items()
-            if e not in already_resolved
-        }
-        if pending:
-            from .entity_resolution import resolve_pending_ambiguities
-
-            session._ambiguity_resolution_notes = resolve_pending_ambiguities(
-                session.working_question,
-                session.cumulative_grounded_knowledge,
-                pending,
-            )
-            if session._ambiguity_resolution_notes:
-                logger.info(
-                    "[%s] SQL gen — resolved %d pending ambiguous entit(y/ies)",
-                    session.task_id,
-                    len(session._ambiguity_resolution_notes),
-                )
 
     sql = _run_sql_generation(session)
     if session.numeric_type_alignment:
@@ -998,7 +901,7 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
         last_turn = session.clarify_history[-1]
         relevant_knowledge = session._grounded_knowledge or ""
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             merge_future = pool.submit(
                 merge_clarification,
                 session.working_question,
@@ -1013,29 +916,9 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
                 relevant_knowledge,
                 list(session.incomplete_formula_terms),
                 _get_llm(),
-                None,
-                _format_resolved_schema_terms(session._cached_resolved_hits or []),
-            )
-            prune_future = pool.submit(
-                prune_resolved_terms,
-                list(session.persistent_unresolved),
-                last_turn,
-                _get_fast_llm(),
             )
             merged = merge_future.result()
             gaps = completeness_future.result()
-            pruned = prune_future.result()
-            newly_resolved = set(session.persistent_unresolved) - set(pruned)
-            session.resolved_persistent.update(newly_resolved)
-            session.persistent_unresolved = pruned
-
-            if session._cached_vdb_only_norms:
-                remaining_vdb = prune_resolved_terms(
-                    sorted(session._cached_vdb_only_norms),
-                    last_turn,
-                    _get_fast_llm(),
-                )
-                session._cached_vdb_only_norms = set(remaining_vdb)
 
         if merged:
             session.working_question = merged

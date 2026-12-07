@@ -7,13 +7,10 @@ import pytest
 from auto_ontology.retrieval.interactive import clarify, semantic_probe
 from auto_ontology.retrieval.interactive.coordinator import create_session
 
-_HITS = [
-    ("customer", "Customer id (customer)", 0.2, "attr-customer"),
-    ("order total", "Order total (order)", 0.2, "attr-total"),
-]
+_ATTRIBUTES = [("Customer id", "attr-customer"), ("Order total", "attr-total")]
 _CONTEXTS = {
-    "attr-customer": {"table_id": "t-customers"},
-    "attr-total": {"table_id": "t-orders"},
+    "attr-customer": {"attr_name": "Customer id", "table_id": "t-customers"},
+    "attr-total": {"attr_name": "Order total", "table_id": "t-orders"},
 }
 
 
@@ -47,15 +44,15 @@ def catalog(monkeypatch):
     return edges, seen
 
 
-def test_a_single_key_between_two_term_tables_is_settled(catalog):
+def test_a_single_key_between_two_matched_tables_is_settled(catalog):
     edges, seen = catalog
     edges.append(_edge("customer_id"))
 
-    text = semantic_probe.join_relationships(_HITS, "shop")
+    text = semantic_probe.join_relationships(_ATTRIBUTES, "shop")
 
     assert seen == {"tables": ["t-customers", "t-orders"]}
     assert text == (
-        "- 'order total' (orders) and 'customer' (customers): one relationship, "
+        "- 'Order total' (orders) and 'Customer id' (customers): one relationship, "
         "orders.customer_id = customers.id"
     )
 
@@ -66,38 +63,65 @@ def test_two_keys_between_the_same_tables_are_reported_as_a_choice(catalog):
         [_edge("billing_customer_id"), _edge("shipping_customer_id", "semantic")]
     )
 
-    text = semantic_probe.join_relationships(_HITS, "shop")
+    text = semantic_probe.join_relationships(_ATTRIBUTES, "shop")
 
     assert "can be related in 2 ways" in text
     assert "orders.billing_customer_id = customers.id" in text
     assert "orders.shipping_customer_id = customers.id" in text
 
 
-def test_terms_on_one_table_need_no_join_lookup(catalog):
+def test_attributes_on_one_table_need_no_join_lookup(catalog):
     _, seen = catalog
-    hits = [_HITS[0], ("client", "Customer id", 0.3, "attr-customer")]
+    attributes = [_ATTRIBUTES[0], ("Client id", "attr-customer")]
 
-    assert semantic_probe.join_relationships(hits, "shop") == ""
+    assert semantic_probe.join_relationships(attributes, "shop") == ""
     assert seen == {}
 
 
-def test_definitions_skip_terms_with_no_match_and_clip_long_ones(monkeypatch):
-    found = {"margin": "TERM margin: revenue minus cost\n" + "x" * 2000}
+def test_matched_attributes_keep_column_attribute_hits_in_this_database(
+    monkeypatch, catalog
+):
     monkeypatch.setattr(
         semantic_probe,
-        "information",
-        lambda ctx, term: found.get(term, f"No matches for {term!r}."),
+        "_meaning_hits",
+        lambda ctx, query, labels: [
+            {"id": "attr-total", "label": "ColumnAttribute"},
+            {"id": "attr-elsewhere", "label": "ColumnAttribute"},
+            {"id": "attr-total", "label": "ColumnAttribute"},
+        ],
     )
 
-    text = semantic_probe.semantic_definitions(["margin", "unknown", "margin"], "db")
-
-    assert text.startswith('"margin":\nTERM margin: revenue minus cost')
-    assert "unknown" not in text
-    assert len(text) < 800
+    assert semantic_probe.matched_attributes("Total by customer", "shop") == [
+        ("Order total", "attr-total")
+    ]
 
 
-def _session(**kwargs):
-    defaults = dict(
+def test_definitions_look_up_the_whole_question_and_clip_it(monkeypatch):
+    asked: list[str] = []
+
+    def lookup(ctx, query):
+        asked.append(query)
+        return "TERM margin: revenue minus cost\n" + "x" * 9000
+
+    monkeypatch.setattr(semantic_probe, "information", lookup)
+
+    text = semantic_probe.semantic_definitions("Margin by region", "db")
+
+    assert asked == ["Margin by region"]
+    assert text.startswith("TERM margin: revenue minus cost")
+    assert len(text) <= semantic_probe._MAX_DEFINITION_CHARS
+
+
+def test_no_match_gives_no_definitions(monkeypatch):
+    monkeypatch.setattr(
+        semantic_probe, "information", lambda ctx, query: "No matches for 'x'."
+    )
+
+    assert semantic_probe.semantic_definitions("x", "db") == ""
+
+
+def _session():
+    return create_session(
         session_id="s1",
         task_id="t1",
         db_name="shop",
@@ -108,22 +132,16 @@ def _session(**kwargs):
         semantic_retriever=None,
         connectors=[],
     )
-    defaults.update(kwargs)
-    return create_session(**defaults)
 
 
 @pytest.fixture
 def decide(monkeypatch):
     prompts: list[str] = []
-    probes: list[list[str]] = []
-    monkeypatch.setattr(
-        clarify,
-        "_find_unresolvable_entities",
-        lambda *args, **kwargs: ([("margin", None)], _HITS, "", set(), {}, set(), []),
-    )
+    probes: list[str] = []
+    monkeypatch.setattr(clarify, "ground_question_in_kb", lambda *args: ("", {}))
 
-    def probe(terms, hits, db_name):
-        probes.append(list(terms))
+    def probe(question, db_name):
+        probes.append(question)
         return "SEMANTIC BLOCK\n\n"
 
     def invoke(llm, prompt):
@@ -135,25 +153,16 @@ def decide(monkeypatch):
     return prompts, probes
 
 
-def test_the_decide_prompt_is_unchanged_without_the_probe(decide):
-    prompts, probes = decide
-
-    assert clarify.should_clarify(_session(), llm=None) == (False, None)
-
-    assert probes == []
-    assert "SEMANTIC BLOCK" not in prompts[0]
-    assert "None\n\nClarification questions you can still ask" in prompts[0]
-
-
 def test_the_probe_feeds_the_decide_prompt_once_per_question(decide):
     prompts, probes = decide
-    session = _session(semantic_probe=True)
+    session = _session()
 
-    clarify.should_clarify(session, llm=None)
+    assert clarify.should_clarify(session, llm=None) == (False, None)
     clarify.should_clarify(session, llm=None)
 
-    assert probes == [["margin", "customer", "order total"]]
+    assert probes == ["Total by customer"]
     assert all(
         "SEMANTIC BLOCK\n\nClarification questions you can still ask" in p
         for p in prompts
     )
+    assert "Terms not found in the database schema" not in prompts[0]
