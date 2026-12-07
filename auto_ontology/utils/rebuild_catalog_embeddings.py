@@ -46,7 +46,9 @@ def main() -> None:
     except IncompleteSyncError as exc:
         # Not a success: the skipped rows still carry their old vectors, and
         # without --force they would look current, so the retry needs it too.
-        again = " Run it again with --force." if args.force else " Run it again."
+        again = ""
+        if exc.retryable:
+            again = " Run it again with --force." if args.force else " Run it again."
         raise SystemExit(f"Incomplete: {exc}.{again}") from exc
     print(f"{written} row(s) written for {args.database_name}")
 

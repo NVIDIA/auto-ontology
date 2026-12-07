@@ -161,7 +161,15 @@ def _database_lock(database_name: str) -> Iterator[None]:
 
 
 class IncompleteSyncError(RuntimeError):
-    """Some rows that needed embedding were not written."""
+    """Rows that needed embedding were not written, or there was nothing to read.
+
+    *retryable* is whether running the same thing again can help: a chunk the
+    endpoint refused might go through, a misspelt database name will not.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def sync_catalog_embeddings(
@@ -186,27 +194,36 @@ def sync_catalog_embeddings(
         return _sync(database_name, params, force=force, strict=strict)
 
 
+def _nothing_to_sync(reason: str, strict: bool) -> int:
+    """Leave the embeddings alone because the catalog read is not to be trusted.
+
+    An ordinary sync warns and carries on. A strict one is a request to rebuild
+    something, so rebuilding nothing is a failure: it is also what a misspelt
+    database name looks like.
+    """
+    if strict:
+        raise IncompleteSyncError(f"{reason}; its embeddings were not rebuilt")
+    logger.warning("%s; leaving its embeddings untouched", reason)
+    return 0
+
+
 def _sync(database_name: str, params: EmbedParams, *, force: bool, strict: bool) -> int:
     tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
     if tables_df.empty:
         # An empty catalog is a failed or empty extract far more often than a
         # database with no tables, and acting on it would delete every row.
-        logger.warning(
-            "No tables stored for database %s; leaving its embeddings untouched",
-            database_name,
+        return _nothing_to_sync(
+            f"No tables are stored for database {database_name}", strict
         )
-        return 0
 
     if columns_df.empty:
         # Every table has columns, so tables without any is a partial read, not
         # a catalog. Acting on it would delete every stored Column row.
-        logger.warning(
-            "Database %s has %d stored table(s) but no columns; leaving its "
-            "embeddings untouched",
-            database_name,
-            len(tables_df),
+        return _nothing_to_sync(
+            f"Database {database_name} has {len(tables_df)} stored table(s) but "
+            "no columns",
+            strict,
         )
-        return 0
 
     built = (
         CatalogEmbeddingRowsOp(database_name=database_name)
@@ -260,7 +277,7 @@ def _sync(database_name: str, params: EmbedParams, *, force: bool, strict: bool)
             f"{database_name} were not embedded"
         )
         if strict:
-            raise IncompleteSyncError(message)
+            raise IncompleteSyncError(message, retryable=True)
         # New and changed rows come up again on the next sync. A row re-embedded
         # only because of *force* does not: its old vector still matches.
         logger.warning("%s; new or changed rows are retried on the next sync", message)

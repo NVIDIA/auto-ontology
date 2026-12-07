@@ -369,8 +369,9 @@ def test_an_incomplete_sync_is_an_error_only_when_asked_to_be(
     )
 
     assert mod.sync_catalog_embeddings("db", _params()) == 0
-    with pytest.raises(mod.IncompleteSyncError, match="were not embedded"):
+    with pytest.raises(mod.IncompleteSyncError, match="were not embedded") as e:
         mod.sync_catalog_embeddings("db", _params(), strict=True)
+    assert e.value.retryable is True
 
 
 def test_a_complete_strict_sync_is_not_an_error(
@@ -407,3 +408,39 @@ def test_the_sync_runs_inside_the_lock_and_passes_force_through(
 
     assert written == 7
     assert events == ["enter", ("sync", "db", True, False), "exit"]
+
+
+def test_a_strict_sync_of_a_database_with_no_stored_tables_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a misspelt database name looks like: nothing stored, nothing rebuilt."""
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (pd.DataFrame(), pd.DataFrame()),
+    )
+    monkeypatch.setattr(
+        mod, "get_data_vdb", lambda **kw: pytest.fail("must not touch the VDB")
+    )
+
+    with pytest.raises(mod.IncompleteSyncError, match="No tables are stored") as e:
+        mod.sync_catalog_embeddings("typo", _params(), strict=True)
+    # Running it again cannot help; the command must not suggest it will.
+    assert e.value.retryable is False
+
+
+def test_a_strict_sync_of_tables_without_columns_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tables, columns = _frames()
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (tables, columns.iloc[0:0]),
+    )
+    monkeypatch.setattr(
+        mod, "get_data_vdb", lambda **kw: pytest.fail("must not touch the VDB")
+    )
+
+    with pytest.raises(mod.IncompleteSyncError, match="no columns"):
+        mod.sync_catalog_embeddings("db", _params(), strict=True)
