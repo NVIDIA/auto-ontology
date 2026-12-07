@@ -84,8 +84,8 @@ STRICT RULES — follow every one of these exactly:
 6. Suggested format for questions: "As a metric, what does [TERM] measure and what is its exact formula?" Always name the exact term from the ambiguity you are trying to resolve in your question.
 7. Pick the most semantically appropriate column yourself when the schema has similar options — do not ask the user to choose.
 8. If anything else in the user's question seems unclear, you may ask about it - for example, ambiguous grouping term, thresholds, unspecified limits, normalization methods, or preferred output format.
-9. Each question covers exactly one topic: one term, one formula, or the output described in rule 3. It may have up to three short parts about that same topic, for example a formula together with how missing values and ties are handled. Never combine unrelated topics in one question, because the user answers only one topic per question.
-10. Questions are limited (see "Clarification questions you can still ask"). Ask first about what would change the SQL most: the output in rule 3 and missing formulas or thresholds. Edge cases such as ties, missing values or letter case come last, and are best folded into the question about the term they belong to. With one question left, ask about the single most critical unresolved item.
+9. Each question covers exactly one topic: one term, one formula, or the output described in rule 3. It may have up to three short parts about that same topic, for example a formula together with whether entries with a missing value count as 0 or are left out, and whether repeated items are counted once or every time they appear. Never combine unrelated topics in one question, because the user answers only one topic per question.
+10. Questions are limited (see "Clarification questions you can still ask"). Ask first about what would change the SQL most: the output in rule 3 and missing formulas or thresholds. Edge cases such as ties, missing values (count as 0 or leave those entries out), repeated items (count once or every time) or letter case come last, and are best folded into the question about the term they belong to. With one question left, ask about the single most critical unresolved item.
 11. Output PROCEED only when ALL of the following hold: (a) you have enough information to write correct SQL, AND (b) every term of the question is defined by the schema, external knowledge, the semantic layer, prior clarifications or the working question itself, or is already in the unanswered topics list, AND (c) "Formulas or conditions whose exact specification is still missing" lists "None". If any condition fails, ASK about the most critical unresolved item before proceeding.
 
 Output PROCEED or ASK: <question>:"""
@@ -98,8 +98,9 @@ Term: {term}
 Why it's needed: {description}
 
 Generate one question to ask the user to clarify this specification. It may have up to \
-three short parts about this same term, for example its formula together with how missing \
-values and ties are handled.
+three short parts about this same term, for example its formula together with whether \
+entries with a missing value count as 0 or are left out, and whether repeated items are \
+counted once or every time they appear.
 Ask about the business concept — what data they want to see — not about database tables or columns.
 Output only the question text, nothing else.\
 """
