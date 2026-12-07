@@ -85,6 +85,15 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "oracle":
         raise ValueError("Invalid Oracle connection string: scheme must be oracle://")
+    if parsed.fragment:
+        # A ``#`` ends the query, so any option after it would be dropped
+        # without the error an unknown option gets, and a ``protocol=tcps``
+        # among them would leave the connection on plain TCP. The fragment
+        # isn't echoed, since it may hold part of the password.
+        raise ValueError(
+            "Oracle connection string has a '#' outside its encoded parts: "
+            "percent-encode it as %23"
+        )
     if not parsed.hostname:
         raise ValueError("Oracle connection string is missing a host")
     service_name = unquote(parsed.path.lstrip("/"))

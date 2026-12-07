@@ -259,6 +259,23 @@ def test_parse_error_does_not_leak_the_password() -> None:
     assert "hunter2" not in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    "connection_string",
+    [
+        # Everything after the '#' is the fragment, so protocol=tcps never
+        # reaches the query and the connection would be plain TCP.
+        "oracle://u:p@db:2484/svc#/svc?protocol=tcps",
+        # An unencoded '#' in a password, which the error must not echo.
+        "oracle://u:hunter#2secret@db:1521/svc",
+    ],
+)
+def test_parse_connection_string_rejects_a_fragment(connection_string: str) -> None:
+    with pytest.raises(ValueError, match="%23") as raised:
+        _parse_connection_string(connection_string)
+
+    assert "2secret" not in str(raised.value)
+
+
 def test_build_connection_string() -> None:
     connection_string = build_connection_string(
         {
@@ -317,6 +334,58 @@ def test_build_connection_string_passes_a_ca_without_tcps_to_fail() -> None:
 
     with pytest.raises(ValueError, match="add protocol=tcps"):
         _parse_connection_string(connection_string)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        # This port built oracle://u:p@db:2484/svc#/svc?protocol=tcps: the
+        # protocol landed in the fragment and the connection was plain TCP.
+        ("port", "2484/svc#", "port must be a number"),
+        ("port", "24 84", "port must be a number"),
+        ("host", "db.example.com#", "host must be"),
+        ("host", "db.example.com/svc?protocol=tcp", "host must be"),
+        # A whole URL pasted into the host field; its password stays out of
+        # the error.
+        ("host", "oracle://u:hunter2@db", "host must be"),
+    ],
+)
+def test_build_connection_string_rejects_a_host_or_port_that_moves_the_options(
+    field: str, value: str, message: str
+) -> None:
+    connection = {
+        "type": "oracle",
+        "host": "db",
+        "port": "2484",
+        "user": "u",
+        "password": "p",
+        "database": "svc",
+        "protocol": "tcps",
+        field: value,
+    }
+
+    with pytest.raises(ValueError, match=message) as raised:
+        build_connection_string(connection)
+
+    assert "hunter2" not in str(raised.value)
+
+
+def test_build_connection_string_accepts_an_ipv6_host() -> None:
+    connection_string = build_connection_string(
+        {
+            "type": "oracle",
+            "host": "[::1]",
+            "port": "2484",
+            "user": "u",
+            "password": "p",
+            "database": "svc",
+            "protocol": "tcps",
+        }
+    )
+
+    kwargs = _parse_connection_string(connection_string)
+    assert kwargs["host"] == "::1"
+    assert kwargs["protocol"] == "tcps"
 
 
 def test_build_connection_string_defaults_the_port() -> None:

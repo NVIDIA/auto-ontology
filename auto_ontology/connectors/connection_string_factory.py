@@ -122,6 +122,18 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # connection, and what a pluggable database is addressed by.
         service_name = _require(connection, "database")
         port = str(connection.get("port") or "").strip() or DEFAULT_ORACLE_PORT
+        # Host and port go into the URL unencoded. A ``/``, ``?`` or ``#`` in
+        # either can push the TLS options below out of the query string, and
+        # the connector, seeing no ``protocol``, would connect over plain TCP.
+        # The values aren't echoed: a URL pasted into the host field carries
+        # its password.
+        if not (port.isascii() and port.isdigit()):
+            raise ValueError("Oracle port must be a number")
+        if any(char in "/?#@" or char.isspace() for char in host):
+            raise ValueError(
+                "Oracle host must be a host name or IP address, "
+                "with no '/', '?', '#', '@' or spaces"
+            )
         url = (
             f"oracle://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(service_name)}"
         )
