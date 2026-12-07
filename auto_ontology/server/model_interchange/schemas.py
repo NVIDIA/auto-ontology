@@ -143,6 +143,17 @@ class ModelSemanticFk(BaseModel):
     column_attribute_id: str
     column_id: str
     use_in_join_paths: bool = True
+    # How compilation arrived at the edge; all None when nothing was recorded.
+    method: (
+        Literal[
+            "declared", "llm_pick", "value_confirmed", "value_match", "meaning_judged"
+        ]
+        | None
+    ) = None
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
 
 
 class ModelSqlAttribute(BaseModel):
