@@ -670,7 +670,10 @@ def calculate_columns_profiling(
     date_formats: dict[str, str] = {}
 
     labels = list(df.columns)
-    catalog_name_by_label = _catalog_names_by_label(labels, list(type_by_column))
+    # A label may map only to a column that was allowed into the sample: a
+    # driver that shortens a label must not point it at a withheld PII column.
+    mappable_names = [name for name in type_by_column if name not in pii_columns]
+    catalog_name_by_label = _catalog_names_by_label(labels, mappable_names)
     skipped = len(labels) - len(catalog_name_by_label)
     if skipped:
         logger.warning(

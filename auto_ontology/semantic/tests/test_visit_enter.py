@@ -2008,3 +2008,39 @@ def test_two_labels_for_one_catalog_column_are_both_skipped(
     assert "[parts] 2 of 2" in _warnings(caplog)[0]
     mock_store_unique.assert_called_once_with("t1", {})
     mock_store_samples.assert_called_once_with("t1", {})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_label_is_never_mapped_to_a_pii_column(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A shortened label must not reach a withheld PII column.
+
+    A driver may keep only the text after the last dot, so the label of
+    ``contact.email`` arrives as ``email``. That label folds to the PII column
+    ``Email``, which the sample left out. It must stay unmapped: no DISTINCT
+    probe on the PII column and nothing stored under it.
+    """
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame({"email": ["x", "x", "y", "x"]})
+    table = {"id": "t1", "name": "contacts", "schema_name": "public"}
+    columns = [
+        {"name": "contact.email", "data_type": "text"},
+        {"name": "Email", "data_type": "text"},
+    ]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector, pii_columns={"Email"})
+
+    assert result == {}
+    statements = [call.args[0] for call in connector.execute.call_args_list]
+    assert len(statements) == 1
+    assert "DISTINCT" not in statements[0]
+    assert len(_warnings(caplog)) == 1
+    assert "1 of 1" in _warnings(caplog)[0]
+    mock_store_samples.assert_called_once_with("t1", {})
