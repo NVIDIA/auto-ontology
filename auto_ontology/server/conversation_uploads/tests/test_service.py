@@ -183,9 +183,16 @@ class _Store:
     unless replacing, and one that is ingesting is refused either way.
     """
 
-    def __init__(self, *, exists: bool = False, in_progress: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        exists: bool = False,
+        in_progress: bool = False,
+        discard_fails: bool = False,
+    ) -> None:
         self.exists = exists
         self.in_progress = in_progress
+        self.discard_fails = discard_fails
         self.calls: list[tuple[str, Any]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -196,6 +203,7 @@ class _Store:
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
         monkeypatch.setattr(service, "_forget_vectors", self.forget)
+        monkeypatch.setattr(service, "delete_conversation_upload", self.discard)
         monkeypatch.setattr(
             service.ingestion,
             "trigger_conversation_graph_build",
@@ -223,6 +231,11 @@ class _Store:
     def fail(self, upload: dict[str, Any], *, error: str) -> dict[str, Any]:
         self.calls.append(("fail", error))
         return {"id": upload["id"], "status": "failed", "error": error}
+
+    def discard(self, upload_id: str) -> None:
+        self.calls.append(("discard", upload_id))
+        if self.discard_fails:
+            raise service.VectorCleanupError("pgvector down")
 
     def drop_graph(self, database_name: str, conversation_id: str) -> int:
         self.calls.append(("drop_graph", (database_name, conversation_id)))
@@ -339,10 +352,11 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
     )
 
 
-def test_a_failed_ingest_is_recorded_on_the_upload(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("discard_fails", [False, True])
+def test_a_failed_ingest_is_told_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, discard_fails: bool
 ) -> None:
-    store = _Store()
+    store = _Store(discard_fails=discard_fails)
     store.install(monkeypatch)
 
     def explode(*_a: Any, **_k: Any) -> None:
@@ -353,7 +367,8 @@ def test_a_failed_ingest_is_recorded_on_the_upload(
     with pytest.raises(service.IngestFailedError) as caught:
         _upload()
 
-    assert store.names() == ["start", "fail"]
+    assert store.names() == ["start", "fail", "discard"]
+    assert store.calls[2][1] == "u1"
     assert caught.value.upload["status"] == "failed"
     assert str(caught.value).startswith("embedding endpoint returned 401")
     assert len(store.calls[1][1]) == 500
@@ -370,7 +385,7 @@ def test_turns_left_without_vectors_fail_the_upload(
     if fails:
         with pytest.raises(service.IngestFailedError, match=f"Only {embedded} of 2"):
             _upload()
-        assert store.names() == ["start", "fail"]
+        assert store.names() == ["start", "fail", "discard"]
     else:
         assert _upload()["status"] == "ingested"
 

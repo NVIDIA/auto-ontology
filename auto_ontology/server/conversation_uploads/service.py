@@ -245,9 +245,10 @@ def upload_conversation(
     """Parse, record, and ingest one transcript. Returns the upload row.
 
     Everything that can be refused is refused before anything is written, so a
-    rejected file leaves no row and no scope behind. Once the row exists a
-    failure is recorded on it rather than unwinding it: the turns may be part
-    written, and a row saying so is what lets the upload be retried or deleted.
+    rejected file leaves no row and no scope behind. A failed ingest is undone
+    the same way: its turns, vectors and row are deleted, and the error is told
+    to the uploader only. The row is kept, as failed, only when that cleanup
+    fails -- it is the record of what is left to delete.
 
     Done means every turn with text has its vector. The embedder records a
     failed batch and carries on, so an ingest can return with turns written
@@ -288,12 +289,24 @@ def upload_conversation(
             "Ingesting uploaded conversation %s into %s failed", transcript, scope
         )
         error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
-        raise IngestFailedError(
-            uploads_dal.fail_upload(upload, error=error) or upload
-        ) from exc
+        failed = uploads_dal.fail_upload(upload, error=error) or upload
+        _discard(failed)
+        raise IngestFailedError(failed) from exc
     finished = uploads_dal.finish_ingest(upload, turns=len(turns)) or upload
     ingestion.trigger_conversation_graph_build()
     return finished
+
+
+def _discard(upload: Mapping[str, Any]) -> None:
+    """Delete what a failed ingest wrote; on failure the failed row stays listed."""
+    try:
+        delete_conversation_upload(str(upload["id"]))
+    except Exception:
+        logger.exception(
+            "Could not clear the failed upload %s/%s; it is kept so it can be deleted",
+            upload.get("database_name"),
+            upload.get("conversation_id"),
+        )
 
 
 def rebuild_conversation_graph(upload_id: str) -> dict[str, Any] | None:

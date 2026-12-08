@@ -47,7 +47,7 @@ _MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
         },
         413: {"description": "The file is larger than the upload limit"},
         422: {"description": "The file is not a readable transcript"},
-        502: {"description": "The upload was recorded and its ingest failed"},
+        502: {"description": "Ingesting failed and the upload was not kept"},
     },
 )
 def upload_conversation(

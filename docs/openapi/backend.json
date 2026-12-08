@@ -7472,7 +7472,7 @@
             "description": "The file is not a readable transcript"
           },
           "502": {
-            "description": "The upload was recorded and its ingest failed"
+            "description": "Ingesting failed and the upload was not kept"
           }
         },
         "summary": "Upload Conversation",
