@@ -19,13 +19,10 @@ import { ButtonTheme, Size } from '@/enums/button';
 import { ModelFormat } from '@/enums/modelInterchange';
 import { ToastVariant } from '@/enums/toast';
 import { useSmoothProgress } from '@/lib/useSmoothProgress';
+import type { Translate } from '@/i18n/translate';
+import { useTranslate } from '@/hooks/useTranslate';
 import type { Database } from '@/types/datasources';
 import type { ImportEntityCounts, ImportSummary } from '@/types/modelInterchange';
-
-const FORMAT_LABEL: Record<ModelFormat, string> = {
-	[ModelFormat.AUTO_ONTOLOGY]: 'Native Auto Ontology',
-	[ModelFormat.OSSIE]: 'Apache Ossie',
-};
 
 const EXPORT_FILENAME: Record<ModelFormat, string> = {
 	[ModelFormat.AUTO_ONTOLOGY]: 'auto-ontology-model.yaml',
@@ -34,18 +31,6 @@ const EXPORT_FILENAME: Record<ModelFormat, string> = {
 
 // The Ossie semantic model, ontology and mapping, which are separate documents.
 const OSSIE_WITH_ONTOLOGY_FILENAME = 'ossie-model.zip';
-
-const FORMAT_OPTIONS: { value: ModelFormat; description: string }[] = [
-	{
-		value: ModelFormat.AUTO_ONTOLOGY,
-		description:
-			'Everything Auto Ontology stores, including catalog objects Ossie cannot name.',
-	},
-	{
-		value: ModelFormat.OSSIE,
-		description: 'Open Semantic Interchange model, portable to other Ossie tools.',
-	},
-];
 
 const downloadBlob = (blob: Blob, filename: string) => {
 	const url = URL.createObjectURL(blob);
@@ -67,10 +52,11 @@ const radioClassName = 'mt-0.5 h-4 w-4 border-zinc-300 text-[#76b900] focus:ring
 
 const isYamlFile = (file: File): boolean => /\.ya?ml$/i.test(file.name);
 
-const validateYamlFile = (file: File): string | null =>
-	isYamlFile(file) ? null : 'Please choose a .yaml or .yml file.';
+const validateYamlFile = (file: File, t: Translate): string | null =>
+	isYamlFile(file) ? null : t('settingsImportExport.invalidFile');
 
 export const ImportExportView = () => {
+	const t = useTranslate();
 	const [databases, setDatabases] = useState<Database[]>([]);
 	const [databasesLoading, setDatabasesLoading] = useState(true);
 	const [databasesError, setDatabasesError] = useState<string | null>(null);
@@ -98,7 +84,7 @@ export const ImportExportView = () => {
 			const res = await datasources.getDBs();
 			if (!active) return;
 			if (res.error) {
-				setDatabasesError(res.message ?? 'Failed to load databases.');
+				setDatabasesError(res.message ?? t('settingsImportExport.failedToLoadDatabases'));
 				setDatabases([]);
 			} else {
 				const data = res.data ?? [];
@@ -151,7 +137,7 @@ export const ImportExportView = () => {
 			);
 			if (res.error) {
 				exportProgress.fail();
-				setExportError(res.message ?? 'Failed to export model.');
+				setExportError(res.message ?? t('settingsImportExport.failedToExport'));
 				return;
 			}
 			await exportProgress.complete();
@@ -159,14 +145,15 @@ export const ImportExportView = () => {
 				res.blob,
 				withOntology ? OSSIE_WITH_ONTOLOGY_FILENAME : EXPORT_FILENAME[exportFormat],
 			);
+			const formatLabel = exportFormat === ModelFormat.AUTO_ONTOLOGY ? t('settingsImportExport.formatNative') : t('settingsImportExport.formatOssie');
 			setExportMessage(
 				withOntology
-					? `Model exported as ${FORMAT_LABEL[exportFormat]}, with its ontology and mapping.`
-					: `Model exported as ${FORMAT_LABEL[exportFormat]}.`,
+					? t('settingsImportExport.exportedWithOntology', { format: formatLabel })
+					: t('settingsImportExport.exported', { format: formatLabel }),
 			);
 		} catch {
 			exportProgress.fail();
-			setExportError('Failed to export model.');
+			setExportError(t('settingsImportExport.failedToExport'));
 		} finally {
 			setExporting(false);
 		}
@@ -197,7 +184,7 @@ export const ImportExportView = () => {
 		setImporting(false);
 
 		if (res.error) {
-			setImportError(res.message ?? 'Failed to import model.');
+			setImportError(res.message ?? t('settingsImportExport.failedToImport'));
 			return;
 		}
 
@@ -209,24 +196,23 @@ export const ImportExportView = () => {
 	return (
 		<div className="mx-auto w-full max-w-2xl space-y-6">
 			<h1 className="text-lg font-semibold text-heading dark:text-zinc-100">
-				Import / Export
+				{t('settingsImportExport.title')}
 			</h1>
 
 			<section className="rounded-lg border border-zinc-200 p-5 dark:border-zinc-700">
 				<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-					Export Model
+					{t('settingsImportExport.exportTitle')}
 				</h2>
 				<p className="mt-1 text-xs text-secondary">
-					Download the catalog and semantic layer for the selected databases as a YAML
-					file, or as a .zip when the Ossie ontology is included.
+					{t('settingsImportExport.exportDescription')}
 				</p>
 
 				<fieldset className="mt-4">
 					<legend className="text-xs font-medium text-heading dark:text-zinc-200">
-						Format
+						{t('settingsImportExport.formatLabel')}
 					</legend>
 					<div className="mt-2 grid gap-2 sm:grid-cols-2">
-						{FORMAT_OPTIONS.map(({ value, description }) => (
+						{[ModelFormat.AUTO_ONTOLOGY, ModelFormat.OSSIE].map((value) => (
 							<label
 								key={value}
 								className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800/80"
@@ -241,10 +227,10 @@ export const ImportExportView = () => {
 								/>
 								<span>
 									<span className="block text-sm font-medium text-heading dark:text-zinc-100">
-										{FORMAT_LABEL[value]}
+										{value === ModelFormat.AUTO_ONTOLOGY ? t('settingsImportExport.formatNative') : t('settingsImportExport.formatOssie')}
 									</span>
 									<span className="block text-xs text-secondary">
-										{description}
+										{value === ModelFormat.AUTO_ONTOLOGY ? t('settingsImportExport.formatNativeDescription') : t('settingsImportExport.formatOssieDescription')}
 									</span>
 								</span>
 							</label>
@@ -256,16 +242,15 @@ export const ImportExportView = () => {
 					<div className="mt-3 flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
 						<div className="flex flex-col">
 							<span className="text-sm font-medium text-heading dark:text-zinc-100">
-								Include Ontology and Mapping
+								{t('settingsImportExport.includeOntology')}
 							</span>
 							<span className="text-xs text-secondary">
-								Also exports the terms as an Ossie ontology, with a mapping onto the
-								semantic model, as a .zip of three files.
+								{t('settingsImportExport.includeOntologyDescription')}
 							</span>
 						</div>
 						<Toggle
 							checked={includeOntology}
-							aria-label="Include Ontology and Mapping"
+							aria-label={t('settingsImportExport.includeOntology')}
 							onChange={setIncludeOntology}
 						/>
 					</div>
@@ -278,7 +263,7 @@ export const ImportExportView = () => {
 				) : databasesError ? (
 					<p className="mt-4 text-sm text-red-600 dark:text-red-400">{databasesError}</p>
 				) : databases.length === 0 ? (
-					<p className="mt-4 text-sm text-secondary">No Databases Found.</p>
+					<p className="mt-4 text-sm text-secondary">{t('settingsImportExport.noDatabases')}</p>
 				) : (
 					<div className="mt-4 space-y-2">
 						<label className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/80">
@@ -289,7 +274,7 @@ export const ImportExportView = () => {
 								className={checkboxClassName}
 							/>
 							<span className="text-sm font-medium text-heading dark:text-zinc-200">
-								{allSelected ? 'Deselect all' : 'Select all'}
+								{allSelected ? t('settingsImportExport.deselectAll') : t('settingsImportExport.selectAll')}
 							</span>
 						</label>
 						<div className="max-h-56 overflow-y-auto rounded-md border border-zinc-100 dark:border-zinc-800">
@@ -321,7 +306,7 @@ export const ImportExportView = () => {
 					<ProgressBar
 						value={exportProgress.value}
 						showValue
-						label="Exporting"
+						label={t('settingsImportExport.exporting')}
 						className="mt-4"
 						aria-label={`Exporting model, ${Math.round(exportProgress.value)} percent`}
 					/>
@@ -340,27 +325,26 @@ export const ImportExportView = () => {
 						iconPosition="left"
 					>
 						<Icon name={IconName.Download} className="h-4 w-4" />
-						{exporting ? 'Exporting…' : 'Export'}
+						{exporting ? t('settingsImportExport.exportingButton') : t('settingsImportExport.exportButton')}
 					</Button>
 				</div>
 			</section>
 
 			<section className="rounded-lg border border-zinc-200 p-5 dark:border-zinc-700">
 				<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-					Import Model
+					{t('settingsImportExport.importTitle')}
 				</h2>
 				<p className="mt-1 text-xs text-secondary">
-					Upload a native Auto Ontology or Apache Ossie model YAML file to write it into
-					the catalog and semantic layer. The format is detected from the file.
+					{t('settingsImportExport.importDescription')}
 				</p>
 
 				<FileUpload
 					value={importFile}
 					onChange={handleImportFileChange}
 					onError={setImportError}
-					validate={validateYamlFile}
+					validate={(file) => validateYamlFile(file, t)}
 					accept=".yaml,.yml"
-					description="YAML files (.yaml, .yml)"
+					description="YAML (.yaml, .yml)"
 					aria-label="Upload a Auto Ontology or Apache Ossie model YAML file"
 					className="mt-4"
 				/>
@@ -371,33 +355,32 @@ export const ImportExportView = () => {
 
 				<div className="mt-4 flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
 					<div className="flex flex-col">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
-							Replace Existing Data
-						</span>
-						<span className="text-xs text-secondary">
-							Deletes semantic-layer data for the imported databases that isn&apos;t
-							in this file.
-						</span>
+							<span className="text-sm font-medium text-heading dark:text-zinc-100">
+								{t('settingsImportExport.replaceExisting')}
+							</span>
+							<span className="text-xs text-secondary">
+								{t('settingsImportExport.replaceExistingDescription')}
+							</span>
 					</div>
 					<Toggle
 						checked={replace}
-						aria-label="Replace Existing Data"
+							aria-label={t('settingsImportExport.replaceExisting')}
 						onChange={setReplace}
 					/>
 				</div>
 
 				<div className="mt-3 flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
 					<div className="flex flex-col">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
-							Regenerate Embeddings
-						</span>
-						<span className="text-xs text-secondary">
-							Embeds newly created nodes and pushes them into the vector databases.
-						</span>
+							<span className="text-sm font-medium text-heading dark:text-zinc-100">
+								{t('settingsImportExport.regenerateEmbeddings')}
+							</span>
+							<span className="text-xs text-secondary">
+								{t('settingsImportExport.regenerateEmbeddingsDescription')}
+							</span>
 					</div>
 					<Toggle
 						checked={embed}
-						aria-label="Regenerate Embeddings"
+							aria-label={t('settingsImportExport.regenerateEmbeddings')}
 						onChange={setEmbed}
 					/>
 				</div>
@@ -405,10 +388,10 @@ export const ImportExportView = () => {
 				{importSummary ? (
 					<div className="mt-3 rounded-lg border border-[#76b900]/30 bg-[#76b900]/5 p-3 text-xs text-body dark:text-zinc-300">
 						<p className="font-medium text-heading dark:text-zinc-100">
-							Import Summary
+							{t('settingsImportExport.importSummary')}
 						</p>
 						<ul className="mt-1.5 space-y-0.5">
-							<li>Read as {FORMAT_LABEL[importSummary.format]}</li>
+							<li>Read as {importSummary.format === ModelFormat.AUTO_ONTOLOGY ? t('settingsImportExport.formatNative') : t('settingsImportExport.formatOssie')}</li>
 							{createdCountEntries(importSummary.created).map(([key, value]) => (
 								<li key={key}>
 									Created {value} {key.replace(/_/g, ' ')}
@@ -435,28 +418,25 @@ export const ImportExportView = () => {
 						iconPosition="left"
 					>
 						<Icon name={IconName.Upload} className="h-4 w-4" />
-						Import
+						{t('settingsImportExport.importButton')}
 					</Button>
 				</div>
 			</section>
 
 			<ConfirmModal
 				open={confirmImportOpen}
-				title="Import Model"
+				title={t('settingsImportExport.importConfirmTitle')}
 				message={
 					<>
-						This writes <strong>{importFile?.name}</strong> into the catalog and
-						semantic layer.
+						{t('settingsImportExport.importConfirmMessage', { filename: importFile?.name ?? '' })}
 						{replace ? (
 							<>
-								Because <strong>Replace Existing Data </strong> is on,
-								semantic-layer data for the imported databases that isn&apos;t in
-								this file will be deleted. This action cannot be undone.
+								{t('settingsImportExport.importConfirmReplace')}
 							</>
 						) : null}
 					</>
 				}
-				confirmLabel="Import"
+				confirmLabel={t('settingsImportExport.importButton')}
 				tone="danger"
 				onConfirm={handleConfirmImport}
 				onCancel={handleCancelImport}

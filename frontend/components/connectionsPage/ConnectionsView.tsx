@@ -17,6 +17,7 @@ import { ConnectionModal } from '@/components/connectionsPage/ConnectionModal';
 import { ConfirmModal } from '@/common/modal';
 import { Toast } from '@/common/Toast';
 import { Icon, IconName } from '@/common/icons';
+import { useTranslate } from '@/hooks/useTranslate';
 import { connectionsApi } from '@/api/connections';
 import {
 	connectionQueries,
@@ -27,6 +28,7 @@ import type { Connection } from '@/types/connection';
 
 export const ConnectionsView = () => {
 	const queryClient = useQueryClient();
+	const t = useTranslate();
 
 	// Prefetched by the root layout, so the cards are usually drawn on the
 	// first pass instead of after the mount's own read.
@@ -96,7 +98,7 @@ export const ConnectionsView = () => {
 						: c,
 				),
 			);
-			setSsoError(res.message ?? 'Failed to update connection.');
+			setSsoError(res.message ?? t('settingsConnections.failedToUpdate'));
 		}
 	};
 
@@ -119,7 +121,7 @@ export const ConnectionsView = () => {
 		setDeleting(false);
 
 		if (res.error) {
-			setDeleteError(res.message ?? 'Failed to delete connection.');
+			setDeleteError(res.message ?? t('settingsConnections.failedToDelete'));
 			return;
 		}
 
@@ -150,7 +152,7 @@ export const ConnectionsView = () => {
 						void refetch();
 					}}
 				>
-					Retry
+					{t('settingsConnections.retry')}
 				</Button>
 			</div>
 		);
@@ -162,9 +164,9 @@ export const ConnectionsView = () => {
 				<EmptyState
 					variant={EmptyStateVariant.Borderless}
 					illustration={<Placeholders.NoConnections />}
-					title="No Connections Created Yet"
+					title={t('settingsConnections.noConnections')}
 					action={{
-						label: 'Create New Connection',
+						label: t('settingsConnections.createNew'),
 						icon: IconName.Database,
 						onClick: handleCreateConnection,
 					}}
@@ -181,7 +183,7 @@ export const ConnectionsView = () => {
 							shadow
 						>
 							<Icon name={IconName.Database} className="h-4 w-4" />
-							Create New Connection
+							{t('settingsConnections.createNew')}
 						</Button>
 					</div>
 					<ConnectionsInfoCardView
@@ -198,17 +200,15 @@ export const ConnectionsView = () => {
 
 			<ConfirmModal
 				open={deletingConnection !== null}
-				title="Remove Connection"
+				title={t('settingsConnections.removeConnection')}
 				message={
 					deletingConnection ? (
 						<>
-							Are you sure you want to remove <strong>{deletingConnection}</strong>?
-							The connection goes away immediately; its ingested data is cleaned up in
-							the background. This action cannot be undone.
+							{t('settingsConnections.removeConfirm', { name: deletingConnection })}
 						</>
 					) : null
 				}
-				confirmLabel="Remove"
+				confirmLabel={t('settingsConnections.remove')}
 				onConfirm={handleDeleteConfirm}
 				onCancel={handleDeleteClose}
 				confirming={deleting}

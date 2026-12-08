@@ -347,6 +347,59 @@ export const settingsAgent = {
 	failedToUpdate: 'Failed to update setting. Please try again.',
 };
 
+export const settingsImportExport = {
+	title: 'Import / Export',
+	exportTitle: 'Export Model',
+	exportDescription:
+		'Download the catalog and semantic layer for the selected databases as a YAML file, or as a .zip when the Ossie ontology is included.',
+	formatLabel: 'Format',
+	formatNative: 'Native Auto Ontology',
+	formatOssie: 'Apache Ossie',
+	formatNativeDescription: 'Everything Auto Ontology stores, including catalog objects Ossie cannot name.',
+	formatOssieDescription: 'Open Semantic Interchange model, portable to other Ossie tools.',
+	includeOntology: 'Include Ontology and Mapping',
+	includeOntologyDescription:
+		'Also exports the terms as an Ossie ontology, with a mapping onto the semantic model, as a .zip of three files.',
+	exporting: 'Exporting',
+	exportButton: 'Export',
+	exportingButton: 'Exporting…',
+	importTitle: 'Import Model',
+	importDescription:
+		'Upload a native Auto Ontology or Apache Ossie model YAML file to write it into the catalog and semantic layer. The format is detected from the file.',
+	replaceExisting: 'Replace Existing Data',
+	replaceExistingDescription:
+		'Deletes semantic-layer data for the imported databases that isn\'t in this file.',
+	regenerateEmbeddings: 'Regenerate Embeddings',
+	regenerateEmbeddingsDescription:
+		'Embeds newly created nodes and pushes them into the vector databases.',
+	importSummary: 'Import Summary',
+	importButton: 'Import',
+	noDatabases: 'No Databases Found.',
+	selectAll: 'Select all',
+	deselectAll: 'Deselect all',
+	failedToLoadDatabases: 'Failed to load databases.',
+	failedToExport: 'Failed to export model.',
+	failedToImport: 'Failed to import model.',
+	exportedWithOntology: 'Model exported as {format}, with its ontology and mapping.',
+	exported: 'Model exported as {format}.',
+	importConfirmTitle: 'Import Model',
+	importConfirmMessage: 'This writes {filename} into the catalog and semantic layer.',
+	importConfirmReplace: 'Because Replace Existing Data is on, semantic-layer data for the imported databases that isn\'t in this file will be deleted. This action cannot be undone.',
+	invalidFile: 'Please choose a .yaml or .yml file.',
+};
+
+export const settingsConnections = {
+	title: 'Connections',
+	createNew: 'Create New Connection',
+	noConnections: 'No Connections Created Yet',
+	retry: 'Retry',
+	removeConnection: 'Remove Connection',
+	removeConfirm: 'Are you sure you want to remove {name}? The connection goes away immediately; its ingested data is cleaned up in the background. This action cannot be undone.',
+	remove: 'Remove',
+	failedToDelete: 'Failed to delete connection.',
+	failedToUpdate: 'Failed to update connection.',
+};
+
 /**
  * The kinds a global search can hit, in the singular: used as a result's
  * label, and as the name of a kind in a filter.
@@ -555,6 +608,8 @@ export const dictionaries = {
 		settingsSemanticCompilation,
 		settingsSso,
 		settingsAgent,
+		settingsImportExport,
+		settingsConnections,
 	},
 } as const;
 
