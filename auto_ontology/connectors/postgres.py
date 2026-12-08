@@ -38,10 +38,11 @@ def _fetch_frame(
             if column[1] in _INTEGER_TYPES
         ]
     frame = pd.DataFrame(rows, columns=columns)
+    dtypes = frame.dtypes
     # pandas turns an integer column that holds a NULL into float64, which
     # rounds ids above 2**53 and shows the NULL as NaN.
     for position in integer_positions:
-        if frame.dtypes.iloc[position] == "float64":
+        if dtypes.iloc[position] == "float64":
             values = [row[position] for row in rows]
             frame.isetitem(position, pd.Series(values, dtype=object))
     return frame
