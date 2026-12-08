@@ -28,7 +28,16 @@ def _fetch_frame(
             return pd.DataFrame()
         rows = cur.fetchall()
         columns = [column[0] for column in cur.description]
-    return pd.DataFrame(rows, columns=columns)
+    frame = pd.DataFrame(rows, columns=columns)
+    # pandas turns an integer column that holds a NULL into float64, which
+    # rounds ids above 2**53 and shows the NULL as NaN.
+    for position, dtype in enumerate(frame.dtypes):
+        if dtype != "float64":
+            continue
+        values = [row[position] for row in rows]
+        if all(value is None or isinstance(value, int) for value in values):
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
 
 
 class PostgresDatabase(SQLDatabase):
