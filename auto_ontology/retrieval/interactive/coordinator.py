@@ -179,7 +179,6 @@ def _apply_follow_up_seed(
     session.original_question = session.working_question
     session.clarify_history = []
     session._pending_question = None
-    session._forced_terms_asked = set()
     session.max_clarify_turns = 0
     logger.info(
         "[%s] Phase 2 Query: \033[1;35m%s\033[0m",
