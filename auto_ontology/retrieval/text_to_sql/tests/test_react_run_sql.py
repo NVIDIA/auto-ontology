@@ -4,6 +4,7 @@
 
 import pandas as pd
 import pytest
+from sqlglot import exp
 
 from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -235,6 +236,62 @@ def test_run_sql_allows_the_bound_catalog_or_none(
     check = tool.check_query(ctx, connector, f"SELECT order_id FROM {table}")
 
     assert check.problems == []
+
+
+class _SQLServerConnector(SQLiteConnector):
+    dialect = "tsql"
+    bound_catalog = "Shop"
+
+
+@pytest.mark.parametrize("table", ["[sales].[orders]", "[Shop].[sales].[orders]"])
+def test_check_query_uses_the_sql_server_database_binding(
+    monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    assert tool.bound_catalog(connector) == "Shop"
+    assert (
+        tool.check_query(ctx, connector, f"SELECT order_id FROM {table}").problems == []
+    )
+
+
+def test_check_query_requires_a_sql_server_database_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(connector, "bound_catalog", None)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+
+    assert tool.check_query(ctx, connector, "SELECT 1").problems == [
+        "Could not verify the SQL Server database binding."
+    ]
+
+
+@pytest.mark.parametrize("catalog", ["CatalogB", "cataloga"])
+def test_sql_server_catalog_scope_checks_the_exact_bound_name(catalog: str) -> None:
+    reference = exp.Table(
+        catalog=exp.to_identifier(catalog), this=exp.to_identifier("t")
+    )
+    statement = exp.select("*").from_(reference)
+
+    assert tool.catalog_scope_problems(statement, "CatalogA", "tsql")
+
+
+def test_sql_server_catalog_scope_requires_local_relation_metadata() -> None:
+    reference = exp.Table(
+        catalog=exp.to_identifier("scope"),
+        db=exp.to_identifier("scope"),
+        this=exp.Dot(this=exp.to_identifier("s"), expression=exp.to_identifier("t")),
+    )
+    statement = exp.select("*").from_(reference)
+
+    assert tool.catalog_scope_problems(statement, "scope", "tsql") == [
+        "Not allowed: SQL Server table references must omit the server name."
+    ]
 
 
 @pytest.mark.parametrize(

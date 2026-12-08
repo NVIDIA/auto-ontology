@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from configparser import ConfigParser
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -79,14 +81,16 @@ def test_registry_creates_read_only_mssql_connector(monkeypatch: MonkeyPatch) ->
         return connection
 
     monkeypatch.setattr("auto_ontology.connectors.mssql.pymssql.connect", connect)
-    database = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
+    database = MSSQLDatabase("mssql://analyst:secret@db.example.com/SALES")
 
-    assert database.database_name == "sales"
+    assert database.database_name == "SALES"
+    assert database.bound_catalog == "sales"
     assert database.dialect == "tsql"
     assert connections[0].cursor_instance.executed == ("SELECT DB_NAME()", None)
     assert connect_kwargs[0]["read_only"] is True
     assert connect_kwargs[0]["encryption"] == "require"
-    assert "timeout" not in connect_kwargs[0]
+    assert connect_kwargs[0]["login_timeout"] == 15
+    assert connect_kwargs[0]["timeout"] == 30
     assert connect_kwargs[0]["autocommit"] is True
     assert connections[0].closed
 
@@ -113,7 +117,8 @@ def test_execute_returns_dataframe_binds_parameters_and_closes(
         "SELECT %s AS value",
         ("hello",),
     )
-    assert "timeout" not in connect_kwargs[1]
+    assert connect_kwargs[1]["login_timeout"] == 2
+    assert connect_kwargs[1]["timeout"] == 2
     assert connect_kwargs[1]["read_only"] is True
     assert connections[1].query_timeouts == [2, 0]
     assert connections[1].cursor_instance.as_dict is False
@@ -238,6 +243,7 @@ def test_freetds_config_requires_trusted_hostname_validation() -> None:
     settings = config["global"]
 
     assert settings["ca file"] == "system"
+    assert settings.getint("timeout") == 30
     assert settings.getboolean("check certificate hostname")
     assert "certificate hostname" not in settings
     dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
@@ -268,7 +274,16 @@ def test_execute_maps_driver_query_timeout(monkeypatch: MonkeyPatch) -> None:
     assert connections[-1].query_timeouts == [1, 0]
 
 
-def test_uncapped_operation_resets_timeout_after_previous_capped_call(
+def test_login_timeout_reports_connection_setup(monkeypatch: MonkeyPatch) -> None:
+    def connect(**_kwargs: Any) -> FakeConnection:
+        raise pymssql.OperationalError("login timeout")
+
+    monkeypatch.setattr("auto_ontology.connectors.mssql.pymssql.connect", connect)
+    with pytest.raises(StatementTimeout, match="opening the SQL Server connection"):
+        MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
+
+
+def test_operation_without_explicit_budget_uses_finite_default(
     monkeypatch: MonkeyPatch,
 ) -> None:
     connections: list[FakeConnection] = []
@@ -285,7 +300,7 @@ def test_uncapped_operation_resets_timeout_after_previous_capped_call(
     database.execute("SELECT 2")
 
     assert connections[1].query_timeouts == [2, 0]
-    assert connections[2].query_timeouts == [0, 0]
+    assert connections[2].query_timeouts == [30, 0]
 
 
 def test_mssql_operations_share_a_process_wide_timeout_lock(
@@ -318,6 +333,60 @@ def test_mssql_operations_share_a_process_wide_timeout_lock(
     assert connect_started.wait(timeout=1)
     worker.join(timeout=1)
     assert not worker.is_alive()
+
+
+def test_operation_times_out_waiting_for_another_connection(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    connections: list[FakeConnection] = []
+
+    def connect(**_kwargs: Any) -> FakeConnection:
+        connection = FakeConnection()
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr("auto_ontology.connectors.mssql.pymssql.connect", connect)
+    database = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
+
+    with ThreadPoolExecutor(max_workers=1) as worker, _MSSQL_OPERATION_LOCK:
+        operation = worker.submit(database.execute, "SELECT 1", timeout_s=0.05)
+        with pytest.raises(StatementTimeout, match="was busy"):
+            operation.result(timeout=1)
+
+    assert len(connections) == 1
+    assert not database.execute("SELECT 1").empty
+
+
+@pytest.mark.parametrize("connect_elapsed", [2.4, 5.0])
+def test_connection_setup_consumes_operation_budget(
+    monkeypatch: MonkeyPatch, connect_elapsed: float
+) -> None:
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mssql.time",
+        SimpleNamespace(monotonic=lambda: clock.now),
+    )
+    connections: list[FakeConnection] = []
+
+    def connect(**_kwargs: Any) -> FakeConnection:
+        if connections:
+            clock.now += connect_elapsed
+        connection = FakeConnection()
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr("auto_ontology.connectors.mssql.pymssql.connect", connect)
+    database = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
+
+    if connect_elapsed == 5.0:
+        with pytest.raises(StatementTimeout, match="before the statement started"):
+            database.execute("SELECT 1", timeout_s=5)
+        assert connections[1].cursor_instance.executed is None
+        assert connections[1].query_timeouts == [0]
+    else:
+        database.execute("SELECT 1", timeout_s=5)
+        assert connections[1].query_timeouts == [3, 0]
+    assert connections[1].closed
 
 
 class FakeCursor:

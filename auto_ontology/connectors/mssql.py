@@ -6,8 +6,8 @@
 
 from __future__ import annotations
 
-import math
 import logging
+import math
 import threading
 import time
 from contextlib import contextmanager
@@ -25,9 +25,11 @@ logger = logging.getLogger(__name__)
 # pymssql sets DB-Library query/login timeouts through process-global state.
 # Keep every connection setup and operation using this module serialized so one
 # statement cannot change another statement's timeout. Reset DB-Library to its
-# uncapped value before releasing the lock; every operation also sets its own
-# value explicitly, including zero for unbounded queries.
+# uncapped value before releasing the lock. Every operation uses a finite
+# budget so a stalled connection cannot indefinitely queue other callers.
 _MSSQL_OPERATION_LOCK = threading.RLock()
+_DEFAULT_OPERATION_TIMEOUT_S = 30
+_MAX_LOGIN_TIMEOUT_S = 15
 
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
@@ -73,6 +75,7 @@ class MSSQLDatabase(SQLDatabase):
     def __init__(self, connection_string: str) -> None:
         self._connect_kwargs = _parse_connection_string(connection_string)
         self._database_name = str(self._connect_kwargs["database"])
+        self._bound_catalog = self._database_name
         # Fail early on unreachable hosts and make sure the named database is
         # actually selected, without including credentials in the exception.
         self.ping()
@@ -86,29 +89,47 @@ class MSSQLDatabase(SQLDatabase):
     def database_name(self) -> str:
         return self._database_name
 
-    def _connect(self) -> pymssql.Connection:
-        return pymssql.connect(
-            **self._connect_kwargs,
-            autocommit=True,
-            read_only=True,
-            login_timeout=15,
-            encryption="require",
-        )
+    @property
+    def bound_catalog(self) -> str:
+        return self._bound_catalog
 
     @contextmanager
     def _connection(
         self, timeout_s: float | None = None
     ) -> Iterator[pymssql.Connection]:
         """Own one globally serialized DB-Library timeout scope."""
-        with _MSSQL_OPERATION_LOCK:
-            connection = self._connect()
-            try:
-                # pymssql's connect(timeout=...) only sets dbsettime for
-                # nonzero values. Set the underlying property every time so
-                # uncapped operations cannot inherit a previous statement cap.
-                connection._conn.query_timeout = (
-                    max(1, math.ceil(timeout_s)) if timeout_s is not None else 0
+        budget_s = _DEFAULT_OPERATION_TIMEOUT_S if timeout_s is None else timeout_s
+        started = time.monotonic()
+        if not _MSSQL_OPERATION_LOCK.acquire(timeout=max(0, budget_s)):
+            raise StatementTimeout(
+                budget_s,
+                f"SQL Server was busy for the {budget_s:g}s operation timeout.",
+                elapsed_s=time.monotonic() - started,
+            )
+
+        def remaining_driver_seconds() -> int:
+            elapsed_s = time.monotonic() - started
+            if elapsed_s >= budget_s:
+                raise StatementTimeout(
+                    budget_s,
+                    "SQL Server operation timed out before the statement started.",
+                    elapsed_s=elapsed_s,
                 )
+            return math.ceil(budget_s - elapsed_s)
+
+        connection = None
+        try:
+            connect_timeout = remaining_driver_seconds()
+            connection = pymssql.connect(
+                **self._connect_kwargs,
+                autocommit=True,
+                read_only=True,
+                login_timeout=min(_MAX_LOGIN_TIMEOUT_S, connect_timeout),
+                timeout=connect_timeout,
+                encryption="require",
+            )
+            try:
+                connection._conn.query_timeout = remaining_driver_seconds()
                 yield connection
             finally:
                 try:
@@ -119,6 +140,18 @@ class MSSQLDatabase(SQLDatabase):
                         exc_info=True,
                     )
                 connection.close()
+        except pymssql.Error as exc:
+            if _is_driver_timeout(exc):
+                if connection is None:
+                    raise StatementTimeout(
+                        budget_s,
+                        "Timed out opening the SQL Server connection.",
+                        elapsed_s=time.monotonic() - started,
+                    ) from exc
+                raise StatementTimeout.since(budget_s, started) from exc
+            raise
+        finally:
+            _MSSQL_OPERATION_LOCK.release()
 
     def execute(
         self,
@@ -134,7 +167,6 @@ class MSSQLDatabase(SQLDatabase):
         """
         with self._connection(timeout_s) as connection:
             cursor = connection.cursor(as_dict=False)
-            started = time.monotonic()
             try:
                 cursor.execute(
                     sql, tuple(parameters) if parameters is not None else None
@@ -144,10 +176,6 @@ class MSSQLDatabase(SQLDatabase):
                 return pd.DataFrame(
                     cursor.fetchall(), columns=[d[0] for d in cursor.description]
                 )
-            except pymssql.Error as exc:
-                if timeout_s is not None and _is_query_timeout(exc):
-                    raise StatementTimeout.since(timeout_s, started) from exc
-                raise
             finally:
                 cursor.close()
 
@@ -267,6 +295,7 @@ class MSSQLDatabase(SQLDatabase):
                     raise RuntimeError(
                         "SQL Server did not select the requested database"
                     )
+                self._bound_catalog = str(row[0])
             finally:
                 cursor.close()
 
@@ -274,7 +303,7 @@ class MSSQLDatabase(SQLDatabase):
         """No-op because each operation owns and closes its connection."""
 
 
-def _is_query_timeout(exc: pymssql.Error) -> bool:
-    """Recognize FreeTDS query-timeout errors without masking other failures."""
+def _is_driver_timeout(exc: pymssql.Error) -> bool:
+    """Recognize FreeTDS timeout errors without masking other failures."""
     message = str(exc).casefold()
     return "timeout" in message or "timed out" in message

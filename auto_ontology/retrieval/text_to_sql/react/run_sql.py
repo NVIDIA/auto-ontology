@@ -346,12 +346,14 @@ def tables_not_shown(
 
 
 def bound_catalog(connector: SQLDatabase) -> str | None:
-    """The catalog *connector* is bound to; ``None`` on a two-level engine.
+    """The catalog or database *connector* binds for multipart references.
 
-    Read from the connector's own :meth:`qualify`, which is the one place that
-    knows its naming rule. ``database_name`` cannot stand in for it: that is
-    the catalog on Trino, Databricks and Kyuubi but the database everywhere else.
+    Use the explicit binding when the connector provides it. Otherwise, read
+    the catalog from the connector's own :meth:`qualify` naming rule.
     """
+    catalog = getattr(connector, "bound_catalog", None)
+    if isinstance(catalog, str) and catalog:
+        return catalog
     qualify = getattr(connector, "qualify", None)
     if qualify is None:
         return None
@@ -363,31 +365,46 @@ def bound_catalog(connector: SQLDatabase) -> str | None:
         return None
 
 
-def foreign_catalogs(statement: exp.Expression, catalog: str) -> list[str]:
-    """Tables *statement* names under a catalog other than *catalog*.
-
-    The connection is bound to one catalog, so ``other.sales.orders`` would read
-    a catalog the agent was never given, wherever the credential can reach.
-    """
-    problems = [
-        f"Not allowed: catalog {table.catalog!r} in {table.catalog}.{table.db}."
-        f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
-        "out or use it."
-        for table in statement.find_all(exp.Table)
-        if table.catalog and table.catalog.lower() != catalog.lower()
-    ]
+def catalog_scope_problems(
+    statement: exp.Expression, catalog: str, dialect: str | None
+) -> list[str]:
+    """Check multipart table names against the connector's catalog binding."""
+    is_sql_server = dialect == "tsql"
+    # SQL Server can use a case-sensitive server collation for database names.
+    bound_name = catalog if is_sql_server else catalog.lower()
+    problems = []
+    for table in statement.find_all(exp.Table):
+        # sqlglot stores the extra component of a server-qualified reference in
+        # a Dot under the Table, with the server itself in the catalog position.
+        if is_sql_server and isinstance(table.this, exp.Dot):
+            problems.append(
+                "Not allowed: SQL Server table references must omit the server name."
+            )
+            continue
+        name = table.catalog if is_sql_server else table.catalog.lower()
+        if name and name != bound_name:
+            problems.append(
+                f"Not allowed: catalog {table.catalog!r} in {table.catalog}.{table.db}."
+                f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
+                "out or use it."
+            )
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
 def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResult:
     """:func:`check_sql` against *connector*'s catalog, then against what is in view."""
     catalog = catalog_for(ctx, connector)
-    check = check_sql(sql, getattr(connector, "dialect", None), catalog)
+    dialect = getattr(connector, "dialect", None)
+    check = check_sql(sql, dialect, catalog)
     if check.problems or check.statement is None:
         return check
     if bound := bound_catalog(connector):
-        if problems := foreign_catalogs(check.statement, bound):
+        if problems := catalog_scope_problems(check.statement, bound, dialect):
             return CheckResult(problems, check.statement)
+    elif dialect == "tsql":
+        return CheckResult(
+            ["Could not verify the SQL Server database binding."], check.statement
+        )
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)
     return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
