@@ -12,11 +12,34 @@ it is a scope, and that nothing is written for a file that is refused.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
 from auto_ontology.server.conversation_uploads import service
+
+
+@pytest.fixture(autouse=True)
+def shared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each scope held against a reset, and ``/scope`` when released; nothing is locked."""
+    scopes: list[str] = []
+
+    @contextmanager
+    def share(database_name: str) -> Iterator[None]:
+        scopes.append(database_name)
+        try:
+            yield
+        finally:
+            scopes.append(f"/{database_name}")
+
+    monkeypatch.setattr(service, "share_scope", share)
+    monkeypatch.setattr(
+        service.uploads_dal, "get_upload", lambda _id: {**HELD, "status": "ready"}
+    )
+    return scopes
+
 
 CHAT = {
     "conversation_id": "1",
@@ -254,14 +277,16 @@ def _upload(**overrides: Any) -> dict[str, Any]:
 
 
 def test_an_upload_is_recorded_ingested_and_marked_done(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, shared: list[str]
 ) -> None:
     store = _Store()
     store.install(monkeypatch)
     ingested: list[tuple[Any, str]] = []
+    held_while_ingesting: list[str] = []
 
     def ingest(conversation: Any, *, database_name: str) -> int:
         ingested.append((conversation, database_name))
+        held_while_ingesting.extend(shared)
         return len(conversation.turns)
 
     monkeypatch.setattr(service, "run_conversation_ingest", ingest)
@@ -270,6 +295,8 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
 
     assert upload == {"id": "u1", "status": "ingested", "turns": 2}
     assert store.names() == ["start", "finish"]
+    assert held_while_ingesting == ["launch_plan"]
+    assert shared == ["launch_plan", "/launch_plan"]
     start = store.calls[0][1]
     assert start["database_name"] == "launch_plan"
     assert start["conversation_id"] == "launch_plan"
@@ -419,7 +446,7 @@ def _held(monkeypatch: pytest.MonkeyPatch, order: list[str] | None = None) -> No
 
 
 def test_deleting_holds_the_row_then_clears_the_vectors_then_the_rows(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, shared: list[str]
 ) -> None:
     order: list[str] = []
     _held(monkeypatch, order)
@@ -442,6 +469,7 @@ def test_deleting_holds_the_row_then_clears_the_vectors_then_the_rows(
 
     assert service.delete_conversation_upload("u1") is deleted
     assert order == ["hold:u1", "vectors:scope/c1:True", "rows:u1"]
+    assert shared == ["scope", "/scope"]
 
 
 def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
@@ -494,9 +522,12 @@ def test_a_hold_lost_before_the_rows_are_deleted_is_a_conflict(
         service.delete_conversation_upload("u1")
 
 
+@pytest.mark.parametrize("gone", ["before", "at_hold"])
 def test_deleting_a_missing_upload_touches_no_vectors(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, gone: str
 ) -> None:
+    if gone == "before":
+        monkeypatch.setattr(service.uploads_dal, "get_upload", lambda _id: None)
     monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id: None)
     monkeypatch.setattr(
         service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")

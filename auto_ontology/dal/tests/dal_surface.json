@@ -204,6 +204,7 @@
   },
   "scope_lock": {
     "hold_scope": "(database_name: 'str | None') -> 'Iterator[None]'",
+    "share_scope": "(database_name: 'str') -> 'Iterator[None]'",
     "wait_for_reset": "(database_name: 'str') -> 'None'"
   },
   "search": {
