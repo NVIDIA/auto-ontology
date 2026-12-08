@@ -14,6 +14,7 @@ import pytest
 from pytest import MonkeyPatch
 from sqlglot import exp
 
+from auto_ontology.catalog.normalize import normalize_columns
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.oracle import OracleDatabase, _parse_connection_string
@@ -777,6 +778,54 @@ def test_get_columns_returns_boolean_nullability(driver: SimpleNamespace) -> Non
     assert columns.is_nullable.tolist() == [False, True]
     statement = driver.connections[-1].executed[0][0]
     assert "CASE WHEN NULLABLE = 'Y' THEN 1 ELSE 0 END" in statement
+
+
+def test_get_columns_reads_the_view_without_system_hidden_columns(
+    driver: SimpleNamespace,
+) -> None:
+    # ALL_TAB_COLS also lists the SYS_NC...$ column behind a function-based
+    # index and the remains of a column set UNUSED; ALL_TAB_COLUMNS does not.
+    # HIDDEN_COLUMN exists only on ALL_TAB_COLS, so filtering on it here would
+    # fail with ORA-00904.
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append((["X"], []))
+
+    database.get_columns()
+
+    statement = driver.connections[-1].executed[0][0]
+    assert re.search(r"\bFROM ALL_TAB_COLUMNS\b", statement)
+    assert not re.search(r"\bALL_TAB_COLS\b", statement)
+    assert "HIDDEN_COLUMN" not in statement
+
+
+def test_an_invisible_column_is_ingested_without_a_position(
+    driver: SimpleNamespace,
+) -> None:
+    # A column declared INVISIBLE is a real column a query can name, so
+    # ALL_TAB_COLUMNS lists it, but with a NULL COLUMN_ID.
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append(
+        (
+            [
+                "table_schema",
+                "table_name",
+                "column_name",
+                "data_type",
+                "is_nullable",
+                "ordinal_position",
+            ],
+            [
+                ("HR", "ACCOUNTS", "ID", "NUMBER", 0, 1),
+                ("HR", "ACCOUNTS", "SECRET", "VARCHAR2", 1, None),
+            ],
+        )
+    )
+
+    columns = normalize_columns(database.get_columns())
+
+    assert columns.column_name.tolist() == ["ID", "SECRET"]
+    assert columns.ordinal_position.iloc[0] == 1
+    assert columns.ordinal_position.isna().tolist() == [False, True]
 
 
 def test_empty_introspection_keeps_the_contract_columns(

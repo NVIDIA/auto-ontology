@@ -506,6 +506,9 @@ class OracleDatabase(SQLDatabase):
         return frame
 
     def get_columns(self) -> pd.DataFrame:
+        # ALL_TAB_COLUMNS, not ALL_TAB_COLS: it leaves out the hidden columns
+        # Oracle generates for function-based indexes and unused columns. A
+        # column declared INVISIBLE is still listed, with a NULL COLUMN_ID.
         # NULLABLE is 'Y'/'N' text; both are truthy, so it is converted to a
         # number in SQL and to a real boolean below.
         frame = self.execute(
