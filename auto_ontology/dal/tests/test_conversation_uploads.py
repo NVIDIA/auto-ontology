@@ -28,7 +28,9 @@ Needs a migrated database and skips without one.
 from __future__ import annotations
 
 import os
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -333,13 +335,28 @@ def test_the_oldest_waiting_upload_is_claimed_first_as_building(scope: str) -> N
     assert dal.in_progress(first)
 
 
+def test_builds_claimed_at_once_are_each_a_different_upload(scope: str) -> None:
+    waiting = {_waiting(scope, f"c{i}", age=i)["id"] for i in range(4)}
+    start = threading.Barrier(4)
+
+    def claim() -> dict:
+        start.wait()
+        return _claim()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = [future.result() for future in [pool.submit(claim) for _ in range(4)]]
+
+    assert {upload["id"] for upload in claimed} == waiting
+
+
 def test_a_build_is_claimed_again_only_once_its_heartbeat_lapses(scope: str) -> None:
-    upload = _waiting(scope)
+    upload = _waiting(scope, age=1)
+    # The next claim takes this one, never a real upload in the database.
+    other = _waiting(scope, "c2")
     building = _claim()
     assert building["id"] == upload["id"]
 
-    again = dal.claim_next_build()
-    assert again is None or again["id"] != upload["id"]
+    assert _claim()["id"] == other["id"]
 
     assert not dal.in_progress(_lapse(building))
     assert _claim()["id"] == upload["id"]

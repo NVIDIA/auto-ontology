@@ -2,12 +2,13 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The conversation graph worker: one build at a time, each recorded.
+"""The conversation graph worker: a few builds at a time, each recorded.
 
 The queue is replaced by a list and the build by a function, so what is
 pinned is the worker's part -- that a pass drains what is waiting in order,
-that a failed build is recorded and does not stop the rest, and that a long
-build keeps its claim alive. The queue's own rules are in
+that builds overlap up to the limit under one bound on model calls, that a
+failed build is recorded and does not stop the rest, and that a long build
+keeps its claim alive. The queue's own rules are in
 ``dal/tests/test_conversation_uploads.py``.
 """
 
@@ -78,7 +79,7 @@ def test_a_pass_builds_everything_waiting_in_order(
 
     _run(
         mod.ConversationGraphScheduler(
-            build=lambda u: built.append(u["conversation_id"])
+            build=lambda u: built.append(u["conversation_id"]), builds=1
         )
     )
 
@@ -91,8 +92,11 @@ def test_a_pass_builds_everything_waiting_in_order(
     ]
 
 
-def test_one_build_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    _Queue("c1", "c2", "c3").install(monkeypatch)
+@pytest.mark.parametrize("builds", [1, 2, 3])
+def test_builds_overlap_up_to_the_limit(
+    monkeypatch: pytest.MonkeyPatch, builds: int
+) -> None:
+    _Queue("c1", "c2", "c3", "c4", "c5").install(monkeypatch)
     running = 0
     most = 0
     lock = threading.Lock()
@@ -102,13 +106,46 @@ def test_one_build_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
         with lock:
             running += 1
             most = max(most, running)
-        time.sleep(0.01)
+        time.sleep(0.05)
         with lock:
             running -= 1
 
-    _run(mod.ConversationGraphScheduler(build=build))
+    _run(mod.ConversationGraphScheduler(build=build, builds=builds))
 
-    assert most == 1
+    assert most == builds
+
+
+def test_every_upload_is_built_once_across_lanes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1", "c2", "c3", "c4", "c5")
+    queue.install(monkeypatch)
+
+    _run(mod.ConversationGraphScheduler(build=lambda _u: time.sleep(0.01), builds=3))
+
+    ready = sorted(c for event, c in queue.events if event == "ready")
+    assert ready == ["c1", "c2", "c3", "c4", "c5"]
+
+
+def test_builds_share_one_bound_on_model_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.utils import llm_invoke
+
+    _Queue("c1", "c2").install(monkeypatch)
+    seen: list[object] = []
+
+    def build(_upload: Mapping[str, Any]) -> None:
+        seen.append(llm_invoke._INFLIGHT)
+
+    before = llm_invoke._INFLIGHT
+    _run(mod.ConversationGraphScheduler(build=build, builds=2, max_inflight=4))
+
+    assert len(seen) == 2
+    # One semaphore for the whole pass, not one per build.
+    assert seen[0] is seen[1] is not None
+    assert seen[0]._initial_value == 4  # type: ignore[attr-defined]
+    assert llm_invoke._INFLIGHT is before
 
 
 def test_a_failed_build_is_recorded_and_the_rest_still_build(

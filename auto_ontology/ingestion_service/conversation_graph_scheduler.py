@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Builds the graphs of uploaded conversations, one at a time.
+"""Builds the graphs of uploaded conversations, a few at a time.
 
 An upload returns once its turns are searchable; the graph over them is many
 model calls and tens of minutes, so it is built here instead. The queue is the
@@ -11,10 +11,14 @@ an ``ingested`` row is waiting, and a pass takes them oldest first until none
 is left. A pass runs at startup, on a trigger from the API server after each
 upload or rebuild, and on a timer, so a missed trigger only delays a build.
 
-**One build at a time.** Builds run serially, never in parallel: each makes
-hundreds of model calls, and running several at once hits the endpoint's rate
-limit -- an evaluation saw 429s at eight in parallel -- which fails all of
-them rather than finishing any sooner.
+**A few builds at once, one budget of model calls.** Up to
+:data:`GRAPH_BUILDS` builds run side by side, and all of them share
+:data:`MAX_INFLIGHT` model calls in flight -- what a single build reaches at
+its widest, adjudication. Most of a build is extraction, which makes one call
+at a time, so overlapping builds is where the time goes; the shared bound is
+what keeps them off the endpoint's rate limit. Unbounded, they were not: an
+evaluation running eight at once saw 429s, which fail the builds rather than
+finish any of them sooner.
 
 **Restarts.** While a build runs its row gets a heartbeat; a process that dies
 stops it, and once it is :data:`~auto_ontology.dal.conversation_uploads.BUILD_LEASE`
@@ -28,15 +32,25 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import time
 from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any
 
+from auto_ontology.conversations.semantic.relate import ADJUDICATION_WORKERS
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
+from auto_ontology.utils.llm_invoke import limit_inflight
 
 logger = logging.getLogger(__name__)
+
+#: Builds run side by side. Each one's extraction is a call at a time, so this
+#: is roughly how many times faster a queue of uploads drains.
+GRAPH_BUILDS = int(os.environ.get("CONVERSATION_GRAPH_BUILDS", "3"))
+
+#: Model calls in flight across every build of a pass: one build's widest.
+MAX_INFLIGHT = ADJUDICATION_WORKERS
 
 #: How often a pass looks for waiting builds without being asked. Only a
 #: backstop for a trigger that did not arrive.
@@ -77,10 +91,14 @@ class ConversationGraphScheduler(IntervalScheduler):
         *,
         heartbeat: timedelta = HEARTBEAT_INTERVAL,
         build: Build = build_graph,
+        builds: int = GRAPH_BUILDS,
+        max_inflight: int = MAX_INFLIGHT,
     ) -> None:
         super().__init__(interval)
         self._heartbeat = heartbeat.total_seconds()
         self._build = build
+        self._builds = max(1, builds)
+        self._max_inflight = max_inflight
 
     async def stop(self) -> None:
         """Stop without waiting for a build in flight.
@@ -96,16 +114,13 @@ class ConversationGraphScheduler(IntervalScheduler):
                 await self._task
 
     async def _run_once(self) -> None:
-        built = failed = 0
         started = time.monotonic()
-        while not self.aborting and not self._stop.is_set():
-            upload = await asyncio.to_thread(uploads_dal.claim_next_build)
-            if upload is None:
-                break
-            if await self._build_one(upload):
-                built += 1
-            else:
-                failed += 1
+        # Each lane claims its next build when its last one ends; the claim's
+        # row lock is what keeps two lanes off the same upload.
+        with limit_inflight(self._max_inflight):
+            lanes = await asyncio.gather(*(self._drain() for _ in range(self._builds)))
+        built = sum(lane[0] for lane in lanes)
+        failed = sum(lane[1] for lane in lanes)
         if built or failed:
             logger.info(
                 "%s: %d graph(s) built, %d failed in %.1fs",
@@ -114,6 +129,19 @@ class ConversationGraphScheduler(IntervalScheduler):
                 failed,
                 time.monotonic() - started,
             )
+
+    async def _drain(self) -> tuple[int, int]:
+        """Build until nothing is waiting. Returns how many built and failed."""
+        built = failed = 0
+        while not self.aborting and not self._stop.is_set():
+            upload = await asyncio.to_thread(uploads_dal.claim_next_build)
+            if upload is None:
+                break
+            if await self._build_one(upload):
+                built += 1
+            else:
+                failed += 1
+        return built, failed
 
     async def _build_one(self, upload: Mapping[str, Any]) -> bool:
         """Build *upload*'s graph and record how it went. Returns whether it did."""
