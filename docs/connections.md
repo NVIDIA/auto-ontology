@@ -62,9 +62,16 @@ separately. URL-based `CONNECTION_STRINGS` should percent-encode reserved
 characters in credentials and database names. The connector requests read-only
 intent, requires TLS, and uses SQL Server's `tsql` dialect.
 
+Grant the SQL login read access only to the allowed objects in the configured
+database. SQL Server operations share a FreeTDS timeout lock. Connections and
+queries default to a 30-second operation budget when the caller supplies no
+timeout. Waiting for the lock and opening the connection consume that budget
+before the connector starts the query.
+
 The Docker image loads the bundled [`freetds.conf`](../freetds.conf) to validate
 the server certificate against the system CA store and the configured server
-hostname. For a backend running outside the image, set `FREETDSCONF` to the
+hostname. The file also sets the timeout for statements the driver issues
+during connection setup. For a backend running outside the image, set `FREETDSCONF` to the
 absolute path of that file or an equivalent FreeTDS configuration before starting
 the backend. Make the issuing CA trusted by the client's TLS library, or specify
 a trusted PEM CA bundle with `ca file` in the FreeTDS configuration. Use a DNS name

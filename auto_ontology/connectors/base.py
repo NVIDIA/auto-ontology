@@ -244,6 +244,11 @@ class SQLDatabase(ABC):
             The database name as reported by the backend (e.g. ``"mydb"``).
         """
 
+    @property
+    def bound_catalog(self) -> str | None:
+        """Return the explicit catalog or database binding for query validation."""
+        return None
+
     def qualify(self, schema: Optional[str], table: str) -> str:
         """Return a quoted, fully-qualified reference to *table*.
 
@@ -258,10 +263,9 @@ class SQLDatabase(ABC):
         profiling probe fails with TABLE_OR_VIEW_NOT_FOUND -- silently, since
         the caller treats a failed probe as "no profile available".
 
-        Do not reach for :attr:`database_name` to build this at the call site:
-        it means the catalog on those three connectors but the database on the
-        rest, where ``mydb.public.orders`` is invalid. Qualification is the
-        connector's rule, not the caller's.
+        Use this method at call sites so each connector controls the relation
+        qualification. For instance, SQL Server binds a database and uses
+        the default schema and table qualification.
 
         Args:
             schema: Owning schema, or ``None`` for an unqualified table.
