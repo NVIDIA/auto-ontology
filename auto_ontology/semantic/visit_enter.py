@@ -521,7 +521,8 @@ def _count_empty_columns(
     read as an integer, or a statement that fails. A failure counts against the
     count's own streak (see ``_SamplingCircuitBreaker``), never against the
     sampling breaker, ends the counting for the table and leaves the rest of its
-    candidates unproven. The result is logged only when every statement ran.
+    candidates unproven. The streak counts tables: it is reset only when every
+    statement of the table ran, and the result is logged only then.
     """
     dialect = getattr(connector, "dialect", None)
     empty: list[str] = []
@@ -541,7 +542,6 @@ def _count_empty_columns(
             )
             n_rows = _read_count(df.iat[0, 0])
             non_null = [_read_count(df.iat[0, i + 1]) for i in range(len(batch))]
-            _sampling_breaker.record_count_success(connector)
         except Exception as exc:
             _sampling_breaker.record_failure(connector, exc, counting=True)
             logger.warning(
@@ -555,6 +555,10 @@ def _count_empty_columns(
         if n_rows:
             empty += [name for name, count in zip(batch, non_null) if count == 0]
     else:
+        # Only a table whose statements all ran resets the count's streak: a
+        # wide table whose first batch succeeds and whose second times out
+        # counts as one failure, not as a failure undone by a success.
+        _sampling_breaker.record_count_success(connector)
         logger.info(
             "[%s] %d of %d all-null column(s) confirmed empty",
             table_name,

@@ -2627,6 +2627,43 @@ def test_a_count_that_succeeds_resets_the_count_streak(
     assert store_empty_marks.call_count == len(outcomes)
 
 
+class _SecondBatchFailsConnector(_CountingConnector):
+    """Answers the first count statement of every table and fails the next."""
+
+    def execute(self, sql: str, parameters=None, *, timeout_s: int | None = None):
+        if sql.startswith("SELECT COUNT(*)") and "blank_0000" not in sql:
+            self.calls.append((sql, timeout_s))
+            raise TimeoutError("cancelled")
+        return super().execute(sql, parameters, timeout_s=timeout_s)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_table_whose_later_batch_fails_counts_against_the_streak(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    """A first batch that succeeds does not undo the failure of the second."""
+    names = [f"blank_{i:04d}" for i in range(_EMPTY_COLUMN_COUNT_BATCH + 1)]
+    connector = _SecondBatchFailsConnector(
+        pd.DataFrame({"filled": [1] * 5, **dict.fromkeys(names)})
+    )
+
+    for position in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        _profile(
+            {"id": f"t{position}", "name": f"stock_{position}", "schema_name": "raw"},
+            _typed("filled", *names),
+            connector,
+        )
+
+    assert len(connector.counts) == 2 * _MAX_CONSECUTIVE_SAMPLE_FAILURES
+    assert _sampling_breaker.count_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+
+
 @pytest.mark.parametrize(
     ("n_rows", "count"),
     [
