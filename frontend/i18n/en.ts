@@ -71,6 +71,22 @@ export const settingsSections = {
 	'import-export': 'Import / Export',
 };
 
+/** The Settings navigation sidebar, which mirrors the sections above. */
+export const settingsNav = {
+	connections: 'Connections',
+	zones: 'Zones',
+	tags: 'Tags',
+	rules: 'Rules',
+	pii: 'PII Settings',
+	'semantic-input': 'Semantic Input',
+	users: 'Users',
+	sso: 'Single Sign-On',
+	'semantic-compilation': 'Semantic Compilation',
+	'agent-settings': 'Agent Settings',
+	'import-export': 'Import / Export',
+	sectionsAriaLabel: 'Settings sections',
+};
+
 /**
  * The kinds a global search can hit, in the singular: used as a result's
  * label, and as the name of a kind in a filter.
@@ -269,6 +285,7 @@ export const dictionaries = {
 		common,
 		auth,
 		roles,
+		settingsNav,
 	},
 } as const;
 
