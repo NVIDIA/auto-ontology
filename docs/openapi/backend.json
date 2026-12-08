@@ -7002,7 +7002,7 @@
     },
     "/api/connections/test": {
       "post": {
-        "description": "Validate a connection and return its schemas (for the schema picker).\n\nSet ``replacing`` to the ``database_name`` of the connection an edit is\nabout to overwrite. Without it the test rejects the connection for already\nexisting, and blank credentials stay blank instead of being taken from the\nstored connection the way ``PUT /connections/{database_name}`` would.",
+        "description": "Validate a connection and return its schemas (for the schema picker).\n\nSet ``replacing`` to the ``database_name`` of the connection an edit is\nabout to overwrite. Blank credentials reuse stored credentials only when\nthe connector and destination match the saved connection. Without\n``replacing``, the test rejects an existing database name.",
         "operationId": "test_connection_api_connections_test_post",
         "requestBody": {
           "content": {
@@ -7087,7 +7087,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Credentials left blank keep their stored\nvalue, since the UI is never given them to send back. Re-ingest is\ntriggered only when the ``schemas`` allowlist changed.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Credentials left blank keep their stored\nvalue. Changing the destination of a SQL Server connection requires\nsubmitting its password again. Re-ingest is triggered only when the\n``schemas`` allowlist changed.\n\n404 when no connection carries that ``database_name``.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {

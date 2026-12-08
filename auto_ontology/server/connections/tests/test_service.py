@@ -4,6 +4,9 @@
 
 import json
 from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import pytest
 
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
@@ -126,6 +129,17 @@ def _databricks_connection(**extra: object) -> dict[str, object]:
     }
 
 
+def _mssql_connection(**extra: object) -> dict[str, object]:
+    return {
+        "type": "mssql",
+        "host": "sql.example.test",
+        "user": "service-account",
+        "password": "stored-password",
+        "database": "main",
+        **extra,
+    }
+
+
 def test_test_connection_accepts_a_schema_that_exists() -> None:
     connector = _StubConnector(["Sales", "marketing"])
 
@@ -176,6 +190,73 @@ def test_test_connection_allows_the_connection_an_edit_replaces() -> None:
     assert schemas == ["sales"]
 
 
+def test_test_connection_reuses_a_password_at_the_same_effective_destination() -> None:
+    stored = _mssql_connection(port=1433)
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["sales"])
+        ) as create_connector,
+    ):
+        service.test_connection(
+            _mssql_connection(port="", password="", schemas=["sales"]), replacing="main"
+        )
+
+    url = urlsplit(create_connector.call_args.args[0])
+    assert url.port == 1433
+    assert url.password == "stored-password"
+
+
+@pytest.mark.parametrize(
+    ("stored", "submitted"),
+    [
+        (
+            _mssql_connection(),
+            _mssql_connection(host="other.example.test", password=""),
+        ),
+        (_mssql_connection(), _mssql_connection(port="11433", password="")),
+        (_databricks_connection(), _mssql_connection(password="")),
+        (
+            _databricks_connection(),
+            _databricks_connection(http_path="/sql/1.0/warehouses/other", password=""),
+        ),
+        (
+            _mssql_connection(type="trino", http_scheme="https"),
+            _mssql_connection(type="trino", http_scheme="http", password=""),
+        ),
+    ],
+    ids=["host", "port", "engine", "warehouse-path", "http-transport"],
+)
+def test_test_connection_requires_credentials_for_a_different_destination(
+    stored: dict[str, object], submitted: dict[str, object]
+) -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector") as create_connector,
+        pytest.raises(ValueError, match="password"),
+    ):
+        service.test_connection(submitted, replacing="main")
+
+    create_connector.assert_not_called()
+
+
+def test_test_connection_uses_fresh_credentials_at_a_different_destination() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_mssql_connection()),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector([])
+        ) as create_connector,
+    ):
+        service.test_connection(
+            _mssql_connection(host="other.example.test", password="fresh-password"),
+            replacing="main",
+        )
+
+    url = urlsplit(create_connector.call_args.args[0])
+    assert url.hostname == "other.example.test"
+    assert url.password == "fresh-password"
+
+
 def test_test_connection_rejects_renaming_the_database_it_replaces() -> None:
     with patch.object(
         service, "_stored_connection", return_value=_databricks_connection()
@@ -188,6 +269,22 @@ def test_test_connection_rejects_renaming_the_database_it_replaces() -> None:
             assert "cannot be changed" in str(exc)
         else:
             raise AssertionError("expected a ValueError for the renamed database")
+
+
+def test_update_sql_server_requires_password_for_new_destination() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_mssql_connection()),
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="Re-enter the password"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(host="other.example.test", password=""),
+        )
+
+    write_secret.assert_not_called()
+    insert_connection.assert_not_called()
 
 
 def test_update_connection_keeps_the_stored_secret_when_left_blank() -> None:

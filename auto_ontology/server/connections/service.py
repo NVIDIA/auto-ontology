@@ -94,20 +94,77 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     )
 
 
-def _with_stored_secrets(
+def _credential_destination(connection: dict[str, Any]) -> str:
+    """Build a comparable destination using the same routing rules as the driver URL."""
+    # Substitute placeholders before construction so URL defaults (including
+    # ports and engine aliases) apply without any stored credentials. User,
+    # warehouse, and ingestion scope may change without rerouting authentication.
+    fields = {
+        key: value
+        for key, value in connection.items()
+        if key not in SECRET_FIELDS and key != "access_token_override"
+    }
+    fields.update(
+        user="user",
+        password="password",
+        credentials_json="{}",
+        warehouse="warehouse",
+        schema="",
+        datasets=[],
+        location="",
+    )
+    if str(fields.get("type") or "").strip().lower() == "bigquery":
+        # Legacy rows used the database name as the billing project.
+        fields["project"] = str(fields.get("project") or "").strip() or fields.get(
+            "database"
+        )
+    return build_connection_string(fields)
+
+
+def _same_credential_destination(
     connection: dict[str, Any], stored: dict[str, Any]
+) -> bool:
+    try:
+        return _credential_destination(connection) == _credential_destination(stored)
+    except ValueError:
+        # An incomplete or unsupported connection cannot authorize reuse.
+        return False
+
+
+def _with_stored_secrets(
+    connection: dict[str, Any],
+    stored: dict[str, Any],
+    *,
+    bind_to_destination: bool = False,
 ) -> dict[str, Any]:
     """Fill blank credentials from the stored connection.
 
-    The UI never gets credentials back, so it cannot send them back either.
-    Taking blank literally would mean re-typing an access token just to correct
-    a hostname, and would silently wipe the credential of anyone who didn't.
+    The UI never gets credentials back. With destination binding, only the
+    saved connector and destination can reuse those credentials.
     """
-    merged = dict(connection)
-    for field in SECRET_FIELDS:
-        if not str(merged.get(field) or "").strip() and stored.get(field):
-            merged[field] = stored[field]
-    return merged
+    missing = {
+        field: stored[field]
+        for field in SECRET_FIELDS
+        if not str(connection.get(field) or "").strip() and stored.get(field)
+    }
+    if not missing:
+        return connection
+    if not bind_to_destination or _same_credential_destination(connection, stored):
+        return {**connection, **missing}
+
+    # Optional-password connectors could otherwise report success by testing
+    # anonymously. SQL Server also needs this check when saving without a test.
+    conn_type = str(connection.get("type") or "").strip().lower()
+    if "password" in missing and conn_type in (
+        "trino",
+        "clickhouse",
+        "mssql",
+        "sqlserver",
+    ):
+        raise ValueError(
+            "Re-enter the password when changing the connection type or destination."
+        )
+    return connection
 
 
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:
@@ -167,8 +224,8 @@ def test_connection(
 
     ``replacing`` names the connection an edit is about to overwrite: the
     "already connected" guard would otherwise reject a connection for being
-    itself, and blank credentials are filled from the stored ones so the test
-    exercises exactly what the update would save.
+    itself. Blank credentials can reuse the stored ones when the connector and
+    destination match the saved connection.
     """
     database_name = str(connection.get("database") or "").strip()
     if not database_name:
@@ -185,7 +242,7 @@ def test_connection(
             raise LookupError(f"No connection found for database {replacing!r}")
         if database_name != replacing:
             raise ValueError("A connection's database name cannot be changed")
-        connection = _with_stored_secrets(connection, stored)
+        connection = _with_stored_secrets(connection, stored, bind_to_destination=True)
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -289,13 +346,15 @@ def update_connection(
     if incoming_type and stored_type and incoming_type != stored_type:
         raise ValueError("A connection's type cannot be changed")
 
+    connection_type = stored_type or incoming_type
     updated = _with_stored_secrets(
         {
             **connection,
-            "type": stored_type or incoming_type,
+            "type": connection_type,
             "database": database_name,
         },
         stored,
+        bind_to_destination=connection_type.lower() in ("mssql", "sqlserver"),
     )
 
     if is_vault_configured():
