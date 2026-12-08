@@ -490,7 +490,7 @@ _MATCH_MARK = " ← matches the query"
 #: Says a column holds no value, and what follows from that for a query: a
 #: filter on it cannot pick rows out, and ``IS NOT NULL`` matches none.
 _EMPTY_COLUMN_MARK = (
-    "no values: NULL in every row when profiled, so it cannot tell rows apart — "
+    "no values: NULL in every row when profiled at compile time, so it cannot tell rows apart — "
     "use another column"
 )
 

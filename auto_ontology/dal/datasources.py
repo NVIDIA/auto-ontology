@@ -564,6 +564,8 @@ def store_empty_column_marks(
     failure cannot leave the new marks beside the old ones.
     """
     names = list(unproven)
+    if not empty and not names:
+        return
     with write_transaction():
         _set_column_property(
             table_id, dict.fromkeys(empty, EMPTY_COLUMN_MARK), "sample_values"

@@ -2458,7 +2458,7 @@ def test_nothing_is_counted_while_the_sampling_breaker_is_open(
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 @patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
-def test_a_timed_out_count_counts_against_the_sampling_breaker(
+def test_a_timed_out_count_counts_against_the_count_streak(
     _samples: MagicMock,
     _unique: MagicMock,
     _dates: MagicMock,
@@ -2472,6 +2472,7 @@ def test_a_timed_out_count_counts_against_the_sampling_breaker(
 
     record_failure.assert_called_once()
     assert isinstance(record_failure.call_args.args[1], TimeoutError)
+    assert record_failure.call_args.kwargs == {"counting": True}
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
@@ -2503,6 +2504,45 @@ def test_counts_that_time_out_table_after_table_stop_the_counting_only(
     assert len(samples) == tables
     # What was not counted is not kept from last time.
     store_empty_marks.assert_called_with(f"t{tables - 1}", [], ["filled", "blank"])
+
+
+def test_failed_counts_never_open_the_sampling_breaker() -> None:
+    """A count is an unbounded read; it must not shut off the bounded sample."""
+    connector = _CountingConnector(_full_sample(blank=None))
+
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES * 2):
+        _sampling_breaker.record_failure(
+            connector, TimeoutError("cancelled"), counting=True
+        )
+
+    assert _sampling_breaker.count_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    # The sampling streak did not move either: one more sample failure is the
+    # first of its own.
+    _sampling_breaker.record_failure(connector, TimeoutError("cancelled"))
+    assert not _sampling_breaker.is_open(connector)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_the_count_result_is_logged_only_when_the_counting_finished(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sample = _full_sample(filled=1, blank=None)
+    done = _CountingConnector(sample, n_rows=10)
+    failed = _CountingConnector(sample, count_error=TimeoutError("cancelled"))
+
+    with caplog.at_level("INFO", logger="auto_ontology.semantic.visit_enter"):
+        _profile(STOCK, _typed("filled", "blank"), failed)
+        assert "confirmed empty" not in caplog.text
+        _profile(STOCK, _typed("filled", "blank"), done)
+
+    assert "[stock] 1 of 1 all-null column(s) confirmed empty" in caplog.text
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")

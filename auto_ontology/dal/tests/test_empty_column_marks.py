@@ -67,6 +67,27 @@ def test_no_names_write_nothing(written: _RecordingStore) -> None:
     assert written.statements == []
 
 
+def test_nothing_to_mark_or_clear_opens_no_transaction(
+    written: _RecordingStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _opened() -> None:
+        raise AssertionError("a transaction was opened for nothing")
+
+    monkeypatch.setattr(d, "write_transaction", _opened)
+
+    d.store_empty_column_marks("t1", [], [])
+
+    assert written.statements == []
+
+
+def test_unproven_columns_alone_still_clear_their_marks(
+    written: _RecordingStore,
+) -> None:
+    d.store_empty_column_marks("t1", [], ["spare"])
+
+    assert len(written.statements) == 1
+
+
 def test_clearing_sets_null_only_where_the_empty_list_is_stored(
     written: _RecordingStore,
 ) -> None:

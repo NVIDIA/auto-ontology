@@ -209,10 +209,11 @@ class _SamplingCircuitBreaker:
     warehouse, and must not disable sampling for the other 85.
 
     The statement that counts a table's empty columns keeps a streak of its own
-    (``record_failure(..., counting=True)``). A bounded sample that succeeds
-    resets the streak above, so without it a count that times out on every
-    table would never trip the breaker and would cost its timeout each time.
-    Tripping it stops the counting only: the samples go on.
+    (``record_failure(..., counting=True)``) and does not touch the one above. A
+    bounded sample that succeeds resets that streak, so without a streak of its
+    own a count that times out on every table would never be stopped and would
+    cost its timeout each time. Tripping it stops the counting only: the samples
+    go on.
     """
 
     def __init__(self) -> None:
@@ -256,8 +257,9 @@ class _SamplingCircuitBreaker:
     ) -> bool:
         """Count *error* against the warehouse. Returns whether it counted.
 
-        *counting* marks a failure of the empty-column count, which also adds
-        to the streak only successful counts reset.
+        *counting* marks a failure of the empty-column count. It adds to the
+        streak only a successful count resets, and never to the sampling
+        streak, so a count cannot disable value sampling.
         """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
             return False
@@ -279,6 +281,7 @@ class _SamplingCircuitBreaker:
                     key,
                     _MAX_CONSECUTIVE_SAMPLE_FAILURES,
                 )
+            return True
         with self._lock:
             self._failures[key] += 1
             if self._failures[key] < _MAX_CONSECUTIVE_SAMPLE_FAILURES:
@@ -516,8 +519,9 @@ def _count_empty_columns(
 
     Anything else proves nothing: a row count of zero, a number that does not
     read as an integer, or a statement that fails. A failure counts against the
-    sampling breaker like a failed ``SELECT DISTINCT`` probe does, ends the
-    counting for the table and leaves the rest of its candidates unproven.
+    count's own streak (see ``_SamplingCircuitBreaker``), never against the
+    sampling breaker, ends the counting for the table and leaves the rest of its
+    candidates unproven. The result is logged only when every statement ran.
     """
     dialect = getattr(connector, "dialect", None)
     empty: list[str] = []
@@ -550,6 +554,13 @@ def _count_empty_columns(
             break
         if n_rows:
             empty += [name for name, count in zip(batch, non_null) if count == 0]
+    else:
+        logger.info(
+            "[%s] %d of %d all-null column(s) confirmed empty",
+            table_name,
+            len(empty),
+            len(candidates),
+        )
     return empty
 
 
@@ -845,12 +856,7 @@ def calculate_columns_profiling(
             empty_columns = _count_empty_columns(
                 connector, table_name, qualified, all_null
             )
-            logger.info(
-                "[%s] %d of %d all-null column(s) confirmed empty",
-                table_name,
-                len(empty_columns),
-                len(all_null),
-            )
+    empty_set = set(empty_columns)
 
     for column in labels:
         col_name = catalog_name_by_label.get(column)
@@ -899,7 +905,7 @@ def calculate_columns_profiling(
             and not is_unique
             and len(top5) < _PROFILING_TOP_N
             and _is_text_sample_type(declared_type)
-            and col_name not in empty_columns
+            and col_name not in empty_set
         ):
             distinct_vals = _distinct_values_if_low_cardinality(
                 connector, qualified, col_name, _LOW_CARDINALITY_MAX
@@ -1129,11 +1135,7 @@ def calculate_columns_profiling(
         store_empty_column_marks(
             table_id,
             empty_columns,
-            [
-                name
-                for name in catalog_name_by_label.values()
-                if name not in empty_columns
-            ],
+            [name for name in catalog_name_by_label.values() if name not in empty_set],
         )
     if profile_uniqueness:
         store_column_uniqueness(table_id, uniqueness)
