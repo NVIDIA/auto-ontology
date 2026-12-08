@@ -117,23 +117,23 @@ def public_tables(pagila):
 
 def test_integer_column_with_nulls_keeps_exact_values(pagila: PostgresDatabase) -> None:
     rows = pagila.execute(
-        "SELECT * FROM (VALUES (9007199254740993::bigint), (NULL), "
+        "SELECT * FROM (VALUES (NULL::bigint), (9007199254740993), "
         "(175928847299117063), (175928847299117064)) AS t (id)"
     )
 
     assert rows.id.tolist() == [
-        9007199254740993,
         None,
+        9007199254740993,
         175928847299117063,
         175928847299117064,
     ]
 
 
 def test_float_column_with_nulls_stays_float(pagila: PostgresDatabase) -> None:
-    rows = pagila.execute("SELECT * FROM (VALUES (1.5::float8), (NULL)) AS t (x)")
+    rows = pagila.execute("SELECT * FROM (VALUES (NULL::float8), (1.5)) AS t (x)")
 
     assert rows.x.dtype == "float64"
-    assert rows.x.iloc[0] == 1.5
+    assert rows.x.iloc[1] == 1.5
 
 
 def test_partitioned_parent_is_catalogued(public_tables) -> None:

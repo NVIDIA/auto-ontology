@@ -30,11 +30,13 @@ def _fetch_frame(
         columns = [column[0] for column in cur.description]
     frame = pd.DataFrame(rows, columns=columns)
     # pandas turns an integer column that holds a NULL into float64, which
-    # rounds ids above 2**53 and shows the NULL as NaN.
+    # rounds ids above 2**53 and shows the NULL as NaN. A result column has
+    # one type, so its first non-NULL value says whether it is an integer.
     for position, dtype in enumerate(frame.dtypes):
         if dtype != "float64":
             continue
-        if all(row[position] is None or isinstance(row[position], int) for row in rows):
+        first = frame.iloc[:, position].first_valid_index()
+        if first is not None and isinstance(rows[first][position], int):
             values = [row[position] for row in rows]
             frame.isetitem(position, pd.Series(values, dtype=object))
     return frame
