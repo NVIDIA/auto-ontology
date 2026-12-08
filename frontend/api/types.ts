@@ -7,6 +7,8 @@ import type { Column, Schema } from '@/types/datasources';
 export type ApiError = {
 	message: string;
 	error: boolean;
+	/** The HTTP status, when there was a response; for telling one refusal from another. */
+	status?: number;
 };
 
 export type ResponseWithError<T> = T & Partial<ApiError>;
