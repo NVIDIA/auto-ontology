@@ -39,6 +39,7 @@ from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
     fanout,
+    precision,
     prompts,
     replayable,
 )
@@ -186,6 +187,14 @@ def submit(
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
+        return refusal, None
+    if (
+        ctx.submit_sql is not None
+        and ctx.ask_user is not None
+        and not ctx.last_answer_attempt
+        and _can_ask(ctx)
+        and (refusal := precision.submit_refusal(ctx, check.statement))
+    ):
         return refusal, None
     db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
@@ -347,6 +356,8 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.last_run = None
     ctx.graded_wrong.clear()
     ctx.ask_before_resubmit = False
+    ctx.precision_asked = False
+    ctx.precision_checked = False
     ctx.follow_ups += 1
 
 
@@ -435,6 +446,8 @@ def _ask_user(ctx: ToolContext, question: str) -> str:
     reply = ctx.ask_user(question)
     ctx.answered_questions.add(question)
     ctx.ask_before_resubmit = False
+    if precision.mentions_precision(question):
+        ctx.precision_asked = True
     return reply
 
 

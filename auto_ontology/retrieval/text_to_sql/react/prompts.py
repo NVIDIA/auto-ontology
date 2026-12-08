@@ -447,6 +447,10 @@ _ASK_LINES = (
     "submits.\n"
     "- Ask neutrally: name the readings you see, or ask what is meant, without "
     "suggesting the one you guessed.\n"
+    "- When the result holds a computed number -- an average, a ratio, a "
+    "percentage, an age or a duration -- and the question does not say how it "
+    "is reported, ask: whole units or how many decimals, rounded or truncated, "
+    "and whether that applies to each value or to the final result.\n"
     "- A wrong grade means one of those assumptions is wrong, often the one you "
     "were surest of. Ask about it before submitting another variant.\n"
 )

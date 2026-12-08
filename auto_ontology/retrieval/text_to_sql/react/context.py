@@ -147,6 +147,9 @@ class ToolContext:
     the user rather than to the next guess. ``submit_refusal`` is the caller's
     own reason not to grade a submission yet, such as a budget it wants spent
     on questions first; ``None`` from it, or no hook, grades the submission.
+    ``precision_asked`` records a question about rounding or decimals for the
+    current question, and ``precision_checked`` that a submission returning
+    an average or a ratio was sent back once to ask one (:mod:`.precision`).
 
     ``empty_result_checked`` holds the queries ``submit`` held back once for
     an empty result to check their filters, with the connector and result; the
@@ -229,6 +232,8 @@ class ToolContext:
     graded_wrong: set[str] = field(default_factory=set)
     ask_before_resubmit: bool = False
     submit_refusal: Callable[[], str | None] | None = None
+    precision_asked: bool = False
+    precision_checked: bool = False
     follow_ups: int = 0
     answered_questions: set[str] = field(default_factory=set)
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
