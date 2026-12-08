@@ -1392,8 +1392,11 @@ def _find_table_join_hops(
     to start from).
 
     Of the shortest routes, the one whose weakest edge is best supported
-    (:func:`semantic_fk_rank`) wins; among equally supported ones, the first
-    found in id order, as before edges carried evidence.
+    (:func:`semantic_fk_rank`) wins. Each table on the way keeps the best
+    supported of its shortest routes, so where two routes meet and then share
+    their weakest edge, the one better supported before they met wins. When
+    every edge ranks alike, the first route found in id order wins, as before
+    edges carried evidence.
     """
     rows = store().query_read(
         _SEMANTIC_TABLE_EDGES,

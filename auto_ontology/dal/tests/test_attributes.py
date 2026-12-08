@@ -831,6 +831,39 @@ def test_of_equally_short_routes_the_better_supported_one_wins(
     ]
 
 
+@pytest.mark.parametrize("confirmed", ["left", "right"])
+def test_routes_sharing_their_weakest_edge_keep_the_better_supported_start(
+    world, confirmed
+) -> None:
+    """``orders`` reaches ``hub`` through ``left`` or ``right``, then ``regions``
+    through the same guessed edge; the confirmed side wins in either id order."""
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("hub", pk=["id"])
+    world.column("hub", "id", 1)
+    world.column("hub", "region_id", 2)
+    world.attribute("hub-id", owner="hub.id")
+    world.references("hub.region_id", "region-id", method="llm_pick")
+    world.table("orders")
+    for via in ("left", "right"):
+        world.table(via, pk=["id"])
+        world.column(via, "id", 1)
+        world.column(via, "hub_id", 2)
+        world.attribute(f"{via}-id", owner=f"{via}.id")
+        world.column("orders", f"{via}_id")
+        world.references(f"orders.{via}_id", f"{via}-id", method="declared")
+    matched = "right" if confirmed == "left" else "left"
+    world.references(f"{confirmed}.hub_id", "hub-id", method="value_confirmed")
+    world.references(f"{matched}.hub_id", "hub-id", method="value_match")
+
+    hops = a.find_join_path(
+        world.columns[f"orders.{confirmed}_id"], world.columns["regions.id"]
+    )
+
+    assert [hop["target_table"] for hop in hops] == [confirmed, "hub", "regions"]
+
+
 def test_find_table_join_hops_queries_once_regardless_of_fan_out(world) -> None:
     """The property that separates this from a recursive CTE.
 
