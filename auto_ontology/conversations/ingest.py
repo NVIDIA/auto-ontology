@@ -216,9 +216,12 @@ def run_conversation_ingest(
             # would leave retrieval with nothing instead of the previous run.
             vdb = get_conversation_vdb()
             if reset:
-                vdb.delete_by_conversation(
-                    database_name, str(conversation.conversation_id)
+                rows_written += vdb.replace_conversation(
+                    records,
+                    database_name=database_name,
+                    conversation_id=str(conversation.conversation_id),
                 )
+                continue
         rows_written += vdb.run(records, upsert=True)
 
     logger.info(

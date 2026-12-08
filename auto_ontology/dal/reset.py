@@ -39,6 +39,7 @@ from auto_ontology.vdb import (
     get_one_hop_path_vdb,
     get_semantic_vdb,
 )
+from auto_ontology.vdb.postgres import PostgresVDB
 
 logger = logging.getLogger(__name__)
 
@@ -221,9 +222,11 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
     Returns the number of **pgvector rows** deleted, not database rows — the
     caller reports it as "embeddings removed". The row count is logged.
     """
+    semantic_vdb = get_semantic_vdb()
+    semantic_vdb.prepare_reset(scoped=database_name is not None)
     with write_transaction():
         _delete_semantic_rows(database_name)
-    return _delete_semantic_vectors(database_name)
+    return _delete_semantic_vectors(database_name, semantic_vdb)
 
 
 def _delete_semantic_rows(database_name: str | None) -> int:
@@ -240,7 +243,9 @@ def _delete_semantic_rows(database_name: str | None) -> int:
     return deleted
 
 
-def _delete_semantic_vectors(database_name: str | None) -> int:
+def _delete_semantic_vectors(
+    database_name: str | None, semantic_vdb: PostgresVDB
+) -> int:
     """The non-transactional half.
 
     pgvector lives in its own schema behind ``langchain_postgres``, on its own
@@ -249,7 +254,6 @@ def _delete_semantic_vectors(database_name: str | None) -> int:
     next embed pass overwrites, whereas a row whose vector is gone is a hit
     retrieval can no longer explain.
     """
-    semantic_vdb = get_semantic_vdb()
     if database_name is None:
         semantic_deleted = semantic_vdb.delete_all()
     else:
@@ -307,9 +311,10 @@ def delete_data_layer(database_name: str | None = None) -> int:
     transaction; the embeddings follow it, for the reason given on
     :func:`_delete_semantic_vectors`.
     """
+    data_vdbs = _prepare_data_vector_stores(database_name)
     with write_transaction():
         _delete_data_rows(database_name)
-    return _delete_data_vectors(database_name)
+    return _delete_data_vectors(database_name, data_vdbs)
 
 
 def _delete_data_rows(database_name: str | None = None) -> int:
@@ -373,22 +378,29 @@ def _delete_data_rows(database_name: str | None = None) -> int:
     return deleted
 
 
-def _delete_data_vectors(database_name: str | None) -> int:
-    """The non-transactional half — see :func:`_delete_semantic_vectors`.
-
-    Covers every data-tier collection: the catalog's, the conversation turns',
-    and the conversation graph's nodes and paths. Their rows are swept by the
-    cascade off ``catalog_database``, but vectors are not foreign keys and
-    nothing removes them implicitly -- a collection left out here would keep
-    answering searches for rows that are gone.
-    """
-    data_deleted = 0
-    for vdb in (
+def _prepare_data_vector_stores(database_name: str | None) -> tuple[PostgresVDB, ...]:
+    """Check the catalog, conversation turn, node, and path collections."""
+    stores = (
         get_data_vdb(),
         get_conversation_vdb(),
         get_conversation_semantic_vdb(),
         get_one_hop_path_vdb(),
-    ):
+    )
+    for vdb in stores:
+        vdb.prepare_reset(scoped=database_name is not None)
+    return stores
+
+
+def _delete_data_vectors(
+    database_name: str | None, data_vdbs: tuple[PostgresVDB, ...]
+) -> int:
+    """The non-transactional half — see :func:`_delete_semantic_vectors`.
+
+    Their rows are swept by the cascade off ``catalog_database``, but vectors
+    are not foreign keys and nothing removes them implicitly.
+    """
+    data_deleted = 0
+    for vdb in data_vdbs:
         if database_name is None:
             data_deleted += vdb.delete_all()
         else:
@@ -410,6 +422,10 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     first and those links are already gone, so the semantic pass would find
     nothing to scope and leave every Term behind.
     """
+    semantic_vdb = get_semantic_vdb()
+    semantic_vdb.prepare_reset(scoped=database_name is not None)
+    data_vdbs = _prepare_data_vector_stores(database_name)
+
     # Both layers in one transaction. Previously each delete autocommitted, so
     # a failure part-way through left the semantic layer gone and the catalog
     # intact -- and the semantic layer is user-authored, so nothing recompiles
@@ -423,8 +439,8 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     # connection and cannot be rolled back with the rows. Doing it after the
     # commit means a crash here leaves orphaned vectors, which the next embed
     # pass overwrites -- the tolerable direction of the two.
-    semantic_rows = _delete_semantic_vectors(database_name)
-    data_rows = _delete_data_vectors(database_name)
+    semantic_rows = _delete_semantic_vectors(database_name, semantic_vdb)
+    data_rows = _delete_data_vectors(database_name, data_vdbs)
 
     result = ResetResult(
         database_name=database_name,

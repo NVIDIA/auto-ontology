@@ -44,6 +44,7 @@ from sqlalchemy import select  # noqa: E402
 from auto_ontology.dal import reset as r  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
+from auto_ontology.vdb import get_semantic_vdb  # noqa: E402
 
 
 class _Rollback(Exception):
@@ -80,6 +81,9 @@ class _StubVdb:
     def __init__(self) -> None:
         self.deleted_all = 0
         self.deleted_databases: list[str] = []
+
+    def prepare_reset(self, *, scoped: bool) -> None:
+        pass
 
     def delete_all(self) -> int:
         self.deleted_all += 1
@@ -372,6 +376,23 @@ def test_the_semantic_reset_leaves_the_catalog_standing(world) -> None:
     assert _exists(s.catalog_database, shop.id)
     assert _exists(s.catalog_table, shop.table)
     assert _exists(s.catalog_column, shop.column)
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_invalid_embedding_dimensions_preserve_semantic_rows(
+    world, scoped: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, make = world
+    shop = make("shop")
+    term = shop.term("Order")
+    monkeypatch.setattr(r, "get_semantic_vdb", get_semantic_vdb)
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "")
+
+    # If the guard regresses, keep the unscoped case from changing the fixture.
+    with _rolled_back():
+        with pytest.raises(ValueError, match="EMBEDDING_DIMENSIONS"):
+            r.delete_semantic_layer(shop.name if scoped else None)
+        assert _exists(s.term, term)
 
 
 def test_delete_all_data_removes_the_semantic_rows_too(world) -> None:
