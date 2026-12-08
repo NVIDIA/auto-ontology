@@ -152,6 +152,7 @@ def test_interval_remains_live_when_startup_crosses_datetime_boundary(
 
     async def scenario() -> None:
         scheduler = DataScheduler()
+        loop = asyncio.get_running_loop()
         calls = 0
         second_pass = asyncio.Event()
 
@@ -160,7 +161,7 @@ def test_interval_remains_live_when_startup_crosses_datetime_boundary(
             calls += 1
             now = maximum - timedelta(minutes=30)
             if calls == 2:
-                second_pass.set()
+                loop.call_soon_threadsafe(second_pass.set)
             return []
 
         monkeypatch.setattr(data_mod, "get_connectors", connectors)
@@ -184,4 +185,4 @@ def test_interval_remains_live_when_startup_crosses_datetime_boundary(
         assert scheduler._task.exception() is None
 
     with caplog.at_level(logging.INFO):
-        asyncio.run(scenario())
+        asyncio.run(scenario(), debug=True)
