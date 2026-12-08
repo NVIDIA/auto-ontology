@@ -37,6 +37,7 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
 from auto_ontology.dal.terms import (
@@ -530,6 +531,10 @@ def _count_empty_columns(
         if _sampling_breaker.is_open(connector) or _sampling_breaker.count_is_open(
             connector
         ):
+            break
+        # A wide table runs several full-table reads; a stop request ends them
+        # here rather than after the last one.
+        if is_cancelled():
             break
         batch = candidates[start : start + _EMPTY_COLUMN_COUNT_BATCH]
         counts = ", ".join(

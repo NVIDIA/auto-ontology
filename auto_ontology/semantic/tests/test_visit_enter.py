@@ -19,6 +19,7 @@ import pandas as pd
 
 import pytest
 
+from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
 from auto_ontology.semantic.visit_enter import (
     _EMPTY_COLUMN_COUNT_BATCH,
     _MAX_CONSECUTIVE_SAMPLE_FAILURES,
@@ -2662,6 +2663,43 @@ def test_a_table_whose_later_batch_fails_counts_against_the_streak(
     assert len(connector.counts) == 2 * _MAX_CONSECUTIVE_SAMPLE_FAILURES
     assert _sampling_breaker.count_is_open(connector)
     assert not _sampling_breaker.is_open(connector)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_stop_request_ends_the_counting_between_batches(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    names = [f"blank_{i:04d}" for i in range(2 * _EMPTY_COLUMN_COUNT_BATCH + 1)]
+    connector = _CountingConnector(
+        pd.DataFrame({"filled": [1] * 5, **dict.fromkeys(names)})
+    )
+    original = connector.execute
+
+    def _execute(sql: str, parameters=None, *, timeout_s: int | None = None):
+        result = original(sql, parameters, timeout_s=timeout_s)
+        if sql.startswith("SELECT COUNT(*)"):
+            request_cancel()
+        return result
+
+    connector.execute = _execute  # type: ignore[method-assign]
+    try:
+        _profile(STOCK, _typed("filled", *names), connector)
+    finally:
+        clear_cancel()
+
+    assert len(connector.counts) == 1
+    # The first batch was counted; the columns after it stay unproven.
+    first = names[:_EMPTY_COLUMN_COUNT_BATCH]
+    store_empty_marks.assert_called_once_with(
+        "t1", first, ["filled", *names[_EMPTY_COLUMN_COUNT_BATCH:]]
+    )
+    # A stop is not a failure of the warehouse.
+    assert not _sampling_breaker.count_is_open(connector)
 
 
 @pytest.mark.parametrize(
