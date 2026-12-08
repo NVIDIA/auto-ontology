@@ -288,6 +288,49 @@ def test_a_plain_write_still_appends(vdb: Any) -> None:
     assert _count(vdb) == 2
 
 
+def test_copy_append_preserves_text_and_metadata_across_batches(vdb: Any) -> None:
+    first = _turn("first", "c1", 0)
+    first["text"] = "tab\tnewline\nbackslash\\ unicode \u4e2d\u6587"
+    first["metadata"]["extra"] = {"positions": [1, None]}
+    second = _turn("second", "c2", 1)
+    second["metadata"].pop("database_name")
+    second["metadata"].pop("label")
+    [records] = to_vdb_records([first, second])
+
+    assert vdb.write_to_index([records[:1], records[1:]], batch_size=1) == 2
+
+    with psycopg.connect(vdb.connection_string) as conn:
+        rows = conn.execute(
+            "SELECT content, database_name, label, langchain_metadata "
+            f"FROM vdb.{vdb.collection_name} ORDER BY langchain_metadata ->> 'id'"
+        ).fetchall()
+    assert rows[0][:3] == (first["text"], "shared", "Conversation")
+    assert rows[0][3] == {
+        "document_type": records[0]["document_type"],
+        **{
+            key: value
+            for key, value in records[0]["metadata"].items()
+            if key not in {"embedding", "database_name", "label"}
+        },
+    }
+    assert rows[1][:3] == (second["text"], None, None)
+    assert rows[1][3]["id"] == "second"
+
+
+def test_failed_copy_batch_rolls_back_preceding_batches(vdb: Any) -> None:
+    vdb.run(to_vdb_records([_turn("existing", "c1", 0)]))
+    bad = _turn("bad", "c1", 1)
+    bad["metadata"]["embedding"] = [1.0]
+    [records] = to_vdb_records([_turn("valid", "c1", 1), bad])
+
+    with pytest.raises(psycopg.errors.DataException, match="dimensions"):
+        vdb.write_to_index(records, batch_size=1)
+
+    assert _count(vdb) == 1
+    assert vdb.write_to_index(records[:1], batch_size=1) == 1
+    assert _count(vdb) == 2
+
+
 def test_clearing_one_conversation_leaves_the_others(vdb: Any) -> None:
     vdb.run(to_vdb_records([_turn("a", "c1", 0), _turn("b", "c2", 1)]), upsert=True)
 
