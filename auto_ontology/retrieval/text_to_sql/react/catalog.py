@@ -487,11 +487,12 @@ def _sample_values(values: Any) -> str:
 _MATCH_MARK = " ← matches the query"
 
 
-#: Says a column holds no value, and what follows from that for a query: a
-#: filter on it cannot pick rows out, and ``IS NOT NULL`` matches none.
+#: Says a column held no value when it was profiled. It is a snapshot from
+#: compile time: a table loaded afterwards may fill the column, so the line is
+#: a hint to prefer another column and no ban on this one.
 _EMPTY_COLUMN_MARK = (
-    "no values: NULL in every row when profiled at compile time, so it cannot tell rows apart — "
-    "use another column"
+    "no values when profiled at compile time; "
+    "prefer another column unless the question needs this one"
 )
 
 
