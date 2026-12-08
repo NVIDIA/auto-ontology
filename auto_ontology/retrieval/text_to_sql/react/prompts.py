@@ -420,9 +420,7 @@ a wrong submission: run_sql first a draft you are unsure even runs. A wrong \
 submission comes back with feedback: fix \
 that query rather than starting over, and never submit one that was graded wrong.
 - A correct submission may be followed by a FOLLOW-UP QUESTION that builds on the \
-query just accepted: keep everything it does not change. It comes only after this \
-answer passes, so once this answer is graded wrong, spend what you were keeping \
-for it on getting this one right.
+query just accepted: keep everything it does not change. Leave budget for it.
 """
 
 _LOOKUP_LINES = {
