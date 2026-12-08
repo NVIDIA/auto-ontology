@@ -11,10 +11,11 @@ run BFS over tables while retaining the exact join columns on every edge.
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 import itertools
 import logging
+import math
 from typing import Any
 
 from sqlalchemy import (
@@ -1019,6 +1020,45 @@ class SemanticFkEvidence:
     rationale: str | None = None
 
 
+#: SEMANTIC_FK methods, best supported first. An edge with no recorded method,
+#: written before methods were, ranks after all of them.
+SEMANTIC_FK_METHOD_ORDER = (
+    "declared",
+    "extension_key",
+    "value_confirmed",
+    "value_match",
+    "meaning_judged",
+    "llm_pick",
+)
+
+SemanticFkRank = tuple[int, bool, float, float]
+
+
+def semantic_fk_rank(
+    method: str | None,
+    containment: float | None = None,
+    vector_distance: float | None = None,
+    join_verified: bool | None = None,
+) -> SemanticFkRank:
+    """How well a SEMANTIC_FK edge's evidence supports it, as a sort key.
+
+    Lower is better. Edges order by method (:data:`SEMANTIC_FK_METHOD_ORDER`),
+    then a checked join before an unchecked one, then higher containment, then
+    smaller vector distance. A measure an edge lacks sorts after every value of
+    it.
+    """
+    try:
+        tier = SEMANTIC_FK_METHOD_ORDER.index(method or "")
+    except ValueError:
+        tier = len(SEMANTIC_FK_METHOD_ORDER)
+    return (
+        tier,
+        join_verified is not True,
+        -containment if containment is not None else 1.0,
+        vector_distance if vector_distance is not None else math.inf,
+    )
+
+
 def merge_semantic_fk(
     src_column_id: str,
     tgt_attr_id: str,
@@ -1276,6 +1316,10 @@ _SEMANTIC_TABLE_EDGES = (
         _owner_table.c.id.label("owner_table_id"),
         _owner_column.c.id.label("owner_column_id"),
         _identifies_rows(_owner_column, _owner_table).label("owner_is_key"),
+        s.column__semantic_fk.c.method,
+        s.column__semantic_fk.c.containment,
+        s.column__semantic_fk.c.vector_distance,
+        s.column__semantic_fk.c.join_verified,
     )
     .select_from(
         s.column__semantic_fk.join(
@@ -1329,48 +1373,69 @@ def _find_table_join_hops(
     for the one case this still can't reach (both endpoints are FK columns
     *into* the same identity hub, so there's no forward edge on either side
     to start from).
+
+    Of the shortest routes, the one whose weakest edge is best supported
+    (:func:`semantic_fk_rank`) wins; among equally supported ones, the first
+    found in id order, as before edges carried evidence.
     """
     rows = store().query_read(
         _SEMANTIC_TABLE_EDGES,
         {"database_id": database_id},
     )
-    adjacency: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    adjacency: dict[str, list[tuple[str, str, str, SemanticFkRank]]] = defaultdict(list)
     for row in rows:
         fk_table_id = row["fk_table_id"]
         owner_table_id = row["owner_table_id"]
         if fk_table_id == owner_table_id:
             continue
+        rank = semantic_fk_rank(
+            row["method"],
+            row["containment"],
+            row["vector_distance"],
+            row["join_verified"],
+        )
         adjacency[fk_table_id].append(
-            (owner_table_id, row["fk_column_id"], row["owner_column_id"])
+            (owner_table_id, row["fk_column_id"], row["owner_column_id"], rank)
         )
         if row["owner_is_key"]:
             adjacency[owner_table_id].append(
-                (fk_table_id, row["owner_column_id"], row["fk_column_id"])
+                (fk_table_id, row["owner_column_id"], row["fk_column_id"], rank)
             )
     for edges in adjacency.values():
         edges.sort()
 
-    max_hops = (MAX_PATH_DEPTH + 2) // 4
-    parents: dict[str, tuple[str, str, str] | None] = {anchor_table_id: None}
-    frontier: deque[tuple[str, int]] = deque([(anchor_table_id, 0)])
-    while frontier:
-        table_id, depth = frontier.popleft()
-        if depth >= max_hops:
-            continue
-        for next_table_id, source_col_id, target_col_id in adjacency.get(table_id, []):
-            if next_table_id in parents:
-                continue
-            parents[next_table_id] = (table_id, source_col_id, target_col_id)
-            if next_table_id == dest_table_id:
-                hops: list[tuple[str, str]] = []
-                current = dest_table_id
-                while parents[current] is not None:
-                    previous, source_col_id, target_col_id = parents[current]
-                    hops.append((source_col_id, target_col_id))
-                    current = previous
-                hops.reverse()
-                return hops
-            frontier.append((next_table_id, depth + 1))
+    # Layer by layer, so every shortest route to a table is weighed before the
+    # next layer starts from it. A table's entry is its route's weakest edge
+    # rank and its hops; ``()`` sorts before every rank.
+    best: dict[str, tuple[SemanticFkRank | tuple[()], list[tuple[str, str]]]] = {
+        anchor_table_id: ((), [])
+    }
+    layer = [anchor_table_id]
+    for _ in range((MAX_PATH_DEPTH + 2) // 4):
+        reached: dict[str, tuple[SemanticFkRank, list[tuple[str, str]]]] = {}
+        for table_id in layer:
+            weakest, hops = best[table_id]
+            for next_table_id, source_col_id, target_col_id, rank in adjacency.get(
+                table_id, []
+            ):
+                if next_table_id in best:
+                    continue
+                route_weakest = max(weakest, rank)
+                if (
+                    next_table_id not in reached
+                    or route_weakest < reached[next_table_id][0]
+                ):
+                    reached[next_table_id] = (
+                        route_weakest,
+                        [*hops, (source_col_id, target_col_id)],
+                    )
+        if dest_table_id in reached:
+            return reached[dest_table_id][1]
+        if not reached:
+            return []
+        best.update(reached)
+        # Insertion order is discovery order, which the tie-break relies on.
+        layer = list(reached)
     return []
 
 
