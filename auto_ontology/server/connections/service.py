@@ -94,7 +94,9 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     )
 
 
-def _credential_destination(connection: dict[str, Any]) -> str:
+def _credential_destination(
+    connection: dict[str, Any],
+) -> str | tuple[str | None, int | None, str, str, str]:
     """Build a comparable destination using the same routing rules as the driver URL."""
     # Substitute placeholders before construction so URL defaults (including
     # ports and engine aliases) apply without any stored credentials. User,
@@ -118,7 +120,11 @@ def _credential_destination(connection: dict[str, Any]) -> str:
         fields["project"] = str(fields.get("project") or "").strip() or fields.get(
             "database"
         )
-    return build_connection_string(fields)
+    url = build_connection_string(fields)
+    if url.startswith("mssql://"):
+        parsed = urlsplit(url)
+        return parsed.hostname, parsed.port, parsed.path, parsed.query, parsed.fragment
+    return url
 
 
 def _same_credential_destination(

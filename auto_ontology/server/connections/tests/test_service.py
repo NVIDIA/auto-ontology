@@ -191,7 +191,7 @@ def test_test_connection_allows_the_connection_an_edit_replaces() -> None:
 
 
 def test_test_connection_reuses_a_password_at_the_same_effective_destination() -> None:
-    stored = _mssql_connection(port=1433)
+    stored = _mssql_connection(host="SQL.example.test", port="01433")
     with (
         patch.object(service, "_stored_connection", return_value=stored),
         patch.object(
