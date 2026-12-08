@@ -176,10 +176,14 @@ _RETRYABLE_EXCEPTION_TYPES = frozenset(
 )
 
 
-# Delimited status codes only: a bare substring match would read the
+# Standalone status codes only: a bare substring match would read the
 # "429" inside a request identifier such as "request_id=req-429abc" as a
-# rate limit and block the unforced fallback for a genuine refusal.
-_OVERLOAD_STATUS_RE = re.compile(r"\b(?:429|503)\b")
+# rate limit and block the unforced fallback for a genuine refusal, and
+# even \b matches a hyphen-delimited identifier segment
+# ("req-429-abc", a UUID segment). Excluding word characters and hyphens
+# on both sides keeps real statuses ("429 Too Many Requests",
+# "Error code: 429", a bare "429") while ignoring identifier segments.
+_OVERLOAD_STATUS_RE = re.compile(r"(?<![\w-])(?:429|503)(?![\w-])")
 
 
 def _error_status(e: Exception) -> int | None:
@@ -836,6 +840,12 @@ def _schema_tool_name(schema: Type[T]) -> str:
     try:
         title = schema.model_json_schema().get("title")
     except Exception:
+        logger.warning(
+            "Could not read the JSON-schema title for %s; "
+            "falling back to the class name for the tool reminder",
+            getattr(schema, "__name__", schema),
+            exc_info=True,
+        )
         title = None
     return title or getattr(schema, "__name__", str(schema))
 

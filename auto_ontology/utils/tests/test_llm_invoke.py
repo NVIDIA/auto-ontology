@@ -368,15 +368,28 @@ def test_unrelated_error_mentioning_tool_choice_is_not_a_refusal(
     }
 
 
+@pytest.mark.parametrize(
+    "request_id",
+    [
+        "req-429abc",
+        # Hyphen-delimited segments: \b429\b matches these, so the status
+        # pattern must also exclude hyphens around the digits.
+        "req-429-abc",
+        "123e4567-e89b-429-81ab-123456789abc",
+        "req-503-abc",
+    ],
+)
 def test_request_id_containing_429_does_not_block_the_fallback(
     monkeypatch: pytest.MonkeyPatch,
+    request_id: str,
 ) -> None:
-    """A request identifier is not a rate limit: "req-429abc" must not
-    read as overload and block the unforced retry for a real refusal."""
+    """A request identifier is not a rate limit: an ID carrying a 429/503
+    segment must not read as overload and block the unforced retry for a
+    real refusal."""
     gateway = _FakeGatewayClaude(
         "https://bedrock-gateway.example/v1",
         [
-            RuntimeError("tool_choice is not supported request_id=req-429abc"),
+            RuntimeError(f"tool_choice is not supported request_id={request_id}"),
             _Answer(answer="ok"),
         ],
     )
@@ -453,6 +466,26 @@ def test_reminder_names_the_registered_tool_title(
     ]
     assert len(reminders) == 1
     assert "CustomAnswerTool" in str(reminders[0].content)
+
+
+def test_schema_tool_name_logs_title_lookup_failure_and_falls_back(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A schema whose model_json_schema() raises must not fail silently:
+    the lookup error is logged and the class name is used as fallback."""
+
+    class _BrokenSchema(BaseModel):
+        answer: str
+
+        @classmethod
+        def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("schema generation exploded")
+
+    with caplog.at_level("WARNING", logger=llm_invoke.logger.name):
+        assert llm_invoke._schema_tool_name(_BrokenSchema) == "_BrokenSchema"
+
+    assert "falling back to the class name" in caplog.text
+    assert "schema generation exploded" in caplog.text
 
 
 def test_guided_json_empty_answer_gets_no_tool_reminder(
