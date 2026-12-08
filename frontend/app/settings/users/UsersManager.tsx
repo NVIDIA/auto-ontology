@@ -19,7 +19,7 @@ import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { InvitationStatus } from '@/enums/invitation';
 import { ToastVariant } from '@/enums/toast';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { ProductSpinner } from '@/common/Spinner';
 import { Toast } from '@/common/Toast';
 import { PopoverMenu } from '@/common/PopoverMenu';
@@ -223,7 +223,7 @@ export const UsersManager = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs its button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (user) => {
 				const isAdmin = user.role === Role.Admin;
@@ -328,7 +328,7 @@ export const UsersManager = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs its button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (invitation) => (
 				<div className="flex justify-end">
@@ -393,7 +393,6 @@ export const UsersManager = () => {
 						hint="Admins manage users; viewers can read the other pages and use chat."
 					>
 						<Table
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 							columns={columns}
 							rows={users}
 							rowKey={(user) => user.id}
@@ -423,7 +422,6 @@ export const UsersManager = () => {
 						}
 					>
 						<Table
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 							columns={invitationColumns}
 							rows={invitations}
 							rowKey={(invitation) => invitation.id}

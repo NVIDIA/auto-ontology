@@ -25,7 +25,7 @@ import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
 import { ConfirmModal } from '@/common/modal';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { AUTO_GENERATED_LABEL, MAX_TAG_NAME_LENGTH } from '@/constants/tags';
 import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -562,7 +562,6 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 							rows={visibleItems}
 							rowKey={(item) => `${item.type}:${item.id}`}
 							onRowClick={handleRowClick}
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 						/>
 					) : null}
 

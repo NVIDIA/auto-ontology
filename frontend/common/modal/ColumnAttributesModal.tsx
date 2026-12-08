@@ -127,7 +127,6 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 						rows={attributes}
 						rowKey={(row) => row.id}
 						pagination={pagination}
-						containerClassName="overflow-hidden rounded-lg border border-divider"
 						emptyMessage="No Attribute Columns"
 					/>
 				)}

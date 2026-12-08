@@ -57,7 +57,7 @@ const acronymColumns = (
 		width: 'w-px',
 		nowrap: true,
 		// Hugs its button: tighter side padding than the other columns.
-		headerClassName: 'px-2! text-right',
+		headerClassName: 'px-2!',
 		className: 'px-2!',
 		cell: (acronym) => (
 			<div className="flex justify-end">
@@ -234,7 +234,6 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 				</div>
 			) : hasAcronyms ? (
 				<Table
-					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 					columns={acronymColumns(openEditModal, setConfirmDelete)}
 					rows={acronyms}
 					rowKey={(a) => a.id}

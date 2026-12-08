@@ -215,7 +215,6 @@ export const RelationshipsModal = ({
 						rows={rows}
 						rowKey={(row) => row.id}
 						pagination={pagination}
-						containerClassName="overflow-hidden rounded-lg border border-divider"
 						emptyMessage="No Related Entities"
 					/>
 				)}

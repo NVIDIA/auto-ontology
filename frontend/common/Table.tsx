@@ -4,6 +4,8 @@
 
 'use client';
 
+import { useRouter } from 'next/navigation';
+import type { MouseEvent } from 'react';
 import {
 	PaginationArrowButton,
 	PaginationItemRangeText,
@@ -12,54 +14,30 @@ import {
 	PaginationRoot,
 } from '@nvidia/foundations-react-core';
 
-import { TABLE_HEADER_CELL, TABLE_ROW } from '@/components/dataPage/CatalogListParts';
 import { EmptyState } from '@/common/EmptyState';
 import { Text } from '@/common/Text';
 import { EmptyStateVariant } from '@/enums/emptyState';
-import type { TableColumn, TableProps } from '@/types/table';
+import type { TableProps } from '@/types/table';
 
-const DEFAULT_CONTAINER =
-	'overflow-hidden rounded-2xl border border-divider bg-surface-default shadow-sm';
-
-/** The settings pages' card: same corners and border as the Data page cards, no shadow. */
+/** The card around every table; also used by the settings pages for non-table cards. */
 export const TABLE_CARD_CONTAINER_CLASSNAME =
-	'overflow-hidden rounded-lg border border-divider bg-surface-default  ';
+	'overflow-hidden rounded-lg border border-divider bg-surface-default';
 
-export const TABLE_THEAD_CLASSNAME =
-	'border-b border-divider bg-surface-header text-left text-xs font-semibold text-body dark:text-secondary';
+// "AO-IL Table Headers": 32px tall, 20px side padding, Semi 14 in Text/Heading, on Grey 200 - Divider.
+const HEADER_CELL =
+	'sticky top-0 z-10 h-8 bg-surface-header px-5 dark:bg-divider py-1 text-left align-middle font-semibold whitespace-nowrap text-heading';
 
-const DEFAULT_TBODY = '';
+// "AO-IL Table Cells": 36px tall, 20px side padding, a 1px divider underneath.
+const BODY_CELL = 'h-9 px-5 py-0 align-middle [&>*]:align-middle [&>svg]:block';
 
-// The Data and Glossary tables' row and header, so every table in the app is the same one.
-const DEFAULT_ROW = TABLE_ROW;
+const ROW = 'border-b border-divider text-body last:border-b-0';
+
+// "Hover" state of a clickable row: Action light hover fill, and every cell's text in the action
+// colour (a cell's own text colour is overridden so no cell stays behind).
+const CLICKABLE_ROW =
+	'cursor-pointer hover:bg-action-light-hover hover:text-action-text hover:[&>td]:text-action-text';
 
 const cx = (...classes: (string | false | undefined)[]) => classes.filter(Boolean).join(' ');
-
-// Rows without a click handler shouldn't get a hover affordance, even when
-// `rowClassName` (or the default) bakes in `hover:`/`dark:hover:` utilities.
-const stripHoverClasses = (classes: string): string =>
-	classes
-		.split(/\s+/)
-		.filter((token) => token !== '' && !token.includes('hover:'))
-		.join(' ');
-
-// Every table has the design's row heights — 32px headers over 36px rows — so a
-// caller's vertical padding and height are dropped and a cell's content is
-// centred in the row, whatever it holds.
-const withoutVertical = (classes: string): string =>
-	classes
-		.split(/\s+/)
-		.filter((token) => token !== '' && !/^(py|pt|pb|h)-/.test(token))
-		.join(' ');
-
-const bodyCellClasses = <T,>(column: TableColumn<T>, cellClassName: string): string =>
-	cx(
-		withoutVertical(cellClassName),
-		'h-9 py-1.5 align-middle',
-		column.nowrap && 'whitespace-nowrap',
-		column.truncate && (column.maxWidthClass ?? 'max-w-0'),
-		column.className,
-	);
 
 const defaultRangeText = ({
 	firstItemIndex,
@@ -71,37 +49,29 @@ const defaultRangeText = ({
 	totalItems: number;
 }) => `${firstItemIndex}-${lastItemIndex} out of ${totalItems}`;
 
+/** The one table of the app: same header, row height, hover and alignment everywhere. */
 export const Table = <T,>({
 	columns,
 	rows,
 	rowKey,
 	pagination,
 	layout = 'fixed',
-	textClassName = 'text-sm',
-	cellClassName = 'px-5 py-1.5',
-	headerCellClassName,
-	minWidthClass,
-	containerClassName,
-	theadClassName,
-	bodyClassName,
-	rowClassName,
 	scrollClassName,
 	className,
+	embedded = false,
 	onRowClick,
+	rowHref,
 	rowClickIsPointerShortcut = false,
 	emptyMessage,
 	emptyIcon,
 }: TableProps<T>) => {
-	const baseRowClassName = rowClassName ?? DEFAULT_ROW;
-	const interactiveRowClassName = onRowClick
-		? cx(baseRowClassName, 'cursor-pointer')
-		: stripHoverClasses(baseRowClassName);
+	const router = useRouter();
 	// A row answers the keyboard only when it is the sole way into its target.
 	const rowIsButton = onRowClick != null && !rowClickIsPointerShortcut;
 
 	if (rows.length === 0) {
 		return (
-			<div className={cx(containerClassName ?? DEFAULT_CONTAINER, className)}>
+			<div className={cx(TABLE_CARD_CONTAINER_CLASSNAME, className)}>
 				<EmptyState
 					variant={EmptyStateVariant.Inline}
 					icon={emptyIcon}
@@ -111,93 +81,115 @@ export const Table = <T,>({
 		);
 	}
 
-	const tableElement = (
-		<table
-			className={cx(
-				'w-full border-collapse',
-				layout === 'fixed' && 'table-fixed',
-				minWidthClass,
-				textClassName,
-			)}
-		>
-			<thead>
-				<tr className={theadClassName}>
-					{columns.map((column) => (
-						<th
-							key={column.key}
-							className={cx(
-								theadClassName == null
-									? TABLE_HEADER_CELL
-									: cx(
-											withoutVertical(headerCellClassName ?? cellClassName),
-											'h-8 py-1 align-middle',
-										),
-								column.width,
-								column.headerClassName,
-							)}
-						>
-							{column.header}
-						</th>
-					))}
-				</tr>
-			</thead>
-			<tbody className={bodyClassName ?? DEFAULT_TBODY}>
-				{rows.map((row, index) => (
-					<tr
-						key={rowKey(row, index)}
-						className={interactiveRowClassName}
-						onClick={
-							onRowClick
-								? (e) => {
-										// A modified click asks for another tab or
-										// window, which a scripted navigation cannot
-										// give — so it is left to a link in the row
-										// rather than answered in this one.
-										if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-										onRowClick(row, index);
-									}
-								: undefined
-						}
-						onKeyDown={
-							rowIsButton
-								? (e) => {
-										// Only the row's own keystrokes. Enter and Space
-										// belong to whatever is focused, so a nested
-										// control — an action menu, a link in a cell —
-										// would otherwise have its activation swallowed
-										// by `preventDefault` and navigate the row
-										// instead.
-										if (e.target !== e.currentTarget) return;
-										if (e.key === 'Enter' || e.key === ' ') {
-											e.preventDefault();
-											onRowClick(row, index);
-										}
-									}
-								: undefined
-						}
-						role={rowIsButton ? 'button' : undefined}
-						tabIndex={rowIsButton ? 0 : undefined}
-					>
-						{columns.map((column) => (
-							<td key={column.key} className={bodyCellClasses(column, cellClassName)}>
-								{column.truncate ? (
-									<Text text={column.title?.(row)} focusable>
-										{column.cell(row)}
-									</Text>
-								) : (
-									column.cell(row)
-								)}
-							</td>
-						))}
-					</tr>
-				))}
-			</tbody>
-		</table>
-	);
+	const openHref = (event: MouseEvent<HTMLTableRowElement>, href: string) => {
+		if (event.defaultPrevented || event.button !== 0) return;
+		// A link, button or field inside the row acts on its own.
+		if (
+			event.target instanceof Element &&
+			event.target.closest('a,button,select,input,textarea')
+		) {
+			return;
+		}
+		if (event.metaKey || event.ctrlKey) {
+			window.open(href, '_blank');
+			return;
+		}
+		router.push(href);
+	};
 
 	return (
-		<div className={cx(containerClassName ?? DEFAULT_CONTAINER, className)}>
-			{scrollClassName ? <div className={scrollClassName}>{tableElement}</div> : tableElement}
+		<div
+			className={cx(embedded ? 'overflow-hidden' : TABLE_CARD_CONTAINER_CLASSNAME, className)}
+		>
+			<div className={cx('overflow-x-auto', scrollClassName)}>
+				<table
+					className={cx(
+						'w-full border-collapse text-sm',
+						layout === 'fixed' && 'table-fixed',
+					)}
+				>
+					<thead>
+						<tr>
+							{columns.map((column) => (
+								<th
+									key={column.key}
+									className={cx(
+										HEADER_CELL,
+										column.width,
+										column.headerClassName,
+									)}
+								>
+									{column.header}
+								</th>
+							))}
+						</tr>
+					</thead>
+					<tbody>
+						{rows.map((row, index) => {
+							const href = rowHref?.(row);
+							return (
+								<tr
+									key={rowKey(row, index)}
+									className={cx(
+										ROW,
+										(onRowClick != null || href != null) && CLICKABLE_ROW,
+									)}
+									onClick={
+										href != null
+											? (e) => openHref(e, href)
+											: onRowClick
+												? (e) => {
+														// A modified click asks for another tab or
+														// window, which a scripted navigation cannot
+														// give, so it is left to a link in the row.
+														if (e.metaKey || e.ctrlKey || e.shiftKey)
+															return;
+														onRowClick(row, index);
+													}
+												: undefined
+									}
+									onKeyDown={
+										rowIsButton
+											? (e) => {
+													// Only the row's own keystrokes: Enter and Space
+													// belong to whatever is focused inside it.
+													if (e.target !== e.currentTarget) return;
+													if (e.key === 'Enter' || e.key === ' ') {
+														e.preventDefault();
+														onRowClick(row, index);
+													}
+												}
+											: undefined
+									}
+									role={rowIsButton ? 'button' : undefined}
+									tabIndex={rowIsButton ? 0 : undefined}
+								>
+									{columns.map((column) => (
+										<td
+											key={column.key}
+											className={cx(
+												BODY_CELL,
+												column.nowrap && 'whitespace-nowrap',
+												column.truncate &&
+													(column.maxWidthClass ?? 'max-w-0'),
+												column.className,
+											)}
+										>
+											{column.truncate ? (
+												<Text text={column.title?.(row)} focusable>
+													{column.cell(row)}
+												</Text>
+											) : (
+												column.cell(row)
+											)}
+										</td>
+									))}
+								</tr>
+							);
+						})}
+					</tbody>
+				</table>
+			</div>
 			{pagination && (
 				<PaginationRoot
 					totalItems={pagination.totalItems}

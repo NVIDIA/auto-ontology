@@ -4,6 +4,8 @@
 
 'use client';
 
+import { Table as DataTable } from '@/common/Table';
+import type { TableColumn } from '@/types/table';
 import { Textarea } from '@/common/Input';
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
@@ -48,17 +50,7 @@ import type {
 import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
 import { OwnerPermission } from '@/types/owners';
-import {
-	CatalogToolbar,
-	RangeFooter,
-	StatBox,
-	TABLE_CELL,
-	TABLE_FRAME,
-	TABLE_HEADER_CELL,
-	LinkRow,
-	CARD_SURFACE,
-	TagsRow,
-} from './CatalogListParts';
+import { CatalogToolbar, RangeFooter, StatBox, CARD_SURFACE, TagsRow } from './CatalogListParts';
 
 const certificationOf = (table: Table): CertificationStatus =>
 	table.description_certified === true
@@ -239,93 +231,94 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 };
 
 /** The list layout: one row per table. */
-const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProps) => (
-	<div className={TABLE_FRAME}>
-		<table className="w-full border-collapse text-sm">
-			<thead>
-				<tr>
-					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
-					{/* Tags take what the other columns leave, and give way with "…"; Name is always in full. */}
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Name</th>
-					<th className={`${TABLE_HEADER_CELL} w-full`}>Tags</th>
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
-					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Certification</th>
-					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Columns</th>
-				</tr>
-			</thead>
-			<tbody>
-				{tables.map((table) => (
-					<LinkRow
-						key={table.id}
-						href={tablePath(databaseId, schemaId, table)}
-						disabled={edit != null}
-					>
-						<td className={TABLE_CELL}>
-							<Icon name={IconName.Table} className="mx-auto h-6 w-6" aria-hidden />
-							<span className="sr-only">Table</span>
-						</td>
-						{/* The name is always shown in full. */}
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{edit != null ? (
-								<span>{table.name}</span>
-							) : (
-								<Link href={tablePath(databaseId, schemaId, table)}>
-									{table.name}
-								</Link>
-							)}
-						</td>
-						<td className={`${TABLE_CELL} max-w-0 whitespace-nowrap`}>
-							<TagOverflow tags={(table.tags ?? []).map((tag) => tag.name)} />
-						</td>
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{edit?.canEdit(table) ? (
-								<OwnersSelect
-									owners={ownerChoices(
-										owners,
-										OwnerPermission.catalog,
-										table.owner_id,
-									)}
-									value={
-										(edit.drafts[table.id]?.owner_id !== undefined
-											? edit.drafts[table.id]?.owner_id
-											: table.owner_id) ?? ''
-									}
-									onChange={(next) =>
-										edit.onChange(table, {
-											owner_id: next === '' ? null : next,
-										})
-									}
-									disabled={edit.disabled}
-									variant="cell"
-								/>
-							) : (
-								<OwnerLabel
-									owner={findOwner(owners, table.owner_id)}
-									inheritColor
-								/>
-							)}
-						</td>
-						<td className={TABLE_CELL}>
-							<div className="flex items-center justify-center">
-								<CertificationBadge
-									status={certificationOf(table)}
-									iconOnly
-									decorative
-								/>
-								<span className="sr-only">
-									{table.description_certified === true
-										? 'Certified'
-										: 'Not certified'}
-								</span>
-							</div>
-						</td>
-						<td className={`${TABLE_CELL} text-center`}>{table.columns_count ?? 0}</td>
-					</LinkRow>
-				))}
-			</tbody>
-		</table>
-	</div>
-);
+const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProps) => {
+	const columns: TableColumn<Table>[] = [
+		{
+			key: 'type',
+			header: 'Type',
+			width: 'w-px',
+			cell: () => (
+				<>
+					<Icon name={IconName.Table} className="h-6 w-6" aria-hidden />
+					<span className="sr-only">Table</span>
+				</>
+			),
+		},
+		{
+			// The name is always shown in full.
+			key: 'name',
+			header: 'Name',
+			width: 'w-px',
+			nowrap: true,
+			cell: (table) =>
+				edit != null ? (
+					<span>{table.name}</span>
+				) : (
+					<Link href={tablePath(databaseId, schemaId, table)}>{table.name}</Link>
+				),
+		},
+		{
+			// Tags take what the other columns leave, and give way with "…".
+			key: 'tags',
+			header: 'Tags',
+			width: 'w-full',
+			className: 'max-w-0 whitespace-nowrap',
+			cell: (table) => <TagOverflow tags={(table.tags ?? []).map((tag) => tag.name)} />,
+		},
+		{
+			key: 'owner',
+			header: 'Owner',
+			width: 'w-px',
+			nowrap: true,
+			cell: (table) =>
+				edit?.canEdit(table) ? (
+					<OwnersSelect
+						owners={ownerChoices(owners, OwnerPermission.catalog, table.owner_id)}
+						value={
+							(edit.drafts[table.id]?.owner_id !== undefined
+								? edit.drafts[table.id]?.owner_id
+								: table.owner_id) ?? ''
+						}
+						onChange={(next) =>
+							edit.onChange(table, { owner_id: next === '' ? null : next })
+						}
+						disabled={edit.disabled}
+						variant="cell"
+					/>
+				) : (
+					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
+				),
+		},
+		{
+			key: 'certification',
+			header: 'Certification',
+			width: 'w-px',
+			cell: (table) => (
+				<>
+					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
+					<span className="sr-only">
+						{table.description_certified === true ? 'Certified' : 'Not certified'}
+					</span>
+				</>
+			),
+		},
+		{
+			key: 'columns',
+			header: 'Columns',
+			width: 'w-px',
+			cell: (table) => table.columns_count ?? 0,
+		},
+	];
+	return (
+		<DataTable
+			layout="auto"
+			columns={columns}
+			rows={tables}
+			rowKey={(table) => table.id}
+			rowHref={(table) => (edit != null ? undefined : tablePath(databaseId, schemaId, table))}
+		/>
+	);
+};
 
 /** A schema's page: its tables as cards or a list, with a toolbar. */
 export const SchemaTables = ({

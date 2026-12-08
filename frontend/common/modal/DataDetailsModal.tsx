@@ -182,7 +182,6 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 					rows={columns}
 					rowKey={(row) => row.id}
 					pagination={columnsPage.pagination}
-					containerClassName="overflow-hidden rounded-lg border border-divider"
 					emptyMessage="No Columns"
 				/>
 			);
@@ -209,7 +208,6 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 				rows={details.terms}
 				rowKey={(row) => row.id}
 				pagination={termsPage.pagination}
-				containerClassName="overflow-hidden rounded-lg border border-divider"
 				emptyMessage="No Terms"
 			/>
 		);

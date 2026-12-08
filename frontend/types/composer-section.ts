@@ -48,8 +48,6 @@ export type ComposerInfoGridSection = {
 type ComposerDataTableColumnBase = {
 	key: string;
 	label: string;
-	/** Horizontal alignment of the header and cell content. Defaults to `left`. */
-	align?: 'left' | 'center' | 'right';
 	/** Tailwind width class for the column (e.g. `w-44`). Best paired with a fixed table `layout`. */
 	width?: string;
 };

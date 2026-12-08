@@ -1030,34 +1030,9 @@ function renderComposerSection(
 			const buildTable = (rows: ComposerDataTableSection['rows']) => (
 				<Table
 					className={catalog ? undefined : 'mt-4'}
-					containerClassName={
-						catalog
-							? 'overflow-x-auto'
-							: 'overflow-x-auto rounded-md border border-divider'
-					}
+					embedded={catalog}
 					layout={section.layout ?? 'auto'}
-					minWidthClass="min-w-[28rem]"
-					// The design's table: 32px header cells over 36px body cells.
-					cellClassName={catalog ? 'h-9 px-5 py-1.5' : 'px-3 py-2'}
-					headerCellClassName={catalog ? 'h-8 px-5 py-1' : undefined}
-					theadClassName={
-						catalog
-							? 'border-b border-divider bg-surface-header text-left text-sm font-semibold text-heading'
-							: undefined
-					}
-					bodyClassName={catalog ? 'text-body' : 'text-heading'}
-					rowClassName={
-						catalog
-							? 'border-b border-divider transition-colors last:border-b-0 hover:bg-action-light-hover hover:text-action-text '
-							: 'border-b border-divider transition-colors hover:bg-action-light-hover'
-					}
 					columns={section.columns.map((col) => {
-						const alignClass =
-							col.align === 'center'
-								? 'text-center'
-								: col.align === 'right'
-									? 'text-right'
-									: undefined;
 						const textColumn =
 							col.type == null || col.type === ComposerColumnType.TEXT
 								? col
@@ -1079,9 +1054,7 @@ function renderComposerSection(
 							// Name takes the width the others leave and is always shown in full.
 							width: hugs ? 'w-px' : catalog && takesRest ? 'w-full' : col.width,
 							nowrap: catalog ? true : undefined,
-							headerClassName: alignClass,
-							className:
-								catalog && takesRest && tagsTakeRest ? 'max-w-0' : alignClass,
+							className: catalog && takesRest && tagsTakeRest ? 'max-w-0' : undefined,
 							truncate: textColumn?.truncate,
 							maxWidthClass: textColumn?.maxWidthClass,
 							cell: (row: Record<string, string | string[]>) => {
@@ -1176,13 +1149,7 @@ function renderComposerSection(
 												focusable={!isClickable}
 											/>
 										);
-									return col.align === 'center' ? (
-										<span className="flex items-center justify-center">
-											{control}
-										</span>
-									) : (
-										control
-									);
+									return control;
 								}
 								const text = typeof value === 'string' ? value : '';
 								return text || '—';

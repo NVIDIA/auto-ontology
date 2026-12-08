@@ -18,7 +18,7 @@ import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { ProductSpinner } from '@/common/Spinner';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { ColorPicker } from '@/components/settings/ColorPicker';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Role } from '@/enums/auth';
@@ -252,7 +252,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			width: 'w-px',
 			nowrap: true,
 			// Hugs its button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (group) => (
 				<div className="flex justify-end">
@@ -370,7 +370,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 					}
 				>
 					<Table
-						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 						columns={columns}
 						rows={groups}
 						rowKey={(group) => group.id}

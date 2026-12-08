@@ -131,8 +131,6 @@ export type SchemaTablesProps = {
 
 export type StatBoxProps = { icon: IconName; label: string; children: ReactNode };
 
-export type LinkRowProps = { href: string; disabled?: boolean; children: ReactNode };
-
 /** What saving one table reports back: the error, and what it did write before failing. */
 export type TableSaveResult = {
 	error?: boolean;
