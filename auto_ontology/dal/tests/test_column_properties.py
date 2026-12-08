@@ -25,7 +25,7 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import datasources as d  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import StoreConn, store  # noqa: E402
+from auto_ontology.dal.session import StoreConn, store, write_transaction  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -193,6 +193,43 @@ def test_store_empty_column_marks_writes_nothing_when_the_clearing_fails(
     monkeypatch.undo()
     assert len(writes) == 2
     assert _row(world.columns["orders.now_empty"])["sample_values"] is None
+    assert _row(world.columns["orders.was_empty"])["sample_values"] == "[]"
+
+
+def test_samples_roll_back_with_a_failed_marks_write_in_one_transaction(
+    world, monkeypatch
+) -> None:
+    """The caller's transaction takes in the marks write, nested or not.
+
+    Profiling stores a table's samples and then its marks inside one
+    ``write_transaction``. A failing marks write must leave the samples, and
+    the mark an earlier compilation left, as they were.
+    """
+    world.table("orders")
+    world.column("orders", "was_empty")
+    world.column("orders", "status", position=2)
+    orders = world.tables["orders"]
+    d.store_empty_column_marks(orders, ["was_empty"], [])
+    d.store_column_sample_values(orders, {"status": ["open"]})
+    query_write = StoreConn.query_write
+    writes = []
+
+    def fail_the_clearing(self, statement, parameters=None):
+        writes.append(statement)
+        if len(writes) == 3:
+            raise RuntimeError("catalog write failed")
+        return query_write(self, statement, parameters)
+
+    monkeypatch.setattr(StoreConn, "query_write", fail_the_clearing)
+
+    with pytest.raises(RuntimeError, match="catalog write failed"):
+        with write_transaction():
+            d.store_column_sample_values(orders, {"status": ["closed"]})
+            d.store_empty_column_marks(orders, ["status"], ["was_empty"])
+
+    monkeypatch.undo()
+    assert len(writes) == 3
+    assert json.loads(_row(world.columns["orders.status"])["sample_values"]) == ["open"]
     assert _row(world.columns["orders.was_empty"])["sample_values"] == "[]"
 
 

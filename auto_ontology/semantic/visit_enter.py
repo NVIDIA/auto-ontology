@@ -1131,12 +1131,20 @@ def calculate_columns_profiling(
 
     table_id = table["id"]
     if capture_sample_values:
-        store_column_sample_values(table_id, sample_values)
-        store_empty_column_marks(
-            table_id,
-            empty_columns,
-            [name for name in catalog_name_by_label.values() if name not in empty_set],
-        )
+        # One transaction: the samples and the marks of one compilation stand
+        # or fall together, so a failed marks write cannot leave new samples
+        # beside the marks of an earlier compilation.
+        with write_transaction():
+            store_column_sample_values(table_id, sample_values)
+            store_empty_column_marks(
+                table_id,
+                empty_columns,
+                [
+                    name
+                    for name in catalog_name_by_label.values()
+                    if name not in empty_set
+                ],
+            )
     if profile_uniqueness:
         store_column_uniqueness(table_id, uniqueness)
         store_column_distinct_ratios(table_id, distinct_ratios)

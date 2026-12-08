@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -64,6 +64,16 @@ def store_key_values():
 def store_empty_marks():
     with patch("auto_ontology.semantic.visit_enter.store_empty_column_marks") as store:
         yield store
+
+
+@pytest.fixture(autouse=True)
+def no_database_transaction():
+    """The writes are patched out, so there is no transaction to open."""
+    with patch(
+        "auto_ontology.semantic.visit_enter.write_transaction",
+        side_effect=lambda: nullcontext(),
+    ) as transaction:
+        yield transaction
 
 
 _PROFILE_ALL = {
@@ -2270,6 +2280,52 @@ def test_lower_cased_labels_are_counted_and_marked_under_the_catalog_names(
     store_empty_marks.assert_called_once_with(
         "t1", ["ShippedAt"], ["OrderId", "ReturnedAt"]
     )
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_samples_and_marks_are_written_in_one_transaction(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+    no_database_transaction: MagicMock,
+) -> None:
+    """A failed marks write must roll the samples of the same compilation back.
+
+    The two functions share the transaction only when both run inside one
+    ``write_transaction`` block, which is what this records: the order of
+    events, and the exception reaching the block so that it rolls back. The
+    rollback itself is covered in ``dal/tests/test_column_properties.py``.
+    """
+    events: list[str] = []
+
+    @contextmanager
+    def recording_transaction():
+        events.append("begin")
+        try:
+            yield
+        except BaseException:
+            events.append("rollback")
+            raise
+        events.append("commit")
+
+    no_database_transaction.side_effect = recording_transaction
+    mock_store_samples.side_effect = lambda *_: events.append("samples")
+
+    def failing_marks(*_: Any) -> None:
+        events.append("marks")
+        raise RuntimeError("catalog write failed")
+
+    store_empty_marks.side_effect = failing_marks
+    sample = pd.DataFrame({"filled": [1] * 20, "blank": [None] * 20})
+    connector = _CountingConnector(sample, non_null={})
+
+    with pytest.raises(RuntimeError, match="catalog write failed"):
+        _profile(STOCK, _typed("filled", "blank"), connector)
+
+    assert events == ["begin", "samples", "marks", "rollback"]
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
