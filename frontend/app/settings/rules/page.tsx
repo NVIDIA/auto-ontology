@@ -458,7 +458,7 @@ export default function RulesSettingsPage() {
 				<div>
 					<label
 						htmlFor="rule-name"
-						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading"
+						className="mb-1 flex items-center gap-2 text-sm font-semibold text-body"
 					>
 						<Icon name={IconName.Lightning} className="h-6 w-6 text-secondary" />
 						Rule Name
@@ -497,7 +497,7 @@ export default function RulesSettingsPage() {
 						<>
 							<p>{`Are you sure you want to delete "${confirmDelete.name}"? This action cannot be undone.`}</p>
 							<fieldset className="mt-4">
-								<legend className="text-xs font-semibold text-heading">
+								<legend className="text-sm font-semibold text-body">
 									The tags this rule applied
 								</legend>
 								<div className="mt-2 space-y-2">

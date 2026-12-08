@@ -616,7 +616,7 @@ const TagsList = () => {
 				<div>
 					<label
 						htmlFor="tag-name"
-						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading"
+						className="mb-1 flex items-center gap-2 text-sm font-semibold text-body"
 					>
 						<Icon name={IconName.Tag} className="h-6 w-6 text-secondary" />
 						Tag Name

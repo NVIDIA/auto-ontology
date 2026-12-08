@@ -54,7 +54,7 @@ export const Modal = ({
 			} ${overlayClassName ?? (align === 'top' ? 'p-4 pt-16' : 'p-4')}`}
 		>
 			<div
-				className="absolute inset-0 bg-shadow-backdrop transition-opacity"
+				className="absolute inset-0 bg-overlay-popup transition-opacity"
 				onClick={dismissible ? onClose : undefined}
 				aria-hidden
 			/>

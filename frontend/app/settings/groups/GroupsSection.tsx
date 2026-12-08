@@ -29,7 +29,7 @@ import { invalidateOwners } from '@/lib/queries/owners';
 
 const DEFAULT_GROUP_COLOR = '#6bacdb';
 
-const labelClassName = 'mb-1.5 block text-sm font-semibold text-heading';
+const labelClassName = 'mb-1 block text-sm font-semibold text-body';
 
 type Draft = {
 	id: string | null;
@@ -219,15 +219,18 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 						style={{ backgroundColor: group.color }}
 						title={group.color}
 					/>
-					<div className="min-w-0">
-						<div className="font-semibold">{group.name}</div>
-						{group.description ? (
-							<div className="truncate text-xs text-secondary">
-								{group.description}
-							</div>
-						) : null}
-					</div>
+					<span className="min-w-0 truncate font-semibold">{group.name}</span>
 				</div>
+			),
+		},
+		{
+			// Its own column: stacked under the name it would make the row taller than the others.
+			key: 'description',
+			header: 'Description',
+			cell: (group) => (
+				<span className="block truncate text-secondary" title={group.description}>
+					{group.description || '—'}
+				</span>
 			),
 		},
 		{

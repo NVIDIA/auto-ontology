@@ -48,8 +48,8 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 				Create a one-time link for a specific user by email and send it yourself. The link
 				expires in 2 days.
 			</p>
-			<label className="block space-y-1.5" htmlFor="invite-email">
-				<span className="text-sm font-semibold text-heading">Email</span>
+			<label className="block space-y-1" htmlFor="invite-email">
+				<span className="block text-sm font-semibold text-body">Email</span>
 				<TextInput
 					id="invite-email"
 					type="email"
@@ -59,8 +59,8 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 					onChange={(event) => setEmail(event.target.value)}
 				/>
 			</label>
-			<label className="block space-y-1.5" htmlFor="invite-role">
-				<span className="text-sm font-semibold text-heading">Role</span>
+			<label className="block space-y-1" htmlFor="invite-role">
+				<span className="block text-sm font-semibold text-body">Role</span>
 				<Dropdown id="invite-role" value={role} options={ROLE_OPTIONS} onChange={setRole} />
 			</label>{' '}
 		</ModalCreateNewItem>

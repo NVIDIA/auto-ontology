@@ -25,6 +25,7 @@ const SECTION_LABELS: Record<string, string> = {
 	'/data': 'Data',
 	'/analytics': 'Analytics',
 	'/settings': 'Settings',
+	'/account/api-tokens': 'API Tokens',
 };
 
 // Each page's icon, from the design library, on its crumb.
@@ -37,6 +38,7 @@ const SECTION_ICONS: Record<string, CrumbIconName> = {
 	'/data': 'data',
 	'/analytics': 'analytics',
 	'/settings': 'settings',
+	'/account/api-tokens': 'key',
 };
 
 const SETTINGS_SECTION_LABELS: Record<string, string> = {

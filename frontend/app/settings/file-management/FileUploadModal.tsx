@@ -273,7 +273,7 @@ export const FileUploadModal = ({
 				/>
 			</div>
 
-			<div className="flex items-center justify-between gap-4 px-4 py-3">
+			<div className="flex items-center justify-between gap-4 border-t border-divider px-4 py-3">
 				{notice != null ? (
 					<div role="alert" className="flex min-w-0 items-center gap-1">
 						<Icon

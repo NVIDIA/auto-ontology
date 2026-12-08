@@ -1648,6 +1648,7 @@ export const TermsView = () => {
 					open={createSqlAttrModalOpen}
 					onClose={handleCreateSqlAttrClose}
 					error={sqlAttrSubmitError}
+					icon={IconName.Attributes}
 					title="Create New SQL Attribute"
 					submitLabel={sqlAttrSubmitting ? 'Creating…' : 'Create'}
 					onSubmit={handleCreateSqlAttr}

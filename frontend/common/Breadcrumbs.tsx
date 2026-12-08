@@ -31,7 +31,8 @@ export type CrumbIconName =
 	| 'users'
 	| 'sso'
 	| 'theme'
-	| 'import-export';
+	| 'import-export'
+	| 'key';
 
 export type BreadcrumbItem = {
 	label: string;
@@ -78,6 +79,7 @@ const ICON_CLASS: Record<CrumbIconName, string> = {
 	sso: 'size-6 [mask-image:url(/icons/sso.svg)]',
 	theme: 'size-6 [mask-image:url(/icons/theme.svg)]',
 	'import-export': 'size-6 [mask-image:url(/icons/import-export.svg)]',
+	key: 'size-6 [mask-image:url(/icons/key.svg)] [mask-size:100%_100%]',
 };
 
 const CrumbIcon = ({ icon }: { icon: CrumbIconName | undefined }) =>

@@ -179,7 +179,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 											setEditMode(true);
 										}}
 									>
-										<Icon name={IconName.Edit} className="h-6 w-6" />
+										<Icon name={IconName.Access} className="h-6 w-6" />
 										Add Provider
 									</Button>
 								)}

@@ -78,7 +78,7 @@ export const ConfirmModal = ({
 					</p>
 				)}
 			</div>
-			<div className="flex items-center justify-end gap-2 rounded-b-lg px-4 py-3">
+			<div className="flex items-center justify-end gap-2 rounded-b-lg border-t border-divider px-4 py-3">
 				<Button
 					ref={cancelRef}
 					onClick={onCancel}

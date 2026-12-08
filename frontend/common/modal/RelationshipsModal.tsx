@@ -183,8 +183,8 @@ export const RelationshipsModal = ({
 	];
 
 	return (
-		<Modal open={node != null} onClose={onClose} className="w-full max-w-3xl">
-			<header className="flex items-center justify-between border-b border-divider px-5 py-4">
+		<Modal open={node != null} onClose={onClose} className="w-full max-w-3xl overflow-hidden">
+			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Link} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h2" variant={TextVariant.Heading}>
@@ -192,17 +192,17 @@ export const RelationshipsModal = ({
 					</Text>
 				</div>
 				<Button
-					theme={ButtonTheme.IconNeutral}
+					theme={ButtonTheme.Icon}
 					size={Size.SMALL}
 					iconOnly
 					type="button"
 					onClick={onClose}
 					aria-label="Close related entities"
 				>
-					<Icon name={IconName.Close} className="h-6 w-6" />
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto p-5">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-5">
 				{loading ? (
 					<div role="status" aria-label="Loading related entities">
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
