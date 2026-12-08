@@ -93,9 +93,9 @@ def test_a_task_runs_both_phases_in_one_episode(shop: None) -> None:
         [
             _reply(call("retrieve", "1", query="active customer", purpose="knowledge")),
             _reply(call("retrieve", "2", query="revenue", purpose="information")),
-            _reply(call("ask_user", "3", question="Gross or net of discount?")),
-            _reply(call("retrieve", "4", query="orders revenue")),
-            _reply(call("submit", "5", sql=WRONG_SQL, response="x")),
+            _reply(call("retrieve", "3", query="orders revenue")),
+            _reply(call("submit", "4", sql=WRONG_SQL, response="x")),
+            _reply(call("ask_user", "5", question="Gross or net of discount?")),
             _reply(call("submit", "6", sql=RIGHT_SQL, response="x")),
             _reply(call("submit", "7", sql=FOLLOW_UP_SQL, response="x")),
         ]

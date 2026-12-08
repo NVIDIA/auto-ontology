@@ -346,6 +346,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.saw_empty_source_probe = False
     ctx.last_run = None
     ctx.graded_wrong.clear()
+    ctx.ask_before_resubmit = False
     ctx.follow_ups += 1
 
 
@@ -356,7 +357,9 @@ def _graded(
 
     Only a submission the local checks accepted is sent: a refused one costs
     the caller nothing. A query already graded wrong is refused without
-    grading, since sending it again would be charged for the same answer.
+    grading, since sending it again would be charged for the same answer, and
+    so is any query after a wrong grade until the user is asked, while a
+    question can still be paid for.
     """
     if submission is None or ctx.submit_sql is None or not submission.sql:
         return observation, submission
@@ -364,6 +367,15 @@ def _graded(
         return (
             "Not submitted: this exact query was already graded wrong. Change it "
             "before submitting again.",
+            None,
+        )
+    if ctx.ask_before_resubmit and ctx.ask_user is not None and _can_ask(ctx):
+        return (
+            "Not submitted: the last submission was graded wrong, so one of its "
+            "assumptions is wrong -- a reading of a term, a formula, a filter, "
+            "the output columns. Ask the user about the one you are least sure "
+            "of before submitting again; a question costs less than a wrong "
+            "submission.",
             None,
         )
     outcome = ctx.submit_sql(submission)
@@ -376,6 +388,7 @@ def _graded(
             f"FOLLOW-UP QUESTION\n{outcome.follow_up}"
         ), None
     ctx.graded_wrong.add(submission.sql)
+    ctx.ask_before_resubmit = True
     return outcome.message or "Submitted and graded wrong.", None
 
 
@@ -419,6 +432,7 @@ def _ask_user(ctx: ToolContext, question: str) -> str:
         return refusal
     reply = ctx.ask_user(question)
     ctx.answered_questions.add(question)
+    ctx.ask_before_resubmit = False
     return reply
 
 

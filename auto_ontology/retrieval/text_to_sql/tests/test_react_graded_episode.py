@@ -132,6 +132,42 @@ def test_a_graded_submission_is_not_run_before_the_grader_runs_it(
     assert result.submission.db_response.result
 
 
+def test_a_wrong_grade_sends_the_model_to_the_user_before_the_next_guess(
+    ctx: ToolContext,
+) -> None:
+    affordable = {"ask": True}
+    ctx.ask_user = lambda q: "Net of discount, active customers only."
+    ctx.can_ask = lambda: affordable["ask"]
+    grader = Grader(
+        [
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.PASSED, "Correct."),
+        ]
+    )
+    ctx.submit_sql = grader
+    variant = "SELECT SUM(amount - discount) FROM orders"
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=WRONG_SQL, response="x")),
+            _reply(call("submit", "2", sql=variant, response="x")),
+            _reply(call("ask_user", "3", question="Gross or net, and whose orders?")),
+            _reply(call("submit", "4", sql=variant, response="x")),
+            _reply(call("submit", "5", sql=RIGHT_SQL, response="x")),
+        ]
+    )
+    ctx.cost_status = lambda: affordable.update(ask=len(grader.graded) < 2) or None
+
+    result = loop.run_episode(model, ctx, "Revenue of active customers?")
+
+    observations = _observations(result)
+    assert observations[1].startswith("Not submitted: the last submission was graded")
+    # The second wrong grade came once a question could no longer be paid for,
+    # so the next query went straight to the grader.
+    assert grader.graded == [WRONG_SQL, variant, RIGHT_SQL]
+    assert result.reason == "submitted"
+
+
 def test_a_query_graded_wrong_is_not_sent_again(ctx: ToolContext) -> None:
     grader = Grader(
         [
@@ -277,6 +313,8 @@ def test_the_budget_line_follows_every_observation_and_the_rules_join_the_prompt
     left = iter([12, 10, 7])
     ctx.cost_status = lambda: f"BUDGET: {next(left)} coins left."
     ctx.ask_user = lambda q: "The active ones."
+    # One question is all the budget pays for, so the retry needs no second one.
+    ctx.can_ask = lambda: not ctx.answered_questions
     ctx.knowledge = lambda query: "nothing"
     ctx.submit_sql = Grader(
         [SubmitOutcome(SubmitStatus.FAILED, "Wrong."), SubmitOutcome("passed")]

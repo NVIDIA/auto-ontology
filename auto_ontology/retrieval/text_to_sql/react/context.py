@@ -141,6 +141,10 @@ class ToolContext:
     attempts and is bounded by the caller's budget rather than by the count.
     ``graded_wrong`` holds the queries the grader failed for the current
     question; ``follow_ups`` counts the follow-up questions started.
+    ``ask_before_resubmit`` is set by a wrong grade and cleared by the user's
+    next answer: while it is set and a question can still be paid for, a new
+    submission is refused without grading, so a wrong grade sends the model to
+    the user rather than to the next guess.
 
     ``empty_result_checked`` holds the queries ``submit`` held back once for
     an empty result to check their filters, with the connector and result; the
@@ -221,6 +225,7 @@ class ToolContext:
     submit_sql: Callable[[Submission], SubmitOutcome] | None = None
     max_tool_calls: int | None = None
     graded_wrong: set[str] = field(default_factory=set)
+    ask_before_resubmit: bool = False
     follow_ups: int = 0
     answered_questions: set[str] = field(default_factory=set)
     empty_result_checked: dict[str, Any] = field(default_factory=dict)

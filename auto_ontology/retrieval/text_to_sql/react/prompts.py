@@ -438,6 +438,15 @@ _ASK_LINES = (
     "- Unless the question says which columns the result returns, ask that: the "
     "result is graded column by column.\n"
     "- One question per ask_user call, the one that matters most first.\n"
+    "- A question costs less than a wrong submission. Before you submit, list "
+    "the assumptions your query makes -- what each term of the question means, "
+    "each formula, filter and threshold, the output columns -- and ask about "
+    "every one nothing settled, while the budget still keeps enough for two "
+    "submits.\n"
+    "- Ask neutrally: name the readings you see, or ask what is meant, without "
+    "suggesting the one you guessed.\n"
+    "- A wrong grade means one of those assumptions is wrong, often the one you "
+    "were surest of. Ask about it before submitting another variant.\n"
 )
 
 
