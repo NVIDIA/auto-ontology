@@ -215,9 +215,7 @@ def test_reminder_survives_a_validation_reset(
 
     final = gateway.messages_seen[-1]
     reminders = [
-        m
-        for m in final
-        if isinstance(m, SystemMessage) and "_Answer" in str(m.content)
+        m for m in final if isinstance(m, SystemMessage) and "_Answer" in str(m.content)
     ]
     assert len(reminders) == 1
 
@@ -368,6 +366,93 @@ def test_unrelated_error_mentioning_tool_choice_is_not_a_refusal(
     assert _structured_output_kwargs(gateway) == {  # type: ignore[arg-type]
         "method": "function_calling"
     }
+
+
+def test_request_id_containing_429_does_not_block_the_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request identifier is not a rate limit: "req-429abc" must not
+    read as overload and block the unforced retry for a real refusal."""
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [
+            RuntimeError("tool_choice is not supported request_id=req-429abc"),
+            _Answer(answer="ok"),
+        ],
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm_invoke.time, "sleep", sleeps.append)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        gateway,  # type: ignore[arg-type]
+        [HumanMessage(content="question")],
+        _Answer,
+    )
+
+    assert result == _Answer(answer="ok")
+    assert gateway.kwargs_seen == [
+        {"method": "function_calling"},
+        {"method": "function_calling", "tool_choice": None},
+    ]
+    assert sleeps == []
+
+
+def test_explicit_400_tool_choice_rejection_falls_back_unforced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 400 BadRequestError naming tool_choice is a refusal even though
+    the "litellm" provider token makes the error look retryable."""
+
+    class BadRequestError(Exception):
+        status_code = 400
+
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [
+            BadRequestError("litellm.BadRequestError: tool_choice is not supported"),
+            _Answer(answer="ok"),
+        ],
+    )
+
+    assert _invoke_gateway(monkeypatch, gateway) == _Answer(answer="ok")
+    assert gateway.kwargs_seen == [
+        {"method": "function_calling"},
+        {"method": "function_calling", "tool_choice": None},
+    ]
+
+
+def test_reminder_names_the_registered_tool_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Langchain registers the tool under the JSON-schema title, so the
+    prose-answer reminder must use it, not the schema class name."""
+    from pydantic import ConfigDict
+
+    class _Titled(BaseModel):
+        model_config = ConfigDict(title="CustomAnswerTool")
+
+        answer: str
+
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [_TOOL_CHOICE_CONFLICT, None, _Titled(answer="ok")],
+    )
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        gateway,  # type: ignore[arg-type]
+        [HumanMessage(content="question")],
+        _Titled,
+    )
+
+    assert result == _Titled(answer="ok")
+    reminders = [
+        m
+        for m in gateway.messages_seen[-1]
+        if isinstance(m, SystemMessage) and "Reply only by calling" in str(m.content)
+    ]
+    assert len(reminders) == 1
+    assert "CustomAnswerTool" in str(reminders[0].content)
 
 
 def test_guided_json_empty_answer_gets_no_tool_reminder(

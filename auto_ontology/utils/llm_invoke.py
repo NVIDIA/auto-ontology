@@ -8,6 +8,7 @@ import contextlib
 import logging
 import os
 import random
+import re
 import threading
 import time
 import weakref
@@ -141,9 +142,7 @@ def _inflight_guard() -> "contextlib.AbstractContextManager[object]":
 
 # Substrings that indicate a transient, retryable server condition.
 _RETRYABLE_TOKENS = (
-    "429",
     "Too Many Requests",
-    "503",
     "ResourceExhausted",
     "Service Unavailable",
     "timed out",
@@ -177,10 +176,29 @@ _RETRYABLE_EXCEPTION_TYPES = frozenset(
 )
 
 
+# Delimited status codes only: a bare substring match would read the
+# "429" inside a request identifier such as "request_id=req-429abc" as a
+# rate limit and block the unforced fallback for a genuine refusal.
+_OVERLOAD_STATUS_RE = re.compile(r"\b(?:429|503)\b")
+
+
+def _error_status(e: Exception) -> int | None:
+    """HTTP status carried by *e*, when the provider exposes one."""
+    for holder in (e, getattr(e, "response", None)):
+        for attr in ("status_code", "status"):
+            value = getattr(holder, attr, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
+
+
 def _is_retryable(e: Exception) -> bool:
     """Whether *e* signals a transient, retryable server condition."""
-    return any(tok in str(e) for tok in _RETRYABLE_TOKENS) or (
-        type(e).__name__ in _RETRYABLE_EXCEPTION_TYPES
+    return (
+        _error_status(e) in (429, 503)
+        or bool(_OVERLOAD_STATUS_RE.search(str(e)))
+        or any(tok in str(e) for tok in _RETRYABLE_TOKENS)
+        or type(e).__name__ in _RETRYABLE_EXCEPTION_TYPES
     )
 
 
@@ -188,9 +206,7 @@ def _is_retryable(e: Exception) -> bool:
 # callers to slow down, so the next request must wait for backoff rather
 # than go out at once on some other path.
 _OVERLOAD_TOKENS = (
-    "429",
     "Too Many Requests",
-    "503",
     "ResourceExhausted",
     "Service Unavailable",
 )
@@ -199,8 +215,11 @@ _OVERLOAD_EXCEPTION_TYPES = frozenset({"RateLimitError", "ServiceUnavailableErro
 
 def _is_overload(e: Exception) -> bool:
     """Whether *e* signals rate limiting / service unavailability."""
-    return any(tok in str(e) for tok in _OVERLOAD_TOKENS) or (
-        type(e).__name__ in _OVERLOAD_EXCEPTION_TYPES
+    return (
+        _error_status(e) in (429, 503)
+        or bool(_OVERLOAD_STATUS_RE.search(str(e)))
+        or any(tok in str(e) for tok in _OVERLOAD_TOKENS)
+        or type(e).__name__ in _OVERLOAD_EXCEPTION_TYPES
     )
 
 
@@ -565,9 +584,7 @@ def _is_tool_choice_refusal(e: Exception) -> bool:
         return False
     if "conflicts with" in text or "remove tool_choice" in text:
         return True
-    if _is_retryable(e):
-        return False
-    return any(
+    explicit = any(
         marker in text
         for marker in (
             "not supported",
@@ -579,6 +596,22 @@ def _is_tool_choice_refusal(e: Exception) -> bool:
             "invalid",
         )
     )
+    if not explicit:
+        return False
+    # An explicit 400 rejection is a refusal even when a provider-name
+    # heuristic ("litellm") makes _is_retryable match: retrying the same
+    # forced request cannot succeed, so the unforced fallback must run.
+    if (
+        _error_status(e) == 400
+        or type(e).__name__
+        in (
+            "BadRequestError",
+            "InvalidRequestError",
+        )
+        or "badrequesterror" in text
+    ):
+        return True
+    return not _is_retryable(e)
 
 
 def _structured_output_kwargs(llm: BaseChatModel) -> dict:
@@ -793,6 +826,20 @@ def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
         return _safe_invoke_text(fallback, prompt)
 
 
+def _schema_tool_name(schema: Type[T]) -> str:
+    """Name langchain registers for *schema*'s tool.
+
+    That is the JSON-schema title, which a schema may set via
+    ``model_config`` to something other than its class name; a reminder
+    naming the class would then name a tool the model cannot call.
+    """
+    try:
+        title = schema.model_json_schema().get("title")
+    except Exception:
+        title = None
+    return title or getattr(schema, "__name__", str(schema))
+
+
 def safe_invoke_with_structured_output(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -801,6 +848,7 @@ def safe_invoke_with_structured_output(
     """LLM structured call with retry."""
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
+    tool_name = _schema_tool_name(schema)
     guided_json = _is_hosted_chat_nvidia(llm)
     # Set once the prose-answer reminder has been appended, so retries add
     # it a single time instead of stacking copies.
@@ -874,7 +922,7 @@ def safe_invoke_with_structured_output(
                         current_messages.append(
                             SystemMessage(
                                 content=(
-                                    f"Reply only by calling the {schema_name} tool. "
+                                    f"Reply only by calling the {tool_name} tool. "
                                     "Do not answer in prose."
                                 )
                             )
@@ -962,7 +1010,7 @@ def safe_invoke_with_structured_output(
                 current_messages.append(
                     SystemMessage(
                         content=(
-                            f"Reply only by calling the {schema_name} tool. "
+                            f"Reply only by calling the {tool_name} tool. "
                             "Do not answer in prose."
                         )
                     )
