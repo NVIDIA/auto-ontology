@@ -298,3 +298,43 @@ def test_clearing_one_conversation_leaves_the_others(vdb: Any) -> None:
             f"FROM vdb.{vdb.collection_name}"
         ).fetchall()
     assert left == [("c2",)]
+
+
+def test_collection_dimension_mismatch_preserves_existing_rows(
+    vdb: PostgresVDB,
+) -> None:
+    vdb.run(to_vdb_records([_turn("old", "c1", 0)]), upsert=True)
+    wrong_size = PostgresVDB(
+        connection_string=vdb.connection_string,
+        collection_name=vdb.collection_name,
+        schema_name=vdb.schema_name,
+        vector_size=2,
+    )
+    row = _turn("new", "c1", 1)
+    row["metadata"]["embedding"] = [0.0, 1.0]
+
+    with pytest.raises(ValueError, match=f"stored {_DIMENSIONS}, configured 2"):
+        wrong_size.replace_conversation(
+            to_vdb_records([row]), database_name="shared", conversation_id="c1"
+        )
+
+    assert _count(vdb) == 1
+    assert _row_ids(vdb, "old")
+
+
+def test_invalid_vector_in_replacement_batch_preserves_existing_rows(
+    vdb: PostgresVDB,
+) -> None:
+    vdb.run(to_vdb_records([_turn("old", "c1", 0)]), upsert=True)
+    invalid = _turn("invalid", "c1", 1)
+    invalid["metadata"]["embedding"] = [0.0, 1.0]
+
+    with pytest.raises(ValueError, match=f"has 2 dimensions, configured {_DIMENSIONS}"):
+        vdb.replace_conversation(
+            to_vdb_records([_turn("valid", "c1", 1), invalid]),
+            database_name="shared",
+            conversation_id="c1",
+        )
+
+    assert _count(vdb) == 1
+    assert _row_ids(vdb, "old")
