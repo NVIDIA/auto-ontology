@@ -109,45 +109,54 @@ class NoopNodeProgram {
 // read as colored shapes instead of glowing white blobs against a black
 // canvas.
 const NODE_TYPE_COLOR_LIGHT: Record<NodeType, string> = {
-	term: '#daf5c7',
-	table: '#fae3c2',
-	schema: '#f7c5e6',
-	column: '#e1caf2',
-	columnAttribute: '#caf2d4',
-	sqlAttribute: '#c7cef5',
-	sql: '#f8c3c3',
-	customAnalysis: '#c5f3f7',
+	term: '#d1eef0',
+	table: '#fce7de',
+	schema: '#def4e7',
+	column: '#f6cbe2',
+	columnAttribute: '#d2daee',
+	sqlAttribute: '#fcf1d6',
+	sql: '#f6d0cb',
+	customAnalysis: '#eecef6',
 };
 const NODE_TYPE_COLOR_DARK: Record<NodeType, string> = {
-	term: '#293a1d',
-	table: '#3e2e19',
-	schema: '#3b1c31',
-	column: '#2d2037',
-	columnAttribute: '#203725',
-	sqlAttribute: '#1d223a',
-	sql: '#3c1a1a',
-	customAnalysis: '#1c383b',
+	term: '#2d5056',
+	table: '#60483f',
+	schema: '#3d574a',
+	column: '#592644',
+	columnAttribute: '#2f3852',
+	sqlAttribute: '#615336',
+	sql: '#592c29',
+	customAnalysis: '#502a5d',
 };
-const LABEL_COLOR_LIGHT = '#3f3f46';
-const LABEL_COLOR_DARK = '#e4e4e7';
+const LABEL_COLOR_LIGHT = '#2b3036';
+const LABEL_COLOR_DARK = '#f0f0f3';
 
 // Matches the `bg-zinc-50`/`dark:bg-zinc-950` canvas backdrop set by
 // `ExplorationData.tsx`, so dimmed nodes below can be pre-mixed toward it.
-const CANVAS_BACKGROUND_LIGHT = '#fafafa';
-const CANVAS_BACKGROUND_DARK = '#09090b';
+const CANVAS_BACKGROUND_LIGHT = '#f5f7f9';
+const CANVAS_BACKGROUND_DARK = '#121214';
 
 // Matches the light/dark surface colors used by HoverNodeCard and other
-// panels (`bg-white` / `dark:bg-zinc-900`), so Sigma's own hover label
+// panels (`bg-surface-default` / `dark:bg-zinc-900`), so Sigma's own hover label
 // background reads as an intentional themed surface instead of the
 // library's hardcoded white pill (which swallowed the light label text
 // used in dark mode above).
 const HOVER_LABEL_BACKGROUND_LIGHT = '#ffffff';
-const HOVER_LABEL_BACKGROUND_DARK = '#18181b';
+const HOVER_LABEL_BACKGROUND_DARK = '#222226';
 
 const prefersDarkMode = () =>
-	typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
 
-const EDGE_BRAND_COLOR = '#76b900';
+const DEFAULT_BRAND_COLOR = '#76b900';
+
+// The accent's main colour, so edges follow the chosen theme (Settings > Themes).
+const brandColor = () => {
+	if (typeof document === 'undefined') return DEFAULT_BRAND_COLOR;
+	const value = getComputedStyle(document.documentElement)
+		.getPropertyValue('--color-action')
+		.trim();
+	return /^#[0-9a-f]{6}$/i.test(value) ? value : DEFAULT_BRAND_COLOR;
+};
 
 const hexToRgb = (hex: string) => {
 	const value = hex.replace('#', '');
@@ -356,8 +365,8 @@ const getEdgeColors = (isDark: boolean) => {
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
 	const dimmedOpacity = isDark ? EDGE_DIMMED_OPACITY_DARK : EDGE_DIMMED_OPACITY_LIGHT;
 	return {
-		base: withAlpha(EDGE_BRAND_COLOR, alpha),
-		dimmed: mixTowardColor(EDGE_BRAND_COLOR, canvasBackground, dimmedOpacity),
+		base: withAlpha(brandColor(), alpha),
+		dimmed: mixTowardColor(brandColor(), canvasBackground, dimmedOpacity),
 	};
 };
 
@@ -1643,9 +1652,8 @@ export const GraphCanvas = ({
 		// The OS color scheme can change without remounting this component
 		// (e.g. the system switching themes at sunset); react to it live
 		// instead of leaving stale light/dark colors until the next navigation.
-		const colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
-		const handleColorSchemeChange = (event: MediaQueryListEvent) => {
-			isDark = event.matches;
+		const handleColorSchemeChange = () => {
+			isDark = prefersDarkMode();
 			edgeColors = getEdgeColors(isDark);
 			const nextNodeTypeColor = isDark ? NODE_TYPE_COLOR_DARK : NODE_TYPE_COLOR_LIGHT;
 			graphology.forEachNode((node, attributes) => {
@@ -1656,7 +1664,11 @@ export const GraphCanvas = ({
 			});
 			renderer.refresh();
 		};
-		colorSchemeQuery.addEventListener('change', handleColorSchemeChange);
+		const themeObserver = new MutationObserver(handleColorSchemeChange);
+		themeObserver.observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ['data-theme'],
+		});
 
 		const resizeObserver = new ResizeObserver((entries) => {
 			// ResizeObserver fires immediately on observe() and again during
@@ -1684,7 +1696,7 @@ export const GraphCanvas = ({
 		return () => {
 			window.clearTimeout(centerTimeout);
 			if (bboxAnimationFrame != null) cancelAnimationFrame(bboxAnimationFrame);
-			colorSchemeQuery.removeEventListener('change', handleColorSchemeChange);
+			themeObserver.disconnect();
 			window.removeEventListener('blur', handleWindowBlur);
 			resizeObserver.disconnect();
 			onControllerChange(null);

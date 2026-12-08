@@ -10,7 +10,7 @@ final response dict (with DB result, sql_code, custom analyses, etc.),
 and stores it in ``path_state["final_response"]``.
 
 Combines the responsibilities of the former SQLResponseFormattingAgent and
-ResponseAgent into a single graph node.
+ResponseAgent into a single pipeline node.
 """
 
 import logging
@@ -78,8 +78,9 @@ class ResponseAgent(BaseAgent):
             "response": formatted_response,
             "sql_code": sql_code,
             "sql_columns": sql_columns,
-            "custom_analyses_used": [],
+            "custom_analyses_used": path_state.get("custom_analyses_used", []),
             "sql_response_from_db": sql_response_from_db,
+            "sql_is_snapshot": bool(path_state.get("sql_is_snapshot")),
         }
 
         self.logger.info("Calculation response prepared and returned")

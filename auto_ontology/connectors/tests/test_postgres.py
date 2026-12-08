@@ -19,13 +19,75 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Iterator
+from typing import Any
 
 import psycopg
 import pytest
+from psycopg.rows import tuple_row
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.postgres import PostgresDatabase
+from auto_ontology.connectors.postgres import PostgresDatabase, _fetch_frame
 from auto_ontology.connectors.registry import create_connector
+
+
+def test_fetch_frame_preserves_duplicate_column_values() -> None:
+    seen_row_factory: list[Any] = []
+
+    class _Cursor:
+        description = [("id",), ("id",), ("name",), ("name",)]
+
+        def __enter__(self) -> "_Cursor":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            return None
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return [(1, 100, "Ada", "first order")]
+
+    class _Conn:
+        def cursor(self, *, row_factory: Any = None) -> _Cursor:
+            seen_row_factory.append(row_factory)
+            return _Cursor()
+
+    result = _fetch_frame(
+        _Conn(),  # type: ignore[arg-type]
+        "SELECT c.id, o.id, c.name, o.name FROM customers c JOIN orders o ON o.customer_id = c.id",
+        None,
+    )
+
+    assert seen_row_factory == [tuple_row]
+    assert list(result.columns) == ["id", "id", "name", "name"]
+    assert result.values.tolist() == [[1, 100, "Ada", "first order"]]
+
+
+def test_fetch_frame_keeps_column_names_on_empty_result() -> None:
+    class _Cursor:
+        description = [("id",), ("name",)]
+
+        def __enter__(self) -> "_Cursor":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            return None
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return []
+
+    class _Conn:
+        def cursor(self, *, row_factory: Any = None) -> _Cursor:
+            return _Cursor()
+
+    result = _fetch_frame(_Conn(), "SELECT id, name FROM customers WHERE false", None)  # type: ignore[arg-type]
+
+    assert result.empty
+    assert list(result.columns) == ["id", "name"]
 
 
 @pytest.fixture(scope="module")
@@ -295,3 +357,74 @@ def test_select_only_role_sees_foreign_keys(fk_shapes_db: str) -> None:
         assert _fk_rows(connector) == _EXPECTED_FK_ROWS
     finally:
         connector.close()
+
+
+def _pk_rows(connector: PostgresDatabase) -> list[list[object]]:
+    pks = connector.get_pks()
+    return pks[
+        ["table_schema", "table_name", "column_name", "ordinal_position"]
+    ].values.tolist()
+
+
+# w.bins declares its key as (warehouse_id, bin_no): key order, not column order.
+_EXPECTED_PK_ROWS = [
+    ["s", "customers", "id", 1],
+    ["w", "bins", "warehouse_id", 1],
+    ["w", "bins", "bin_no", 2],
+    ["w", "warehouses", "id", 1],
+]
+
+
+def test_primary_keys_come_back_in_key_order(fk_shapes_db: str) -> None:
+    connector = create_connector(_admin_dsn(fk_shapes_db))
+    try:
+        assert _pk_rows(connector) == _EXPECTED_PK_ROWS
+    finally:
+        connector.close()
+
+
+def test_select_only_role_sees_primary_keys(fk_shapes_db: str) -> None:
+    """The same ``information_schema`` blind spot as foreign keys: a SELECT-only
+    role read no primary keys, so every refresh cleared them."""
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    connector = create_connector(
+        f"postgresql://{fk_shapes_db}_reader:reader@{host}:{port}/{fk_shapes_db}"
+    )
+    try:
+        assert _pk_rows(connector) == _EXPECTED_PK_ROWS
+    finally:
+        connector.close()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH d AS (DELETE FROM actor WHERE false RETURNING *) SELECT * FROM d",
+        "SELECT * INTO actor_copy FROM actor LIMIT 0",
+        "SELECT actor_id FROM actor LIMIT 1 FOR UPDATE",
+        "SELECT nextval('actor_actor_id_seq')",
+    ],
+)
+def test_read_only_refuses_writes_under_a_select(
+    pagila: PostgresDatabase, sql: str
+) -> None:
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+        pagila.execute(sql, read_only=True, timeout_s=10)
+
+
+def test_read_only_cannot_be_turned_off_by_the_statement(
+    pagila: PostgresDatabase,
+) -> None:
+    with pytest.raises(psycopg.errors.ActiveSqlTransaction):
+        pagila.execute(
+            "SELECT set_config('transaction_read_only', 'off', true)", read_only=True
+        )
+
+
+def test_read_only_reads_and_does_not_leak_onto_the_pool(
+    pagila: PostgresDatabase,
+) -> None:
+    rows = pagila.execute("SELECT count(*) AS n FROM actor", read_only=True)
+    assert int(rows.n.iloc[0]) > 0
+    assert pagila.execute("SHOW transaction_read_only").iloc[0, 0] == "off"

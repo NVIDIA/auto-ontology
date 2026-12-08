@@ -36,7 +36,6 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | langchain-nvidia-ai-endpoints | >=1.4.3 | MIT | https://github.com/langchain-ai/langchain-nvidia |
 | langchain-openai | >=1.3.0,<1.3.5 | MIT | https://github.com/langchain-ai/langchain |
 | langchain-postgres | >=0.0.17 | MIT | https://github.com/langchain-ai/langchain-postgres |
-| LangGraph | >=1.2.11 | MIT | https://github.com/langchain-ai/langgraph |
 | mysql-connector-python | >=26.7.0 | GPL-2.0 with Universal FOSS Exception — see note below | https://github.com/mysql/mysql-connector-python |
 | NumPy | >=2.5.2 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://github.com/numpy/numpy |
 | openai | ==2.44.0 | Apache-2.0 | https://github.com/openai/openai-python |
@@ -51,10 +50,11 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | python-dotenv | >=1.2.3 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
 | python-multipart | >=0.0.32 | Apache-2.0 | https://github.com/Kludex/python-multipart |
 | PyYAML | >=6.0.3 | MIT | https://github.com/yaml/pyyaml |
+| regex | >=2026.7.19 | Apache-2.0 AND CNRI-Python | https://github.com/mrabarnett/mrab-regex |
 | Requests | >=2.34.2 | Apache-2.0 | https://github.com/psf/requests |
 | snowflake-connector-python | >=4.7.2 | Apache-2.0 | https://github.com/snowflakedb/snowflake-connector-python |
 | SQLAlchemy | >=2.0.52 | MIT | https://github.com/sqlalchemy/sqlalchemy |
-| SQLGlot | >=30.17.0 | MIT | https://github.com/tobymao/sqlglot |
+| SQLGlot (`sqlglot[c]`) | >=30.17.0 | MIT | https://github.com/tobymao/sqlglot |
 | Thrift | >=0.24.0 | Apache-2.0 | https://github.com/apache/thrift |
 | thrift-sasl | >=0.4.3 | Apache-2.0 | https://github.com/cloudera/thrift_sasl |
 | tqdm | >=4.70.0 | MPL-2.0 AND MIT | https://github.com/tqdm/tqdm |
@@ -72,6 +72,10 @@ them.
 The `pyarrow` extra of `databricks-sql-connector` installs Apache Arrow's
 `pyarrow` (Apache-2.0), whose wheel bundles the Arrow C++ libraries and
 their own notices.
+
+The `c` extra of `sqlglot` installs `sqlglotc` (MIT, same project), prebuilt
+mypyc-compiled extension modules for SQLGlot's tokenizer, parser and
+generator. The wheels embed mypyc's runtime library, part of mypy (MIT).
 
 `mysql-connector-python` is licensed under GPL-2.0 with Oracle's Universal
 FOSS Exception, which lets it be combined with software under OSI-approved
@@ -141,7 +145,7 @@ accompanies each upstream project at the URLs above.
 | dotenv | ^17.4.2 | BSD-2-Clause | https://github.com/motdotla/dotenv |
 | graphology | ^0.26.0 | MIT | https://github.com/graphology/graphology |
 | jose | ^6.1.0 | MIT | https://github.com/panva/jose |
-| Next.js (next) | 16.3.8 | MIT | https://github.com/vercel/next.js |
+| Next.js (next) | 16.4.6 | MIT | https://github.com/vercel/next.js |
 | node-postgres (pg) | ^8.20.0 | MIT | https://github.com/brianc/node-postgres |
 | React (react) | 19.2.4 | MIT | https://github.com/facebook/react |
 | React DOM (react-dom) | 19.2.4 | MIT | https://github.com/facebook/react |
@@ -197,6 +201,7 @@ accompanies each upstream project at the URLs above.
 - **GNU General Public License v2.0 (GPL-2.0)** —
   https://www.gnu.org/licenses/old-licenses/gpl-2.0.html; **Universal FOSS
   Exception, Version 1.0** — https://oss.oracle.com/licenses/universal-foss-exception/
+- **CNRI Python License (CNRI-Python)** — https://opensource.org/license/cnri-python/
 - **ISC License** — https://opensource.org/license/isc-license-txt/
 - **PostgreSQL License** — https://opensource.org/license/postgresql/
 - **OpenLDAP Public License** — https://www.openldap.org/software/release/license.html

@@ -3,119 +3,118 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-LangGraph agent state and API payload types.
+Agent state and API payload types.
 
-Kept separate from ``graph.py`` to avoid circular imports (agents import state;
-``graph`` imports agents).
+Kept separate from ``pipeline.py`` to avoid circular imports (agents
+import state; the pipeline imports agents).
 """
 
 from __future__ import annotations
 
-from typing import NotRequired, TypedDict
+from collections.abc import Mapping
+from typing import Any, NotRequired, TypedDict
 
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.connectors.base import SQLDatabase
 
 
-class AgentPayload(TypedDict):
-    """Payload for the ingest/legacy retrieval flow (single retriever)."""
+class AgentRequest(TypedDict):
+    """One question for the agent, and which sources it may answer it from.
 
-    question: str
-    retriever: Retriever
-    path_state: NotRequired[dict]
-    connectors: NotRequired[list[SQLDatabase]]
-    acronyms: NotRequired[list[dict[str, str]]]
-    custom_prompts: NotRequired[str]
-
-
-class TextToSQLPayload(TypedDict):
-    """Payload for the text-to-SQL agent flow (data + semantic retrievers)."""
+    Named for what it is rather than for what it used to be. The agent began
+    as a text-to-SQL flow and grew two sources that write no SQL at all --
+    *information* answers from the catalog in words, *conversation* from this
+    database's past transcripts -- so a caller may switch *calculation* off
+    entirely and never reach a query. ``TextToSQLPayload`` is kept below as an
+    alias because the name is part of the published surface.
+    """
 
     question: str
     evidence: NotRequired[str]
-    # Question/SQL pairs retrieved as structural precedent for this question,
-    # each a ``{"question": ..., "sql": ...}`` mapping. Unlike `evidence` these
-    # are advisory and usually come from *other* databases, so they inform
-    # query shape only — never identifiers or filter values.
-    sql_examples: NotRequired[list[dict[str, str]]]
-    value_anchors: NotRequired[list[dict[str, str]]]
-    # When true, intent preprocessing skips top-level type selection but still
-    # classifies the calculation subtype and extracts inline evidence.
-    calculation_only: NotRequired[bool]
-    shorten_answer: NotRequired[bool]
-    validate_sql_values: NotRequired[bool]
-    skip_evidence_refinement: NotRequired[bool]
     # For graders that compare numbers exactly: rewrite explicit float casts in
     # the generated Postgres SQL to NUMERIC (see ``numeric_types``).
     numeric_type_alignment: NotRequired[bool]
-    # The clarified/merged question on its own — no hint blocks or SQL
-    # references mixed in (unlike `evidence`, which carries those too).
-    # Omitted by callers that never enrich the question.
-    enriched_question: NotRequired[str]
     processing_question: NotRequired[str]
-    data_retriever: Retriever
-    semantic_retriever: NotRequired[Retriever]
     path_state: NotRequired[dict]
     connectors: NotRequired[list[SQLDatabase]]
+    target_db: NotRequired[str]
+    # True forces a KumoRFM prediction, False forbids one, None lets the agent
+    # choose when KumoRFM is configured.
+    prediction: NotRequired[bool | None]
+    # The three things the agent may do, each the caller's to switch. At least
+    # one must be on.
+    #
+    # *calculation* is querying the data, and needs ``connectors``. *information*
+    # is answering in words from the catalog. *conversation* is answering in
+    # words from this database's past conversations; it defaults off because
+    # most databases have no conversation memory, and a source offered with
+    # nothing behind it is a distraction the model pays for on every question.
+    # The other two default on, which is what the agent has always done.
+    calculation: NotRequired[bool]
+    information: NotRequired[bool]
+    conversation: NotRequired[bool]
+    # The older spelling of ``calculation=True, information=False,
+    # conversation=False``: every answer must be a query, which is what a
+    # grader that scores the SQL text needs. Overrides all three rather than
+    # sitting beside them.
+    calculation_only: NotRequired[bool]
     acronyms: NotRequired[list[dict[str, str]]]
     custom_prompts: NotRequired[str]
-    target_db: NotRequired[str]
-    # Prediction override: True forces prediction, False excludes prediction while
-    # still classifying as information/calculation, and None/absent classifies freely.
-    prediction: NotRequired[bool | None]
+    # Solved question/SQL pairs from other databases, shown as query-shape
+    # precedent: ``question``, ``sql`` and optional ``evidence`` and ``db``.
+    sql_examples: NotRequired[list[dict[str, str]]]
+    # Question phrases looked up in the target database: ``phrase``, ``tbl``,
+    # ``col``, ``stored_value``, and optional ``kind`` (value, contains or
+    # absent), ``n_rows`` and ``description``.
+    value_anchors: NotRequired[list[dict[str, str]]]
+    # True for graders that compare result columns: adds strict output-shape rules.
+    shorten_answer: NotRequired[bool]
 
 
-class RetryRestoreState(TypedDict):
-    """Immutable request boundary used to restart the full SQL pipeline."""
-
-    initial_question: str
-    evidence: str
-    messages: list[BaseMessage]
-    sql_examples: list[dict[str, str]]
-    value_anchors: list[dict[str, str]]
-    glossary: list[dict[str, str]]
-    path_state: dict
+#: The name this type was published under, kept working.
+#:
+#: Callers live outside this repository and a TypedDict is structural, so a
+#: rename that only moved the name would break their imports while their
+#: dicts stayed valid -- the least useful kind of breakage.
+TextToSQLPayload = AgentRequest
 
 
 class AgentState(TypedDict):
-    """State object passed through the LangGraph."""
+    """State object passed from node to node."""
 
     llm: ChatNVIDIA
     reasoning_llm: NotRequired[ChatNVIDIA]
     initial_question: str
     evidence: NotRequired[str]
-    sql_examples: NotRequired[list[dict[str, str]]]
-    value_anchors: NotRequired[list[dict[str, str]]]
-    calculation_only: bool
-    shorten_answer: bool
-    validate_sql_values: bool
-    skip_evidence_refinement: bool
     numeric_type_alignment: NotRequired[bool]
-    sql_value_validation_cache: dict
-    enriched_question: NotRequired[str]
     messages: list[HumanMessage]
     decision: str
-    # Caller-supplied branch override; see TextToSQLPayload.prediction.
-    prediction_override: NotRequired[bool | None]
     connectors: list[SQLDatabase]
     path_state: dict
-    data_retriever: Retriever
-    semantic_retriever: Retriever
-    domain_rules: list[dict[str, str]]
+    # Set by the entity-coverage pipeline, which is handed its stores. The
+    # react agent sets neither: its tools open the collection each one needs,
+    # at the point it is searched.
+    data_retriever: NotRequired[Retriever]
+    semantic_retriever: NotRequired[Retriever]
+    prediction_override: NotRequired[bool | None]
+    calculation: NotRequired[bool]
+    information: NotRequired[bool]
+    conversation: NotRequired[bool]
+    calculation_only: NotRequired[bool]
+    # The payload's custom prompts and acronyms as one system-prompt section.
+    custom_prompts: NotRequired[str]
+    sql_examples: NotRequired[list[dict[str, str]]]
+    value_anchors: NotRequired[list[dict[str, str]]]
+    shorten_answer: NotRequired[bool]
+    # Read by the entity-coverage pipeline, which shares this state type.
+    domain_rules: NotRequired[list[dict[str, str]]]
     # User-curated Glossary definitions (the ``acronyms`` table), kept apart from
     # domain_rules so prompts can inject them without the custom-analysis SQL.
     # After ``question_extraction``, this is narrowed to the entries the LLM used.
     glossary: NotRequired[list[dict[str, str]]]
-    restore_from: RetryRestoreState
-    full_pipeline_attempt: int
-
-
-def get_original_question(state: AgentState) -> str:
-    """Raw user question as submitted, without sanitization."""
-    return state.get("initial_question", "")
 
 
 def get_standalone_question(state: AgentState) -> str:
@@ -147,23 +146,43 @@ def get_question_for_processing(state: AgentState) -> str:
     return normalized_question or get_standalone_question(state)
 
 
-def rules_to_text(rules: list[dict[str, str]]) -> str:
-    """Convert a list of ``{"name": ..., "description": ...}`` rules to a prompt string."""
-    if not rules:
-        return ""
-    parts = []
-    for rule in rules:
-        parts.append(f"## {rule['name']}\n{rule['description']}")
-    return "\n\n".join(parts) + "\n\n"
+#: What each of the three may do when the caller says nothing.
+#:
+#: The defaults differ because the history does. Querying the data and
+#: answering from the catalog have always been on, and turning either off would
+#: change what existing callers get; conversation search is new, and most
+#: databases have no conversation memory to search.
+SOURCE_DEFAULTS = {"calculation": True, "information": True, "conversation": False}
+
+
+def resolve_sources(state: Mapping[str, Any]) -> dict[str, bool]:
+    """Which of the three an episode may use, from a payload or an agent state.
+
+    One function for both, because the payload's keys are copied into the state
+    unchanged and two readings of the same three flags would eventually
+    disagree.
+
+    ``calculation_only`` is the older spelling of the first alone, and
+    overrides the three rather than sitting beside them: it is set by graders
+    that score the SQL text, and a grader that cannot read a prose answer
+    cannot read one the caller also asked for. Two spellings disagreeing is a
+    caller's mistake, and the safe reading is the one that still produces a
+    query.
+    """
+    if state.get("calculation_only"):
+        return {"calculation": True, "information": False, "conversation": False}
+    return {
+        name: bool(state.get(name, default))
+        for name, default in SOURCE_DEFAULTS.items()
+    }
 
 
 __all__ = [
-    "AgentPayload",
+    "AgentRequest",
     "TextToSQLPayload",
-    "RetryRestoreState",
     "AgentState",
-    "get_original_question",
+    "SOURCE_DEFAULTS",
+    "resolve_sources",
     "get_standalone_question",
     "get_question_for_processing",
-    "rules_to_text",
 ]

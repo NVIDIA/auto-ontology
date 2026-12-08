@@ -31,7 +31,14 @@ from sqlalchemy import delete, select, union
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
+from auto_ontology.dal.sql_attribute_reviews import mark_reviews_of_deleted_sources
+from auto_ontology.vdb import (
+    get_conversation_semantic_vdb,
+    get_conversation_vdb,
+    get_data_vdb,
+    get_one_hop_path_vdb,
+    get_semantic_vdb,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -351,7 +358,12 @@ def _delete_data_rows(database_name: str | None = None) -> int:
     statement = delete(s.catalog_database)
     if database_name is not None:
         statement = statement.where(s.catalog_database.c.name == database_name)
-    deleted = len(store().query_write(statement.returning(s.catalog_database.c.id)))
+    deleted_ids = [
+        row["id"]
+        for row in store().query_write(statement.returning(s.catalog_database.c.id))
+    ]
+    mark_reviews_of_deleted_sources(deleted_ids)
+    deleted = len(deleted_ids)
     logger.info(
         "delete_data_layer: removed %d database rows for database %s",
         deleted,
@@ -362,12 +374,25 @@ def _delete_data_rows(database_name: str | None = None) -> int:
 
 
 def _delete_data_vectors(database_name: str | None) -> int:
-    """The non-transactional half — see :func:`_delete_semantic_vectors`."""
-    data_vdb = get_data_vdb()
-    if database_name is None:
-        data_deleted = data_vdb.delete_all()
-    else:
-        data_deleted = len(data_vdb.delete_by_database(database_name))
+    """The non-transactional half — see :func:`_delete_semantic_vectors`.
+
+    Covers every data-tier collection: the catalog's, the conversation turns',
+    and the conversation graph's nodes and paths. Their rows are swept by the
+    cascade off ``catalog_database``, but vectors are not foreign keys and
+    nothing removes them implicitly -- a collection left out here would keep
+    answering searches for rows that are gone.
+    """
+    data_deleted = 0
+    for vdb in (
+        get_data_vdb(),
+        get_conversation_vdb(),
+        get_conversation_semantic_vdb(),
+        get_one_hop_path_vdb(),
+    ):
+        if database_name is None:
+            data_deleted += vdb.delete_all()
+        else:
+            data_deleted += len(vdb.delete_by_database(database_name))
 
     logger.info(
         "delete_data_layer: removed %d data pgvector rows for database %s",
