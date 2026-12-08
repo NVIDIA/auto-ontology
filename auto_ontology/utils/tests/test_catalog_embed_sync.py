@@ -81,6 +81,13 @@ class _Vdb:
         self.superseded: list[dict[str, list[str]]] = []
         self.order: list[str] = []
         self.written: list[str] = []
+        self.closed = 0
+
+    def __enter__(self) -> "_Vdb":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.closed += 1
 
     def fetch_rows_for_diff(self, database: str, labels: list[str]) -> Any:
         return self.stored
@@ -448,3 +455,36 @@ def test_stamped_rows_are_not_warned_about(
         mod.sync_catalog_embeddings("db", _params())
 
     assert not [r for r in caplog.records if "no embed_model" in r.message]
+
+
+def test_the_store_is_closed_after_a_sync(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One store per database synced; it's closed so its pool is returned (#553)."""
+    catalog["c1"] = [("old", MODEL, "row-old")]
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    assert mod.sync_catalog_embeddings("db", _params()) > 0
+
+    assert vdb.closed == 1
+
+
+def test_the_store_is_closed_when_the_embed_raises(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog["c1"] = [("old", MODEL, "row-old")]
+    vdb = _Vdb(catalog)
+    _use(monkeypatch, vdb)
+
+    def embed(rows: Any, params: Any, label: str = "") -> Any:
+        raise RuntimeError("embedding endpoint returned 500")
+        yield
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", embed)
+
+    with pytest.raises(RuntimeError, match="returned 500"):
+        mod.sync_catalog_embeddings("db", _params())
+
+    assert vdb.closed == 1

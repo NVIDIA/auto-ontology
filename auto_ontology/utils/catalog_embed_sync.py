@@ -235,39 +235,41 @@ def sync_catalog_embeddings(
     wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
     stamp_embed_model(wanted, params)
 
-    vdb = get_data_vdb()
-    stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
-    if not force:
-        _warn_unstamped(database_name, stored)
-    diff = diff_rows(wanted, stored, params.model_name, force=force)
-    logger.info(
-        "Catalog embeddings for %s: %d new or changed, %d removed, %d unchanged",
-        database_name,
-        len(diff.to_embed),
-        len(diff.removed),
-        diff.unchanged,
-    )
-
-    # Nodes that are gone need no replacement, so they are dropped up front: a
-    # run interrupted mid-embed would otherwise leave their vectors matching.
-    vdb.delete_by_ids(sorted(diff.removed))
-
-    written = 0
-    for chunk in batch_embed_chunks(diff.to_embed, params, label=database_name):
-        records = to_vdb_records(chunk)
-        if not records:
-            continue
-        # Written before the old copies go, so there is no moment at which a
-        # replaced node has no row. Upsert makes the write idempotent and gives
-        # the new row the id that delete_superseded keeps.
-        written += vdb.run(records, upsert=True)
-        vdb.delete_superseded(
-            {
-                node_id: diff.replaced[node_id]
-                for node_id in (str(r["metadata"]["id"]) for r in records[0])
-                if node_id in diff.replaced
-            }
+    # One store per database synced; closing it returns its pool, so a build
+    # over many databases doesn't hold one open per database (#553).
+    with get_data_vdb() as vdb:
+        stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+        if not force:
+            _warn_unstamped(database_name, stored)
+        diff = diff_rows(wanted, stored, params.model_name, force=force)
+        logger.info(
+            "Catalog embeddings for %s: %d new or changed, %d removed, %d unchanged",
+            database_name,
+            len(diff.to_embed),
+            len(diff.removed),
+            diff.unchanged,
         )
+
+        # Nodes that are gone need no replacement, so they are dropped up front: a
+        # run interrupted mid-embed would otherwise leave their vectors matching.
+        vdb.delete_by_ids(sorted(diff.removed))
+
+        written = 0
+        for chunk in batch_embed_chunks(diff.to_embed, params, label=database_name):
+            records = to_vdb_records(chunk)
+            if not records:
+                continue
+            # Written before the old copies go, so there is no moment at which a
+            # replaced node has no row. Upsert makes the write idempotent and gives
+            # the new row the id that delete_superseded keeps.
+            written += vdb.run(records, upsert=True)
+            vdb.delete_superseded(
+                {
+                    node_id: diff.replaced[node_id]
+                    for node_id in (str(r["metadata"]["id"]) for r in records[0])
+                    if node_id in diff.replaced
+                }
+            )
 
     if written < len(diff.to_embed):
         message = (
