@@ -745,6 +745,37 @@ def test_tables_by_ids_normalises_absent_strings_to_empty(world) -> None:
     assert row["description"] == ""
 
 
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        (None, None),
+        ("[]", []),
+        ("[null]", None),
+        ("[null, null]", None),
+        ("[ ]", None),
+        ('["open", "closed"]', ["open", "closed"]),
+        ('[null, "open"]', ["open"]),
+    ],
+)
+def test_tables_by_ids_reads_an_empty_list_only_for_the_empty_column_mark(
+    world, stored: str | None, read: list | None
+) -> None:
+    """An empty list is a claim that every row is NULL; only the mark makes it.
+
+    A stored list of JSON nulls decodes to ``[]`` too, but no count proved it.
+    """
+    store().query_write(
+        update(s.catalog_column)
+        .where(s.catalog_column.c.id == world.columns["orders.total"])
+        .values(sample_values=stored)
+    )
+
+    row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
+    columns = {column["name"]: column for column in row["columns"]}
+
+    assert columns["total"]["sample_values"] == read
+
+
 # --------------------------------------------------------------------------
 # fetch_table_context
 # --------------------------------------------------------------------------

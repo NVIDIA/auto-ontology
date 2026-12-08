@@ -25,7 +25,7 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import datasources as d  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import StoreConn, store  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -165,6 +165,35 @@ def test_store_empty_column_marks_clears_a_list_of_json_nulls(world) -> None:
     d.store_empty_column_marks(world.tables["orders"], [], ["legacy"])
 
     assert _row(world.columns["orders.legacy"])["sample_values"] is None
+
+
+def test_store_empty_column_marks_writes_nothing_when_the_clearing_fails(
+    world, monkeypatch
+) -> None:
+    """The new marks and the clearing of old ones commit together or not at all."""
+    world.table("orders")
+    world.column("orders", "was_empty")
+    world.column("orders", "now_empty", position=2)
+    orders = world.tables["orders"]
+    d.store_empty_column_marks(orders, ["was_empty"], [])
+    writes = []
+    query_write = StoreConn.query_write
+
+    def fail_the_second_write(self, statement, parameters=None):
+        writes.append(statement)
+        if len(writes) == 2:
+            raise RuntimeError("catalog write failed")
+        return query_write(self, statement, parameters)
+
+    monkeypatch.setattr(StoreConn, "query_write", fail_the_second_write)
+
+    with pytest.raises(RuntimeError, match="catalog write failed"):
+        d.store_empty_column_marks(orders, ["now_empty"], ["was_empty"])
+
+    monkeypatch.undo()
+    assert len(writes) == 2
+    assert _row(world.columns["orders.now_empty"])["sample_values"] is None
+    assert _row(world.columns["orders.was_empty"])["sample_values"] == "[]"
 
 
 def test_store_empty_column_marks_scopes_to_the_given_table(world) -> None:
