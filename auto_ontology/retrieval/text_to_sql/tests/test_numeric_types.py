@@ -269,6 +269,13 @@ def test_values_digest_separates_different_answers() -> None:
     assert _digest(v=[None]) != _digest(v=[0.0])
 
 
+def test_values_digest_treats_nan_as_null() -> None:
+    assert _digest(v=[Decimal("1.5"), None]) == _digest(v=[1.5, float("nan")])
+    assert _digest(v=[Decimal("NaN"), Decimal("1.5")]) == _digest(v=[float("nan"), 1.5])
+    integers = pd.DataFrame({"v": pd.Series([1001, None], dtype=object)})
+    assert result_values_digest(integers) == _digest(v=[1001.0, float("nan")])
+
+
 def test_values_digest_of_nothing_is_none() -> None:
     assert result_values_digest(None) is None
     assert result_values_digest(pd.DataFrame({"v": []})) is None
