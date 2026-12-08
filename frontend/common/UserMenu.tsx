@@ -13,11 +13,17 @@ import { PopoverMenu } from '@/common/PopoverMenu';
 import { Text } from '@/common/Text';
 import { SelectButtonTheme } from '@/enums/button';
 import { Role } from '@/enums/auth';
+import type { TranslationKey } from '@/i18n/en';
 import { useTranslate } from '@/hooks/useTranslate';
 import { TextVariant } from '@/enums/text';
 
-/** The catalogue entry naming a role, for a role the catalogue does not name. */
-const ROLE_LABEL_KEY: Record<string, string> = {
+/**
+ * The catalogue entry naming a role.
+ *
+ * Keyed by the roles the catalogue names, so a role outside this map has no
+ * entry to look up and `titleCase` below is what labels it.
+ */
+const ROLE_LABEL_KEY: Partial<Record<Role, TranslationKey>> = {
 	[Role.Admin]: 'roles.admin',
 	[Role.Viewer]: 'roles.viewer',
 };
@@ -43,7 +49,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 	const { user } = data;
 	const initial = (user.name || user.email || '?').charAt(0).toUpperCase();
 	const fullName = user.name || user.email;
-	const roleLabelKey = user.role == null ? null : ROLE_LABEL_KEY[user.role];
+	const roleLabelKey = user.role == null ? null : (ROLE_LABEL_KEY[user.role as Role] ?? null);
 	const roleLabel =
 		user.role == null ? null : roleLabelKey == null ? titleCase(user.role) : t(roleLabelKey);
 

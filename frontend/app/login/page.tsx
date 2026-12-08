@@ -15,6 +15,7 @@ import { useSession } from '@/auth/auth-client';
 import { resumeAuthorizeFromApp } from '@/auth/oauth-loopback';
 import { SkeletonVariant } from '@/enums/skeleton';
 import { useTranslate } from '@/hooks/useTranslate';
+import { useLocaleHtmlLang } from '@/hooks/useLocale';
 
 const inputClass =
 	'w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300';
@@ -224,6 +225,11 @@ const LoginForm = () => {
 
 const LoginPage = () => {
 	const t = useTranslate();
+	// The login screen renders outside the app chrome, so the top bar's
+	// locale hook never runs here. Keep `<html lang>` in step anyway: a
+	// screen reader or the browser's own translation would otherwise keep
+	// announcing the page in English after a language switch.
+	useLocaleHtmlLang();
 	return (
 		<div className="flex h-full w-full items-center justify-center bg-white p-6 dark:bg-zinc-950">
 			<div className="flex flex-col items-center gap-6">

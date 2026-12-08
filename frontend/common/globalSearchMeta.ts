@@ -4,6 +4,7 @@
 
 import { IconName } from '@/common/icons';
 import { SearchObjectType } from '@/enums/search';
+import type { TranslationKey } from '@/i18n/en';
 import type { GlobalSearchItem } from '@/types/search';
 
 /**
@@ -11,8 +12,11 @@ import type { GlobalSearchItem } from '@/types/search';
  *
  * Two records rather than one because a result is labelled by what it is and a
  * tab by the set of them it holds, and English has both forms.
+ *
+ * Typed as catalogue keys rather than as strings, so a kind the catalogue does
+ * not name is a compile error here rather than a raw key reaching the screen.
  */
-export const SEARCH_TYPE_LABEL_KEY: Record<SearchObjectType, string> = {
+export const SEARCH_TYPE_LABEL_KEY: Record<SearchObjectType, TranslationKey> = {
 	[SearchObjectType.Term]: 'objectTypes.term',
 	[SearchObjectType.Attribute]: 'objectTypes.attribute',
 	[SearchObjectType.SqlAttribute]: 'objectTypes.sqlAttribute',
@@ -26,7 +30,7 @@ export const SEARCH_TYPE_LABEL_KEY: Record<SearchObjectType, string> = {
 	[SearchObjectType.Tag]: 'objectTypes.tag',
 };
 
-export const SEARCH_TYPE_TAB_LABEL_KEY: Record<SearchObjectType, string> = {
+export const SEARCH_TYPE_TAB_LABEL_KEY: Record<SearchObjectType, TranslationKey> = {
 	[SearchObjectType.Term]: 'objectTypeTabs.term',
 	[SearchObjectType.Attribute]: 'objectTypeTabs.attribute',
 	[SearchObjectType.SqlAttribute]: 'objectTypeTabs.sqlAttribute',

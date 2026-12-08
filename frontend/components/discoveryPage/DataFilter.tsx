@@ -135,17 +135,17 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 	// whole databases.
 	const summary =
 		selected === null
-			? t('search.dataFilter.all')
+			? t('dataFilter.all')
 			: selected.length === 0
-				? t('search.dataFilter.none')
-				: t('search.dataFilter.filtered');
+				? t('dataFilter.none')
+				: t('dataFilter.filtered');
 
 	const emptyMessage = failed
-		? t('search.dataFilter.loadFailed')
+		? t('dataFilter.loadFailed')
 		: loading
-			? t('search.dataFilter.loading')
+			? t('dataFilter.loading')
 			: databases.length === 0
-				? t('search.dataFilter.noneConnected')
+				? t('dataFilter.noneConnected')
 				: null;
 
 	return (
@@ -161,7 +161,7 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 					theme={SelectButtonTheme.SelectField}
 					onClick={togglePanel}
 					aria-expanded={open}
-					aria-label={t('search.dataFilter.filterAriaLabel')}
+					aria-label={t('dataFilter.filterAriaLabel')}
 				>
 					<span className="truncate">{summary}</span>
 					<Icon

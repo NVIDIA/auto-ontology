@@ -150,6 +150,8 @@ function ConversationItem({
 					open={confirmDelete}
 					title={t('chat.deleteTitle')}
 					message={t('chat.deleteMessage')}
+					confirmLabel={t('common.delete')}
+					cancelLabel={t('common.cancel')}
 					onConfirm={() => {
 						setConfirmDelete(false);
 						onDelete();

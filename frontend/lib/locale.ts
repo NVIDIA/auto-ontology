@@ -13,7 +13,18 @@ import { LOCALES, Locale, localeOrDefault } from '@/enums/locale';
  */
 const STORAGE_KEY = 'auto-ontology.locale';
 
+/**
+ * The choice made this session, kept apart from storage.
+ *
+ * A browser that refuses to store the choice — private mode, a full quota, a
+ * policy that blocks it — would otherwise fall back to English on the very
+ * next read, undoing the switch the user just made. The in-memory value is
+ * what a failed write leaves behind, and it wins until the page reloads.
+ */
+let sessionLocale: Locale | null = null;
+
 const readStoredLocale = (): Locale => {
+	if (sessionLocale != null) return sessionLocale;
 	try {
 		return localeOrDefault(window.localStorage.getItem(STORAGE_KEY));
 	} catch {
@@ -34,11 +45,12 @@ const subscribers = new Set<() => void>();
 export const getLocale = (): Locale => readStoredLocale();
 
 export const setLocale = (locale: Locale): void => {
+	sessionLocale = locale;
 	try {
 		window.localStorage.setItem(STORAGE_KEY, locale);
 	} catch {
-		// A browser that refuses to store it still gets the choice for this
-		// session, since the store below is what the UI reads from.
+		// The assignment above already carried the choice for this session; the
+		// write only decides whether it survives a reload.
 	}
 	subscribers.forEach((notify) => notify());
 };

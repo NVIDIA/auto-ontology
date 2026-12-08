@@ -8,13 +8,14 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
+import type { TranslationKey } from '@/i18n/en';
 import { useTranslate } from '@/hooks/useTranslate';
 
 type NavItem = {
 	icon: IconName;
 	href: string;
 	/** The catalogue entry naming this section, rather than the name itself. */
-	labelKey: string;
+	labelKey: TranslationKey;
 	adminOnly?: boolean;
 };
 

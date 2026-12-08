@@ -22,6 +22,7 @@ import { UNTAGGED_TAG_FILTER } from '@/constants/search';
 import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
 import type { SearchObjectType } from '@/enums/search';
+import type { Translate } from '@/i18n/translate';
 import { useTranslate } from '@/hooks/useTranslate';
 import { tagQueries } from '@/lib/queries/tags';
 import type { DiscoveryFilters } from '@/types/discovery';
@@ -66,14 +67,11 @@ export const discoveryFiltersMatchNothing = (filters: DiscoveryFilters): boolean
  * with everything ticked there is nothing left to select, and with nothing
  * ticked nothing left to clear.
  */
-const bulkActionLabel = (allSelected: boolean, t: (key: string) => string): string =>
+const bulkActionLabel = (allSelected: boolean, t: Translate): string =>
 	allSelected ? t('search.deselectAll') : t('search.selectAll');
 
 /** What the closed select field says about a selection. */
-const selectionSummary = (
-	selected: string[] | null,
-	t: (key: string, values?: Record<string, string | number>) => string,
-): string => {
+const selectionSummary = (selected: string[] | null, t: Translate): string => {
 	if (selected === null) return t('search.selectionAll');
 	if (selected.length === 0) return t('search.selectionNone');
 	return t('search.selectionSome', { count: selected.length });
@@ -275,7 +273,12 @@ const TagsFilter = ({
 	const matches = options.filter((tag) => tag.name.toLowerCase().includes(query));
 	// Searchable like the tags are, so the option can be reached by typing
 	// rather than only by scrolling past a long vocabulary to the top.
-	const untaggedMatches = ready && (query === '' || '(blanks)'.includes(query));
+	//
+	// Matched against the translated label rather than a hardcoded English
+	// substring, so a reader typing in the language on screen can still reach
+	// the option by typing part of its name.
+	const blanksLabel = t('dataFilter.tagBlanksQuery');
+	const untaggedMatches = ready && (query === '' || blanksLabel.includes(query));
 	// A failed read and a pending one each leave the list empty for a reason
 	// worth naming, and neither is "no tag matches this search".
 	const emptyMessage =

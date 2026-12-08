@@ -15,7 +15,9 @@ import {
 } from 'react';
 import { usePathname } from 'next/navigation';
 import type { BreadcrumbItem } from '@/common/Breadcrumbs';
-import { useTranslate } from '@/hooks/useTranslate';
+import type { TranslationKey } from '@/i18n/en';
+import type { Translate } from '@/i18n/translate';
+import { useTranslateWithLocale } from '@/hooks/useTranslate';
 
 /**
  * The route each section lives at, and the catalogue entry naming it.
@@ -24,7 +26,7 @@ import { useTranslate } from '@/hooks/useTranslate';
  * is drawn from the URL on every navigation, which happens in a client render
  * and can therefore read the catalogue rather than a module-level constant.
  */
-const SECTION_LABELS: Record<string, string> = {
+const SECTION_LABELS: Record<string, TranslationKey> = {
 	'/chat': 'sections.chat',
 	'/discovery': 'sections.discovery',
 	'/terms': 'sections.terms',
@@ -35,7 +37,7 @@ const SECTION_LABELS: Record<string, string> = {
 	'/settings': 'sections.settings',
 };
 
-const SETTINGS_SECTION_LABELS: Record<string, string> = {
+const SETTINGS_SECTION_LABELS: Record<string, TranslationKey> = {
 	connections: 'settingsSections.connections',
 	zones: 'settingsSections.zones',
 	tags: 'settingsSections.tags',
@@ -51,9 +53,7 @@ const SETTINGS_SECTION_LABELS: Record<string, string> = {
 
 const EMPTY_TRAIL: BreadcrumbItem[] = [];
 
-type TranslateKey = (key: string) => string;
-
-const sectionForPath = (path: string, t: TranslateKey): BreadcrumbItem | null => {
+const sectionForPath = (path: string, t: Translate): BreadcrumbItem | null => {
 	const href = Object.keys(SECTION_LABELS).find(
 		(prefix) => path === prefix || path.startsWith(`${prefix}/`),
 	);
@@ -61,13 +61,16 @@ const sectionForPath = (path: string, t: TranslateKey): BreadcrumbItem | null =>
 	return { label: t(SECTION_LABELS[href]), href };
 };
 
-const crumbsForPath = (path: string, t: TranslateKey): BreadcrumbItem[] => {
+const crumbsForPath = (path: string, t: Translate): BreadcrumbItem[] => {
 	const section = sectionForPath(path, t);
 	if (section == null) return EMPTY_TRAIL;
 	if (section.href !== '/settings') return [section];
 
 	const slug = path.split('/')[2];
-	const labelKey = slug == null ? undefined : SETTINGS_SECTION_LABELS[slug];
+	const labelKey =
+		slug != null && Object.hasOwn(SETTINGS_SECTION_LABELS, slug)
+			? SETTINGS_SECTION_LABELS[slug]
+			: undefined;
 	const label = labelKey == null ? undefined : t(labelKey);
 	return label == null ? [section] : [section, { label, href: `/settings/${slug}` }];
 };
@@ -91,8 +94,9 @@ const BreadcrumbContext = createContext<BreadcrumbContextValue>({
 
 export const BreadcrumbProvider = ({ children }: { children: ReactNode }) => {
 	const pathname = usePathname();
-	const t = useTranslate();
+	const { locale, t } = useTranslateWithLocale();
 	const [prevPath, setPrevPath] = useState<string | null>(null);
+	const [prevLocale, setPrevLocale] = useState<string>(locale);
 	const [routeCrumbs, setRouteCrumbs] = useState<BreadcrumbItem[]>(EMPTY_TRAIL);
 	const [trail, setTrailRaw] = useState<BreadcrumbItem[]>(EMPTY_TRAIL);
 	const [rightSlot, setRightSlotRaw] = useState<ReactNode>(null);
@@ -103,7 +107,7 @@ export const BreadcrumbProvider = ({ children }: { children: ReactNode }) => {
 		setTrailRaw((prev) => (trailKey(prev) === trailKey(next) ? prev : next));
 	}, []);
 
-	if (pathname !== prevPath) {
+	if (pathname !== prevPath || locale !== prevLocale) {
 		const current = crumbsForPath(pathname, t);
 		const parent = prevPath == null ? null : sectionForPath(prevPath, t);
 		const first = current[0];
@@ -113,8 +117,14 @@ export const BreadcrumbProvider = ({ children }: { children: ReactNode }) => {
 				: current,
 		);
 
-		setTrailRaw(EMPTY_TRAIL);
+		// Only clear the caller-supplied trail when the route changed, not when
+		// only the locale did: the caller's trail is rebuilt by their own effect
+		// on locale change, and clearing it here would race that rebuild.
+		if (pathname !== prevPath) {
+			setTrailRaw(EMPTY_TRAIL);
+		}
 		setPrevPath(pathname);
+		setPrevLocale(locale);
 	}
 
 	const items = useMemo(

@@ -199,6 +199,7 @@ export const zh: Dictionary = {
 		loading: '正在加载数据库…',
 		noneConnected: '没有已连接的数据库',
 		filterAriaLabel: '按数据库或 Schema 筛选',
+		tagBlanksQuery: '（空值）',
 	},
 	auth: {
 		email: '邮箱',

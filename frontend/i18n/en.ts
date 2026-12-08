@@ -163,6 +163,14 @@ export const dataFilter = {
 	loading: 'Loading databases…',
 	noneConnected: 'No databases are connected',
 	filterAriaLabel: 'Filter by database or schema',
+	/**
+	 * What the field matches the blank-tag option against when typed into.
+	 *
+	 * Lowercase and separate from `tagBlanks`, which is what the option is
+	 * labelled: the label is shown as written, this is the substring a reader's
+	 * typing has to hit for the option to stay reachable.
+	 */
+	tagBlanksQuery: '(blanks)',
 };
 
 /** The chat page: the conversation list, the input, and the answer. */
@@ -264,4 +272,22 @@ export const dictionaries = {
 	},
 } as const;
 
+/** The whole catalogue, which a translation is written against. */
 export type Dictionary = typeof dictionaries.en;
+
+/** The `{name}` values one entry can be given. */
+export type TranslationValues = Readonly<Record<string, string | number>>;
+
+/**
+ * Every dotted path to a string in the English catalogue.
+ *
+ * Derived rather than written out, so adding an entry to `en` adds its key
+ * here too and a translation that misses it fails to compile.
+ */
+type LeafKeys<T> = T extends string
+	? never
+	: {
+			[K in keyof T & string]-?: T[K] extends string ? K : `${K}.${LeafKeys<T[K]>}`;
+		}[keyof T & string];
+
+export type TranslationKey = LeafKeys<Dictionary>;
