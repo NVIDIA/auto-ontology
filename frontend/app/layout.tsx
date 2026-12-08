@@ -4,7 +4,7 @@
 
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { Geist_Mono } from 'next/font/google';
 import { TooltipProvider } from '@nvidia/foundations-react-core';
 import {
 	HydrationBoundary,
@@ -19,9 +19,12 @@ import { BreadcrumbProvider } from '@/contexts/BreadcrumbContext';
 import { QueryProvider } from '@/contexts/QueryProvider';
 import { getCurrentSession } from '@/auth/auth-guards';
 import { Role } from '@/enums/auth';
+import { getAnalysisFlags } from '@/lib/server/analysisFlags';
 import { connectionQueries } from '@/lib/queries/connections';
 import { tagQueries } from '@/lib/queries/tags';
 import { zoneQueries } from '@/lib/queries/zones';
+import packageJson from '../package.json';
+import { THEME_INIT_SCRIPT } from '@/lib/theme';
 import './globals.css';
 
 const isLoginOrOauthPath = (pathname: string): boolean =>
@@ -31,11 +34,6 @@ const isLoginOrOauthPath = (pathname: string): boolean =>
 	pathname.startsWith('/invite/') ||
 	pathname === '/oauth' ||
 	pathname.startsWith('/oauth/');
-
-const geistSans = Geist({
-	variable: '--font-geist-sans',
-	subsets: ['latin'],
-});
 
 const geistMono = Geist_Mono({
 	variable: '--font-geist-mono',
@@ -94,18 +92,28 @@ export default async function RootLayout({
 	const session = await getCurrentSession();
 	const isAdmin = session?.user.role === Role.Admin;
 	// Injected at runtime by the Helm chart from the chart version (.Chart.Version).
-	const appVersion = process.env.APP_VERSION;
+	// Falls back to the package version where the chart does not set it (local dev).
+	const appVersion = process.env.APP_VERSION || packageJson.version;
 	const pathname = (await headers()).get('x-auto-ontology-pathname') ?? '';
 	const showAppChrome = Boolean(session) && !isLoginOrOauthPath(pathname);
 	// Only read where `showAppChrome` holds, which is where there is a session.
 	const userId = session?.user.id ?? '';
+	// The Analysis page has nothing to show when neither kind of analysis is on.
+	const analysisFlags = showAppChrome ? await getAnalysisFlags() : null;
+	const showAnalysis = analysisFlags
+		? analysisFlags.customAnalysisEnabled || analysisFlags.pqlAnalysisEnabled
+		: true;
 
 	return (
 		<html
 			lang="en"
-			className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+			className={`${geistMono.variable} h-full font-sans antialiased`}
+			suppressHydrationWarning
 		>
-			<body className="flex h-full flex-col bg-white text-heading dark:bg-zinc-950 dark:text-zinc-100">
+			<head>
+				<script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+			</head>
+			<body className="flex h-full flex-col bg-surface-default text-heading dark:bg-zinc-950">
 				<QueryProvider>
 					<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
 						{showAppChrome ? (
@@ -116,7 +124,7 @@ export default async function RootLayout({
 								<BreadcrumbProvider>
 									<AppTopBar version={appVersion} />
 									<div className="flex min-h-0 flex-1">
-										<NavRail isAdmin={isAdmin} />
+										<NavRail isAdmin={isAdmin} showAnalysis={showAnalysis} />
 										<div className="min-w-0 flex-1">{children}</div>
 									</div>
 								</BreadcrumbProvider>

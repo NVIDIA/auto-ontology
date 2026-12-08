@@ -189,32 +189,73 @@ def _name_taken(name: str, *, exclude_id: str | None = None) -> bool:
     return bool(store().query_read(statement))
 
 
-def _matching(search: str | None) -> list[ColumnElement[bool]]:
-    """The WHERE for *search*, or nothing at all when there is none.
+def _matching(
+    search: str | None,
+    *,
+    created_by: str | None = None,
+    modified_by: str | None = None,
+) -> list[ColumnElement[bool]]:
+    """The WHERE for the list's filters, or nothing at all when there are none.
 
-    A tag matches on its name, which is the whole of what a tag is -- the
-    settings list shows nothing else to search by, so there is nothing else a
-    query could match without hiding rows for a reason nothing on screen
-    explains.
+    *search* is a case-insensitive substring of the name. *created_by* and
+    *modified_by* are account ids, matched exactly; a tag nothing has renamed
+    has no ``modified_by``, so it is never in a modified-by filter's answer.
 
-    Case-insensitive substring, as the rule list's ``query`` is. One function so
-    :func:`list_tags` and :func:`count_tags` cannot come to disagree about what
-    matches -- a page and a total taken from different filters would leave the
-    list asking for rows that are not there.
+    One function so :func:`list_tags` and :func:`count_tags` cannot come to
+    disagree about what matches -- a page and a total taken from different
+    filters would leave the list asking for rows that are not there.
     """
-    if search is None or search.strip() == "":
-        return []
-    return [s.tag.c.name.ilike(f"%{search.strip()}%")]
+    conditions: list[ColumnElement[bool]] = []
+    if search is not None and search.strip() != "":
+        conditions.append(s.tag.c.name.ilike(f"%{search.strip()}%"))
+    if created_by:
+        conditions.append(s.tag.c.created_by == created_by)
+    if modified_by:
+        conditions.append(s.tag.c.modified_by == modified_by)
+    return conditions
+
+
+#: What the list can be ordered by. ``name`` is the default and folds case; the
+#: two dates order by the stamp itself.
+TAG_SORT_FIELDS = ("name", "created", "modified")
+
+
+def _ordering(sort_by: str, descending: bool) -> list[ColumnElement[Any]]:
+    """The ORDER BY for *sort_by*, always ending in the id.
+
+    The id tie-break keeps the order total whichever field is chosen: a date
+    shared by two tags, or a name that folds equal, would otherwise let two
+    pages of one list repeat or skip a tag because the database reshuffled the
+    ties between the requests.
+    """
+    if sort_by not in TAG_SORT_FIELDS:
+        known = ", ".join(TAG_SORT_FIELDS)
+        raise ValueError(f"Unknown tag sort {sort_by!r}; expected one of {known}")
+    key: ColumnElement[Any] = (
+        func.lower(s.tag.c.name) if sort_by == "name" else s.tag.c[sort_by]
+    )
+    return [key.desc() if descending else key.asc(), s.tag.c.id]
 
 
 def list_tags(
-    *, search: str | None = None, skip: int = 0, limit: int | None = None
+    *,
+    search: str | None = None,
+    created_by: str | None = None,
+    modified_by: str | None = None,
+    sort_by: str = "name",
+    descending: bool = False,
+    skip: int = 0,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """One page of tags, ordered as the settings page renders them.
 
-    Sorted case-insensitively with the id as a tie-break, so the order is total
-    and two pages of one list cannot repeat or skip a tag because the database
-    reshuffled equal names between the requests.
+    Sorted by *sort_by* (case-insensitively for the name) with the id as a
+    tie-break, so the order is total and two pages of one list cannot repeat or
+    skip a tag because the database reshuffled equal values between the
+    requests.
+
+    *created_by* and *modified_by* keep the tags that account made or last
+    renamed; see :func:`_matching`.
 
     *skip* and *limit* select a window of that order, and :func:`count_tags` is
     the size of the whole match, which is what tells a caller when to stop
@@ -224,8 +265,8 @@ def list_tags(
     """
     statement = (
         select(*_COLUMNS)
-        .where(*_matching(search))
-        .order_by(func.lower(s.tag.c.name), s.tag.c.id)
+        .where(*_matching(search, created_by=created_by, modified_by=modified_by))
+        .order_by(*_ordering(sort_by, descending))
         .offset(skip or None)
     )
     if limit is not None:
@@ -234,10 +275,17 @@ def list_tags(
     return store().query_read(statement)
 
 
-def count_tags(*, search: str | None = None) -> int:
+def count_tags(
+    *,
+    search: str | None = None,
+    created_by: str | None = None,
+    modified_by: str | None = None,
+) -> int:
     """The unpaged size of :func:`list_tags`, from the same filter."""
     rows = store().query_read(
-        select(func.count(s.tag.c.id).label("total")).where(*_matching(search))
+        select(func.count(s.tag.c.id).label("total")).where(
+            *_matching(search, created_by=created_by, modified_by=modified_by)
+        )
     )
     return int(rows[0]["total"]) if rows else 0
 

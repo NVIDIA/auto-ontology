@@ -4,7 +4,7 @@
 
 import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
-import { PII_DETECTION_ENABLED_KEY, isPiiDetectionEnabled } from '@/lib/configurations';
+import { PII_DETECTION_ENABLED_KEY, isFlagEnabled } from '@/lib/configurations';
 import { withPermission } from '@/auth/with-auth';
 import { piiDetectionBody } from './openapi';
 
@@ -13,13 +13,13 @@ import { piiDetectionBody } from './openapi';
 // to decide whether to classify catalog columns and attach the shared PII tag.
 //
 // The flag is opt-IN: an instance that has never touched the toggle does not
-// classify. `isPiiDetectionEnabled` is what keeps this end in step with the
-// Python reader, down to the whitespace and casing it tolerates.
+// classify. `isFlagEnabled` is what keeps this end in step with the Python
+// reader, down to the whitespace and casing it tolerates.
 const CONFIG_KEY = PII_DETECTION_ENABLED_KEY;
 
 // Report whether ingest classifies catalog columns as PII.
 export const GET = withPermission({ pii: ['read'] })(async () => {
-	return NextResponse.json({ enabled: await isPiiDetectionEnabled() });
+	return NextResponse.json({ enabled: await isFlagEnabled('pii_detection_enabled') });
 });
 
 // Turn PII detection on or off instance-wide (admin-only).

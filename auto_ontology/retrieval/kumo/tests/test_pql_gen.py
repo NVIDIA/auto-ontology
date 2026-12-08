@@ -14,10 +14,12 @@ from auto_ontology.retrieval.kumo.pql_gen import (
     _predict_resilient,
     _resolve_indices,
     _retry_at_full_neighbourhood,
+    _strip_unasked_generic_entity_filter,
     canonicalize_pql_identifiers,
     extract_pql,
     parse_entity,
 )
+from auto_ontology.retrieval.text_to_sql.react.prompts import custom_prompts_section
 
 # The SDK's client-side per-table row cap (kumorfm.rfm.payload.validate_payload_table_rows).
 _ROW_LIMIT_ERROR = (
@@ -109,6 +111,61 @@ def test_resolve_indices_uses_ids_loaded_into_graph() -> None:
             "jobs": ["job-in-graph-1", "job-in-graph-2", "job-in-graph-3"]
         },
     ) == (["job-in-graph-1", "job-in-graph-2"], 3)
+
+
+class _ReadOnlyConnector:
+    """Records how the entity SQL was run, like a connector that can refuse writes."""
+
+    dialect = "postgres"
+    supports_read_only = True
+    supports_statement_timeout = True
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def execute(self, sql: str, **kwargs: object) -> pd.DataFrame:
+        self.calls.append((sql, kwargs))
+        return pd.DataFrame({"order_id": [1]})
+
+
+@pytest.mark.parametrize(
+    "entity_sql",
+    [
+        "WITH u AS (UPDATE orders SET status = 'x' WHERE order_id = 1 "
+        "RETURNING order_id) SELECT order_id FROM u",
+        "SELECT order_id INTO stolen FROM orders",
+        "SELECT order_id FROM orders FOR UPDATE",
+        "SELECT order_id FROM orders WHERE nextval('s') > 0",
+        "SELECT order_id FROM orders; DELETE FROM orders",
+        "DELETE FROM orders RETURNING order_id",
+    ],
+)
+def test_resolve_indices_refuses_entity_sql_that_writes(entity_sql: str) -> None:
+    connector = _ReadOnlyConnector()
+
+    with pytest.raises(ValueError, match="Entity-selection SQL was not run"):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            entity_sql,
+            connector,
+            10,
+        )
+
+    assert connector.calls == []
+
+
+def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
+    connector = _ReadOnlyConnector()
+
+    assert _resolve_indices(
+        "PREDICT orders.status FOR EACH orders.order_id",
+        "SELECT order_id FROM orders WHERE status = 'pending'",
+        connector,
+        10,
+    ) == ([1], 1)
+    [(_sql, kwargs)] = connector.calls
+    assert kwargs["read_only"] is True
+    assert kwargs["timeout_s"] > 0
 
 
 def test_row_limit_rejection_is_a_context_capacity_error() -> None:
@@ -239,3 +296,50 @@ def test_unquote_and_quote_round_trip() -> None:
     assert pql_gen.quote_name("Customer ID") == "`Customer ID`"
     assert pql_gen.quote_name("CUSTOMER_ID") == "CUSTOMER_ID"
     assert pql_gen.quote_name("*") == "*"
+
+
+_TYPE_FILTERED_PQL = (
+    "PREDICT COUNT(orders.*, 0, 30, days) = 0 "
+    "FOR EACH customers.id WHERE customers.customer_type = 'enterprise'"
+)
+_UNFILTERED_PQL = "PREDICT COUNT(orders.*, 0, 30, days) = 0 FOR EACH customers.id"
+_ORGANIZATION = custom_prompts_section(
+    "Report churn over 30 days.",
+    [
+        {"name": "strategic accounts", "description": "customer_type = 'enterprise'"},
+        {"name": "ARR", "description": "annual recurring revenue"},
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Which strategic accounts will churn?", _TYPE_FILTERED_PQL),
+        ("Which accounts will churn?", _UNFILTERED_PQL),
+        ("Which enterprise accounts will churn?", _TYPE_FILTERED_PQL),
+        ("Which accounts with high ARR will churn?", _UNFILTERED_PQL),
+    ],
+)
+def test_an_entity_type_filter_stays_only_when_the_question_scopes_it(
+    question: str, expected: str
+) -> None:
+    assert (
+        _strip_unasked_generic_entity_filter(
+            _TYPE_FILTERED_PQL, question, _ORGANIZATION
+        )
+        == expected
+    )
+
+
+def test_a_glossary_in_the_instructions_section_does_not_scope_the_filter() -> None:
+    organization = custom_prompts_section(
+        "- strategic accounts: customer_type = 'enterprise'", None
+    )
+
+    assert (
+        _strip_unasked_generic_entity_filter(
+            _TYPE_FILTERED_PQL, "Which strategic accounts will churn?", organization
+        )
+        == _UNFILTERED_PQL
+    )

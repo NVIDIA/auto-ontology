@@ -12,6 +12,7 @@ this service. There is no Frontegg. A group's role is ``admin`` or
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -35,16 +36,7 @@ router = APIRouter()
 MAX_GROUP_NAME_LENGTH = 100
 
 _ROLES = (GROUP_ROLE_ADMIN, GROUP_ROLE_VIEWER)
-_COLORS = frozenset(
-    {
-        "#0ea5e9",
-        "#8b5cf6",
-        "#ec4899",
-        "#f97316",
-        "#14b8a6",
-        "#eab308",
-    }
-)
+_HEX_COLOR = re.compile(r"^#[0-9a-f]{6}$")
 
 
 class GroupCreate(BaseModel):
@@ -89,11 +81,10 @@ def _name(name: str) -> str:
 
 def _color(color: str) -> str:
     normalized = color.strip().lower()
-    if normalized not in _COLORS:
-        allowed = ", ".join(sorted(_COLORS))
+    if not _HEX_COLOR.match(normalized):
         raise HTTPException(
             status_code=400,
-            detail=f"Group color must be one of: {allowed}",
+            detail="Group color must be a hex color such as #6bacdb",
         )
     return normalized
 

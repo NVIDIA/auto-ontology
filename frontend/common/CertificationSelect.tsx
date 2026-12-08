@@ -5,9 +5,9 @@
 'use client';
 
 import { useState } from 'react';
-import { Spinner } from '@nvidia/foundations-react-core';
 import { CertificationBadge, CERTIFICATION_LABEL } from '@/common/CertificationBadge';
-import { PopoverMenu } from '@/common/PopoverMenu';
+import { Popover } from '@/common/Popover';
+import { CertificationStatus } from '@/enums/certification';
 import { Icon, IconName } from '@/common/icons';
 import { fieldStatus } from '@/lib/certification';
 
@@ -49,32 +49,28 @@ export const CertificationSelect = ({
 		}
 	};
 
-	const items = [
-		{
-			label: 'Pending Approval',
-			icon: <Icon name={IconName.Certification} className="h-4 w-4 text-secondary" />,
-			onClick: () => {
-				void select(false);
-			},
-		},
-		{
-			label: 'Certified',
-			icon: <Icon name={IconName.Certification} className="h-4 w-4 text-[#76b900]" />,
-			onClick: () => {
-				void select(true);
-			},
-		},
+	// The design's "Certified" dropdown, offering the two states a person can set.
+	const choices = [
+		{ certified: true, status: CertificationStatus.Certified },
+		{ certified: false, status: CertificationStatus.Pending },
 	];
 
 	return (
-		<PopoverMenu
-			className="inline-flex"
-			items={items}
+		<Popover
+			menu
+			className="inline-flex items-center"
+			panelClassName="min-w-[197px] overflow-hidden !border-0 !shadow-menu py-1.5"
 			trigger={({ toggle }) => (
 				<button
 					type="button"
-					onClick={toggle}
-					disabled={saving}
+					// `aria-disabled` rather than `disabled`: the menu hands focus back to this
+					// button as a choice is made, and a disabled button would drop it while the
+					// save is pending. Activation is blocked here instead.
+					onClick={(event) => {
+						if (saving) return;
+						toggle(event);
+					}}
+					aria-disabled={saving}
 					// The badge inside is decorative, so the trigger has to name the
 					// status it is about to change as well as the action.
 					title={
@@ -82,19 +78,42 @@ export const CertificationSelect = ({
 							? 'Saving Certification…'
 							: `Set Certification (${CERTIFICATION_LABEL[status]})`
 					}
-					className={`inline-flex items-center gap-1 ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
+					className={`group inline-flex items-center gap-1 rounded-lg transition-colors ${saving ? '' : 'hover:bg-action-light-hover'} ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
 				>
 					<CertificationBadge status={status} iconOnly={!showLabel} decorative />
-					{saving ? (
-						<Spinner aria-label="Saving certification" className="h-3.5 w-3.5" />
-					) : (
-						<Icon
-							name={IconName.ChevronRight}
-							className="h-3 w-3 rotate-90 text-secondary"
-						/>
-					)}
+					{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}
+					<Icon
+						name={IconName.ArrowDownFull}
+						className="h-6 w-6 shrink-0 text-[#2b3036] transition-colors group-hover:text-action-text dark:text-[#f0f0f3]"
+					/>
 				</button>
 			)}
-		/>
+		>
+			{({ close }) => (
+				<div role="menu">
+					{choices.map((choice) => (
+						<button
+							key={choice.status}
+							type="button"
+							role="menuitemradio"
+							aria-checked={certified === choice.certified}
+							onClick={() => {
+								close();
+								void select(choice.certified);
+							}}
+							className="flex h-8 w-full items-center justify-between gap-4 pr-2 pl-3 text-left text-sm whitespace-nowrap text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
+						>
+							<span className="flex items-center gap-1">
+								<CertificationBadge status={choice.status} iconOnly decorative />
+								{CERTIFICATION_LABEL[choice.status]}
+							</span>
+							{certified === choice.certified ? (
+								<Icon name={IconName.Checked} className="h-6 w-6 shrink-0" />
+							) : null}
+						</button>
+					))}
+				</div>
+			)}
+		</Popover>
 	);
 };

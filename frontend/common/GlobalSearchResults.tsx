@@ -116,7 +116,7 @@ const HighlightedText = ({ text, query }: { text: string; query: string }) => {
 				needle.has(part.toLowerCase()) ? (
 					<mark
 						key={`${part}-${index}`}
-						className="rounded-sm bg-[#76b900]/25 text-inherit"
+						className="rounded-sm bg-action-selected text-inherit"
 					>
 						{part}
 					</mark>
@@ -144,7 +144,10 @@ const HighlightedWholeWords = ({ text, query }: { text: string; query: string })
 			nodes.push(text.slice(cursor, wordStart));
 		}
 		nodes.push(
-			<mark key={`${word}-${wordStart}`} className="rounded-sm bg-[#76b900]/25 text-inherit">
+			<mark
+				key={`${word}-${wordStart}`}
+				className="rounded-sm bg-action-selected text-inherit"
+			>
 				{word}
 			</mark>,
 		);
@@ -185,7 +188,7 @@ export const GlobalSearchResultsSkeleton = () => (
 	<ul className="flex flex-col gap-2 p-3" aria-hidden>
 		{RESULT_SKELETON_TITLE_WIDTHS.map((titleWidth, index) => (
 			<li key={index}>
-				<div className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-white px-3 py-2.5 dark:border-zinc-700 dark:bg-zinc-900">
+				<div className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-surface-default px-3 py-2.5 dark:border-zinc-700 dark:bg-zinc-900">
 					<div className="flex min-w-0 items-center gap-2">
 						<SkeletonBlock
 							variant={SkeletonVariant.CIRCLE}
@@ -230,11 +233,11 @@ export const GlobalSearchResults = ({
 					<Link
 						href={href}
 						onClick={onNavigate}
-						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-white px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-[#76b900]/50 hover:bg-[#76b900]/5 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-[#76b900]/40 dark:hover:bg-[#76b900]/10"
+						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-surface-default px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-action/50 hover:bg-action-light-hover dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-action/40 dark:hover:bg-action-light-hover"
 					>
 						<div className="flex min-w-0 items-center gap-2 overflow-hidden">
-							<Icon name={typeIcon} className="h-4 w-4 shrink-0 text-secondary" />
-							<span className="min-w-0 truncate text-sm font-medium text-heading dark:text-zinc-100">
+							<Icon name={typeIcon} className="h-6 w-6 shrink-0 text-secondary" />
+							<span className="min-w-0 truncate text-sm font-semibold text-heading">
 								<HighlightedText text={item.name ?? item.id} query={query} />
 							</span>
 							{/* The whole card is one link, and the badge's name folds
@@ -242,15 +245,13 @@ export const GlobalSearchResults = ({
 							{status != null && (
 								<CertificationBadge status={status} iconOnly focusable={false} />
 							)}
-							<span className="ml-auto shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-body dark:bg-zinc-800 dark:text-zinc-300">
+							<span className="ml-auto shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-semibold text-body dark:bg-zinc-800">
 								{typeLabel}
 							</span>
 						</div>
 						{item.synonyms && item.synonyms.length > 0 ? (
-							<p className="min-w-0 truncate pl-6 text-xs text-secondary dark:text-zinc-400">
-								<span className="text-secondary dark:text-zinc-500">
-									Synonyms:{' '}
-								</span>
+							<p className="min-w-0 truncate pl-6 text-xs text-secondary">
+								<span className="text-secondary">Synonyms: </span>
 								{item.synonyms.map((synonym, index) => (
 									<span key={`${item.id}-${synonym}`}>
 										{index > 0 ? ', ' : null}
@@ -260,7 +261,7 @@ export const GlobalSearchResults = ({
 							</p>
 						) : null}
 						{item.description ? (
-							<p className="line-clamp-2 min-w-0 overflow-hidden pl-6 text-xs leading-5 text-secondary dark:text-zinc-500">
+							<p className="line-clamp-2 min-w-0 overflow-hidden pl-6 text-xs text-secondary">
 								{descriptionSearched ? (
 									<HighlightedText
 										text={descriptionWithVisibleMatch(item.description, query)}
@@ -277,19 +278,15 @@ export const GlobalSearchResults = ({
 							</p>
 						) : null}
 						{path !== '' && (
-							<p className="truncate pl-6 text-xs text-secondary dark:text-zinc-400">
-								{path}
-							</p>
+							<p className="truncate pl-6 text-xs text-secondary">{path}</p>
 						)}
 						{termName != null ? (
-							<p className="flex min-w-0 items-center gap-1.5 pl-6 text-xs text-secondary dark:text-zinc-400">
+							<p className="flex min-w-0 items-center gap-1.5 pl-6 text-xs text-secondary">
 								<Icon
 									name={SEARCH_TYPE_ICON[SearchObjectType.Term]}
-									className="h-3.5 w-3.5 shrink-0 text-secondary"
+									className="h-6 w-6 shrink-0 text-secondary"
 								/>
-								<span className="shrink-0 text-secondary dark:text-zinc-500">
-									Term:{' '}
-								</span>
+								<span className="shrink-0 text-secondary">Term: </span>
 								<span className="min-w-0 truncate">{termName}</span>
 							</p>
 						) : null}

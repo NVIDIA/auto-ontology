@@ -27,11 +27,15 @@ and rely solely on ``qualify()``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import ParseError, TokenError
+from sqlglot.errors import OptimizeError, ParseError, TokenError
 from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
+
+logger = logging.getLogger(__name__)
 
 
 class SQLSyntaxError(ValueError):
@@ -128,6 +132,60 @@ def _qualified_table_name(table: exp.Table) -> str:
     return ".".join(parts).lower()
 
 
+# Marker used in the per-scope alias maps for sources that are not real
+# tables (derived tables, CTE references).  The alias still owns its scope
+# and shadows any same-named alias in enclosing scopes, so the
+# enclosing-scope walk stops at the marker instead of resolving through an
+# outer alias; resolution of the reference continues via derived_map.
+_DERIVED_SHADOW = "<derived>"
+
+
+_OUTPUT_CLAUSES = (exp.Group, exp.Having, exp.Order, exp.Qualify)
+
+
+def _infer_single_table_columns(expression: exp.Expression) -> None:
+    """Point each bare column at its table when its SELECT reads exactly one table.
+
+    ``qualify()`` did this itself when given no schema, until sqlglot 30.22.0
+    removed its schema inference (tobymao/sqlglot#8552).  Without it, every bare
+    column of a schema-less query was left unattributed and then dropped.  Done
+    per scope, as ``qualify()`` did, so subqueries and CTE bodies are covered too.
+    """
+    for scope in traverse_scope(expression):
+        # What its FROM and JOINs read, not every CTE it can see.
+        selected = list(scope.selected_sources.values())
+        if len(selected) != 1:
+            continue
+        _, source = selected[0]
+        if not isinstance(source, exp.Table):
+            continue
+        query = scope.expression
+        outputs = set(query.named_selects) if isinstance(query, exp.Query) else set()
+        columns = [
+            node for node in walk_in_scope(query) if isinstance(node, exp.Column)
+        ]
+        for column in columns:
+            if column.table:
+                continue
+            # In these clauses a bare name may be one of the SELECT's own outputs.
+            # The search stops at the nearest SELECT, so a subquery's columns aren't
+            # taken for the clause it sits in.
+            # Only a clause that belongs directly to the SELECT counts: an ORDER BY
+            # inside a window or WITHIN GROUP is not one of its output clauses.
+            # A name inside an aggregate (``HAVING SUM(a)``) is an input column,
+            # not a reference to an output alias, so an aggregate ends the search
+            # too.  A scalar function (``ORDER BY ABS(total)``) does not: it may
+            # still be applied to an output alias.
+            clause = column.find_ancestor(exp.AggFunc, exp.Select, *_OUTPUT_CLAUSES)
+            if (
+                isinstance(clause, _OUTPUT_CLAUSES)
+                and isinstance(clause.parent, exp.Select)
+                and column.name in outputs
+            ):
+                continue
+            column.set("table", exp.to_identifier(source.alias_or_name))
+
+
 def _alias_to_table_map(
     statement: exp.Expression, cte_names: set[str]
 ) -> dict[str, str]:
@@ -149,6 +207,76 @@ def _alias_to_table_map(
             qualified  # fallback for unaliased bare references
         )
     return mapping
+
+
+def _build_scoped_alias_maps(
+    expression: exp.Expression, cte_names: set[str]
+) -> tuple[dict[int, str], dict[int, dict[str, str]]]:
+    """Resolve table aliases per scope instead of per statement.
+
+    The statement-wide ``_alias_to_table_map`` lets the last table win when
+    two scopes reuse one alias (two CTEs, or an outer query and a correlated
+    subquery), attributing every column and join on that alias to the wrong
+    table.  Here each scope resolves aliases through its own
+    ``selected_sources``, the same per-scope model
+    ``unresolved_columns`` uses, and a column whose alias is not in its own
+    scope walks up through enclosing scopes, so correlated references still
+    reach an outer alias.
+
+    Returns ``(column_tables, select_sources)``:
+
+    * ``column_tables`` — ``id(Column) -> real table name`` for every
+      qualified column reference that resolved.
+    * ``select_sources`` — ``id(Select) -> {alias_or_name: real table}`` for
+      the sources that SELECT's own FROM/JOINs read.
+    """
+    scopes = list(traverse_scope(expression))
+    local_maps: dict[int, dict[str, str]] = {}
+    for scope in scopes:
+        local: dict[str, str] = {}
+        for name, (_node, source) in scope.selected_sources.items():
+            if not isinstance(source, exp.Table):
+                # Derived table / CTE reference, not a real table.  It still
+                # owns this alias in its scope and shadows a same-named alias
+                # in enclosing scopes: skipping it let the walk below climb
+                # out and attribute the reference to the outer table.
+                local[name.lower()] = _DERIVED_SHADOW
+                continue
+            if source.name.lower() in cte_names:
+                local[name.lower()] = _DERIVED_SHADOW
+                continue
+            local[name.lower()] = _qualified_table_name(source)
+        local_maps[id(scope)] = local
+
+    select_sources: dict[int, dict[str, str]] = {}
+    for scope in scopes:
+        if isinstance(scope.expression, exp.Select):
+            select_sources[id(scope.expression)] = local_maps[id(scope)]
+
+    column_tables: dict[int, str] = {}
+    for scope in scopes:
+        query = scope.expression
+        if not isinstance(query, exp.Select):
+            continue
+        for col in query.find_all(exp.Column):
+            # Nested subquery columns resolve in their own scope.
+            if col.find_ancestor(exp.Select) is not query:
+                continue
+            ref = col.table.lower() if col.table else None
+            if not ref:
+                continue
+            current = scope
+            real = None
+            while current is not None:
+                if ref in local_maps[id(current)]:
+                    real = local_maps[id(current)][ref]
+                    break
+                if not current.can_be_correlated:
+                    break
+                current = current.parent
+            if real is not None:
+                column_tables[id(col)] = real
+    return column_tables, select_sources
 
 
 def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
@@ -202,6 +330,7 @@ def _build_derived_col_map(
     alias_map: dict[str, str],
     source_table_names: set[str],
     cte_names: set[str],
+    column_tables: dict[int, str] | None = None,
 ) -> dict[str, dict[str, tuple[str, str]]]:
     """Map derived-table/CTE aliases to their output columns' real source.
 
@@ -238,9 +367,17 @@ def _build_derived_col_map(
                 output_name = source_expr.name.lower() if source_expr.name else None
             if not output_name:
                 continue
-            # Resolve through alias_map to get the real table name
+            # Resolve through the column's own scope first (an alias reused
+            # across scopes points at different tables), then the alias map.
             tbl_ref = source_expr.table.lower() if source_expr.table else None
-            real_table = alias_map.get(tbl_ref) if tbl_ref else None
+            real_table = (column_tables or {}).get(id(source_expr))
+            if real_table == _DERIVED_SHADOW:
+                # A derived table or CTE owns this alias in the column's
+                # scope; the flat alias map would point at the outer table
+                # it shadows.
+                real_table = None
+            elif real_table is None:
+                real_table = alias_map.get(tbl_ref) if tbl_ref else None
             if real_table and real_table in source_table_names:
                 col_map[output_name] = (real_table, source_expr.name.lower())
         return col_map
@@ -287,6 +424,8 @@ def _extract_join_pairs(
     alias_map: dict[str, str],
     source_table_names: set[str],
     cte_names: set[str],
+    column_tables: dict[int, str] | None = None,
+    select_sources: dict[int, dict[str, str]] | None = None,
 ) -> list[JoinPair]:
     """Extract join column pairs from the (post-qualify) AST.
 
@@ -303,7 +442,7 @@ def _extract_join_pairs(
     * Columns referencing derived tables / CTEs (traced back to source real table)
     """
     derived_map = _build_derived_col_map(
-        qualified, alias_map, source_table_names, cte_names
+        qualified, alias_map, source_table_names, cte_names, column_tables
     )
     pairs: list[JoinPair] = []
     seen: set[tuple[str, str, str, str]] = set()
@@ -312,7 +451,13 @@ def _extract_join_pairs(
         """Resolve a column to (real_table, col_name), using derived_map as fallback."""
         col_name = col.name.lower()
         tbl_ref = col.table.lower() if col.table else None
-        real_table = alias_map.get(tbl_ref) if tbl_ref else None
+        real_table = (column_tables or {}).get(id(col))
+        if real_table == _DERIVED_SHADOW:
+            # A derived table or CTE owns this alias in the column's scope;
+            # the flat alias map would point at an outer table it shadows.
+            real_table = None
+        elif real_table is None:
+            real_table = alias_map.get(tbl_ref) if tbl_ref else None
         if real_table and real_table in source_table_names:
             return real_table, col_name
         if tbl_ref and tbl_ref in derived_map:
@@ -350,21 +495,27 @@ def _extract_join_pairs(
         if not join_nodes:
             continue
 
+        # Sources this SELECT's own FROM/JOINs read; the statement-wide
+        # alias map mis-resolves an alias another scope reuses.
+        scope_map = (select_sources or {}).get(id(select_node), alias_map)
+
         chain: list[str] = []
         if from_clause:
             ft = from_clause.this
             if isinstance(ft, exp.Table):
-                resolved = alias_map.get((ft.alias or ft.name).lower())
-                if resolved:
+                resolved = scope_map.get((ft.alias or ft.name).lower())
+                if resolved and resolved != _DERIVED_SHADOW:
                     chain.append(resolved)
 
         for join_node in join_nodes:
             right_ast = join_node.this
             right_resolved = None
             if isinstance(right_ast, exp.Table):
-                right_resolved = alias_map.get(
+                right_resolved = scope_map.get(
                     (right_ast.alias or right_ast.name).lower()
                 )
+                if right_resolved == _DERIVED_SHADOW:
+                    right_resolved = None
 
             on_expr = join_node.args.get("on")
             if on_expr:
@@ -424,6 +575,7 @@ def _extract_union_pairs(
     qualified: exp.Expression,
     alias_map: dict[str, str],
     source_table_names: set[str],
+    column_tables: dict[int, str] | None = None,
 ) -> list[UnionPair]:
     """Extract positionally-aligned column pairs from UNION/UNION ALL/INTERSECT/EXCEPT.
 
@@ -452,7 +604,11 @@ def _extract_union_pairs(
             return None, None
         col_name = source_expr.name.lower()
         tbl_ref = source_expr.table.lower() if source_expr.table else None
-        real_table = alias_map.get(tbl_ref) if tbl_ref else None
+        real_table = (column_tables or {}).get(id(source_expr))
+        if real_table == _DERIVED_SHADOW:
+            real_table = None
+        elif real_table is None:
+            real_table = alias_map.get(tbl_ref) if tbl_ref else None
         if real_table and real_table in source_table_names:
             return real_table, col_name
         return None, None
@@ -699,6 +855,26 @@ def extract_tables_and_columns(
         )
     except Exception:
         qualified = statement  # fall back to unqualified AST if optimizer fails
+    if not schema_dict:
+        try:
+            _infer_single_table_columns(qualified)
+        except OptimizeError:
+            pass  # e.g. a duplicate alias: keep the tables found, as qualify() did
+
+    # Per-scope alias resolution: an alias reused by another scope (two
+    # CTEs, or an outer query and a correlated subquery) points each column
+    # at the table its own scope reads, not the last one parsed.  Falls back
+    # to the statement-wide map for references scopes don't cover.
+    try:
+        column_tables, select_sources = _build_scoped_alias_maps(qualified, cte_names)
+    except Exception:
+        # e.g. OptimizeError on a duplicate alias in one scope: keep the
+        # tables found, resolved through the statement-wide map as before.
+        logger.debug(
+            "per-scope alias resolution failed; using the statement-wide map",
+            exc_info=True,
+        )
+        column_tables, select_sources = {}, {}
 
     # Walk every Column node; after qualify, col.table names the resolved table/alias.
     for col in qualified.find_all(exp.Column):
@@ -706,7 +882,17 @@ def extract_tables_and_columns(
         if not col_name:
             continue
         table_ref = col.table.lower() if col.table else None
-        real_table = alias_map.get(table_ref) if table_ref else None
+        real_table = column_tables.get(id(col))
+        if real_table == _DERIVED_SHADOW:
+            # Column of a derived table / CTE; join extraction traces it to a
+            # real table through derived_map.  It is not a real table's own.
+            # A column qualified by a CTE name still goes to the
+            # schema-assisted lookup, as it did before per-scope resolution.
+            if table_ref in cte_names:
+                unresolved.add(col_name)
+            continue
+        if real_table is None:
+            real_table = alias_map.get(table_ref) if table_ref else None
         if real_table and real_table in source_table_names:
             result[real_table].columns.add(col_name)
         elif not table_ref or table_ref in cte_names:
@@ -747,13 +933,19 @@ def extract_tables_and_columns(
             # else: ambiguous — omit rather than guess.
 
     join_pairs = _extract_join_pairs(
-        qualified, alias_map, source_table_names, cte_names
+        qualified,
+        alias_map,
+        source_table_names,
+        cte_names,
+        column_tables,
+        select_sources,
     )
-    union_pairs = _extract_union_pairs(qualified, alias_map, source_table_names)
+    union_pairs = _extract_union_pairs(
+        qualified, alias_map, source_table_names, column_tables
+    )
 
-    # Drop real-table entries that ended up with no columns attributed.
     return ExtractionResult(
-        tables={k: v for k, v in result.items() if v.columns},
+        tables=result,
         ast_node_count=ast_node_count,
         joins=join_pairs,
         unions=union_pairs,

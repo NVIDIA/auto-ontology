@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+services:
+  auto-ontology:
+    environment:
+      KUMO_RFM_API_URL: http://kumo-catalog-gateway:8080
+      KUMO_CATALOG_COMPAT: "true"
+      # The gateway owns the Catalog credential. Leaving this empty prevents the
+      # SDK from sending X-API-Key over the internal plaintext connection.
+      KUMO_RFM_API_KEY: ""
+    depends_on:
+      kumo-catalog-gateway:
+        condition: service_healthy
+
+  kumo-catalog-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: auto-ontology:latest
+    container_name: kumo-catalog-gateway
+    restart: unless-stopped
+    command: ["kumo_catalog_gateway"]
+    environment:
+      # Catalog credentials are distinct from a self-hosted NIM gateway key.
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      PORT: "8080"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/v1/health/ready', timeout=3).status == 200 else 1)\"",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10

@@ -12,7 +12,7 @@ from typing import Optional
 
 import pandas as pd
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import tuple_row
 from psycopg_pool import ConnectionPool
 
 from auto_ontology.catalog.constants import TableTypes
@@ -22,12 +22,13 @@ from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 def _fetch_frame(
     conn: psycopg.Connection, sql: str, parameters: Optional[list]
 ) -> pd.DataFrame:
-    with conn.cursor(row_factory=dict_row) as cur:
+    with conn.cursor(row_factory=tuple_row) as cur:
         cur.execute(sql, parameters)
         if cur.description is None:
             return pd.DataFrame()
         rows = cur.fetchall()
-    return pd.DataFrame(rows)
+        columns = [column[0] for column in cur.description]
+    return pd.DataFrame(rows, columns=columns)
 
 
 class PostgresDatabase(SQLDatabase):
@@ -44,6 +45,7 @@ class PostgresDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
         self._connection_string = connection_string
@@ -93,30 +95,43 @@ class PostgresDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, the server cancels it after that long.
 
         The cap is ``SET LOCAL statement_timeout`` inside a transaction, so it
         ends with the statement and never leaks onto the pooled connection.
+        *read_only* makes that transaction ``READ ONLY`` the same way, so the
+        server refuses writes from DML in a CTE, ``SELECT INTO``, ``FOR
+        UPDATE``, ``nextval`` or a function that writes. It is set before
+        *sql* runs, so *sql* cannot turn it back off.
 
         Raises:
             StatementTimeout: the server cancelled the statement at the cap.
         """
+        settings: list[tuple[str, str]] = []
+        if read_only:
+            settings.append(("transaction_read_only", "on"))
+        if timeout_s is not None:
+            settings.append(("statement_timeout", f"{max(1, int(timeout_s * 1000))}ms"))
         with self._pool.connection() as conn:
-            if timeout_s is None:
+            if not settings:
                 return _fetch_frame(conn, sql, parameters)
             started = time.monotonic()
             try:
                 with conn.transaction():
                     conn.execute(
-                        "SELECT set_config('statement_timeout', %s, true)",
-                        (f"{max(1, int(timeout_s * 1000))}ms",),
+                        "SELECT "
+                        + ", ".join(
+                            f"set_config('{name}', %s, true)" for name, _ in settings
+                        ),
+                        tuple(value for _, value in settings),
                     )
                     return _fetch_frame(conn, sql, parameters)
             except psycopg.errors.QueryCanceled as exc:
                 # QueryCanceled also covers pg_cancel_backend(); only the
                 # timeout we set is ours to relabel.
-                if "statement timeout" not in str(exc):
+                if timeout_s is None or "statement timeout" not in str(exc):
                     raise
                 raise StatementTimeout.since(timeout_s, started) from exc
 
@@ -254,19 +269,33 @@ class PostgresDatabase(SQLDatabase):
         """)
 
     def get_pks(self) -> pd.DataFrame:
+        """One row per column of every primary key, in key order.
+
+        Read from ``pg_constraint`` for the reason :meth:`get_fks` is:
+        ``information_schema.table_constraints`` hides constraints from a role
+        that only holds ``SELECT``. A read-only catalog user saw no primary keys
+        at all, and since a refresh resets every table's key before writing the
+        ones it read, each refresh cleared them without an error.
+
+        ``conkey`` lists the key's columns in declared order, so its ordinality
+        is the column's position within the key.
+        """
         return self.execute("""
             SELECT
-                kcu.table_schema         AS table_schema,
-                kcu.table_name           AS table_name,
-                kcu.column_name          AS column_name,
-                kcu.ordinal_position     AS ordinal_position
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema    = kcu.table_schema
-            WHERE tc.constraint_type = 'PRIMARY KEY'
-              AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
-            ORDER BY kcu.table_schema, kcu.table_name, kcu.ordinal_position
+                ns.nspname          AS table_schema,
+                rel.relname         AS table_name,
+                col.attname         AS column_name,
+                key.ordinal_position AS ordinal_position
+            FROM pg_constraint con
+            CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY
+                AS key(attnum, ordinal_position)
+            JOIN pg_class rel     ON rel.oid = con.conrelid
+            JOIN pg_namespace ns  ON ns.oid = rel.relnamespace
+            JOIN pg_attribute col ON col.attrelid = con.conrelid
+                                 AND col.attnum = key.attnum
+            WHERE con.contype = 'p'
+              AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY table_schema, table_name, ordinal_position
         """)
 
     def get_fks(self) -> pd.DataFrame:

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Chen Li
+# SPDX-License-Identifier: Apache-2.0
+
 from __future__ import annotations
 
 from auto_ontology.vdb.postgres import PostgresVDB

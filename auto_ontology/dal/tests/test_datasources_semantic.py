@@ -437,6 +437,47 @@ def test_tables_by_ids_nests_column_summaries(world) -> None:
     assert columns["total"]["semantic_fk"] is None
 
 
+def test_tables_by_ids_describes_a_column_by_its_own_text_then_its_attribute(
+    world,
+) -> None:
+    """Both certified: own text first, a repeat of it left out."""
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["orders.total"])
+        .values(description="Order total", description_certified=True)
+    )
+    total = world.attribute("total", "What the order cost, in cents.")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["orders.total"],
+        attribute_id=total,
+    )
+    order_id = world.attribute("order-id", "order id")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["orders.order_id"],
+        attribute_id=order_id,
+    )
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id.in_([total, order_id]))
+        .values(certified=True)
+    )
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["orders.order_id"])
+        .values(description="Order ID", description_certified=True)
+    )
+    row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
+    columns = {column["name"]: column for column in row["columns"]}
+
+    assert columns["total"]["description"] == (
+        "Order total. What the order cost, in cents."
+    )
+    assert columns["order_id"]["description"] == "Order ID."
+    assert columns["customer_id"]["description"] is None
+
+
 def test_tables_by_ids_is_empty_for_an_empty_list() -> None:
     assert d.fetch_tables_by_ids([]) == []
 
@@ -820,3 +861,113 @@ def test_an_fk_pointing_outside_the_catalog_disqualifies(world) -> None:
     assert "tag_link" not in [
         r["table_name"] for r in d.fetch_bridge_table_candidates(world.prefix)
     ]
+
+
+# --------------------------------------------------------------------------
+# Certification of the description a table or column shows
+# --------------------------------------------------------------------------
+
+
+def _shown(world: World, table: str) -> dict:
+    [found] = d.fetch_tables_by_ids([world.tables[table]])
+    return found
+
+
+def _certify(table, row_id: str, **values) -> None:
+    store().query_write(update(table).where(table.c.id == row_id).values(**values))
+
+
+def test_a_tables_certification_is_its_own_when_it_has_a_description(
+    world: World,
+) -> None:
+    _certify(s.catalog_table, world.tables["customers"], description_certified=True)
+
+    assert _shown(world, "customers")["description_certified"] is True
+
+
+def test_a_table_showing_its_terms_description_reports_the_terms_flag(
+    world: World,
+) -> None:
+    """``orders`` has no description, so it shows its Term's: the flag shown
+    must be the Term's, not the table's own unrelated one."""
+    term = world.term("Order", description="A purchase")
+    _link(s.table__term, table_id=world.tables["orders"], term_id=term)
+    assert _shown(world, "orders")["description_certified"] is False
+
+    _certify(s.term, term, description_certified=True)
+
+    shown = _shown(world, "orders")
+    assert shown["description"] == "A purchase"
+    assert shown["description_certified"] is True
+
+
+@pytest.fixture
+def notes(world: World):
+    """``notes.body`` with its own description and an attribute's."""
+    world.table("notes")
+    world.column("notes", "body", description="Own text")
+    attribute = world.attribute("body", description="Attribute text")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["notes.body"],
+        attribute_id=attribute,
+    )
+
+    def body() -> dict:
+        [column] = _shown(world, "notes")["columns"]
+        return column
+
+    return world.columns["notes.body"], attribute, body
+
+
+def test_without_certification_the_attributes_description_is_shown(notes) -> None:
+    _, _, body = notes
+
+    assert body()["description"] == "Attribute text."
+    assert body()["description_certified"] is False
+
+
+def test_a_certified_own_description_is_shown_alone(notes) -> None:
+    column, _, body = notes
+    _certify(s.catalog_column, column, description_certified=True)
+
+    assert body()["description"] == "Own text."
+    assert body()["description_certified"] is True
+
+
+def test_a_certified_attribute_description_is_shown_alone(notes) -> None:
+    _, attribute, body = notes
+    _certify(s.column_attribute, attribute, certified=True)
+
+    assert body()["description"] == "Attribute text."
+    assert body()["description_certified"] is True
+
+
+def test_both_certified_are_shown_own_first(notes) -> None:
+    column, attribute, body = notes
+    _certify(s.catalog_column, column, description_certified=True)
+    _certify(s.column_attribute, attribute, certified=True)
+
+    assert body()["description"] == "Own text. Attribute text."
+    assert body()["description_certified"] is True
+
+
+def test_without_an_attribute_the_own_description_is_shown(world: World) -> None:
+    world.table("notes")
+    world.column("notes", "body", description="Own text")
+
+    [column] = _shown(world, "notes")["columns"]
+
+    assert column["description"] == "Own text."
+    assert column["description_certified"] is False
+
+
+def test_a_certified_flag_on_a_blank_description_certifies_nothing(
+    notes, world: World
+) -> None:
+    """A flag set on a column with no text must not certify the attribute's."""
+    column, _, body = notes
+    _certify(s.catalog_column, column, description=None, description_certified=True)
+
+    assert body()["description"] == "Attribute text."
+    assert body()["description_certified"] is False

@@ -16,38 +16,24 @@ from __future__ import annotations
 import logging
 import os
 
-from auto_ontology.utils.embedding_rows import (
-    CatalogEmbeddingRowsOp,
-)
 from auto_ontology.catalog import ingest_catalog
-from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import batch_embed
-from auto_ontology.vdb import get_data_vdb
-from auto_ontology.vdb.records import write_embedded_rows
 from auto_ontology.connectors.registry import create_connector
+from auto_ontology.utils import get_embed_params
+from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
 
 logger = logging.getLogger("dev_tools.local_ingest")
 
 
 def run_ingest(connection_string: str) -> None:
-    """Ingest the catalog, embed it, and write the embeddings to pgvector."""
+    """Ingest the catalog, then embed what changed and write it to pgvector."""
     connector = create_connector(connection_string)
-    database_name = connector.database_name
 
-    schema_data = ingest_catalog(connector)
+    ingest_catalog(connector)
 
-    embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(schema_data)
-    result_df = batch_embed(embed_rows, get_embed_params())
-
-    # PostgresVDB.__init__ wipes existing rows for `database_name` before we
-    # re-ingest, so the store starts clean for this database.
-    vdb = get_data_vdb(database_name=database_name)
-
-    if result_df is not None and not result_df.empty:
-        written = write_embedded_rows(vdb, result_df)
-        logger.info("Tabular ingest: %d rows written to pgvector.", written)
-    else:
-        logger.info("Tabular ingest: no rows produced.")
+    # The same sync the ingestion service runs: only new or changed rows are
+    # embedded and stamped with the model, and re-running does not duplicate rows.
+    written = sync_catalog_embeddings(connector.database_name, get_embed_params())
+    logger.info("Tabular ingest: %d rows written to pgvector.", written)
 
 
 if __name__ == "__main__":

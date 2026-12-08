@@ -57,7 +57,12 @@ export const sampleValuesEditable = (dataType: string | null | undefined): boole
 	const lowered = dataType.trim().toLowerCase();
 	// An array or composite column holds no single string a text box could
 	// stand for, whatever its element type is.
-	if (lowered.endsWith('[]') || lowered.startsWith('_')) return false;
+	if (
+		lowered.endsWith('[]') ||
+		['_', 'array<', 'struct<', 'map<'].some((prefix) => lowered.startsWith(prefix))
+	) {
+		return false;
+	}
 	const base = lowered.split('(')[0];
 	return (base.match(TYPE_TOKEN) ?? []).some((token) => TEXT_TYPES.has(token));
 };

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
@@ -46,11 +47,46 @@ class ColumnAttributeUpdate(BaseModel):
     certified: bool | None = None
 
 
+_CERTIFICATIONS = {"pending", "partial", "certified"}
+
+
+def _csv(value: str | None) -> list[str]:
+    """The non-blank items of a comma-separated query value."""
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
 @router.get("/terms", response_model=TermsPageResponse)
 def list_terms(
     query: str | None = Query(
         default=None,
         description="Case-insensitive substring filter on the term name.",
+    ),
+    sort_by: Literal[
+        "name",
+        "certification",
+        "attributes",
+        "column_attributes",
+        "sql_attributes",
+        "related_terms",
+    ] = Query(
+        default="name",
+        description="What to order the terms by.",
+    ),
+    descending: bool = Query(default=False, description="Reverse the order."),
+    filter_zone_ids: str | None = Query(
+        default=None, description="Comma-separated zone ids: only terms in any of them."
+    ),
+    filter_owner_ids: str | None = Query(
+        default=None,
+        description="Comma-separated user or group ids: only terms owned by any of them.",
+    ),
+    filter_certifications: str | None = Query(
+        default=None,
+        description="Comma-separated statuses (pending, partial, certified): only terms with any of them.",
+    ),
+    filter_tag_ids: str | None = Query(
+        default=None,
+        description="Comma-separated tag ids: only terms carrying any of them.",
     ),
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
@@ -60,8 +96,10 @@ def list_terms(
     *query*, when given, filters to terms whose name contains it
     (case-insensitive).
 
-    Terms come back ordered by name, and *skip*/*limit* select one page of
-    that order; ``total`` reports how many match in full, so a caller knows
+    Terms come back ordered by *sort_by* (name by default, reversed with
+    *descending*; ties fall back to name), and *skip*/*limit* select one page
+    of that order. The ``filter_*`` parameters narrow the list: a term must
+    match one value of every group given. ``total`` reports how many match in full, so a caller knows
     when to stop asking. Omitting *limit* returns every matching term.
 
     Each returned term carries its resolved ``zones``, so the Terms list
@@ -77,8 +115,28 @@ def list_terms(
     ``/terms/{term_id}/sql-attributes`` below — this endpoint stays
     counts-only so the Terms list never pulls attribute nodes it won't show.
     """
+    filters: terms_dal.TermFilters = {}
+    if zone_ids := _csv(filter_zone_ids):
+        filters["zone_ids"] = zone_ids
+    if owner_ids := _csv(filter_owner_ids):
+        filters["owner_ids"] = owner_ids
+    if certifications := _csv(filter_certifications):
+        unknown = sorted(set(certifications) - _CERTIFICATIONS)
+        if unknown:
+            raise HTTPException(
+                status_code=422, detail=f"Unknown certification status: {unknown}"
+            )
+        filters["certifications"] = certifications
+    if tag_ids := _csv(filter_tag_ids):
+        filters["tag_ids"] = tag_ids
     return term_service.list_terms_page(
-        zone_ids=None, search=query, skip=skip, limit=limit
+        zone_ids=None,
+        search=query,
+        skip=skip,
+        limit=limit,
+        filters=filters or None,
+        sort_by=sort_by,
+        descending=descending,
     )
 
 

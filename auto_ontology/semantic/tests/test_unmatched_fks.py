@@ -90,6 +90,8 @@ def store() -> Iterator[dict[str, MagicMock]]:
         ) as upsert,
         patch(f"{_MODULE}.extract_term") as extract,
         patch(f"{_MODULE}.find_unlinked_fk_columns") as unlinked,
+        patch(f"{_MODULE}.is_flag_enabled", return_value=True) as flag,
+        patch(f"{_MODULE}.fill_missing_column_descriptions") as describe,
     ):
         yield {
             "merge": merge,
@@ -97,6 +99,8 @@ def store() -> Iterator[dict[str, MagicMock]]:
             "upsert": upsert,
             "extract": extract,
             "unlinked": unlinked,
+            "flag": flag,
+            "describe": describe,
         }
 
 
@@ -199,6 +203,7 @@ def test_table_without_a_term_gets_one(store) -> None:
         "Who works on what",
         "employee_project",
         synonyms=[],
+        fallback_reason=None,
     )
     assert [c.kwargs["attr_name"] for c in store["commit_merge"].call_args_list] == [
         "Employee",
@@ -233,3 +238,16 @@ def test_cancellation_stops_between_tables(store) -> None:
         assert unmatched_fks.attach_unmatched_fk_columns("hr") == 0
 
     store["merge"].assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_descriptions_follow_the_description_generation_flag(
+    store, enabled: bool
+) -> None:
+    store["unlinked"].return_value = [_unlinked("employees", "manager_id")]
+    store["flag"].return_value = enabled
+
+    assert unmatched_fks.attach_unmatched_fk_columns("hr") == 1
+
+    store["flag"].assert_called_once_with("description_generation_enabled")
+    assert store["describe"].called is enabled

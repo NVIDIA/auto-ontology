@@ -85,12 +85,26 @@ type ListResponse = ResponseWithError<ListResult>;
 export type TermsListParams = PageParams & {
 	/** Case-insensitive substring filter on the term name. */
 	query?: string;
+	/** What to order by. The server breaks ties by name, then id. */
+	sortBy?: 'name' | 'certification' | 'column_attributes' | 'sql_attributes' | 'related_terms';
+	descending?: boolean;
+	/** Each group narrows the list; within one, any value matches. */
+	filterOwnerIds?: string[];
+	filterCertifications?: CertificationStatus[];
+	filterTagIds?: string[];
 };
 
 export const termsApi = {
 	list: (params?: TermsListParams): Promise<ListResponse> =>
 		requests.get<ListResult>('terms', {
 			...(params?.query ? { query: params.query } : {}),
+			...(params?.sortBy ? { sort_by: params.sortBy } : {}),
+			...(params?.descending ? { descending: true } : {}),
+			...(params?.filterOwnerIds?.length ? { filter_owner_ids: params.filterOwnerIds } : {}),
+			...(params?.filterCertifications?.length
+				? { filter_certifications: params.filterCertifications }
+				: {}),
+			...(params?.filterTagIds?.length ? { filter_tag_ids: params.filterTagIds } : {}),
 			...pageQuery(params),
 		}),
 	get: (id: string): Promise<SingleResponse> => requests.get<SingleResult>(`terms/${id}`),

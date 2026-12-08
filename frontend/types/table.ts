@@ -2,6 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { IconName } from '@/common/icons';
 import type { ReactNode } from 'react';
 
 export type TableColumn<T> = {
@@ -62,6 +63,8 @@ export type TableProps<T> = {
 	textClassName?: string;
 	/** Padding applied to every header and body cell. Defaults to `px-4 py-3`. */
 	cellClassName?: string;
+	/** Overrides `cellClassName` for the header cells, for a table whose header is not as tall as its rows. */
+	headerCellClassName?: string;
 	/** Minimum table width, e.g. `min-w-[28rem]`. */
 	minWidthClass?: string;
 	/** Replaces the default outer card classes when set. */
@@ -87,4 +90,6 @@ export type TableProps<T> = {
 	rowClickIsPointerShortcut?: boolean;
 	/** Empty-state title shown instead of the table when `rows` is empty. Defaults to `—`. */
 	emptyMessage?: ReactNode;
+	/** Icon drawn above the empty message. */
+	emptyIcon?: IconName;
 };

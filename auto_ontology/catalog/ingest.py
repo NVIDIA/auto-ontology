@@ -18,6 +18,7 @@ import pandas as pd
 
 from auto_ontology.catalog.extract import extract_tabular_db_data
 from auto_ontology.catalog.write import populate_tabular_data
+from auto_ontology.dal.sql_attribute_reviews import mark_incompatible_reviews
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from auto_ontology.connectors.base import SQLDatabase
@@ -49,8 +50,36 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
     if not schemas:
         return empty
 
+    _flag_incompatible_reviews(data.get("database_name"))
+
     tables = [s.tables_df for s in schemas.values() if s.tables_df is not None]
     columns = [s.columns_df for s in schemas.values() if s.columns_df is not None]
     tables_df = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
     columns_df = pd.concat(columns, ignore_index=True) if columns else pd.DataFrame()
     return tables_df, columns_df
+
+
+def _flag_incompatible_reviews(database_name: str | None) -> None:
+    """Flag reviewed SQL the refreshed catalog no longer binds.
+
+    The catalog is already written, so a failure here must not fail the
+    ingest. Until the next refresh retries the scan, the affected definitions
+    keep serving as current, hence the error-level log.
+    """
+    if not database_name:
+        logger.error("Ingest returned no database name; reviewed SQL not checked")
+        return
+    try:
+        conflicts = mark_incompatible_reviews(database_name)
+    except Exception:  # noqa: BLE001 — the catalog write already committed
+        logger.exception(
+            "Could not check reviewed SQL attributes of %s against its catalog",
+            database_name,
+        )
+        return
+    if conflicts:
+        logger.warning(
+            "Source %s changed bindings of reviewed SQL attributes: %s",
+            database_name,
+            ", ".join(sorted(conflicts)),
+        )

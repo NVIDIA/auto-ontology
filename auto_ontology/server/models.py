@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -65,6 +65,7 @@ __all__ = [
     "TableColumns",
     "TableExplorationDetails",
     "TableExplorationTerm",
+    "TableSemanticFk",
     "TableSqlQuery",
     "TableSummary",
     "Tag",
@@ -210,6 +211,8 @@ class Zone(ApiModel):
     color: str | None = None
     label: str | None = None
     enabled: bool | None = None
+    owner_id: str | None = None
+    members: list[str] = []
     items: list[ZoneItem | str] | None = None
 
 
@@ -292,6 +295,8 @@ class SchemaSummary(ApiModel):
     description: str | None = None
     tables_count: int | None = None
     owner_id: str | None = None
+    # When the schema was added to the catalog; None for schemas that predate it.
+    created: datetime | None = None
 
 
 class DatabaseSummary(ApiModel):
@@ -302,6 +307,11 @@ class DatabaseSummary(ApiModel):
     description: str | None = None
     num_of_schemas: int | None = None
     owner_id: str | None = None
+    # The connector type (e.g. "snowflake"), when one was recorded.
+    dialect: str | None = None
+    created: datetime | None = None
+    # When the catalog was last pulled from the source; None if never.
+    pulled: datetime | None = None
     schemas: list[SchemaSummary] = Field(default_factory=list)
 
 
@@ -655,6 +665,9 @@ class SqlAttribute(ApiModel):
     sql: str | None = None
     sql_id: str | None = None
     certified: bool | None = None
+    review_status: Literal["pending", "untracked", "current", "incompatible"] | None = (
+        None
+    )
     term_id: str | None = None
     term_name: str | None = None
     database_name: str | None = None
@@ -829,12 +842,52 @@ class TableExplorationTerm(TermSummary):
     relationship_types: list[str] = Field(default_factory=list)
 
 
+class TableSemanticFk(ApiModel):
+    """One semantic FK leaving or reaching a table, and how it was made.
+
+    The edge runs from ``source_column`` to ``target_column``, the column that
+    owns the referenced attribute. ``method`` is ``declared`` (a database
+    constraint), ``llm_pick`` (the model's pick among vector-search hits, not
+    checked against values), ``value_confirmed`` (a vector-search hit whose key
+    holds the FK's values), ``value_match`` (the model's pick among keys
+    found by values alone), ``meaning_judged`` (the values matched only
+    because the key holds nearly every value in the FK's range, so the model
+    judged names and descriptions alone) or ``extension_key`` (the model
+    judged the source table an extension of the target's, and demoted its
+    key to reference it). ``containment`` is the share of the
+    FK's compared values found in the key, ``vector_distance`` the chosen
+    hit's retriever distance, ``join_verified`` whether joining the two
+    columns returned a row, and ``rationale`` the model's stated reason. Each
+    is ``None`` when it was not measured or the edge predates them.
+    """
+
+    source_table_id: str
+    source_table_name: str | None = None
+    source_schema_name: str | None = None
+    source_column_id: str
+    source_column_name: str | None = None
+    target_table_id: str
+    target_table_name: str | None = None
+    target_schema_name: str | None = None
+    target_column_id: str
+    target_column_name: str | None = None
+    column_attribute_id: str
+    use_in_join_paths: bool = True
+    method: str | None = None
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
+
+
 class TableExplorationDetails(ApiModel):
-    """The table-detail modal: its SQL queries and one page of its Terms."""
+    """The table-detail modal: its SQL queries, one page of its Terms, and
+    the semantic FKs leaving or reaching it (outgoing first, capped)."""
 
     queries: list[TableSqlQuery] = Field(default_factory=list)
     terms: list[TableExplorationTerm] = Field(default_factory=list)
     terms_total: int | None = None
+    semantic_fks: list[TableSemanticFk] = Field(default_factory=list)
 
 
 class TermExplorationTable(ApiModel):

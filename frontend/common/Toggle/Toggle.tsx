@@ -2,7 +2,11 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+'use client';
+
+import { useState } from 'react';
 import type { HTMLAttributes, KeyboardEvent, MouseEvent } from 'react';
+import { Icon, IconName } from '@/common/icons';
 
 export type ToggleProps = Omit<
 	HTMLAttributes<HTMLDivElement>,
@@ -27,6 +31,19 @@ export const Toggle = ({ checked, disabled = false, onChange, ...props }: Toggle
 		toggle(event);
 	};
 
+	const [hovered, setHovered] = useState(false);
+	const name = checked
+		? disabled
+			? IconName.ToggleOnDisabled
+			: hovered
+				? IconName.ToggleOnHover
+				: IconName.ToggleOn
+		: disabled
+			? IconName.ToggleOffDisabled
+			: hovered
+				? IconName.ToggleOffHover
+				: IconName.ToggleOff;
+
 	return (
 		<div
 			{...props}
@@ -36,15 +53,13 @@ export const Toggle = ({ checked, disabled = false, onChange, ...props }: Toggle
 			tabIndex={disabled ? -1 : 0}
 			onClick={disabled ? undefined : toggle}
 			onKeyDown={disabled ? undefined : handleKeyDown}
-			className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-[#76b900]/40 focus-visible:outline-none ${
-				disabled ? 'pointer-events-none cursor-default opacity-50' : 'cursor-pointer'
-			} ${checked ? 'bg-[#76b900]' : 'bg-zinc-300 dark:bg-zinc-600'}`}
+			onMouseEnter={() => setHovered(true)}
+			onMouseLeave={() => setHovered(false)}
+			className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+				disabled ? 'pointer-events-none cursor-default' : 'cursor-pointer'
+			}`}
 		>
-			<span
-				className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-					checked ? 'translate-x-5' : 'translate-x-0.5'
-				}`}
-			/>
+			<Icon name={name} className="h-6 w-6" aria-hidden />
 		</div>
 	);
 };

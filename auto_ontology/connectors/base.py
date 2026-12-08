@@ -86,13 +86,13 @@ def _timeout_message(timeout_s: float, elapsed_s: float | None) -> str:
     if elapsed_s is not None and elapsed_s < timeout_s * _OWN_CAP_FRACTION:
         return (
             f"Query cancelled by the database's own statement timeout after "
-            f"{elapsed_s:.0f}s, before the {timeout_s:g}s limit in Agent "
-            "Settings. Simplify the query, or raise the limit configured on the "
-            "database or warehouse; raising it in Agent Settings will not help."
+            f"{elapsed_s:.0f}s, before the {timeout_s:g}s limit in Settings > "
+            "Management. Simplify the query, or raise the limit configured on the "
+            "database or warehouse; raising it in Settings > Management will not help."
         )
     return (
         f"Query cancelled: it ran longer than the {timeout_s:g}s statement "
-        "timeout. Simplify the query or raise the timeout in Agent Settings."
+        "timeout. Simplify the query or raise the timeout in Settings > Management."
     )
 
 
@@ -121,6 +121,11 @@ class SQLDatabase(ABC):
     #: has one, but honouring it there means opening a fresh session per
     #: statement, which during ingestion costs far more than the cap saves.
     supports_statement_timeout: bool = False
+
+    #: Whether :meth:`execute` takes ``read_only=True`` and has the engine
+    #: refuse writes for that statement. Agent-issued SQL passes it when this is
+    #: set; a parse-level check alone cannot see what a called function does.
+    supports_read_only: bool = False
 
     #: Optional regex allow/deny filter over relation names, set from the
     #: connection by :func:`auto_ontology.connectors.registry.create_connector`.

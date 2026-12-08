@@ -521,11 +521,11 @@ def test_uploaded_truststore_wins_over_a_path() -> None:
 
 def test_keystore_bytes_are_kept_out_of_the_logs() -> None:
     """The blob is hundreds of KB; logging it verbatim on failure is unusable."""
-    from auto_ontology.connectors.registry import _redact
+    from auto_ontology.connectors.registry import redact_connection_string
 
     built = build_connection_string(_connection(truststore_file="A" * 5000))
 
-    redacted = _redact(built)
+    redacted = redact_connection_string(built)
     assert "truststore_data=<keystore>" in redacted
     assert "A" * 100 not in redacted
 

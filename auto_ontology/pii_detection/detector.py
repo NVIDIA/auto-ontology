@@ -77,7 +77,7 @@ class LlmPiiClassifier:
         if self._llm is None:
             with self._llm_lock:
                 if self._llm is None:
-                    self._llm = get_llm_client(temperature=0.0, max_tokens=300)
+                    self._llm = get_llm_client(temperature=0.0, max_tokens=4096)
         return self._llm
 
     def classify(self, column: ColumnInput) -> PiiDecision:

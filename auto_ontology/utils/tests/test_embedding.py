@@ -456,3 +456,174 @@ def test_first_attempt_success_does_not_sleep() -> None:
 
     assert result is not None and not result.empty
     assert slept == []
+
+
+# ---------------------------------------------------------------------------
+# Texts the endpoint rejects
+# ---------------------------------------------------------------------------
+
+
+def _rejecting(*bad: str, status: int = 422) -> Handler:
+    """Embed every request unless it carries one of *bad*; refuse those whole."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if any(text in bad for text in json.loads(request.content)["input"]):
+            return httpx.Response(status, json={"error": "input rejected"})
+        return _ok(request)
+
+    return handler
+
+
+# The ``endpoint`` fixture: installs a handler, returns the requests it saw.
+Endpoint = Callable[[Handler], list[httpx.Request]]
+
+
+def test_a_rejected_text_loses_only_its_own_row(
+    endpoint: Endpoint, caplog: pytest.LogCaptureFixture
+) -> None:
+    seen = endpoint(_rejecting("bad"))
+    rows = _rows("a", "b", "bad", "c", "d", "e", "f", "g")
+
+    with caplog.at_level(logging.WARNING):
+        out = _embed_frame(pd.DataFrame(rows), _params())
+
+    embedded = [m["id"] for m in out["metadata"] if m.get("embedding")]
+    assert embedded == ["a", "b", "c", "d", "e", "f", "g"]
+    assert "embed_error" not in out.attrs
+    # The chunk, a probe, then halves down to the one text: 1 + 1 + 2 * log2(8).
+    assert len(seen) == 8
+    text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "bad" in text and "422" in text
+
+
+def test_a_rejected_text_does_not_cost_its_chunk_in_batch_embed(
+    endpoint: Endpoint,
+) -> None:
+    endpoint(_rejecting("bad"))
+
+    out = batch_embed(_rows("a", "bad", "c"), _params())
+
+    assert [bool(m.get("embedding")) for m in out["metadata"]] == [True, False, True]
+
+
+def test_a_request_wide_rejection_still_fails_the_chunk_at_once(
+    endpoint: Endpoint,
+) -> None:
+    # Every request refused, the probe included: the request itself is wrong,
+    # so the chunk fails as before instead of being split text by text.
+    seen = endpoint(lambda request: httpx.Response(422, json={"error": "bad field"}))
+
+    out = _embed_frame(pd.DataFrame(_rows(*"abcdefgh")), _params())
+
+    assert not any(m.get("embedding") for m in out["metadata"])
+    assert "422" in out.attrs["embed_error"]
+    assert out.attrs["embed_error_fatal"] is True
+    assert len(seen) == 2
+
+
+def test_a_chunk_with_many_rejected_texts_fails_whole(
+    endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(embedding, "_MAX_REJECTED_PER_CHUNK", 1)
+    endpoint(_rejecting("x", "y"))
+
+    out = _embed_frame(pd.DataFrame(_rows("a", "x", "b", "y")), _params())
+
+    assert not any(m.get("embedding") for m in out["metadata"])
+    assert out.attrs["embed_error_fatal"] is True
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_auth_and_path_errors_are_not_split(endpoint: Endpoint, status: int) -> None:
+    seen = endpoint(lambda request: httpx.Response(status, json={"error": "no"}))
+
+    out = _embed_frame(pd.DataFrame(_rows(*"abcd")), _params())
+
+    assert out.attrs["embed_error_fatal"] is True
+    assert len(seen) == 1
+
+
+def test_a_chunk_whose_every_text_is_refused_is_not_retried(
+    endpoint: Endpoint, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The probe goes through but every text is refused on its own. Retrying
+    # would only send the same texts to be refused again, so the chunk fails
+    # at once, as a refused chunk did before splitting, and still names its rows.
+    seen = endpoint(_rejecting("x", "y"))
+    slept: list[float] = []
+
+    with caplog.at_level(logging.WARNING):
+        out = _embed_with_retry(
+            lambda part: _embed_frame(part, _params()),
+            pd.DataFrame(_rows("x", "y")),
+            label="chunk 1/1",
+            sleep=slept.append,
+        )
+
+    assert out is not None
+    assert not any(m.get("embedding") for m in out["metadata"])
+    assert out.attrs["embed_error_fatal"] is True
+    assert "422" in out.attrs["embed_error"]
+    assert slept == []
+    # One attempt: the chunk, the probe, then one request per text.
+    assert len(seen) == 4
+    text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "refused row x" in text and "refused row y" in text
+
+
+def test_refused_texts_are_found_when_a_chunk_spans_several_requests(
+    endpoint: Endpoint,
+) -> None:
+    # As in production, a chunk is several requests sent at once (here 2 texts
+    # each, 4 at a time), and the first refused one fails the chunk.
+    endpoint(_rejecting("c", "h"))
+    texts = list("abcdefghij")
+
+    out = _embed_frame(
+        pd.DataFrame(_rows(*texts)),
+        _params(inference_batch_size=2, nim_http_max_concurrent=4),
+    )
+
+    embedded = [m["id"] for m in out["metadata"] if m.get("embedding")]
+    assert embedded == [t for t in texts if t not in ("c", "h")]
+    assert "embed_error" not in out.attrs
+
+
+def test_a_split_that_finds_no_refused_text_says_so(
+    endpoint: Endpoint, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An endpoint that refuses any request of more than one text but takes each
+    # text alone: every row is embedded, and the extra requests are logged.
+    def one_at_a_time(request: httpx.Request) -> httpx.Response:
+        if len(json.loads(request.content)["input"]) > 1:
+            return httpx.Response(413, json={"error": "too many inputs"})
+        return _ok(request)
+
+    endpoint(one_at_a_time)
+
+    with caplog.at_level(logging.WARNING):
+        out = _embed_frame(pd.DataFrame(_rows(*"abcd")), _params())
+
+    assert all(m.get("embedding") for m in out["metadata"])
+    assert "embed_error" not in out.attrs
+    [warning] = [r.getMessage() for r in caplog.records]
+    assert "none of the texts on its own" in warning and "413" in warning
+
+
+def test_embed_settings_are_read_when_asked_for_not_when_the_module_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``python -m`` imports this module (through its package) before it loads
+    ``.env``; settings captured at import would be the defaults, and every row the
+    command wrote would carry the wrong model."""
+    from auto_ontology.utils.embedding import get_embed_params
+
+    monkeypatch.setenv("EMBED_MODEL", "a-model-set-after-import")
+    monkeypatch.setenv("EMBED_ENDPOINT", "https://embed.example/v1")
+    monkeypatch.setenv("EMBED_API_KEY", "a-key")
+
+    params = get_embed_params()
+
+    assert params.model_name == "a-model-set-after-import"
+    assert params.embed_invoke_url == "https://embed.example/v1"
+    assert params.api_key == "a-key"

@@ -12,6 +12,7 @@ from sqlalchemy import Select
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal import search as search_dal
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_SQL_ATTRIBUTE
 from auto_ontology.server.search.constants import (
     MIN_SEARCH_LENGTH,
@@ -26,17 +27,34 @@ class SearchValidationError(ValueError):
     """Caller sent an unsupported match option or object type."""
 
 
+#: The feature flag each analysis kind lives behind. While it is off the kind
+#: is not searched, so a hit can never lead to a page that is not there.
+_FLAG_FOR_TYPE = {
+    Labels.CUSTOM_ANALYSIS: "custom_analysis_enabled",
+    search_dal.LABEL_PQL_ANALYSIS: "kumo_prediction_enabled",
+}
+
+
+def _disabled_types() -> set[str]:
+    """Object types whose feature flag is off."""
+    return {kind for kind, flag in _FLAG_FOR_TYPE.items() if not is_flag_enabled(flag)}
+
+
 def resolve_object_types(objects: list[str] | None) -> set[str]:
-    """Return the object types to search; empty/None means all of them."""
+    """Return the object types to search; empty/None means all of them.
+
+    Kinds behind a feature flag that is off are left out either way, so asking
+    for one of them by name searches nothing rather than failing.
+    """
     allowed = set(search_dal.SEARCH_OBJECT_TYPES)
     if not objects:
-        return allowed
+        return allowed - _disabled_types()
     unknown = sorted({item for item in objects if item not in allowed})
     if unknown:
         raise SearchValidationError(
             f"Unsupported search object type(s): {', '.join(unknown)}"
         )
-    return set(objects)
+    return set(objects) - _disabled_types()
 
 
 def rank_key(search_term: str) -> Any:

@@ -28,6 +28,7 @@ const applicationStatements = {
 	semanticCompilation: ['read', 'manage'],
 	visualization: ['read', 'manage'],
 	pii: ['read', 'manage'],
+	featureFlag: ['read', 'manage'],
 	modelInterchange: ['export', 'import'],
 	apiToken: ['manage'],
 } as const satisfies Record<string, readonly string[]>;

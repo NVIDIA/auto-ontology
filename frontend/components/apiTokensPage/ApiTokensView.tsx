@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Dropdown, TextInput } from '@/common/Input';
 import { useCallback, useEffect, useState } from 'react';
 import { apiTokensApi, type ApiToken } from '@/api/apiTokens';
 import type { ResponseWithError } from '@/api/types';
@@ -11,7 +12,8 @@ import { Button, CopyButton } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
-import { ConfirmModal, Modal } from '@/common/modal';
+import { ConfirmModal } from '@/common/modal';
+import { ModalCreateNewItem } from '@/common/modal/ModalCreateNewItem';
 import { Table } from '@/common/Table';
 import { Toast } from '@/common/Toast';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -22,13 +24,10 @@ import type { TableColumn } from '@/types/table';
 // `undefined` days = never expires, which is what an unattended script wants.
 const EXPIRY_OPTIONS: { label: string; days?: number }[] = [
 	{ label: 'Never' },
-	{ label: '30 days', days: 30 },
-	{ label: '90 days', days: 90 },
-	{ label: '1 year', days: 365 },
+	{ label: '30 Days', days: 30 },
+	{ label: '90 Days', days: 90 },
+	{ label: '1 Year', days: 365 },
 ];
-
-const inputClassName =
-	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-heading outline-none focus:border-[#76b900] focus:ring-1 focus:ring-[#76b900] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100';
 
 const isExpired = (token: ApiToken): boolean =>
 	token.expires_at != null && new Date(token.expires_at).getTime() <= Date.now();
@@ -128,9 +127,7 @@ export const ApiTokensView = () => {
 			header: 'Name',
 			truncate: true,
 			cell: (token) => (
-				<span className="font-medium text-heading dark:text-zinc-100">
-					{token.name ?? 'Unnamed'}
-				</span>
+				<span className="font-semibold text-heading">{token.name ?? 'Unnamed'}</span>
 			),
 		},
 		{
@@ -139,7 +136,7 @@ export const ApiTokensView = () => {
 			width: 'w-44',
 			nowrap: true,
 			cell: (token) => (
-				<code className="font-mono text-xs text-secondary dark:text-zinc-400">
+				<code className="font-mono text-xs text-secondary">
 					{token.start ? `${token.start}…` : '—'}
 				</code>
 			),
@@ -166,9 +163,7 @@ export const ApiTokensView = () => {
 			cell: (token) => {
 				if (!token.expires_at) return 'Never';
 				return (
-					<span
-						className={isExpired(token) ? 'text-red-600 dark:text-red-400' : undefined}
-					>
+					<span className={isExpired(token) ? 'text-error-text' : undefined}>
 						{formatDate(token.expires_at)}
 					</span>
 				);
@@ -177,8 +172,11 @@ export const ApiTokensView = () => {
 		{
 			key: 'actions',
 			header: <span className="sr-only">Actions</span>,
-			width: 'w-16',
+			width: 'w-px',
 			nowrap: true,
+			// Hugs its button: tighter side padding than the other columns.
+			headerClassName: 'px-2!',
+			className: 'px-2!',
 			cell: (token) => (
 				<Button
 					theme={ButtonTheme.IconDanger}
@@ -190,7 +188,7 @@ export const ApiTokensView = () => {
 						setRevoking(token);
 					}}
 				>
-					<Icon name={IconName.Trash} className="h-4 w-4" />
+					<Icon name={IconName.Trash} className="h-6 w-6" />
 				</Button>
 			),
 		},
@@ -201,28 +199,26 @@ export const ApiTokensView = () => {
 			<div className="w-full max-w-4xl space-y-5">
 				<div className="flex items-start justify-between gap-4">
 					<div className="min-w-0">
-						<h1 className="text-base font-semibold text-heading dark:text-zinc-100">
-							API Tokens
-						</h1>
-						<p className="mt-1 text-xs text-secondary dark:text-zinc-400">
+						<h1 className="text-base font-semibold text-heading">API Tokens</h1>
+						<p className="mt-1 text-xs text-secondary">
 							Call the Auto Ontology API from scripts without signing in. A token acts
 							as you — it can do exactly what your account can, and nothing more.
 						</p>
 					</div>
 					<Button theme={ButtonTheme.Primary} size={Size.SMALL} onClick={openCreate}>
-						<Icon name={IconName.Plus} className="mr-1.5 h-4 w-4" />
+						<Icon name={IconName.Plus} className="mr-1.5 h-6 w-6" />
 						New Token
 					</Button>
 				</div>
 
 				{freshToken ? (
-					<div className="rounded-lg border border-[#76b900]/40 bg-[#76b900]/5 p-4">
+					<div className="rounded-lg border border-action/40 bg-action-light-hover p-4">
 						<div className="flex items-start justify-between gap-3">
 							<div className="min-w-0">
-								<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
+								<h2 className="text-sm font-semibold text-heading">
 									Copy your token now
 								</h2>
-								<p className="mt-1 text-xs text-body dark:text-zinc-400">
+								<p className="mt-1 text-xs text-body dark:text-secondary">
 									Auto Ontology stores only a hash of it, so this is the one and
 									only time it can be shown. Send it as the <code>x-api-key</code>{' '}
 									header.
@@ -237,7 +233,7 @@ export const ApiTokensView = () => {
 							</Button>
 						</div>
 						<div className="group mt-3 flex items-center gap-2 rounded-md bg-zinc-900 px-3 py-2 dark:bg-zinc-950">
-							<code className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-100">
+							<code className="min-w-0 flex-1 truncate font-mono text-xs text-light">
 								{freshToken}
 							</code>
 							<CopyButton text={freshToken} className="opacity-100" />
@@ -245,9 +241,7 @@ export const ApiTokensView = () => {
 					</div>
 				) : null}
 
-				{loading ? (
-					<p className="text-sm text-secondary dark:text-zinc-400">Loading…</p>
-				) : null}
+				{loading ? <p className="text-sm text-secondary">Loading…</p> : null}
 
 				{!loading && tokens.length === 0 ? (
 					<EmptyState
@@ -263,71 +257,39 @@ export const ApiTokensView = () => {
 				) : null}
 			</div>
 
-			<Modal
+			<ModalCreateNewItem
 				open={createOpen}
 				onClose={() => setCreateOpen(false)}
-				className="w-full max-w-md"
+				error={createError}
+				icon={IconName.Key}
+				title="New API Token"
+				submitLabel={creating ? 'Creating…' : 'Create Token'}
+				canSubmit={!creating}
+				submitting={creating}
+				onSubmit={handleCreate}
 			>
-				<div className="space-y-4 p-5">
-					<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-						New API token
-					</h2>
+				<label className="block space-y-1.5">
+					<span className="text-xs font-semibold text-body">Name</span>
+					<TextInput
+						value={name}
+						maxLength={64}
+						placeholder="nightly-report script"
+						onChange={(event) => setName(event.target.value)}
+					/>
+				</label>
 
-					<label className="block space-y-1.5">
-						<span className="text-xs font-medium text-body dark:text-zinc-300">
-							Name
-						</span>
-						<input
-							className={inputClassName}
-							value={name}
-							maxLength={64}
-							placeholder="nightly-report script"
-							onChange={(event) => setName(event.target.value)}
-						/>
-					</label>
-
-					<label className="block space-y-1.5">
-						<span className="text-xs font-medium text-body dark:text-zinc-300">
-							Expires
-						</span>
-						<select
-							className={inputClassName}
-							value={expiryIndex}
-							onChange={(event) => setExpiryIndex(Number(event.target.value))}
-						>
-							{EXPIRY_OPTIONS.map((option, index) => (
-								<option key={option.label} value={index}>
-									{option.label}
-								</option>
-							))}
-						</select>
-					</label>
-
-					{createError ? (
-						<p className="text-xs text-red-600 dark:text-red-400">{createError}</p>
-					) : null}
-
-					<div className="flex justify-end gap-2">
-						<Button
-							theme={ButtonTheme.Secondary}
-							size={Size.SMALL}
-							onClick={() => setCreateOpen(false)}
-						>
-							Cancel
-						</Button>
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.SMALL}
-							disabled={creating}
-							onClick={() => {
-								void handleCreate();
-							}}
-						>
-							{creating ? 'Creating…' : 'Create token'}
-						</Button>
-					</div>
-				</div>
-			</Modal>
+				<label className="block space-y-1.5">
+					<span className="text-xs font-semibold text-body">Expires</span>
+					<Dropdown
+						value={expiryIndex}
+						options={EXPIRY_OPTIONS.map((option, index) => ({
+							value: index,
+							label: option.label,
+						}))}
+						onChange={setExpiryIndex}
+					/>
+				</label>
+			</ModalCreateNewItem>
 
 			<ConfirmModal
 				open={revoking !== null}

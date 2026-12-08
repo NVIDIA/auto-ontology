@@ -30,7 +30,13 @@ from sqlalchemy import literal, select
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
+from auto_ontology.dal.sql_attribute_reviews import (
+    CERTIFIED_STATUSES,
+    review_status,
+    with_review,
+)
 from auto_ontology.dal.sql_fragments import column_description_expr
+from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_TERM
 from auto_ontology.utils.sample_values import stringify_sample_values
 
 logger = logging.getLogger(__name__)
@@ -45,6 +51,10 @@ _NODE_TABLES = {
     Labels.SQL: s.sql_query,
     Labels.CUSTOM_ANALYSIS: s.custom_analysis,
 }
+
+#: Labels a vector search returns that have nothing to add here: callers find
+#: their tables through the attribute's column and the term's mappings.
+_NOT_EXPANDED = {LABEL_TERM, LABEL_COLUMN_ATTRIBUTE}
 
 
 def _table_payloads(table_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -185,14 +195,17 @@ def _expand_sql_attributes(ids: list[str]) -> dict[str, dict[str, Any]]:
     rows = store().query_read(
         select(
             s.sql_attribute,
+            review_status().label("review_status"),
             s.term.c.name.label("term_name"),
             s.term.c.id.label("term_id"),
         )
         .select_from(
-            s.sql_attribute.join(
-                s.sql_attribute__term,
-                s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
-            ).join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
+            with_review(
+                s.sql_attribute.join(
+                    s.sql_attribute__term,
+                    s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
+                ).join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
+            )
         )
         .where(
             s.sql_attribute.c.id.in_(ids),
@@ -211,12 +224,15 @@ def _expand_sql_attributes(ids: list[str]) -> dict[str, dict[str, Any]]:
 
     result: dict[str, dict[str, Any]] = {}
     for row in rows:
+        if row["review_status"] == "incompatible":
+            continue
         # An attribute linked to two Terms produced two rows and the map kept
         # one; the ORDER BY makes that the lowest-id term, every time.
         result.setdefault(
             row["id"],
             {
                 **{k: v for k, v in row.items() if k not in {"term_name", "term_id"}},
+                "certified": row["review_status"] in CERTIFIED_STATUSES,
                 "sql": sql.get(row["id"], ""),
                 "relevant_tables": [
                     tables[t] for t in owned.get(row["id"], []) if t in tables
@@ -290,7 +306,8 @@ def expand_info(ids_and_labels: list | None) -> dict:
 
     Malformed entries are dropped rather than raising — these arrive from
     vector-store metadata, where one bad row should not cost the whole
-    retrieval. An unknown label is logged and skipped for the same reason.
+    retrieval. An unknown label is logged and skipped for the same reason; a
+    Term or ColumnAttribute is skipped quietly, as there is nothing to expand.
     """
     by_label: dict[str, list[str]] = {}
     for item in ids_and_labels or []:
@@ -304,6 +321,8 @@ def expand_info(ids_and_labels: list | None) -> dict:
     results: dict[str, Any] = {}
     allowed = set(Labels.LIST_OF_ALL) | set(_EXPANDERS)
     for label, ids in by_label.items():
+        if label in _NOT_EXPANDED:
+            continue
         if label not in allowed:
             logger.warning("Skipping unknown label %r in expand_info", label)
             continue

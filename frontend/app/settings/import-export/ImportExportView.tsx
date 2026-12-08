@@ -4,14 +4,19 @@
 
 'use client';
 
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { useEffect, useState } from 'react';
 import { datasources } from '@/api/datasources';
 import { modelInterchangeApi } from '@/api/modelInterchange';
 import { Button } from '@/common/Button';
+import { Checkbox } from '@/common/Checkbox';
+import { Radio } from '@/common/Radio';
 import { FileUpload } from '@/common/FileUpload';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
-import { ProgressBar } from '@/common/ProgressBar';
+import { Spinner } from '@/common/Spinner';
 import { SkeletonRows } from '@/common/Skeleton';
 import { Toast } from '@/common/Toast';
 import { Toggle } from '@/common/Toggle';
@@ -61,10 +66,6 @@ const downloadBlob = (blob: Blob, filename: string) => {
 const createdCountEntries = (counts: ImportEntityCounts): [string, number][] =>
 	Object.entries(counts).filter(([, value]) => value > 0);
 
-const checkboxClassName = 'h-4 w-4 rounded border-zinc-300 text-[#76b900] focus:ring-[#76b900]/30';
-
-const radioClassName = 'mt-0.5 h-4 w-4 border-zinc-300 text-[#76b900] focus:ring-[#76b900]/30';
-
 const isYamlFile = (file: File): boolean => /\.ya?ml$/i.test(file.name);
 
 const validateYamlFile = (file: File): string | null =>
@@ -89,6 +90,7 @@ export const ImportExportView = () => {
 	const [confirmImportOpen, setConfirmImportOpen] = useState(false);
 	const [importing, setImporting] = useState(false);
 	const [importError, setImportError] = useState<string | null>(null);
+	const [importMessage, setImportMessage] = useState<string | null>(null);
 	const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
 
 	useEffect(() => {
@@ -116,6 +118,10 @@ export const ImportExportView = () => {
 
 	const allSelected = databases.length > 0 && selectedDbIds.size === databases.length;
 
+	const toggleSelectAll = () => {
+		setSelectedDbIds(allSelected ? new Set() : new Set(databases.map((db) => db.id)));
+	};
+
 	const toggleDatabase = (id: string) => {
 		setSelectedDbIds((prev) => {
 			const next = new Set(prev);
@@ -126,10 +132,6 @@ export const ImportExportView = () => {
 			}
 			return next;
 		});
-	};
-
-	const toggleSelectAll = () => {
-		setSelectedDbIds(allSelected ? new Set() : new Set(databases.map((db) => db.id)));
 	};
 
 	const handleExport = async () => {
@@ -159,6 +161,7 @@ export const ImportExportView = () => {
 				res.blob,
 				withOntology ? OSSIE_WITH_ONTOLOGY_FILENAME : EXPORT_FILENAME[exportFormat],
 			);
+			setImportMessage(null);
 			setExportMessage(
 				withOntology
 					? `Model exported as ${FORMAT_LABEL[exportFormat]}, with its ontology and mapping.`
@@ -202,243 +205,246 @@ export const ImportExportView = () => {
 		}
 
 		setImportSummary(res.summary);
+		// One success toast at a time, so a new one never sits under an old one.
+		setExportMessage(null);
+		setImportMessage('Model imported successfully.');
 		setConfirmImportOpen(false);
 		setImportFile(null);
 	};
 
 	return (
-		<div className="mx-auto w-full max-w-2xl space-y-6">
-			<h1 className="text-lg font-semibold text-heading dark:text-zinc-100">
-				Import / Export
-			</h1>
+		<div className="w-full">
+			<div className="mb-5 flex items-center gap-2">
+				<Icon name={IconName.Upload} className="h-6 w-6 shrink-0 text-body" />
+				<Text as="h1" variant={TextVariant.PageTitle}>
+					Import / Export
+				</Text>
+			</div>
 
-			<section className="rounded-lg border border-zinc-200 p-5 dark:border-zinc-700">
-				<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-					Export Model
-				</h2>
-				<p className="mt-1 text-xs text-secondary">
-					Download the catalog and semantic layer for the selected databases as a YAML
-					file, or as a .zip when the Ossie ontology is included.
-				</p>
-
-				<fieldset className="mt-4">
-					<legend className="text-xs font-medium text-heading dark:text-zinc-200">
-						Format
-					</legend>
-					<div className="mt-2 grid gap-2 sm:grid-cols-2">
-						{FORMAT_OPTIONS.map(({ value, description }) => (
-							<label
-								key={value}
-								className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800/80"
-							>
-								<input
-									type="radio"
-									name="export-format"
-									value={value}
-									checked={exportFormat === value}
-									onChange={() => setExportFormat(value)}
-									className={radioClassName}
-								/>
-								<span>
-									<span className="block text-sm font-medium text-heading dark:text-zinc-100">
-										{FORMAT_LABEL[value]}
-									</span>
-									<span className="block text-xs text-secondary">
-										{description}
-									</span>
-								</span>
-							</label>
-						))}
-					</div>
-				</fieldset>
-
-				{exportFormat === ModelFormat.OSSIE ? (
-					<div className="mt-3 flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
-						<div className="flex flex-col">
-							<span className="text-sm font-medium text-heading dark:text-zinc-100">
-								Include Ontology and Mapping
-							</span>
-							<span className="text-xs text-secondary">
-								Also exports the terms as an Ossie ontology, with a mapping onto the
-								semantic model, as a .zip of three files.
-							</span>
-						</div>
-						<Toggle
-							checked={includeOntology}
-							aria-label="Include Ontology and Mapping"
-							onChange={setIncludeOntology}
-						/>
-					</div>
-				) : null}
-
-				{databasesLoading ? (
-					<div className="mt-4">
-						<SkeletonRows rows={3} />
-					</div>
-				) : databasesError ? (
-					<p className="mt-4 text-sm text-red-600 dark:text-red-400">{databasesError}</p>
-				) : databases.length === 0 ? (
-					<p className="mt-4 text-sm text-secondary">No Databases Found.</p>
-				) : (
-					<div className="mt-4 space-y-2">
-						<label className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/80">
-							<input
-								type="checkbox"
-								checked={allSelected}
-								onChange={toggleSelectAll}
-								className={checkboxClassName}
-							/>
-							<span className="text-sm font-medium text-heading dark:text-zinc-200">
-								{allSelected ? 'Deselect all' : 'Select all'}
-							</span>
-						</label>
-						<div className="max-h-56 overflow-y-auto rounded-md border border-zinc-100 dark:border-zinc-800">
-							{databases.map((db) => (
+			<div className="flex flex-col gap-5">
+				<SettingsSection
+					title="Export Model"
+					hint="Download the catalog and semantic layer for the selected databases as a YAML file, or as a .zip when the Ossie ontology is included."
+				>
+					<fieldset>
+						<legend className="text-sm font-semibold text-heading">
+							Select Format
+						</legend>
+						<div className="mt-2 flex flex-col gap-3">
+							{FORMAT_OPTIONS.map(({ value, description }) => (
 								<label
-									key={db.id}
-									className="flex cursor-pointer items-center gap-3 border-b border-zinc-100 px-3 py-2 last:border-b-0 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/80"
+									key={value}
+									className="flex cursor-pointer items-start gap-3 rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3"
 								>
-									<input
-										type="checkbox"
-										checked={selectedDbIds.has(db.id)}
-										onChange={() => toggleDatabase(db.id)}
-										className={checkboxClassName}
+									<Radio
+										name="export-format"
+										value={value}
+										checked={exportFormat === value}
+										onChange={() => setExportFormat(value)}
 									/>
-									<span className="text-sm text-heading dark:text-zinc-200">
-										{db.name}
+									<span>
+										<span className="block text-sm font-semibold text-heading">
+											{FORMAT_LABEL[value]}
+										</span>
+										<span className="block text-xs text-secondary">
+											{description}
+										</span>
 									</span>
 								</label>
 							))}
 						</div>
+					</fieldset>
+
+					{exportFormat === ModelFormat.OSSIE ? (
+						<div className="mt-3 flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+							<div className="flex flex-col">
+								<span className="text-sm font-semibold text-heading">
+									Include Ontology and Mapping
+								</span>
+								<span className="text-xs text-secondary">
+									Also exports the terms as an Ossie ontology, with a mapping onto
+									the semantic model, as a .zip of three files.
+								</span>
+							</div>
+							<Toggle
+								checked={includeOntology}
+								aria-label="Include Ontology and Mapping"
+								onChange={setIncludeOntology}
+							/>
+						</div>
+					) : null}
+
+					<div className="mt-4 flex items-center gap-3">
+						<p className="text-sm font-semibold text-heading">Select Data</p>
+						{databases.length > 0 ? (
+							<button
+								type="button"
+								onClick={toggleSelectAll}
+								className="cursor-pointer text-sm text-link transition-colors hover:text-link-hover"
+							>
+								{allSelected ? 'Deselect All' : 'Select All'}
+							</button>
+						) : null}
 					</div>
-				)}
 
-				{exportError ? (
-					<p className="mt-3 text-sm text-red-600 dark:text-red-400">{exportError}</p>
-				) : null}
-
-				{exporting ? (
-					<ProgressBar
-						value={exportProgress.value}
-						showValue
-						label="Exporting"
-						className="mt-4"
-						aria-label={`Exporting model, ${Math.round(exportProgress.value)} percent`}
-					/>
-				) : null}
-
-				<div className="mt-4 flex justify-end">
-					<Button
-						theme={ButtonTheme.Primary}
-						size={Size.REGULAR}
-						type="button"
-						onClick={() => {
-							void handleExport();
-						}}
-						disabled={selectedDbIds.size === 0 || exporting || databasesLoading}
-						loading={exporting}
-						iconPosition="left"
-					>
-						<Icon name={IconName.Download} className="h-4 w-4" />
-						{exporting ? 'Exporting…' : 'Export'}
-					</Button>
-				</div>
-			</section>
-
-			<section className="rounded-lg border border-zinc-200 p-5 dark:border-zinc-700">
-				<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-					Import Model
-				</h2>
-				<p className="mt-1 text-xs text-secondary">
-					Upload a native Auto Ontology or Apache Ossie model YAML file to write it into
-					the catalog and semantic layer. The format is detected from the file.
-				</p>
-
-				<FileUpload
-					value={importFile}
-					onChange={handleImportFileChange}
-					onError={setImportError}
-					validate={validateYamlFile}
-					accept=".yaml,.yml"
-					description="YAML files (.yaml, .yml)"
-					aria-label="Upload a Auto Ontology or Apache Ossie model YAML file"
-					className="mt-4"
-				/>
-
-				{importError && !confirmImportOpen ? (
-					<p className="mt-2 text-sm text-red-600 dark:text-red-400">{importError}</p>
-				) : null}
-
-				<div className="mt-4 flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
-					<div className="flex flex-col">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
-							Replace Existing Data
-						</span>
-						<span className="text-xs text-secondary">
-							Deletes semantic-layer data for the imported databases that isn&apos;t
-							in this file.
-						</span>
-					</div>
-					<Toggle
-						checked={replace}
-						aria-label="Replace Existing Data"
-						onChange={setReplace}
-					/>
-				</div>
-
-				<div className="mt-3 flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
-					<div className="flex flex-col">
-						<span className="text-sm font-medium text-heading dark:text-zinc-100">
-							Regenerate Embeddings
-						</span>
-						<span className="text-xs text-secondary">
-							Embeds newly created nodes and pushes them into the vector databases.
-						</span>
-					</div>
-					<Toggle
-						checked={embed}
-						aria-label="Regenerate Embeddings"
-						onChange={setEmbed}
-					/>
-				</div>
-
-				{importSummary ? (
-					<div className="mt-3 rounded-lg border border-[#76b900]/30 bg-[#76b900]/5 p-3 text-xs text-body dark:text-zinc-300">
-						<p className="font-medium text-heading dark:text-zinc-100">
-							Import Summary
-						</p>
-						<ul className="mt-1.5 space-y-0.5">
-							<li>Read as {FORMAT_LABEL[importSummary.format]}</li>
-							{createdCountEntries(importSummary.created).map(([key, value]) => (
-								<li key={key}>
-									Created {value} {key.replace(/_/g, ' ')}
-								</li>
+					{databasesLoading ? (
+						<div className="mt-2">
+							<SkeletonRows rows={3} />
+						</div>
+					) : databasesError ? (
+						<p className="mt-4 text-sm text-error-text">{databasesError}</p>
+					) : databases.length === 0 ? (
+						<p className="mt-4 text-sm text-secondary">No Databases Found.</p>
+					) : (
+						<div className="mt-2 flex max-h-72 flex-col gap-3 overflow-y-auto">
+							{databases.map((db) => (
+								<label
+									key={db.id}
+									className="flex cursor-pointer items-start gap-3 rounded-lg border border-[#e9eaea] bg-white px-4 py-3 dark:border-[#2e2e33] dark:bg-[#18181b]"
+								>
+									<Checkbox
+										checked={selectedDbIds.has(db.id)}
+										onChange={() => toggleDatabase(db.id)}
+										aria-label={db.name}
+									/>
+									<span>
+										<span className="block text-sm font-semibold text-heading">
+											{db.name}
+										</span>
+										<span className="block text-xs text-secondary">
+											{db.description ||
+												`${db.num_of_schemas} ${db.num_of_schemas === 1 ? 'schema' : 'schemas'}`}
+										</span>
+									</span>
+								</label>
 							))}
-							{importSummary.embeddings ? (
-								<li>
-									{importSummary.embeddings.skipped
-										? 'Embeddings skipped (embed API key not configured).'
-										: `Embedded ${importSummary.embeddings.data_rows} data row(s) and ${importSummary.embeddings.semantic_rows} semantic row(s).`}
-								</li>
-							) : null}
-						</ul>
-					</div>
-				) : null}
+						</div>
+					)}
 
-				<div className="mt-4 flex justify-end">
-					<Button
-						theme={ButtonTheme.Primary}
-						size={Size.REGULAR}
-						type="button"
-						onClick={handleRequestImport}
-						disabled={!importFile || importing}
-						iconPosition="left"
-					>
-						<Icon name={IconName.Upload} className="h-4 w-4" />
-						Import
-					</Button>
-				</div>
-			</section>
+					{exportError ? (
+						<p className="mt-3 text-sm text-error-text">{exportError}</p>
+					) : null}
+
+					<div className="mt-4 flex items-center justify-end gap-3">
+						{exporting ? (
+							<span
+								role="status"
+								aria-label={`Exporting model, ${Math.round(exportProgress.value)} percent`}
+								className="flex items-center gap-2"
+							>
+								<Spinner aria-hidden />
+								<Text
+									variant={TextVariant.Body}
+									text={`${Math.round(exportProgress.value)}%`}
+								/>
+							</span>
+						) : null}
+						<Button
+							theme={ButtonTheme.Primary}
+							size={Size.REGULAR}
+							type="button"
+							onClick={() => {
+								void handleExport();
+							}}
+							disabled={selectedDbIds.size === 0 || exporting || databasesLoading}
+							iconPosition="left"
+						>
+							<Icon name={IconName.Download} className="h-6 w-6" />
+							Export
+						</Button>
+					</div>
+				</SettingsSection>
+
+				<SettingsSection
+					title="Import Model"
+					hint="Upload a native Auto Ontology or Apache Ossie model YAML file to write it into the catalog and semantic layer. The format is detected from the file."
+				>
+					<FileUpload
+						value={importFile}
+						uploading={importing}
+						onChange={handleImportFileChange}
+						onError={setImportError}
+						validate={validateYamlFile}
+						accept=".yaml,.yml"
+						description="YAML files (.yaml, .yml)"
+						aria-label="Upload a Auto Ontology or Apache Ossie model YAML file"
+						className="mt-4"
+					/>
+
+					{importError && !confirmImportOpen ? (
+						<p className="mt-2 text-sm text-error-text">{importError}</p>
+					) : null}
+
+					<div className="mt-3 flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+						<div className="flex flex-col">
+							<span className="text-sm font-semibold text-heading">
+								Replace Existing Data
+							</span>
+							<span className="text-xs text-secondary">
+								Deletes semantic-layer data for the imported databases that
+								isn&apos;t in this file.
+							</span>
+						</div>
+						<Toggle
+							checked={replace}
+							aria-label="Replace Existing Data"
+							onChange={setReplace}
+						/>
+					</div>
+
+					<div className="mt-3 flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+						<div className="flex flex-col">
+							<span className="text-sm font-semibold text-heading">
+								Regenerate Embeddings
+							</span>
+							<span className="text-xs text-secondary">
+								Embeds newly created nodes and pushes them into the vector
+								databases.
+							</span>
+						</div>
+						<Toggle
+							checked={embed}
+							aria-label="Regenerate Embeddings"
+							onChange={setEmbed}
+						/>
+					</div>
+
+					{importSummary ? (
+						<div className="mt-3 rounded-lg border border-action/30 bg-action-light-hover p-3 text-xs text-body">
+							<p className="font-semibold text-heading">Import Summary</p>
+							<ul className="mt-1.5 space-y-0.5">
+								<li>Read as {FORMAT_LABEL[importSummary.format]}</li>
+								{createdCountEntries(importSummary.created).map(([key, value]) => (
+									<li key={key}>
+										Created {value} {key.replace(/_/g, ' ')}
+									</li>
+								))}
+								{importSummary.embeddings ? (
+									<li>
+										{importSummary.embeddings.skipped
+											? 'Embeddings skipped (embed API key not configured).'
+											: `Embedded ${importSummary.embeddings.data_rows} data row(s) and ${importSummary.embeddings.semantic_rows} semantic row(s).`}
+									</li>
+								) : null}
+							</ul>
+						</div>
+					) : null}
+
+					<div className="mt-4 flex justify-end">
+						<Button
+							theme={ButtonTheme.Primary}
+							size={Size.REGULAR}
+							type="button"
+							onClick={handleRequestImport}
+							disabled={!importFile || importing}
+							iconPosition="left"
+						>
+							<Icon name={IconName.Upload} className="h-6 w-6" />
+							Import
+						</Button>
+					</div>
+				</SettingsSection>
+			</div>
 
 			<ConfirmModal
 				open={confirmImportOpen}
@@ -458,10 +464,18 @@ export const ImportExportView = () => {
 				}
 				confirmLabel="Import"
 				tone="danger"
+				icon={IconName.Upload}
 				onConfirm={handleConfirmImport}
 				onCancel={handleCancelImport}
 				confirming={importing}
 				error={importError}
+			/>
+
+			<Toast
+				open={importMessage !== null}
+				message={importMessage ?? ''}
+				variant={ToastVariant.Success}
+				onClose={() => setImportMessage(null)}
 			/>
 
 			<Toast

@@ -35,6 +35,7 @@ from auto_ontology.semantic.constants import (
 )
 
 from auto_ontology.dal.custom_analyses import custom_analysis_exists
+from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
 from auto_ontology.retrieval.data_access.semantic_search import search_semantic_index
 from auto_ontology.utils.llm_invoke import invoke_with_structured_output
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent
@@ -66,6 +67,10 @@ def _search_by_label(
 ) -> list[dict]:
     """Return up to *k* VDB hits for *label*."""
     try:
+        if label == LABEL_SQL_ATTRIBUTE:
+            return _get_candidates_information(
+                retriever, entity, [label], database_name=database_name, per_label_k=k
+            )
         return list(
             search_semantic_index(
                 retriever,

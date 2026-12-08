@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 
-_TEXT_TYPES = frozenset(
+_STRING_TYPES = frozenset(
     {
         "char",
         "character",
@@ -39,19 +39,43 @@ _TEXT_TYPES = frozenset(
         "nclob",
         "citext",
         "enum",
-        # Semi-structured types: a JSONB or VARIANT value may be a bare string,
-        # unlike an OBJECT or ARRAY, which is why those two are absent.
-        "json",
-        "jsonb",
-        "variant",
-        "xml",
     }
 )
+
+_TEXT_TYPES = _STRING_TYPES | {
+    # Semi-structured types: a JSONB or VARIANT value may be a bare string,
+    # unlike an OBJECT or ARRAY, which is why those two are absent.
+    "json",
+    "jsonb",
+    "variant",
+    "xml",
+}
 
 # Type names tokenize on word boundaries rather than by substring search: every
 # candidate token is matched whole, so `interval` does not read as `int` and a
 # two-word name like `character varying` still resolves.
 _TYPE_TOKEN = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def _type_tokens(data_type: str) -> set[str]:
+    """The whole-word tokens of *data_type*'s name; none for an array or composite."""
+    lowered = data_type.strip().lower()
+    # An array or composite column holds no single string a text box could
+    # stand for, whatever its element type is.
+    if lowered.endswith("[]") or lowered.startswith(("_", "array<", "struct<", "map<")):
+        return set()
+    base, _, _params = lowered.partition("(")
+    return set(_TYPE_TOKEN.findall(base))
+
+
+def is_string_type(data_type: str | None) -> bool:
+    """Whether a column of *data_type* holds plain character strings.
+
+    Narrower than :func:`sample_values_editable`: a JSON, VARIANT or XML column
+    may hold a bare string, but string functions such as ``TRIM`` reject it.
+    An unrecognized or missing type answers ``False``.
+    """
+    return bool(data_type) and bool(_type_tokens(data_type) & _STRING_TYPES)
 
 
 def sample_values_editable(data_type: str | None) -> bool:
@@ -67,13 +91,7 @@ def sample_values_editable(data_type: str | None) -> bool:
     """
     if not data_type:
         return False
-    lowered = data_type.strip().lower()
-    # An array or composite column holds no single string a text box could
-    # stand for, whatever its element type is.
-    if lowered.endswith("[]") or lowered.startswith("_"):
-        return False
-    base, _, _params = lowered.partition("(")
-    return bool(set(_TYPE_TOKEN.findall(base)) & _TEXT_TYPES)
+    return bool(_type_tokens(data_type) & _TEXT_TYPES)
 
 
 def sample_values_edit_error(data_type: str | None) -> str | None:
@@ -95,6 +113,7 @@ def sample_values_edit_error(data_type: str | None) -> str | None:
 
 
 __all__ = [
+    "is_string_type",
     "sample_values_edit_error",
     "sample_values_editable",
 ]
