@@ -50,6 +50,7 @@ __all__ = [
     "IngestFailedError",
     "InvalidUploadError",
     "UploadInProgressError",
+    "UploadLostError",
     "VectorCleanupError",
     "delete_conversation_upload",
     "name_from",
@@ -91,14 +92,27 @@ class ConversationExistsError(Exception):
 
 
 class UploadInProgressError(Exception):
-    """The transcript is still ingesting, so it cannot be replaced or deleted."""
+    """The transcript is being ingested or deleted, so it cannot be taken."""
 
     def __init__(self, database_name: str, conversation_id: str) -> None:
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
             f"Conversation {conversation_id!r} in {database_name!r} is still "
-            "ingesting. Try again once it has finished."
+            "being ingested or deleted. Try again once it has finished."
+        )
+
+
+class UploadLostError(Exception):
+    """The ingest ran, and the upload was replaced, deleted or reset meanwhile."""
+
+    def __init__(self, database_name: str, conversation_id: str) -> None:
+        self.database_name = database_name
+        self.conversation_id = conversation_id
+        super().__init__(
+            f"Conversation {conversation_id!r} in {database_name!r} was replaced, "
+            "deleted or reset while this upload was ingesting, so it was not "
+            "recorded. Check the upload list before uploading again."
         )
 
 
@@ -129,6 +143,11 @@ def parse_transcript(raw: bytes) -> list[Turn]:
     except json.JSONDecodeError as exc:
         raise InvalidUploadError(
             f"The file is not valid JSON: {exc.msg} (line {exc.lineno})."
+        ) from exc
+    except (RecursionError, ValueError) as exc:
+        raise InvalidUploadError(
+            "The file cannot be read as JSON: it is nested too deeply or holds "
+            "a number too long to parse."
         ) from exc
 
     if isinstance(payload, Mapping) and "chat" in payload:
@@ -193,19 +212,20 @@ def _file_stem(file_name: str) -> str:
 def resolve_scope(requested: str | None, file_name: str) -> str:
     """The scope the turns go under: an existing database, or a new name.
 
-    A requested name is first matched as given, so a database picked from a
-    list attaches even when its name would not survive :func:`name_from`.
+    The requested name, or the file's name without one, is first matched as
+    given, so ``Sales-DB`` is found from a pick or from ``sales-db.json`` even
+    though its name would not survive :func:`name_from`.
     """
-    requested = (requested or "").strip()
-    if requested:
-        existing = uploads_dal.find_database_name(requested)
+    source = (requested or "").strip() or _file_stem(file_name).strip()
+    if source:
+        existing = uploads_dal.find_database_name(source)
         if existing is not None:
             return existing
-    name = name_from(requested or _file_stem(file_name))
+    name = name_from(source)
     if not name:
         raise InvalidUploadError(
             "Cannot make a scope name from "
-            f"{requested or file_name!r}; give database_name with letters or digits."
+            f"{source or file_name!r}; give database_name with letters or digits."
         )
     return uploads_dal.find_database_name(name) or name
 
@@ -280,7 +300,10 @@ def upload_conversation(
         raise IngestFailedError(
             uploads_dal.fail_upload(upload, error=error) or upload
         ) from exc
-    return uploads_dal.finish_ingest(upload, turns=len(turns)) or upload
+    finished = uploads_dal.finish_ingest(upload, turns=len(turns))
+    if finished is None:
+        raise UploadLostError(scope, transcript)
+    return finished
 
 
 def _forget_graph(database_name: str, conversation_id: str) -> None:
@@ -303,22 +326,29 @@ def _forget_graph(database_name: str, conversation_id: str) -> None:
 def delete_conversation_upload(upload_id: str) -> DeletedUpload | None:
     """Delete an upload, its turns, its graph and their vectors.
 
-    Vectors first. Clearing them twice is harmless, so a delete that fails
-    part way is retried by deleting again -- which needs the upload row, the
+    The row is held first, so a replace cannot take it between the vectors and
+    the rows and lose its own vectors to this delete. Vectors next. Clearing
+    them twice is harmless, so a delete that fails part way marks the upload
+    failed and is retried by deleting again -- which needs the upload row, the
     only record of which transcript the vectors belong to, to still be there.
     """
-    upload = uploads_dal.get_upload(upload_id)
-    if upload is None:
-        return None
-    if uploads_dal.ingest_in_progress(upload):
-        raise UploadInProgressError(upload["database_name"], upload["conversation_id"])
-    _forget_vectors(
-        upload["database_name"], upload["conversation_id"], include_turns=True
-    )
     try:
-        return uploads_dal.delete_upload(upload_id)
+        held = uploads_dal.hold_for_delete(upload_id)
     except UploadConflictError as exc:
         raise _conflict(exc) from exc
+    if held is None:
+        return None
+    try:
+        _forget_vectors(
+            held["database_name"], held["conversation_id"], include_turns=True
+        )
+    except VectorCleanupError as exc:
+        uploads_dal.fail_upload(held, error=str(exc)[:_MAX_ERROR_CHARS])
+        raise
+    deleted = uploads_dal.delete_upload(held)
+    if deleted is None:
+        raise UploadInProgressError(held["database_name"], held["conversation_id"])
+    return deleted
 
 
 def _forget_vectors(

@@ -43,6 +43,19 @@ def test_a_failed_lookup_raises_instead_of_reading_as_missing(
         vault.has_secret("sales")
 
 
+def test_a_login_that_finds_no_path_is_not_a_missing_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def login() -> MagicMock:
+        raise hvac.exceptions.InvalidPath()
+
+    monkeypatch.setattr(vault, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(vault, "get_client", login)
+
+    with pytest.raises(hvac.exceptions.InvalidPath):
+        vault.has_secret("sales")
+
+
 def test_without_vault_nothing_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(vault, "is_vault_configured", lambda: False)
 

@@ -97,6 +97,8 @@ def test_a_byte_order_mark_does_not_make_a_file_unreadable() -> None:
             ),
             "Every user and assistant message is empty",
         ),
+        (b"[" * 100_000 + b"]" * 100_000, "nested too deeply"),
+        (b'{"n": ' + b"9" * 5000 + b"}", "nested too deeply"),
     ],
 )
 def test_a_file_that_is_not_a_transcript_says_why(raw: bytes, says: str) -> None:
@@ -157,6 +159,14 @@ def test_a_file_named_like_an_existing_database_attaches_to_it(
     databases.append("Sales_DB")
 
     assert service.resolve_scope("", "sales_db.json") == "Sales_DB"
+
+
+def test_a_file_name_is_matched_before_it_is_normalised(
+    databases: list[str],
+) -> None:
+    databases.append("Sales-DB")
+
+    assert service.resolve_scope(None, "sales-db.json") == "Sales-DB"
 
 
 def test_a_new_scope_name_is_normalised(databases: list[str]) -> None:
@@ -299,7 +309,7 @@ def test_a_conversation_still_ingesting_is_not_taken_over(
     store = _Store(exists=True, in_progress=True)
     store.install(monkeypatch)
 
-    with pytest.raises(service.UploadInProgressError, match="still ingesting"):
+    with pytest.raises(service.UploadInProgressError, match="still being ingested"):
         _upload(replace=replace)
 
     assert store.calls == []
@@ -379,26 +389,46 @@ def test_a_turn_with_nothing_said_is_not_expected_to_have_a_vector(
     assert _upload(raw=_raw(blank_then_said))["turns"] == 2
 
 
-UPLOADED = {"id": "u1", "database_name": "scope", "conversation_id": "c1"}
-
-
-def _stored(monkeypatch: pytest.MonkeyPatch, *, in_progress: bool = False) -> None:
-    dal = service.uploads_dal
-    monkeypatch.setattr(dal, "get_upload", lambda _id: UPLOADED)
-    monkeypatch.setattr(dal, "ingest_in_progress", lambda _upload: in_progress)
-
-
-def test_deleting_clears_the_vectors_before_the_rows(
+def test_an_upload_taken_away_while_ingesting_is_not_reported_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _stored(monkeypatch)
+    store = _Store()
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: 2)
+    monkeypatch.setattr(service.uploads_dal, "finish_ingest", lambda *_a, **_k: None)
+
+    with pytest.raises(service.UploadLostError, match="replaced, deleted or reset"):
+        _upload()
+
+
+HELD = {
+    "id": "u1",
+    "database_name": "scope",
+    "conversation_id": "c1",
+    "status": "deleting",
+}
+
+
+def _held(monkeypatch: pytest.MonkeyPatch, order: list[str] | None = None) -> None:
+    def hold(upload_id: str) -> dict[str, Any]:
+        if order is not None:
+            order.append(f"hold:{upload_id}")
+        return HELD
+
+    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", hold)
+
+
+def test_deleting_holds_the_row_then_clears_the_vectors_then_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     order: list[str] = []
+    _held(monkeypatch, order)
     deleted = service.DeletedUpload(
         database_name="scope", conversation_id="c1", scope_removed=True
     )
 
-    def delete_rows(upload_id: str) -> service.DeletedUpload:
-        order.append(f"rows:{upload_id}")
+    def delete_rows(held: dict[str, Any]) -> service.DeletedUpload:
+        order.append(f"rows:{held['id']}")
         return deleted
 
     monkeypatch.setattr(service.uploads_dal, "delete_upload", delete_rows)
@@ -411,30 +441,40 @@ def test_deleting_clears_the_vectors_before_the_rows(
     )
 
     assert service.delete_conversation_upload("u1") is deleted
-    assert order == ["vectors:scope/c1:True", "rows:u1"]
+    assert order == ["hold:u1", "vectors:scope/c1:True", "rows:u1"]
 
 
 def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _stored(monkeypatch)
+    _held(monkeypatch)
+    failed: list[str] = []
 
     def broken(*_a: Any, **_k: Any) -> None:
         raise service.VectorCleanupError("pgvector down")
 
     monkeypatch.setattr(service, "_forget_vectors", broken)
     monkeypatch.setattr(
-        service.uploads_dal, "delete_upload", lambda _id: pytest.fail("rows deleted")
+        service.uploads_dal,
+        "fail_upload",
+        lambda held, *, error: failed.append(error),
+    )
+    monkeypatch.setattr(
+        service.uploads_dal, "delete_upload", lambda _held: pytest.fail("rows deleted")
     )
 
     with pytest.raises(service.VectorCleanupError):
         service.delete_conversation_upload("u1")
+    assert failed == ["pgvector down"]
 
 
-def test_an_upload_still_ingesting_is_not_deleted(
+def test_an_upload_still_held_is_not_deleted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _stored(monkeypatch, in_progress=True)
+    def taken(_upload_id: str) -> None:
+        raise service.UploadConflictError("scope", "c1", in_progress=True)
+
+    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", taken)
     monkeypatch.setattr(
         service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
     )
@@ -443,10 +483,21 @@ def test_an_upload_still_ingesting_is_not_deleted(
         service.delete_conversation_upload("u1")
 
 
+def test_a_hold_lost_before_the_rows_are_deleted_is_a_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _held(monkeypatch)
+    monkeypatch.setattr(service, "_forget_vectors", lambda *_a, **_k: None)
+    monkeypatch.setattr(service.uploads_dal, "delete_upload", lambda _held: None)
+
+    with pytest.raises(service.UploadInProgressError):
+        service.delete_conversation_upload("u1")
+
+
 def test_deleting_a_missing_upload_touches_no_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(service.uploads_dal, "get_upload", lambda _id: None)
+    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id: None)
     monkeypatch.setattr(
         service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
     )

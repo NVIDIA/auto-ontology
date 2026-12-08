@@ -120,10 +120,11 @@ def has_secret(database_name: str) -> bool:
     if not is_vault_configured():
         return False
     mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
+    # Outside the try: an AppRole login answering 404 raises InvalidPath too,
+    # and that is a failed lookup, not a missing secret.
+    client = get_client()
     try:
-        get_client().secrets.kv.v1.read_secret(
-            path=database_name, mount_point=mount_point
-        )
+        client.secrets.kv.v1.read_secret(path=database_name, mount_point=mount_point)
     except hvac.exceptions.InvalidPath:
         return False
     return True

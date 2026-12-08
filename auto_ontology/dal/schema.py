@@ -461,7 +461,9 @@ class ConversationUploadStatus(StrEnum):
     ``ingested`` means the turns and their vectors are written and turn search
     already answers from them; ``building`` and ``ready`` are the graph pass
     that follows. ``failed`` keeps the row, with ``error``, so the upload can
-    be seen and retried rather than vanishing.
+    be seen and retried rather than vanishing. ``deleting`` holds the row while
+    its vectors are cleared, so a replace cannot take it between the vectors
+    and the rows.
     """
 
     INGESTING = "ingesting"
@@ -469,6 +471,7 @@ class ConversationUploadStatus(StrEnum):
     BUILDING = "building"
     READY = "ready"
     FAILED = "failed"
+    DELETING = "deleting"
 
 
 #: One row per transcript uploaded through the app, beside the turns it wrote.

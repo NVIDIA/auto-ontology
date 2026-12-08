@@ -27,28 +27,34 @@ Needs a migrated database and skips without one.
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
+from collections.abc import Iterator
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import Table, func, select  # noqa: E402
 
 from auto_ontology.dal import conversation_uploads as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
 
+logger = logging.getLogger(__name__)
+
 
 @pytest.fixture(scope="module", autouse=True)
-def require_schema():
+def require_schema() -> None:
     if not os.environ.get("POSTGRES_USER"):
         pytest.skip("POSTGRES_* not set")
     try:
         store().query_read("SELECT 1 FROM conversation_upload LIMIT 1")
     except Exception as exc:  # noqa: BLE001
+        logger.exception("The conversation_upload schema probe failed")
         pytest.skip(f"auto_ontology schema unavailable (alembic upgrade head): {exc}")
 
 
@@ -58,7 +64,7 @@ def no_vault(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def scope():
+def scope() -> Iterator[str]:
     """A scope name unique to this test; every database it names is removed after."""
     value = f"cu_{uuid.uuid4().hex[:8]}"
     yield value
@@ -68,12 +74,12 @@ def scope():
     )
 
 
-def _start(scope: str, conversation_id: str = "c1", **values) -> dict:
+def _start(scope: str, conversation_id: str = "c1", **values: Any) -> dict[str, Any]:
     return _started(scope, conversation_id, **values).upload
 
 
 def _started(
-    scope: str, conversation_id: str = "c1", *, replace: bool = False, **values
+    scope: str, conversation_id: str = "c1", *, replace: bool = False, **values: Any
 ) -> dal.StartedUpload:
     return dal.start_upload(
         database_name=scope,
@@ -85,12 +91,21 @@ def _started(
     )
 
 
-def _ingested(scope: str, conversation_id: str = "c1") -> dict:
+def _ingested(scope: str, conversation_id: str = "c1") -> dict[str, Any]:
     """An upload whose attempt is over, so it can be replaced or deleted."""
-    return dal.finish_ingest(_start(scope, conversation_id), turns=1)
+    upload = dal.finish_ingest(_start(scope, conversation_id), turns=1)
+    assert upload is not None
+    return upload
 
 
-def _backdate(upload: dict, by: timedelta) -> dict:
+def _delete(upload_id: str) -> dal.DeletedUpload | None:
+    """Delete as the service does: hold the row, then delete it."""
+    held = dal.hold_for_delete(upload_id)
+    assert held is not None
+    return dal.delete_upload(held)
+
+
+def _backdate(upload: dict[str, Any], by: timedelta) -> dict[str, Any]:
     """*upload* as an attempt started *by* ago."""
     store().query_write(
         s.conversation_upload.update()
@@ -144,7 +159,7 @@ def _add_graph(scope: str, conversation_id: str) -> None:
     )
 
 
-def _count(table, scope: str, conversation_id: str | None = None) -> int:
+def _count(table: Table, scope: str, conversation_id: str | None = None) -> int:
     query = (
         select(func.count().label("n"))
         .select_from(table)
@@ -286,13 +301,11 @@ def test_status_moves_to_ingested_or_failed(scope: str) -> None:
 
 def test_only_a_live_ingesting_attempt_is_in_progress(scope: str) -> None:
     upload = _start(scope)
-    assert dal.ingest_in_progress(upload)
-    assert not dal.ingest_in_progress(
+    assert dal.in_progress(upload)
+    assert not dal.in_progress(
         _backdate(upload, dal.INGEST_LEASE + timedelta(minutes=1))
     )
-    assert not dal.ingest_in_progress(
-        dal.finish_ingest(dal.get_upload(upload["id"]), turns=1)
-    )
+    assert not dal.in_progress(dal.finish_ingest(dal.get_upload(upload["id"]), turns=1))
 
 
 def test_uploads_are_listed_newest_first(scope: str) -> None:
@@ -335,7 +348,7 @@ def test_deleting_the_last_upload_removes_its_turns_graph_and_scope(
     _add_turn(scope, "c1")
     _add_graph(scope, "c1")
 
-    deleted = dal.delete_upload(upload["id"])
+    deleted = _delete(upload["id"])
 
     assert deleted == dal.DeletedUpload(
         database_name=scope, conversation_id="c1", scope_removed=True
@@ -350,7 +363,7 @@ def test_a_scope_with_another_transcript_is_kept(scope: str) -> None:
     _add_graph(scope, "c1")
     _add_turn(scope, "c2")
 
-    deleted = dal.delete_upload(upload["id"])
+    deleted = _delete(upload["id"])
 
     assert deleted is not None and not deleted.scope_removed
     assert _count(s.conversation, scope, "c1") == 0
@@ -365,7 +378,7 @@ def test_a_database_with_a_schema_is_kept(scope: str) -> None:
         s.catalog_schema.insert().values(database_id=_database_id(scope), name="public")
     )
 
-    assert not dal.delete_upload(upload["id"]).scope_removed
+    assert not _delete(upload["id"]).scope_removed
     assert _database_id(scope) is not None
 
 
@@ -377,7 +390,7 @@ def test_a_database_with_a_stored_connection_is_kept(scope: str) -> None:
         .values(connection={"type": "postgres"})
     )
 
-    assert not dal.delete_upload(upload["id"]).scope_removed
+    assert not _delete(upload["id"]).scope_removed
     assert _database_id(scope) is not None
 
 
@@ -387,7 +400,7 @@ def test_a_database_whose_connection_is_in_vault_is_kept(
     upload = _ingested(scope)
     monkeypatch.setattr(dal, "has_secret", lambda name: name == scope)
 
-    assert not dal.delete_upload(upload["id"]).scope_removed
+    assert not _delete(upload["id"]).scope_removed
     assert _database_id(scope) is not None
 
 
@@ -401,7 +414,7 @@ def test_a_database_is_kept_when_vault_cannot_be_asked(
 
     monkeypatch.setattr(dal, "has_secret", unreachable)
 
-    assert not dal.delete_upload(upload["id"]).scope_removed
+    assert not _delete(upload["id"]).scope_removed
     assert _database_id(scope) is not None
 
 
@@ -414,7 +427,7 @@ def test_a_database_in_a_zone_is_kept(scope: str) -> None:
         s.zone_target.insert().values(zone_id=zone_id, database_id=_database_id(scope))
     )
 
-    assert not dal.delete_upload(upload["id"]).scope_removed
+    assert not _delete(upload["id"]).scope_removed
     assert _count(s.zone_target, scope) == 1
 
 
@@ -423,7 +436,7 @@ def test_an_upload_still_ingesting_is_not_deleted(scope: str) -> None:
     _add_turn(scope, "c1")
 
     with pytest.raises(dal.UploadConflictError) as caught:
-        dal.delete_upload(upload["id"])
+        dal.hold_for_delete(upload["id"])
 
     assert caught.value.in_progress
     assert dal.get_upload(upload["id"]) == upload
@@ -431,4 +444,79 @@ def test_an_upload_still_ingesting_is_not_deleted(scope: str) -> None:
 
 
 def test_deleting_a_missing_upload_returns_none() -> None:
-    assert dal.delete_upload(str(uuid.uuid4())) is None
+    assert dal.hold_for_delete(str(uuid.uuid4())) is None
+
+
+def test_a_database_with_a_curated_description_is_kept(scope: str) -> None:
+    upload = _ingested(scope)
+    store().query_write(
+        s.catalog_database.update()
+        .where(s.catalog_database.c.name == scope)
+        .values(description="Sales conversations, curated")
+    )
+
+    assert not _delete(upload["id"]).scope_removed
+    assert _database_id(scope) is not None
+
+
+def test_a_transcript_being_deleted_cannot_be_replaced(scope: str) -> None:
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+
+    assert held["status"] == "deleting"
+    with pytest.raises(dal.UploadConflictError) as caught:
+        _started(scope, file_name="new.json", replace=True)
+    assert caught.value.in_progress
+    with pytest.raises(dal.UploadConflictError):
+        dal.hold_for_delete(upload["id"])
+
+
+def test_a_hold_taken_over_after_its_lease_deletes_nothing(scope: str) -> None:
+    upload = _ingested(scope)
+    _add_turn(scope, "c1")
+    held = _backdate(
+        dal.hold_for_delete(upload["id"]), dal.DELETE_LEASE + timedelta(minutes=1)
+    )
+    replacement = _started(scope, file_name="new.json", replace=True).upload
+
+    assert dal.delete_upload(held) is None
+    assert dal.get_upload(replacement["id"]) == replacement
+    assert _count(s.conversation, scope, "c1") == 1
+
+
+def test_a_failed_delete_leaves_a_row_that_can_be_deleted_again(scope: str) -> None:
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+
+    failed = dal.fail_upload(held, error="pgvector down")
+
+    assert (failed["status"], failed["error"]) == ("failed", "pgvector down")
+    assert _delete(upload["id"]).scope_removed
+
+
+def test_an_outcome_for_a_row_that_is_gone_is_not_recorded(scope: str) -> None:
+    upload = _start(scope)
+    store().query_write(
+        s.catalog_database.delete().where(s.catalog_database.c.name == scope)
+    )
+
+    assert dal.finish_ingest(upload, turns=1) is None
+
+
+def test_a_row_deleted_between_the_conflict_and_the_lock_is_reserved_again(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ingested(scope)
+    lock = dal._lock_upload
+    calls: list[int] = []
+
+    def vanished_once(database_id: str, conversation_id: str) -> dict[str, Any] | None:
+        calls.append(1)
+        return None if len(calls) == 1 else lock(database_id, conversation_id)
+
+    monkeypatch.setattr(dal, "_lock_upload", vanished_once)
+
+    started = _started(scope, file_name="new.json", replace=True)
+
+    assert len(calls) == 2
+    assert started.upload["file_name"] == "new.json"
