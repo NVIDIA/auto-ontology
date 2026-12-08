@@ -431,6 +431,23 @@ export const pagesTerms = {
 	failedToDelete: 'Failed to delete term.',
 };
 
+export const pagesAnalytics = {
+	title: 'Analytics',
+	download: 'Download',
+	preparingDownload: 'Preparing download…',
+	loadFailed: 'Failed to load analytics',
+	downloadFailed: 'Failed to download analytics',
+};
+
+export const pagesData = {
+	loadFailed: 'Couldn\'t load databases',
+	loadingDatabases: 'Loading databases',
+};
+
+export const pagesExploration = {
+	loadFailed: 'Failed to load the graph.',
+};
+
 /**
  * The kinds a global search can hit, in the singular: used as a result's
  * label, and as the name of a kind in a filter.
@@ -643,6 +660,9 @@ export const dictionaries = {
 		settingsConnections,
 		pagesAnalysis,
 		pagesTerms,
+		pagesAnalytics,
+		pagesData,
+		pagesExploration,
 	},
 } as const;
 

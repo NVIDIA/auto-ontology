@@ -396,6 +396,20 @@ export const zh: Dictionary = {
 		failedToUpdate: '更新术语失败。',
 		failedToDelete: '删除术语失败。',
 	},
+	pagesAnalytics: {
+		title: '分析',
+		download: '下载',
+		preparingDownload: '正在准备下载…',
+		loadFailed: '加载分析失败',
+		downloadFailed: '下载分析失败',
+	},
+	pagesData: {
+		loadFailed: '无法加载数据库',
+		loadingDatabases: '正在加载数据库',
+	},
+	pagesExploration: {
+		loadFailed: '加载图谱失败。',
+	},
 	objectTypes: {
 		term: '术语',
 		attribute: '列属性',

@@ -98,7 +98,10 @@ const focusedTagType = (focusId: string | null): TagItemType | null => {
 	return null;
 };
 
+import { useTranslate } from '@/hooks/useTranslate';
+
 export function DataWorkspaceView() {
+	const t = useTranslate();
 	// Where the tag picker's options are read from — shared with every other
 	// page that offers them, so walking the tree doesn't re-read the
 	// vocabulary at each table and column.
@@ -416,7 +419,7 @@ export function DataWorkspaceView() {
 						⚠
 					</div>
 					<h2 className="text-lg font-semibold tracking-tight text-red-800 dark:text-red-300">
-						Couldn&apos;t load databases
+						{t('pagesData.loadFailed')}
 					</h2>
 					<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-red-100 bg-red-50/80 p-3 text-left text-xs text-red-900/80 dark:border-red-900/40 dark:bg-red-950/40 dark:text-red-200">
 						{loadError}
@@ -428,7 +431,7 @@ export function DataWorkspaceView() {
 
 	if (loading && databases.length === 0) {
 		return (
-			<div className="flex h-full flex-1" role="status" aria-label="Loading databases">
+				<div className="flex h-full flex-1" role="status" aria-label={t('pagesData.loadingDatabases')}>
 				<aside className="w-72 border-r border-zinc-200 p-4 dark:border-zinc-800">
 					<SkeletonBlock className="mb-5 h-6 w-24" />
 					<SkeletonRows rows={8} />
@@ -496,3 +499,4 @@ export function DataWorkspaceView() {
 		</BackPanelLayout>
 	);
 }
+

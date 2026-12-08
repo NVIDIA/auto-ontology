@@ -76,7 +76,10 @@ const COLUMNS: TableColumn<ConversationAnalytics>[] = [
 	},
 ];
 
+import { useTranslate } from '@/hooks/useTranslate';
+
 export const AnalyticsView = () => {
+	const t = useTranslate();
 	const [rows, setRows] = useState<ConversationAnalytics[]>([]);
 	const [total, setTotal] = useState(0);
 	const [loading, setLoading] = useState(true);
@@ -98,7 +101,7 @@ export const AnalyticsView = () => {
 				// The page already on screen is left alone: dropping the total
 				// would collapse the pager to page one and send the request for
 				// it, so a single failed request would cost two.
-				setError(res.message ?? 'Failed to load analytics');
+				setError(res.message ?? t('pagesAnalytics.loadFailed'));
 			} else {
 				setError(null);
 				setRows(res.data ?? []);
@@ -148,7 +151,7 @@ export const AnalyticsView = () => {
 		const res = await analyticsApi.list();
 		setDownloading(false);
 		if (res.error) {
-			setDownloadError(res.message ?? 'Failed to download analytics');
+			setDownloadError(res.message ?? t('pagesAnalytics.downloadFailed'));
 			return;
 		}
 		downloadRows(res.data ?? []);
@@ -159,7 +162,7 @@ export const AnalyticsView = () => {
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
 				<Icon name={IconName.ChartLine} className="h-5 w-5 text-body dark:text-zinc-300" />
 				<h1 className="text-lg font-semibold tracking-tight text-heading dark:text-zinc-100">
-					Analytics
+					{t('pagesAnalytics.title')}
 				</h1>
 				<div className="ml-auto">
 					<Button
@@ -170,7 +173,7 @@ export const AnalyticsView = () => {
 						disabled={total === 0 || downloading}
 						shadow
 					>
-						{downloading ? 'Preparing download…' : 'Download'}
+						{downloading ? t('pagesAnalytics.preparingDownload') : t('pagesAnalytics.download')}
 					</Button>
 				</div>
 			</header>
