@@ -110,6 +110,25 @@ def read_secret(database_name: str) -> dict[str, str] | str:
         return ""
 
 
+def has_secret(database_name: str) -> bool:
+    """Whether Vault holds a connection for *database_name*.
+
+    Unlike :func:`read_secret`, a lookup that fails raises instead of reading
+    as no secret: a caller deciding whether a database may be deleted must not
+    take a Vault outage for "nothing is stored there".
+    """
+    if not is_vault_configured():
+        return False
+    mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
+    try:
+        get_client().secrets.kv.v1.read_secret(
+            path=database_name, mount_point=mount_point
+        )
+    except hvac.exceptions.InvalidPath:
+        return False
+    return True
+
+
 def delete_secrets(database_name: str | None = None) -> None:
     """Delete a single secret if database_name is given, otherwise delete all."""
     if not is_vault_configured():

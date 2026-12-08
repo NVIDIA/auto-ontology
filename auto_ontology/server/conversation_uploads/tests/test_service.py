@@ -62,6 +62,19 @@ def test_a_flat_message_list_is_read_with_or_without_its_key(payload: Any) -> No
     assert [(t.question, t.answer) for t in turns] == [("Hi", "Hello")]
 
 
+def test_an_empty_message_is_kept_beside_ones_with_text() -> None:
+    turns = service.parse_transcript(
+        _raw(
+            [
+                {"role": "user", "content": ""},
+                {"role": "assistant", "content": "Still here"},
+            ]
+        )
+    )
+
+    assert [(t.question, t.answer) for t in turns] == [("", "Still here")]
+
+
 def test_a_byte_order_mark_does_not_make_a_file_unreadable() -> None:
     assert service.parse_transcript(b"\xef\xbb\xbf" + _raw(MESSAGES))
 
@@ -76,6 +89,14 @@ def test_a_byte_order_mark_does_not_make_a_file_unreadable() -> None:
         (_raw({"rows": []}), "Expected a 'chat' list"),
         (_raw("just a string"), "Expected a 'chat' list"),
         (_raw([{"role": "system", "content": "x"}]), "no user or assistant"),
+        (_raw([{"role": "user"}]), "Expected a 'chat' list"),
+        (_raw({"chat": [[{"role": "user"}]]}), "'chat' must be"),
+        (
+            _raw(
+                [{"role": "user", "content": " "}, {"role": "assistant", "content": ""}]
+            ),
+            "Every user and assistant message is empty",
+        ),
     ],
 )
 def test_a_file_that_is_not_a_transcript_says_why(raw: bytes, says: str) -> None:
@@ -156,33 +177,47 @@ def test_the_conversation_id_defaults_to_the_file_name_without_its_path() -> Non
 
 
 class _Store:
-    """The DAL calls the service makes, recorded."""
+    """The DAL calls the service makes, recorded.
 
-    def __init__(self, *, exists: bool = False) -> None:
+    ``start`` decides as the DAL does: a transcript that is there is refused
+    unless replacing, and one that is ingesting is refused either way.
+    """
+
+    def __init__(self, *, exists: bool = False, in_progress: bool = False) -> None:
         self.exists = exists
+        self.in_progress = in_progress
         self.calls: list[tuple[str, Any]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dal = service.uploads_dal
         monkeypatch.setattr(dal, "find_database_name", lambda _name: None)
-        monkeypatch.setattr(dal, "conversation_exists", lambda *_: self.exists)
         monkeypatch.setattr(dal, "start_upload", self.start)
         monkeypatch.setattr(dal, "finish_ingest", self.finish)
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
         monkeypatch.setattr(service, "_forget_vectors", self.forget)
 
-    def start(self, **values: Any) -> dict[str, Any]:
+    def start(
+        self, *, replace: bool, **values: Any
+    ) -> service.uploads_dal.StartedUpload:
+        scope, transcript = values["database_name"], values["conversation_id"]
+        if self.in_progress:
+            raise service.UploadConflictError(scope, transcript, in_progress=True)
+        if self.exists and not replace:
+            raise service.UploadConflictError(scope, transcript, in_progress=False)
         self.calls.append(("start", values))
-        return {"id": "u1", "status": "ingesting", **values}
+        return service.uploads_dal.StartedUpload(
+            upload={"id": "u1", "status": "ingesting", **values},
+            replacing=self.exists,
+        )
 
-    def finish(self, upload_id: str, *, turns: int) -> dict[str, Any]:
+    def finish(self, upload: dict[str, Any], *, turns: int) -> dict[str, Any]:
         self.calls.append(("finish", turns))
-        return {"id": upload_id, "status": "ingested", "turns": turns}
+        return {"id": upload["id"], "status": "ingested", "turns": turns}
 
-    def fail(self, upload_id: str, *, error: str) -> dict[str, Any]:
+    def fail(self, upload: dict[str, Any], *, error: str) -> dict[str, Any]:
         self.calls.append(("fail", error))
-        return {"id": upload_id, "status": "failed", "error": error}
+        return {"id": upload["id"], "status": "failed", "error": error}
 
     def drop_graph(self, database_name: str, conversation_id: str) -> int:
         self.calls.append(("drop_graph", (database_name, conversation_id)))
@@ -214,13 +249,12 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     store = _Store()
     store.install(monkeypatch)
     ingested: list[tuple[Any, str]] = []
-    monkeypatch.setattr(
-        service,
-        "run_conversation_ingest",
-        lambda conversation, *, database_name: ingested.append(
-            (conversation, database_name)
-        ),
-    )
+
+    def ingest(conversation: Any, *, database_name: str) -> int:
+        ingested.append((conversation, database_name))
+        return len(conversation.turns)
+
+    monkeypatch.setattr(service, "run_conversation_ingest", ingest)
 
     upload = _upload()
 
@@ -258,16 +292,30 @@ def test_an_existing_conversation_is_not_replaced_unasked(
     assert store.calls == []
 
 
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_conversation_still_ingesting_is_not_taken_over(
+    monkeypatch: pytest.MonkeyPatch, replace: bool
+) -> None:
+    store = _Store(exists=True, in_progress=True)
+    store.install(monkeypatch)
+
+    with pytest.raises(service.UploadInProgressError, match="still ingesting"):
+        _upload(replace=replace)
+
+    assert store.calls == []
+
+
 def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = _Store(exists=True)
     store.install(monkeypatch)
-    monkeypatch.setattr(
-        service,
-        "run_conversation_ingest",
-        lambda *_a, **_k: store.calls.append(("ingest", None)),
-    )
+
+    def ingest(conversation: Any, **_k: Any) -> int:
+        store.calls.append(("ingest", None))
+        return len(conversation.turns)
+
+    monkeypatch.setattr(service, "run_conversation_ingest", ingest)
 
     _upload(replace=True)
 
@@ -299,9 +347,51 @@ def test_a_failed_ingest_is_recorded_on_the_upload(
     assert len(store.calls[1][1]) == 500
 
 
-def test_deleting_clears_the_vectors_only_after_the_rows(
+@pytest.mark.parametrize(("embedded", "fails"), [(0, True), (1, True), (2, False)])
+def test_turns_left_without_vectors_fail_the_upload(
+    monkeypatch: pytest.MonkeyPatch, embedded: int, fails: bool
+) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: embedded)
+
+    if fails:
+        with pytest.raises(service.IngestFailedError, match=f"Only {embedded} of 2"):
+            _upload()
+        assert store.names() == ["start", "fail"]
+    else:
+        assert _upload()["status"] == "ingested"
+
+
+def test_a_turn_with_nothing_said_is_not_expected_to_have_a_vector(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: 1)
+    blank_then_said = [
+        {"role": "user", "content": ""},
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello"},
+    ]
+
+    assert _upload(raw=_raw(blank_then_said))["turns"] == 2
+
+
+UPLOADED = {"id": "u1", "database_name": "scope", "conversation_id": "c1"}
+
+
+def _stored(monkeypatch: pytest.MonkeyPatch, *, in_progress: bool = False) -> None:
+    dal = service.uploads_dal
+    monkeypatch.setattr(dal, "get_upload", lambda _id: UPLOADED)
+    monkeypatch.setattr(dal, "ingest_in_progress", lambda _upload: in_progress)
+
+
+def test_deleting_clears_the_vectors_before_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch)
     order: list[str] = []
     deleted = service.DeletedUpload(
         database_name="scope", conversation_id="c1", scope_removed=True
@@ -321,13 +411,42 @@ def test_deleting_clears_the_vectors_only_after_the_rows(
     )
 
     assert service.delete_conversation_upload("u1") is deleted
-    assert order == ["rows:u1", "vectors:scope/c1:True"]
+    assert order == ["vectors:scope/c1:True", "rows:u1"]
+
+
+def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch)
+
+    def broken(*_a: Any, **_k: Any) -> None:
+        raise service.VectorCleanupError("pgvector down")
+
+    monkeypatch.setattr(service, "_forget_vectors", broken)
+    monkeypatch.setattr(
+        service.uploads_dal, "delete_upload", lambda _id: pytest.fail("rows deleted")
+    )
+
+    with pytest.raises(service.VectorCleanupError):
+        service.delete_conversation_upload("u1")
+
+
+def test_an_upload_still_ingesting_is_not_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, in_progress=True)
+    monkeypatch.setattr(
+        service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
+    )
+
+    with pytest.raises(service.UploadInProgressError):
+        service.delete_conversation_upload("u1")
 
 
 def test_deleting_a_missing_upload_touches_no_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(service.uploads_dal, "delete_upload", lambda _id: None)
+    monkeypatch.setattr(service.uploads_dal, "get_upload", lambda _id: None)
     monkeypatch.setattr(
         service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
     )
@@ -335,7 +454,7 @@ def test_deleting_a_missing_upload_touches_no_vectors(
     assert service.delete_conversation_upload("missing") is None
 
 
-def test_a_vector_store_failure_does_not_fail_the_delete(
+def test_every_collection_is_tried_and_a_failure_is_raised(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import auto_ontology.vdb as vdb
@@ -357,7 +476,8 @@ def test_a_vector_store_failure_does_not_fail_the_delete(
     ):
         monkeypatch.setattr(vdb, factory, lambda name=factory: Broken(name))
 
-    service._forget_vectors("scope", "c1", include_turns=True)
+    with pytest.raises(service.VectorCleanupError, match="turn, graph, path vectors"):
+        service._forget_vectors("scope", "c1", include_turns=True)
 
     assert tried == [
         "get_conversation_vdb",

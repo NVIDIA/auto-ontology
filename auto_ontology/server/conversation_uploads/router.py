@@ -39,7 +39,12 @@ _MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
     status_code=201,
     response_model=ConversationUploadResponse,
     responses={
-        409: {"description": "The conversation exists and replace was not set"},
+        409: {
+            "description": (
+                "The conversation exists and replace was not set, or it is "
+                "still ingesting"
+            )
+        },
         413: {"description": "The file is larger than the upload limit"},
         422: {"description": "The file is not a readable transcript"},
         502: {"description": "The upload was recorded and its ingest failed"},
@@ -68,7 +73,7 @@ def upload_conversation(
 
     Accepts ``{"chat": [[message, ...], ...]}`` (sessions) or a flat
     ``{"messages": [...]}`` / ``[...]`` list, where each message has ``role``
-    and ``content``. Returns once the turns are written and embedded, with the
+    and ``content``. Returns once every turn is written and embedded, with the
     upload in status ``ingested``; turn search answers from it from then on.
     """
     enforce_edit(request, _MANAGE)
@@ -89,7 +94,7 @@ def upload_conversation(
         )
     except service.InvalidUploadError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except service.ConversationExistsError as exc:
+    except (service.ConversationExistsError, service.UploadInProgressError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except service.IngestFailedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -119,16 +124,26 @@ def get_conversation_upload(upload_id: str) -> dict[str, Any]:
 @router.delete(
     "/conversation-uploads/{upload_id}",
     response_model=DeletedConversationUploadResponse,
-    responses={404: {"description": "No such upload"}},
+    responses={
+        404: {"description": "No such upload"},
+        409: {"description": "The conversation is still ingesting"},
+        502: {"description": "Its vectors could not be cleared; the upload is kept"},
+    },
 )
 def delete_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
     """Delete an uploaded conversation with its turns, graph and vectors.
 
     When it was the last thing in a scope created for it, the scope's database
-    is deleted too, and ``scope_removed`` says so.
+    is deleted too, and ``scope_removed`` says so. A failed delete keeps the
+    upload, so deleting it again retries.
     """
     enforce_edit(request, _MANAGE)
-    deleted = service.delete_conversation_upload(upload_id)
+    try:
+        deleted = service.delete_conversation_upload(upload_id)
+    except service.UploadInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.VectorCleanupError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     if deleted is None:
         raise HTTPException(status_code=404, detail="Upload not found")
     return {"data": asdict(deleted)}

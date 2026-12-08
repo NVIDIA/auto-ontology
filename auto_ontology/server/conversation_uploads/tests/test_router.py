@@ -113,6 +113,7 @@ def test_a_file_over_the_limit_is_refused_before_parsing(
     [
         (service.InvalidUploadError("not JSON"), 422),
         (service.ConversationExistsError("scope", "c1"), 409),
+        (service.UploadInProgressError("scope", "c1"), 409),
         (service.IngestFailedError({"error": "embedding failed"}), 502),
     ],
 )
@@ -186,6 +187,32 @@ def test_a_viewer_cannot_delete(
 
     assert response.status_code == 403
     delete.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (service.UploadInProgressError("scope", "c1"), 409),
+        (service.VectorCleanupError("pgvector down"), 502),
+    ],
+)
+def test_a_delete_that_cannot_happen_yet_says_why(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    status: int,
+) -> None:
+    monkeypatch.setattr(
+        service, "delete_conversation_upload", MagicMock(side_effect=error)
+    )
+
+    response = client.delete(
+        "/api/conversation-uploads/u1", headers={_USER_HEADER: "admin-1"}
+    )
+
+    assert response.status_code == status
+    assert response.json()["detail"] == str(error)
 
 
 def test_deleting_a_missing_upload_is_404(

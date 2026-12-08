@@ -39,15 +39,17 @@
   },
   "conversation_uploads": {
     "DeletedUpload": "class(object)",
-    "conversation_exists": "(database_name: 'str', conversation_id: 'str') -> 'bool'",
+    "StartedUpload": "class(object)",
+    "UploadConflictError": "class(Exception)",
     "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
     "delete_upload": "(upload_id: 'str') -> 'DeletedUpload | None'",
-    "fail_upload": "(upload_id: 'str', *, error: 'str') -> 'dict[str, Any] | None'",
+    "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "find_database_name": "(name: 'str') -> 'str | None'",
-    "finish_ingest": "(upload_id: 'str', *, turns: 'int') -> 'dict[str, Any] | None'",
+    "finish_ingest": "(upload: 'Mapping[str, Any]', *, turns: 'int') -> 'dict[str, Any] | None'",
     "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "ingest_in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
-    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None') -> 'dict[str, Any]'"
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",

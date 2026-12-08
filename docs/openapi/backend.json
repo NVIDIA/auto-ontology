@@ -7413,7 +7413,7 @@
         ]
       },
       "post": {
-        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once the turns are written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.",
+        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.",
         "operationId": "upload_conversation_api_conversation_uploads_post",
         "parameters": [
           {
@@ -7451,7 +7451,7 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "The conversation exists and replace was not set"
+            "description": "The conversation exists and replace was not set, or it is still ingesting"
           },
           "413": {
             "description": "The file is larger than the upload limit"
@@ -7471,7 +7471,7 @@
     },
     "/api/conversation-uploads/{upload_id}": {
       "delete": {
-        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so.",
+        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so. A failed delete keeps the\nupload, so deleting it again retries.",
         "operationId": "delete_conversation_upload_api_conversation_uploads__upload_id__delete",
         "parameters": [
           {
@@ -7498,6 +7498,9 @@
           "404": {
             "description": "No such upload"
           },
+          "409": {
+            "description": "The conversation is still ingesting"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -7507,6 +7510,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "502": {
+            "description": "Its vectors could not be cleared; the upload is kept"
           }
         },
         "summary": "Delete Conversation Upload",

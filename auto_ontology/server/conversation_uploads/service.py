@@ -40,7 +40,7 @@ from auto_ontology.conversations import (
     turns_from_sessions,
 )
 from auto_ontology.dal import conversation_uploads as uploads_dal
-from auto_ontology.dal.conversation_uploads import DeletedUpload
+from auto_ontology.dal.conversation_uploads import DeletedUpload, UploadConflictError
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,8 @@ __all__ = [
     "ConversationExistsError",
     "IngestFailedError",
     "InvalidUploadError",
+    "UploadInProgressError",
+    "VectorCleanupError",
     "delete_conversation_upload",
     "name_from",
     "parse_transcript",
@@ -88,12 +90,34 @@ class ConversationExistsError(Exception):
         )
 
 
+class UploadInProgressError(Exception):
+    """The transcript is still ingesting, so it cannot be replaced or deleted."""
+
+    def __init__(self, database_name: str, conversation_id: str) -> None:
+        self.database_name = database_name
+        self.conversation_id = conversation_id
+        super().__init__(
+            f"Conversation {conversation_id!r} in {database_name!r} is still "
+            "ingesting. Try again once it has finished."
+        )
+
+
 class IngestFailedError(Exception):
     """The upload was recorded, and writing or embedding its turns failed."""
 
     def __init__(self, upload: dict[str, Any]) -> None:
         self.upload = upload
         super().__init__(upload.get("error") or "Ingesting the conversation failed.")
+
+
+class VectorCleanupError(Exception):
+    """A vector collection could not be cleared; the rows were left in place."""
+
+
+def _conflict(exc: UploadConflictError) -> Exception:
+    if exc.in_progress:
+        return UploadInProgressError(exc.database_name, exc.conversation_id)
+    return ConversationExistsError(exc.database_name, exc.conversation_id)
 
 
 def parse_transcript(raw: bytes) -> list[Turn]:
@@ -128,15 +152,27 @@ def parse_transcript(raw: bytes) -> list[Turn]:
 
     if not turns:
         raise InvalidUploadError("The file has no user or assistant messages.")
+    if not any(_has_text(turn) for turn in turns):
+        raise InvalidUploadError("Every user and assistant message is empty.")
     return turns
 
 
 def _is_message_list(value: Any) -> bool:
+    # ``content`` must be present, and may be empty: a message that said
+    # nothing is still a message, a message without the field is a broken one.
     return (
         isinstance(value, Sequence)
         and not isinstance(value, (str, bytes))
-        and all(isinstance(message, Mapping) and "role" in message for message in value)
+        and all(
+            isinstance(message, Mapping) and "role" in message and "content" in message
+            for message in value
+        )
     )
+
+
+def _has_text(turn: Turn) -> bool:
+    """Whether ingest embeds *turn*, by the rule its embedding rows are built by."""
+    return bool((turn.question or "").strip() or (turn.answer or "").strip())
 
 
 def name_from(value: str) -> str:
@@ -197,41 +233,54 @@ def upload_conversation(
 ) -> dict[str, Any]:
     """Parse, record, and ingest one transcript. Returns the upload row.
 
-    Everything that can be refused is checked before anything is written, so a
+    Everything that can be refused is refused before anything is written, so a
     rejected file leaves no row and no scope behind. Once the row exists a
     failure is recorded on it rather than unwinding it: the turns may be part
     written, and a row saying so is what lets the upload be retried or deleted.
+
+    Done means every turn with text has its vector. The embedder records a
+    failed batch and carries on, so an ingest can return with turns written
+    and nothing for search to find them by; that is a failure here.
     """
     turns = parse_transcript(raw)
     scope = resolve_scope(database_name, file_name)
     transcript = resolve_conversation_id(conversation_id, file_name)
-    replacing = uploads_dal.conversation_exists(scope, transcript)
-    if replacing and not replace:
-        raise ConversationExistsError(scope, transcript)
-
-    upload = uploads_dal.start_upload(
-        database_name=scope,
-        conversation_id=transcript,
-        file_name=file_name,
-        size_bytes=len(raw),
-        uploaded_by=uploaded_by,
-    )
     try:
-        if replacing:
+        started = uploads_dal.start_upload(
+            database_name=scope,
+            conversation_id=transcript,
+            file_name=file_name,
+            size_bytes=len(raw),
+            uploaded_by=uploaded_by,
+            replace=replace,
+        )
+    except UploadConflictError as exc:
+        raise _conflict(exc) from exc
+
+    upload = started.upload
+    expected = sum(1 for turn in turns if _has_text(turn))
+    try:
+        if started.replacing:
             _forget_graph(scope, transcript)
-        run_conversation_ingest(
+        embedded = run_conversation_ingest(
             Conversation(conversation_id=transcript, turns=tuple(turns)),
             database_name=scope,
         )
+        if embedded < expected:
+            raise RuntimeError(
+                f"Only {embedded} of {expected} turns were embedded; the rest "
+                "cannot be found by search. Check the embedding endpoint and "
+                "upload again with replace=true."
+            )
     except Exception as exc:
         logger.exception(
             "Ingesting uploaded conversation %s into %s failed", transcript, scope
         )
         error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
         raise IngestFailedError(
-            uploads_dal.fail_upload(upload["id"], error=error) or upload
+            uploads_dal.fail_upload(upload, error=error) or upload
         ) from exc
-    return uploads_dal.finish_ingest(upload["id"], turns=len(turns)) or upload
+    return uploads_dal.finish_ingest(upload, turns=len(turns)) or upload
 
 
 def _forget_graph(database_name: str, conversation_id: str) -> None:
@@ -252,13 +301,24 @@ def _forget_graph(database_name: str, conversation_id: str) -> None:
 
 
 def delete_conversation_upload(upload_id: str) -> DeletedUpload | None:
-    """Delete an upload, its turns, its graph and their vectors."""
-    deleted = uploads_dal.delete_upload(upload_id)
-    if deleted is not None:
-        _forget_vectors(
-            deleted.database_name, deleted.conversation_id, include_turns=True
-        )
-    return deleted
+    """Delete an upload, its turns, its graph and their vectors.
+
+    Vectors first. Clearing them twice is harmless, so a delete that fails
+    part way is retried by deleting again -- which needs the upload row, the
+    only record of which transcript the vectors belong to, to still be there.
+    """
+    upload = uploads_dal.get_upload(upload_id)
+    if upload is None:
+        return None
+    if uploads_dal.ingest_in_progress(upload):
+        raise UploadInProgressError(upload["database_name"], upload["conversation_id"])
+    _forget_vectors(
+        upload["database_name"], upload["conversation_id"], include_turns=True
+    )
+    try:
+        return uploads_dal.delete_upload(upload_id)
+    except UploadConflictError as exc:
+        raise _conflict(exc) from exc
 
 
 def _forget_vectors(
@@ -266,8 +326,8 @@ def _forget_vectors(
 ) -> None:
     """Delete one transcript's vectors from each collection that holds them.
 
-    Logged rather than raised: the rows are already committed, so failing here
-    would report a delete that happened as one that did not.
+    Every collection is tried, then :class:`VectorCleanupError` is raised if
+    any failed, so one that is down does not leave the others' vectors behind.
     """
     from auto_ontology.vdb import (
         get_conversation_semantic_vdb,
@@ -275,16 +335,26 @@ def _forget_vectors(
         get_one_hop_path_vdb,
     )
 
-    factories = [get_conversation_semantic_vdb, get_one_hop_path_vdb]
+    collections = [
+        ("graph", get_conversation_semantic_vdb),
+        ("path", get_one_hop_path_vdb),
+    ]
     if include_turns:
-        factories.insert(0, get_conversation_vdb)
-    for factory in factories:
+        collections.insert(0, ("turn", get_conversation_vdb))
+    failed: list[str] = []
+    for label, factory in collections:
         try:
             factory().delete_by_conversation(database_name, conversation_id)
         except Exception:
             logger.exception(
                 "Could not delete the %s vectors of %s/%s",
-                factory.__name__,
+                label,
                 database_name,
                 conversation_id,
             )
+            failed.append(label)
+    if failed:
+        raise VectorCleanupError(
+            f"Could not clear the {', '.join(failed)} vectors of {conversation_id!r} "
+            f"in {database_name!r}; the upload and its turns are kept. Try again."
+        )
