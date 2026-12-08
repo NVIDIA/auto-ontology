@@ -793,6 +793,7 @@ export const TermsView = () => {
 					? {
 							...attr,
 							certified: res.data.certified,
+							review_status: res.data.review_status,
 						}
 					: attr,
 			),
