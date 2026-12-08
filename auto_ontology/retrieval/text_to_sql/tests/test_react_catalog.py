@@ -326,6 +326,23 @@ def test_the_cast_names_the_dialects_text_type() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("declared", ""),
+        ("value_match", ""),
+        ("meaning_judged", " (unverified)"),
+        ("llm_pick", " (unverified)"),
+        (None, " (unverified)"),
+    ],
+)
+def test_a_join_the_data_does_not_back_is_marked_unverified(method, suffix) -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "integer", "method": method}
+    assert tool._hop_text(hop) == (
+        f"public.orders.customer_ref = public.customers.id{suffix}"
+    )
+
+
 def test_columns_of_the_same_non_text_type_are_joined_as_they_are() -> None:
     hop = {**_TEXT_TO_INTEGER, "source_type": "bigint", "trim": True}
     assert tool._hop_text(hop, "postgres") == (

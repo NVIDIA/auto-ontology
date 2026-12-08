@@ -694,7 +694,7 @@ def test_react_join_uses_the_selected_schema_for_same_named_tables(
         else:
             assert [route.line for route in routes] == [
                 "JOIN public.devices ↔ public.locations: "
-                "public.devices.location_id = public.locations.id"
+                "public.devices.location_id = public.locations.id (unverified)"
             ]
 
 

@@ -56,7 +56,11 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.attributes import fetch_attr_column_contexts, find_join_path
+from auto_ontology.dal.attributes import (
+    fetch_attr_column_contexts,
+    find_join_path,
+    semantic_fk_is_verified,
+)
 from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
     fetch_schema_ids_for_database,
@@ -691,6 +695,8 @@ def _join_operand(
 
 
 def _hop_text(hop: dict, dialect: str = "") -> str:
+    """One join crossing; marked ``(unverified)`` when nothing in the data backs
+    its edge. A hop that reports no method is not marked."""
     left = ".".join(p for p in (hop.get("source_schema"), hop.get("source_table")) if p)
     right = ".".join(
         p for p in (hop.get("target_schema"), hop.get("target_table")) if p
@@ -712,6 +718,8 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         trim=trim,
         dialect=dialect,
     )
+    if "method" in hop and not semantic_fk_is_verified(hop["method"]):
+        return f"{source} = {target} (unverified)"
     return f"{source} = {target}"
 
 

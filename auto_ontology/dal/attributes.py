@@ -1033,6 +1033,20 @@ SEMANTIC_FK_METHOD_ORDER = (
 
 SemanticFkRank = tuple[int, bool, float, float]
 
+_DATA_BACKED_SEMANTIC_FK_METHODS = frozenset(
+    {"declared", "extension_key", "value_confirmed", "value_match"}
+)
+
+
+def semantic_fk_is_verified(method: str | None) -> bool:
+    """Whether the data backs a SEMANTIC_FK edge found by *method*.
+
+    A declared key, a shared primary key, or values the referenced key holds
+    do. A meaning judgement over values that proved nothing does not, nor a
+    pick by name alone, nor an edge stored before methods were recorded.
+    """
+    return method in _DATA_BACKED_SEMANTIC_FK_METHODS
+
 
 def semantic_fk_rank(
     method: str | None,

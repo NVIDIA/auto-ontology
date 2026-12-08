@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
-from auto_ontology.dal.attributes import semantic_fk_rank
+import pytest
+
+from auto_ontology.dal.attributes import semantic_fk_is_verified, semantic_fk_rank
 
 
 def test_methods_rank_from_declared_to_unknown() -> None:
@@ -38,3 +40,20 @@ def test_within_a_method_containment_then_distance_decide() -> None:
 
 def test_an_unknown_method_ranks_with_no_method() -> None:
     assert semantic_fk_rank("something_new") == semantic_fk_rank(None)
+
+
+@pytest.mark.parametrize(
+    ("method", "verified"),
+    [
+        ("declared", True),
+        ("extension_key", True),
+        ("value_confirmed", True),
+        ("value_match", True),
+        ("meaning_judged", False),
+        ("llm_pick", False),
+        (None, False),
+        ("something_new", False),
+    ],
+)
+def test_only_edges_the_data_backs_are_verified(method, verified) -> None:
+    assert semantic_fk_is_verified(method) is verified
