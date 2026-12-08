@@ -34,8 +34,8 @@ def _fetch_frame(
     for position, dtype in enumerate(frame.dtypes):
         if dtype != "float64":
             continue
-        values = [row[position] for row in rows]
-        if all(value is None or isinstance(value, int) for value in values):
+        if all(row[position] is None or isinstance(row[position], int) for row in rows):
+            values = [row[position] for row in rows]
             frame.isetitem(position, pd.Series(values, dtype=object))
     return frame
 
