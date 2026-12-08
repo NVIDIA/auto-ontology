@@ -115,6 +115,27 @@ def public_tables(pagila):
     return tables[tables.table_schema == "public"]
 
 
+def test_integer_column_with_nulls_keeps_exact_values(pagila) -> None:
+    rows = pagila.execute(
+        "SELECT * FROM (VALUES (9007199254740993::bigint), (NULL), "
+        "(175928847299117063), (175928847299117064)) AS t (id)"
+    )
+
+    assert rows.id.tolist() == [
+        9007199254740993,
+        None,
+        175928847299117063,
+        175928847299117064,
+    ]
+
+
+def test_float_column_with_nulls_stays_float(pagila) -> None:
+    rows = pagila.execute("SELECT * FROM (VALUES (1.5::float8), (NULL)) AS t (x)")
+
+    assert rows.x.dtype == "float64"
+    assert rows.x.iloc[0] == 1.5
+
+
 def test_partitioned_parent_is_catalogued(public_tables) -> None:
     """``payment`` is partitioned. It used to vanish entirely.
 
