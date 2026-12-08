@@ -206,13 +206,13 @@ def run_conversation_ingest(
         # conversation's existing vectors. If any chunk had refused rows,
         # skip delete_by_conversation so refused turns retain their previous
         # vectors while embedded turns are still updated via upsert.
-        record_batches: list[list[dict]] = []
+        record_batches: list[list[list[dict]]] = []
         had_refusal = False
         for chunk in batch_embed_chunks(
             embed_rows, get_embed_params(), label=database_name
         ):
             records = to_vdb_records(chunk)
-            if len(records) < len(chunk):
+            if sum(len(batch) for batch in records) < len(chunk):
                 had_refusal = True
             if records:
                 record_batches.append(records)
