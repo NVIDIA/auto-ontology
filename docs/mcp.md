@@ -227,3 +227,27 @@ compiled; confirm with `check_readiness`. It also appears when a
 
 **Client shows no tools** — check the client's MCP logs. The server logs to
 stderr.
+
+## Running without a server-side chat model (embedding-only MCP mode)
+
+If you use an external coding agent (such as Claude Code, Codex, or Cursor) to
+do SQL and ontology reasoning directly over MCP, you can run Auto-Ontology with
+only an embedding endpoint configured and no server-side chat model.
+
+### What works without a chat model
+
+- **Startup & catalog ingest**: database connection, schema extraction, and
+  embedding generation.
+- **Model import**: loading a hand-authored or exported ontology YAML via
+  `POST /api/model/import` (with semantic compilation disabled).
+- **MCP read & discovery tools**: `search_terms`, `get_term`,
+  `get_term_columns`, `get_term_sql_attributes`, `describe_table`, and
+  `check_readiness`.
+
+### What requires a server-side chat model
+
+- **`ask_question`**: end-to-end server-side question answering and SQL
+  synthesis.
+- **Semantic compilation**: LLM-assisted ontology generation and enrichment.
+- **`check_answerable` grading**: question entity extraction and coverage
+  grading rely on a chat model.
