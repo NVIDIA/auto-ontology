@@ -1322,6 +1322,37 @@ def test_replace_queues_changed_rows_for_reembedding(world) -> None:
     assert world.term in queued
 
 
+def test_an_identical_import_queues_its_matched_rows_for_backfill(world) -> None:
+    """#970: a retry of an import whose embed failed must reach the rows it
+    committed, which it now matches and creates nothing for."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
+
+    assert buffer.semantic_rows == []
+    backfill = {
+        (row["metadata"]["id"], row["metadata"]["database_name"])
+        for row in buffer.backfill_rows
+    }
+    assert (world.term, world.prefix) in backfill
+    assert (world.attribute, world.prefix) in backfill
+
+
+def test_replaced_rows_are_not_also_queued_for_backfill(world) -> None:
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(
+        _edited(world, description="re-embed me"), replace=True, embed_buffer=buffer
+    )
+
+    backfilled = {row["metadata"]["id"] for row in buffer.backfill_rows}
+    assert not backfilled & buffer.replaced_semantic_ids
+
+
 def _attribute_columns(attr_id: str) -> set[str]:
     return {
         row["column_id"]

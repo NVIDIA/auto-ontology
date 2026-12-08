@@ -683,6 +683,36 @@ class PostgresVDB:
         )
         return deleted
 
+    def stored_placements(self, node_ids: list[str]) -> set[tuple[str, str]]:
+        """The ``(metadata id, database_name)`` pairs stored for *node_ids*.
+
+        A ``NULL`` database reads as ``""``, the value rows without one are
+        built with. Matched through ``langchain_metadata ->> 'id'`` for the
+        reason :meth:`delete_by_id` is. Empty when the collection table does
+        not exist yet.
+        """
+        if not node_ids or not self._table_exists():
+            return set()
+
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                # Identifiers are internal config, composed as in delete_by_id.
+                cur.execute(
+                    sql.SQL(
+                        """
+                        SELECT DISTINCT langchain_metadata ->> 'id',
+                                        COALESCE({database}, '')
+                        FROM {table}
+                        WHERE langchain_metadata ->> 'id' = ANY(%s)
+                        """
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    ),
+                    (list(node_ids),),
+                )
+                return {(node_id, database) for node_id, database in cur.fetchall()}
+
     def ids_with_content_containing(
         self, node_ids: list[str], fragment: str
     ) -> list[str]:

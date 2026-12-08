@@ -37,6 +37,10 @@ class ImportEmbedBuffer:
     # Live ids whose semantic rows the import changed: their stored vectors
     # are deleted before the fresh rows are written, since the store appends.
     replaced_semantic_ids: set[str] = field(default_factory=set)
+    # Rows for the matched entities the import left alone, built from what it
+    # committed. The flush writes only those whose (id, database) has no vector,
+    # so a retry repairs an import whose embed failed after it committed (#970).
+    backfill_rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -273,6 +277,7 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
             "reason": "embed_api_key_missing",
             "data_rows": 0,
             "semantic_rows": 0,
+            "backfilled": 0,
         }
 
     result: dict[str, Any] = {"skipped": False}
@@ -284,17 +289,38 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     else:
         result["data_rows"] = 0
 
-    if buffer.semantic_rows:
+    result["semantic_rows"] = 0
+    result["backfilled"] = 0
+    if buffer.semantic_rows or buffer.backfill_rows:
         semantic_vdb = get_semantic_vdb()
-        # Embed first: if the endpoint fails, the replaced rows keep their old
-        # vectors, still searchable, instead of none. Deletes run after the
-        # import committed, so a rolled-back import never loses a vector.
-        embedded = embed_rows(buffer.semantic_rows, get_embed_params(), what="imported")
-        for live_id in sorted(buffer.replaced_semantic_ids):
-            semantic_vdb.delete_by_id(live_id)
-        write_embedded_rows(semantic_vdb, embedded)
-        result["semantic_rows"] = len(embedded)
-    else:
-        result["semantic_rows"] = 0
+        backfill = _missing_rows(semantic_vdb, buffer.backfill_rows)
+        rows = buffer.semantic_rows + backfill
+        if rows:
+            # Embed first: if the endpoint fails, the replaced rows keep their
+            # old vectors, still searchable, instead of none. Deletes run after
+            # the import committed, so a rolled-back import never loses a vector.
+            embedded = embed_rows(rows, get_embed_params(), what="imported")
+            for live_id in sorted(buffer.replaced_semantic_ids):
+                semantic_vdb.delete_by_id(live_id)
+            write_embedded_rows(semantic_vdb, embedded)
+            result["semantic_rows"] = len(embedded)
+            result["backfilled"] = len(backfill)
 
     return result
+
+
+def _placement(row: dict[str, Any]) -> tuple[str, str]:
+    metadata = row.get("metadata") or {}
+    return str(metadata.get("id") or ""), metadata.get("database_name") or ""
+
+
+def _missing_rows(vdb: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The *rows* whose ``(id, database_name)`` has no stored vector.
+
+    Checked per database, so an entity with a vector in one database is still
+    repaired in another. Rows that have one are left out: their vectors stay.
+    """
+    if not rows:
+        return []
+    stored = vdb.stored_placements(sorted({_placement(row)[0] for row in rows}))
+    return [row for row in rows if _placement(row) not in stored]
