@@ -5,13 +5,14 @@
 from __future__ import annotations
 
 import threading
+from configparser import ConfigParser
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pymssql
 import pytest
 from pytest import MonkeyPatch
-from pathlib import Path
 
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
@@ -232,13 +233,16 @@ def test_get_fks_discovers_reference_to_standalone_unique_index(
 
 def test_freetds_config_requires_trusted_hostname_validation() -> None:
     repo_root = Path(__file__).resolve().parents[3]
-    config = (repo_root / "freetds.conf").read_text(encoding="utf-8").lower()
+    config = ConfigParser()
+    config.read(repo_root / "freetds.conf", encoding="utf-8")
+    settings = config["global"]
 
-    assert "ca file = system" in config
-    assert "check certificate hostname = yes" in config
-    assert "certificate hostname = host setting" in config
+    assert settings["ca file"] == "system"
+    assert settings.getboolean("check certificate hostname")
+    assert "certificate hostname" not in settings
     dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
-    assert "FREETDS=/etc/freetds/freetds.conf" in dockerfile
+    assert "COPY freetds.conf /etc/freetds/freetds.conf" in dockerfile
+    assert "FREETDSCONF=/etc/freetds/freetds.conf" in dockerfile
 
 
 def test_execute_maps_driver_query_timeout(monkeypatch: MonkeyPatch) -> None:
