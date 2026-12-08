@@ -110,3 +110,32 @@ def test_a_call_with_both_lists_writes_the_marks_then_clears(
     marks, clearing = (_sql(s) for s in written.statements)
     assert "THEN '[]'" in marks
     assert "SET sample_values=NULL" in clearing
+
+
+class _ColumnStore:
+    """A store holding one column row, so ``patch_catalog_node`` finds it."""
+
+    def __init__(self) -> None:
+        self.statements: list[Any] = []
+
+    def query_read(self, statement: Any) -> list[dict]:
+        if "catalog_column" not in str(statement):
+            return []
+        return [{"id": "c1", "sample_values": None}]
+
+    def query_write(self, statement: Any) -> list[dict]:
+        self.statements.append(statement)
+        return []
+
+
+def test_an_edit_that_empties_the_samples_stores_null_not_the_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only profiling writes ``'[]'``: a client emptying the list clears it."""
+    recorder = _ColumnStore()
+    monkeypatch.setattr(d, "store", lambda: recorder)
+
+    d.patch_catalog_node("c1", {"sample_values": []})
+
+    (statement,) = recorder.statements
+    assert statement.compile().params["sample_values"] is None
