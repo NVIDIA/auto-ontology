@@ -409,6 +409,11 @@ export const zh: Dictionary = {
 	},
 	pagesExploration: {
 		loadFailed: '加载图谱失败。',
+		loadError: '无法加载探索：{error}',
+		noTermsMatch: '没有匹配此筛选条件的术语',
+		noTermsYet: '还没有创建术语',
+		noDataMatch: '没有匹配此筛选条件的数据对象',
+		noDataFound: '未找到数据对象',
 	},
 	objectTypes: {
 		term: '术语',

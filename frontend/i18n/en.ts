@@ -446,6 +446,11 @@ export const pagesData = {
 
 export const pagesExploration = {
 	loadFailed: 'Failed to load the graph.',
+	loadError: 'Couldn\'t load exploration: {error}',
+	noTermsMatch: 'No Terms Match This Filter',
+	noTermsYet: 'No Terms Created Yet',
+	noDataMatch: 'No Data Objects Match This Filter',
+	noDataFound: 'No Data Objects Found',
 };
 
 /**
