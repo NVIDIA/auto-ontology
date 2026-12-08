@@ -359,6 +359,25 @@ def test_drift_in_any_owning_column_flags_the_review(world: ColumnWorld) -> None
     assert _status(attr_id) == "incompatible"
 
 
+def test_an_owning_column_linked_after_review_needs_a_new_review(
+    world: ColumnWorld,
+) -> None:
+    attr_id = world.attribute("amount")
+    world.certify(attr_id)
+    _link_owner(world, attr_id, "status")
+
+    assert _status(attr_id) == "incompatible"
+    assert [b["column_name"] for b in _review(attr_id)["bindings"]] == ["amount"]
+
+    world.certify(attr_id)
+
+    assert _status(attr_id) == "current"
+    assert {b["column_name"] for b in _review(attr_id)["bindings"]} == {
+        "amount",
+        "status",
+    }
+
+
 def test_relinking_an_attribute_flags_its_review(world: ColumnWorld) -> None:
     attr_id = world.attribute("amount")
     untouched = world.attribute("status")

@@ -20,6 +20,7 @@ from sqlalchemy import (
     case,
     func,
     literal,
+    or_,
     select,
     update,
 )
@@ -180,6 +181,27 @@ def _owned() -> ColumnElement[bool]:
     )
 
 
+# Checked on read rather than flagged by each writer: imports in both modes and
+# compiles add owners, and any later path that links one is covered too.
+def _unbound_owner() -> ColumnElement[bool]:
+    """Whether the attribute has an owning column its last review did not bind."""
+    bound = (
+        select(1)
+        .where(
+            _binding.c.attribute_id == _owner.c.attribute_id,
+            _binding.c.column_id == _owner.c.column_id,
+        )
+        .correlate(_owner)
+        .exists()
+    )
+    return (
+        select(1)
+        .where(_owner.c.attribute_id == _attribute.c.id, ~bound)
+        .correlate(_attribute)
+        .exists()
+    )
+
+
 def review_status() -> ColumnElement[str]:
     """``pending``, ``untracked``, ``current`` or ``incompatible``, as for SQL.
 
@@ -187,14 +209,16 @@ def review_status() -> ColumnElement[str]:
     the review is kept, and certifying again replaces it. A certified attribute
     with no owning column is incompatible whether or not it was ever reviewed:
     a rename or drop replaces the column, and the ``HAS_ATTRIBUTE`` link
-    cascades away with the old one. Needs :func:`with_review` in the
-    statement's FROM clause.
+    cascades away with the old one. A reviewed attribute linked since to a
+    column its review did not bind is incompatible too, until certifying again
+    binds it. Needs :func:`with_review` in the statement's FROM clause.
     """
     return case(
         (_attribute.c.certified.is_not(True), "pending"),
         (_review.c.incompatible, "incompatible"),
         (~_owned(), "incompatible"),
         (_review.c.attribute_id.is_(None), "untracked"),
+        (_unbound_owner(), "incompatible"),
         else_="current",
     )
 
@@ -208,6 +232,7 @@ def effective_certified() -> ColumnElement[bool]:
         _attribute.c.certified.is_(True),
         _review.c.incompatible.is_not(True),
         _owned(),
+        or_(_review.c.attribute_id.is_(None), ~_unbound_owner()),
     )
 
 
