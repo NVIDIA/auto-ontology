@@ -54,6 +54,8 @@ Do NOT flag:
 - Terms fully defined by an explicit formula in the answer or KB
 - Minor stylistic ambiguities a SQL generator can resolve on its own (e.g. sign \
   handling, boundary operators)
+- The kind of item the question is about when the external knowledge gives it no \
+  rule: the items that have the values the question uses are those items
 
 Output one line per remaining gap, ordered from most to least critical for SQL correctness, \
 by considering the working question (e.g. a missing core formula blocks SQL entirely; a missing \
@@ -88,6 +90,8 @@ Do NOT flag:
 - Terms fully defined with exact operators and all relevant column names.
 - Business context that does not affect SQL structure
 - Minor ambiguities a SQL generator can resolve on its own
+- The kind of item the question is about when the external knowledge gives it no \
+  rule: the items that have the values the question uses are those items
 
 Output one line per gap found, ordered from most to least critical:
   INCOMPLETE: <term> | <what is still missing>
