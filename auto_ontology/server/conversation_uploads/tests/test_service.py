@@ -196,6 +196,11 @@ class _Store:
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
         monkeypatch.setattr(service, "_forget_vectors", self.forget)
+        monkeypatch.setattr(
+            service.ingestion,
+            "trigger_conversation_graph_build",
+            lambda: self.calls.append(("trigger_build", None)),
+        )
 
     def start(
         self, *, replace: bool, **values: Any
@@ -259,7 +264,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     upload = _upload()
 
     assert upload == {"id": "u1", "status": "ingested", "turns": 2}
-    assert store.names() == ["start", "finish"]
+    assert store.names() == ["start", "finish", "trigger_build"]
     start = store.calls[0][1]
     assert start["database_name"] == "launch_plan"
     assert start["conversation_id"] == "launch_plan"
@@ -299,7 +304,7 @@ def test_a_conversation_still_ingesting_is_not_taken_over(
     store = _Store(exists=True, in_progress=True)
     store.install(monkeypatch)
 
-    with pytest.raises(service.UploadInProgressError, match="still ingesting"):
+    with pytest.raises(service.UploadInProgressError, match="still being ingested"):
         _upload(replace=replace)
 
     assert store.calls == []
@@ -319,7 +324,14 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
 
     _upload(replace=True)
 
-    assert store.names() == ["start", "drop_graph", "forget", "ingest", "finish"]
+    assert store.names() == [
+        "start",
+        "drop_graph",
+        "forget",
+        "ingest",
+        "finish",
+        "trigger_build",
+    ]
     assert store.calls[2][1] == (
         "launch_plan",
         "launch_plan",
@@ -379,13 +391,41 @@ def test_a_turn_with_nothing_said_is_not_expected_to_have_a_vector(
     assert _upload(raw=_raw(blank_then_said))["turns"] == 2
 
 
+@pytest.mark.parametrize(
+    ("queued", "triggers"), [({"id": "u1", "status": "ingested"}, 1), (None, 0)]
+)
+def test_a_rebuild_is_queued_and_the_builder_nudged(
+    monkeypatch: pytest.MonkeyPatch, queued: Any, triggers: int
+) -> None:
+    nudged: list[None] = []
+    monkeypatch.setattr(service.uploads_dal, "request_rebuild", lambda _id: queued)
+    monkeypatch.setattr(
+        service.ingestion,
+        "trigger_conversation_graph_build",
+        lambda: nudged.append(None),
+    )
+
+    assert service.rebuild_conversation_graph("u1") == queued
+    assert len(nudged) == triggers
+
+
+def test_a_rebuild_while_building_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def busy(_id: str) -> None:
+        raise service.UploadConflictError("scope", "c1", in_progress=True)
+
+    monkeypatch.setattr(service.uploads_dal, "request_rebuild", busy)
+
+    with pytest.raises(service.UploadInProgressError):
+        service.rebuild_conversation_graph("u1")
+
+
 UPLOADED = {"id": "u1", "database_name": "scope", "conversation_id": "c1"}
 
 
 def _stored(monkeypatch: pytest.MonkeyPatch, *, in_progress: bool = False) -> None:
     dal = service.uploads_dal
     monkeypatch.setattr(dal, "get_upload", lambda _id: UPLOADED)
-    monkeypatch.setattr(dal, "ingest_in_progress", lambda _upload: in_progress)
+    monkeypatch.setattr(dal, "in_progress", lambda _upload: in_progress)
 
 
 def test_deleting_clears_the_vectors_before_the_rows(

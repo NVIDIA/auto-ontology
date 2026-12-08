@@ -16,10 +16,16 @@ conversation-only scope does not outlive its conversations as an empty
 database in every picker.
 
 **One attempt at a time.** The upload row is the reservation: starting an
-upload takes it under a row lock, and a transcript that is still ingesting
-cannot be replaced or deleted. Its start time is the attempt's identity, so an
-attempt that outlived :data:`INGEST_LEASE` and was taken over cannot write its
-outcome onto the row that replaced it.
+upload takes it under a row lock, and a transcript that is still ingesting or
+having its graph built cannot be replaced or deleted. Its start time is the
+attempt's identity, so an attempt that outlived its lease and was taken over
+cannot write its outcome onto the row that replaced it.
+
+**The graph build's queue** is the table itself: an ``ingested`` row is
+waiting for its graph. The worker claims one at a time and keeps a heartbeat
+on it while it builds, so a build left by a process that died is claimed
+again once the heartbeat is :data:`BUILD_LEASE` old -- nothing about the queue
+lives only in memory.
 """
 
 from __future__ import annotations
@@ -41,18 +47,24 @@ from auto_ontology.dal.session import store, write_transaction
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "BUILD_LEASE",
     "INGEST_LEASE",
     "DeletedUpload",
+    "NotBuildableError",
     "StartedUpload",
     "UploadConflictError",
+    "claim_next_build",
     "delete_conversation_graph",
     "delete_upload",
     "fail_upload",
     "find_database_name",
+    "finish_build",
     "finish_ingest",
     "get_upload",
-    "ingest_in_progress",
+    "heartbeat_build",
+    "in_progress",
     "list_uploads",
+    "request_rebuild",
     "start_upload",
 ]
 
@@ -61,6 +73,11 @@ __all__ = [
 #: process that died, and holding the transcript past that would lock it for
 #: good.
 INGEST_LEASE = timedelta(hours=1)
+
+#: How long a ``building`` row holds its transcript after its last heartbeat.
+#: Several missed heartbeats, so a slow store write does not hand a live build
+#: to a second worker.
+BUILD_LEASE = timedelta(minutes=5)
 
 _COLUMNS = (
     s.conversation_upload.c.id,
@@ -74,6 +91,7 @@ _COLUMNS = (
     s.conversation_upload.c.uploaded_by,
     s.conversation_upload.c.uploaded_at,
     s.conversation_upload.c.graph_built_at,
+    s.conversation_upload.c.build_heartbeat_at,
 )
 
 
@@ -95,7 +113,7 @@ class StartedUpload:
 
 
 class UploadConflictError(Exception):
-    """The transcript is taken: it exists unasked-for, or is still ingesting."""
+    """The transcript is taken: it exists unasked-for, or is still in progress."""
 
     def __init__(
         self, database_name: str, conversation_id: str, *, in_progress: bool
@@ -105,15 +123,23 @@ class UploadConflictError(Exception):
         self.in_progress = in_progress
         super().__init__(
             f"Conversation {conversation_id!r} in {database_name!r} "
-            + ("is still ingesting." if in_progress else "already exists.")
+            + ("is still being processed." if in_progress else "already exists.")
         )
 
 
-def ingest_in_progress(upload: Mapping[str, Any]) -> bool:
-    """Whether *upload* is an attempt still inside its lease."""
-    if upload["status"] != ConversationUploadStatus.INGESTING.value:
-        return False
-    return bool(upload["uploaded_at"] > datetime.now(timezone.utc) - INGEST_LEASE)
+class NotBuildableError(Exception):
+    """The upload has no ingested turns to build a graph from."""
+
+
+def in_progress(upload: Mapping[str, Any]) -> bool:
+    """Whether *upload* is being ingested or built, by an attempt still alive."""
+    now = datetime.now(timezone.utc)
+    if upload["status"] == ConversationUploadStatus.INGESTING.value:
+        return bool(upload["uploaded_at"] > now - INGEST_LEASE)
+    if upload["status"] == ConversationUploadStatus.BUILDING.value:
+        heartbeat = upload["build_heartbeat_at"]
+        return heartbeat is not None and bool(heartbeat > now - BUILD_LEASE)
+    return False
 
 
 def _select_uploads() -> Any:
@@ -154,7 +180,7 @@ def start_upload(
 
     Raises :class:`UploadConflictError`, writing nothing, when the transcript
     is already in the scope and *replace* is false, or when it is still
-    ingesting. "Already in the scope" is an upload row or turns alone: a
+    ingesting or building. "Already in the scope" is an upload row or turns alone: a
     transcript ingested outside the app has no row, and uploading over it
     unasked would replace it just the same.
 
@@ -171,6 +197,7 @@ def start_upload(
         "error": None,
         "uploaded_by": uploaded_by,
         "graph_built_at": None,
+        "build_heartbeat_at": None,
     }
     with write_transaction():
         store().query_write(
@@ -198,7 +225,7 @@ def start_upload(
             existing = _lock_upload(database_id, conversation_id)
             upload_id = str(existing["id"])
             replacing = True
-            if ingest_in_progress(existing):
+            if in_progress(existing):
                 raise UploadConflictError(
                     database_name, conversation_id, in_progress=True
                 )
@@ -229,19 +256,33 @@ def _has_turns(database_id: str, conversation_id: str) -> bool:
     return bool(rows and rows[0]["found"])
 
 
+_ATTEMPT = (
+    s.conversation_upload.c.id,
+    s.conversation_upload.c.status,
+    s.conversation_upload.c.turns,
+    s.conversation_upload.c.uploaded_at,
+    s.conversation_upload.c.build_heartbeat_at,
+)
+
+
 def _lock_upload(database_id: str, conversation_id: str) -> dict[str, Any]:
     return store().query_read(
-        select(
-            s.conversation_upload.c.id,
-            s.conversation_upload.c.status,
-            s.conversation_upload.c.uploaded_at,
-        )
+        select(*_ATTEMPT)
         .where(
             s.conversation_upload.c.database_id == database_id,
             s.conversation_upload.c.conversation_id == conversation_id,
         )
         .with_for_update()
     )[0]
+
+
+def _lock_upload_by_id(upload_id: str) -> dict[str, Any] | None:
+    rows = store().query_read(
+        select(*_ATTEMPT)
+        .where(s.conversation_upload.c.id == upload_id)
+        .with_for_update()
+    )
+    return rows[0] if rows else None
 
 
 def _set_status(upload: Mapping[str, Any], **values: Any) -> dict[str, Any] | None:
@@ -285,6 +326,110 @@ def fail_upload(upload: Mapping[str, Any], *, error: str) -> dict[str, Any] | No
     )
 
 
+def claim_next_build() -> dict[str, Any] | None:
+    """Take the oldest upload waiting for its graph, as ``building``.
+
+    Waiting is ``ingested``, or ``building`` with a heartbeat past
+    :data:`BUILD_LEASE` -- a build whose worker died. ``SKIP LOCKED``, so two
+    workers never take the same row. Returns ``None`` when nothing waits.
+    """
+    stale = func.now() - BUILD_LEASE
+    upload = s.conversation_upload
+    waiting = (
+        select(upload.c.id)
+        .where(
+            (upload.c.status == ConversationUploadStatus.INGESTED.value)
+            | and_(
+                upload.c.status == ConversationUploadStatus.BUILDING.value,
+                func.coalesce(upload.c.build_heartbeat_at, upload.c.uploaded_at)
+                < stale,
+            )
+        )
+        .order_by(upload.c.uploaded_at, upload.c.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .scalar_subquery()
+    )
+    claimed = store().query_write(
+        update(upload)
+        .where(upload.c.id == waiting)
+        .values(
+            status=ConversationUploadStatus.BUILDING.value,
+            build_heartbeat_at=func.now(),
+            error=None,
+        )
+        .returning(upload.c.id)
+    )
+    return get_upload(str(claimed[0]["id"])) if claimed else None
+
+
+def heartbeat_build(upload: Mapping[str, Any]) -> bool:
+    """Mark *upload*'s build alive. ``False`` when it is no longer this build's."""
+    written = store().query_write(
+        update(s.conversation_upload)
+        .where(
+            s.conversation_upload.c.id == upload["id"],
+            s.conversation_upload.c.uploaded_at == upload["uploaded_at"],
+            s.conversation_upload.c.status == ConversationUploadStatus.BUILDING.value,
+        )
+        .values(build_heartbeat_at=func.now())
+        .returning(s.conversation_upload.c.id)
+    )
+    return bool(written)
+
+
+def finish_build(upload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Mark the graph built: graph retrieval answers from it from here on."""
+    return _set_status(
+        upload,
+        status=ConversationUploadStatus.READY.value,
+        error=None,
+        graph_built_at=func.now(),
+        build_heartbeat_at=None,
+    )
+
+
+def request_rebuild(upload_id: str) -> dict[str, Any] | None:
+    """Queue *upload_id*'s graph to be built again. ``None`` when there is no such upload.
+
+    Raises :class:`UploadConflictError` while it is being processed, and
+    :class:`NotBuildableError` when its ingest never finished: there are no
+    turns to build from, and the remedy is uploading it again. One already
+    waiting is left as it is.
+    """
+    with write_transaction():
+        locked = _lock_upload_by_id(upload_id)
+        current = get_upload(upload_id) if locked is not None else None
+        if locked is None or current is None:
+            return None
+        if in_progress(locked):
+            raise UploadConflictError(
+                current["database_name"], current["conversation_id"], in_progress=True
+            )
+        if locked["status"] == ConversationUploadStatus.INGESTED.value:
+            return current
+        # A failed ingest is the failed row without turns; a dead one is still
+        # ``ingesting``. Either way the turns may be partly written.
+        if (
+            locked["turns"] == 0
+            or locked["status"] == ConversationUploadStatus.INGESTING.value
+        ):
+            raise NotBuildableError(
+                f"Conversation {current['conversation_id']!r} has no ingested "
+                "turns to build from; upload it again with replace=true."
+            )
+        store().query_write(
+            update(s.conversation_upload)
+            .where(s.conversation_upload.c.id == upload_id)
+            .values(
+                status=ConversationUploadStatus.INGESTED.value,
+                error=None,
+                build_heartbeat_at=None,
+            )
+        )
+        return get_upload(upload_id)
+
+
 def get_upload(upload_id: str) -> dict[str, Any] | None:
     rows = store().query_read(
         _select_uploads().where(s.conversation_upload.c.id == upload_id)
@@ -326,7 +471,7 @@ def delete_upload(upload_id: str) -> DeletedUpload | None:
     """Delete an upload with its turns and graph, and its scope if now empty.
 
     Returns ``None`` when there is no such upload, and raises
-    :class:`UploadConflictError` while it is still ingesting. Rows only: the
+    :class:`UploadConflictError` while it is being processed. Rows only: the
     vectors are in another store that cannot join this transaction, so the
     caller clears them first, while this row still records what to clear.
     """
@@ -353,14 +498,10 @@ def delete_upload(upload_id: str) -> DeletedUpload | None:
     keep_scope = database[0]["connection"] is not None or _in_vault(database_name)
 
     with write_transaction():
-        locked = store().query_read(
-            select(s.conversation_upload.c.status, s.conversation_upload.c.uploaded_at)
-            .where(s.conversation_upload.c.id == upload_id)
-            .with_for_update()
-        )
-        if not locked:
+        locked = _lock_upload_by_id(upload_id)
+        if locked is None:
             return None
-        if ingest_in_progress(locked[0]):
+        if in_progress(locked):
             raise UploadConflictError(database_name, conversation_id, in_progress=True)
         for table in (s.conversation, s.conversation_node):
             store().query_write(

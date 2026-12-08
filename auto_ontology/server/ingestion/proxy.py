@@ -52,6 +52,19 @@ def trigger_semantic_compile() -> None:
         logger.exception("Failed to trigger semantic compile via %s", url)
 
 
+def trigger_conversation_graph_build() -> None:
+    """Ask the ingestion service to build the graphs waiting for it (best-effort).
+
+    The waiting builds are rows in the store, so a missed trigger only delays
+    them: the service also looks for them on a timer.
+    """
+    url = f"{_base_url()}/conversations/graph/build"
+    try:
+        httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
+    except Exception:
+        logger.exception("Failed to trigger a conversation graph build via %s", url)
+
+
 def is_semantic_compilation_running() -> bool:
     """Ask the ingestion service whether a compilation pass is executing right now.
 

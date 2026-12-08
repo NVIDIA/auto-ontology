@@ -21,6 +21,9 @@ are skipped there.
 what chat searches them from. A name that matches an existing database,
 ignoring case, attaches to it; anything else becomes a new scope named by the
 same rule a conversation id is. With no name given, the file's name is used.
+
+**The graph** is built after the upload returns, by the ingestion service: an
+``ingested`` upload is waiting for it, and the service is nudged to start.
 """
 
 from __future__ import annotations
@@ -40,7 +43,12 @@ from auto_ontology.conversations import (
     turns_from_sessions,
 )
 from auto_ontology.dal import conversation_uploads as uploads_dal
-from auto_ontology.dal.conversation_uploads import DeletedUpload, UploadConflictError
+from auto_ontology.dal.conversation_uploads import (
+    DeletedUpload,
+    NotBuildableError,
+    UploadConflictError,
+)
+from auto_ontology.server.ingestion import proxy as ingestion
 
 logger = logging.getLogger(__name__)
 
@@ -49,11 +57,13 @@ __all__ = [
     "ConversationExistsError",
     "IngestFailedError",
     "InvalidUploadError",
+    "NotBuildableError",
     "UploadInProgressError",
     "VectorCleanupError",
     "delete_conversation_upload",
     "name_from",
     "parse_transcript",
+    "rebuild_conversation_graph",
     "resolve_conversation_id",
     "resolve_scope",
     "upload_conversation",
@@ -91,14 +101,15 @@ class ConversationExistsError(Exception):
 
 
 class UploadInProgressError(Exception):
-    """The transcript is still ingesting, so it cannot be replaced or deleted."""
+    """The transcript is still ingesting or building, so it cannot be changed."""
 
     def __init__(self, database_name: str, conversation_id: str) -> None:
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
             f"Conversation {conversation_id!r} in {database_name!r} is still "
-            "ingesting. Try again once it has finished."
+            "being ingested or having its graph built. Try again once it has "
+            "finished."
         )
 
 
@@ -280,7 +291,24 @@ def upload_conversation(
         raise IngestFailedError(
             uploads_dal.fail_upload(upload, error=error) or upload
         ) from exc
-    return uploads_dal.finish_ingest(upload, turns=len(turns)) or upload
+    finished = uploads_dal.finish_ingest(upload, turns=len(turns)) or upload
+    ingestion.trigger_conversation_graph_build()
+    return finished
+
+
+def rebuild_conversation_graph(upload_id: str) -> dict[str, Any] | None:
+    """Queue an upload's graph to be built again. ``None`` when there is no such upload.
+
+    For a build that failed, or a graph built under settings since changed.
+    The turns are not touched: they are what the build reads.
+    """
+    try:
+        upload = uploads_dal.request_rebuild(upload_id)
+    except UploadConflictError as exc:
+        raise _conflict(exc) from exc
+    if upload is not None:
+        ingestion.trigger_conversation_graph_build()
+    return upload
 
 
 def _forget_graph(database_name: str, conversation_id: str) -> None:
@@ -310,7 +338,7 @@ def delete_conversation_upload(upload_id: str) -> DeletedUpload | None:
     upload = uploads_dal.get_upload(upload_id)
     if upload is None:
         return None
-    if uploads_dal.ingest_in_progress(upload):
+    if uploads_dal.in_progress(upload):
         raise UploadInProgressError(upload["database_name"], upload["conversation_id"])
     _forget_vectors(
         upload["database_name"], upload["conversation_id"], include_turns=True

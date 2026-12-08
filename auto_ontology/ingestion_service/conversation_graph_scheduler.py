@@ -1,0 +1,146 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Builds the graphs of uploaded conversations, one at a time.
+
+An upload returns once its turns are searchable; the graph over them is many
+model calls and tens of minutes, so it is built here instead. The queue is the
+``conversation_upload`` table (see :mod:`auto_ontology.dal.conversation_uploads`):
+an ``ingested`` row is waiting, and a pass takes them oldest first until none
+is left. A pass runs at startup, on a trigger from the API server after each
+upload or rebuild, and on a timer, so a missed trigger only delays a build.
+
+**One build at a time.** Builds run serially, never in parallel: each makes
+hundreds of model calls, and running several at once hits the endpoint's rate
+limit -- an evaluation saw 429s at eight in parallel -- which fails all of
+them rather than finishing any sooner.
+
+**Restarts.** While a build runs its row gets a heartbeat; a process that dies
+stops it, and once it is :data:`~auto_ontology.dal.conversation_uploads.BUILD_LEASE`
+old the next pass takes the row again. Nothing is resumed part way: a build
+replaces the transcript's whole graph and its vectors, so starting over is
+what makes a half-written one whole.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import Callable, Mapping
+from datetime import timedelta
+from typing import Any
+
+from auto_ontology.dal import conversation_uploads as uploads_dal
+from auto_ontology.ingestion_service.scheduler import IntervalScheduler
+
+logger = logging.getLogger(__name__)
+
+#: How often a pass looks for waiting builds without being asked. Only a
+#: backstop for a trigger that did not arrive.
+GRAPH_POLL_INTERVAL = timedelta(minutes=10)
+
+#: Well inside the lease, so a slow write or two cannot let it lapse.
+HEARTBEAT_INTERVAL = timedelta(minutes=1)
+
+#: Stored with a failed build, as with a failed ingest.
+_MAX_ERROR_CHARS = 500
+
+Build = Callable[[Mapping[str, Any]], None]
+
+
+def build_graph(upload: Mapping[str, Any]) -> None:
+    """Build one uploaded transcript's graph, replacing any it had."""
+    from auto_ontology.conversations.semantic.pipeline import (
+        populate_conversation_graph,
+    )
+
+    populate_conversation_graph(
+        database_name=upload["database_name"],
+        conversation_id=upload["conversation_id"],
+        # A build that died part way may have left some of its vectors;
+        # starting from none is what makes this one complete.
+        reset_vectors=True,
+    )
+
+
+class ConversationGraphScheduler(IntervalScheduler):
+    """Drains the queue of conversation graphs waiting to be built."""
+
+    name = "conversation-graph"
+
+    def __init__(
+        self,
+        interval: timedelta = GRAPH_POLL_INTERVAL,
+        *,
+        heartbeat: timedelta = HEARTBEAT_INTERVAL,
+        build: Build = build_graph,
+    ) -> None:
+        super().__init__(interval)
+        self._heartbeat = heartbeat.total_seconds()
+        self._build = build
+
+    async def stop(self) -> None:
+        """Stop without waiting for a build in flight.
+
+        A build runs for tens of minutes in a thread that cannot be
+        interrupted, and waiting for it would hold shutdown just as long. Its
+        heartbeat stops with this task, so the next process takes it again.
+        """
+        self._stop.set()
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+
+    async def _run_once(self) -> None:
+        built = failed = 0
+        started = time.monotonic()
+        while not self.aborting and not self._stop.is_set():
+            upload = await asyncio.to_thread(uploads_dal.claim_next_build)
+            if upload is None:
+                break
+            if await self._build_one(upload):
+                built += 1
+            else:
+                failed += 1
+        if built or failed:
+            logger.info(
+                "%s: %d graph(s) built, %d failed in %.1fs",
+                self.name,
+                built,
+                failed,
+                time.monotonic() - started,
+            )
+
+    async def _build_one(self, upload: Mapping[str, Any]) -> bool:
+        """Build *upload*'s graph and record how it went. Returns whether it did."""
+        label = f"{upload['database_name']}/{upload['conversation_id']}"
+        logger.info("%s: building %s", self.name, label)
+        work = asyncio.ensure_future(asyncio.to_thread(self._build, upload))
+        try:
+            while not (await asyncio.wait({work}, timeout=self._heartbeat))[0]:
+                await self._beat(upload)
+            work.result()
+        except Exception as exc:
+            logger.exception("%s: building %s failed", self.name, label)
+            error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
+            await asyncio.to_thread(uploads_dal.fail_upload, upload, error=error)
+            return False
+        await asyncio.to_thread(uploads_dal.finish_build, upload)
+        logger.info("%s: built %s", self.name, label)
+        return True
+
+    async def _beat(self, upload: Mapping[str, Any]) -> None:
+        # A missed beat is not a failed build: the lease outlasts several.
+        try:
+            await asyncio.to_thread(uploads_dal.heartbeat_build, upload)
+        except Exception:
+            logger.warning(
+                "%s: could not record a heartbeat for upload %s",
+                self.name,
+                upload["id"],
+                exc_info=True,
+            )

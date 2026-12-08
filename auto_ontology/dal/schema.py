@@ -459,9 +459,10 @@ class ConversationUploadStatus(StrEnum):
     """Where an uploaded transcript is on its way to being searchable.
 
     ``ingested`` means the turns and their vectors are written and turn search
-    already answers from them; ``building`` and ``ready`` are the graph pass
-    that follows. ``failed`` keeps the row, with ``error``, so the upload can
-    be seen and retried rather than vanishing.
+    already answers from them; it is also the graph build's queue, which takes
+    the oldest such row to ``building`` and then ``ready``. ``failed`` keeps
+    the row, with ``error``, so the upload can be seen and retried rather than
+    vanishing; a failed build is the one with turns.
     """
 
     INGESTING = "ingesting"
@@ -510,6 +511,11 @@ conversation_upload = Table(
         server_default=func.now(),
     ),
     Column("graph_built_at", DateTime(timezone=True), nullable=True),
+    # Refreshed by the worker while it builds the graph. A ``building`` row
+    # whose heartbeat stopped was left by a process that died, and is taken
+    # again; the build runs for tens of minutes, so its start time cannot say
+    # that soon enough.
+    Column("build_heartbeat_at", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)

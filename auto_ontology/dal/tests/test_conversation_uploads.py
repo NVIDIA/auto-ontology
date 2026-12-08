@@ -286,13 +286,152 @@ def test_status_moves_to_ingested_or_failed(scope: str) -> None:
 
 def test_only_a_live_ingesting_attempt_is_in_progress(scope: str) -> None:
     upload = _start(scope)
-    assert dal.ingest_in_progress(upload)
-    assert not dal.ingest_in_progress(
+    assert dal.in_progress(upload)
+    assert not dal.in_progress(
         _backdate(upload, dal.INGEST_LEASE + timedelta(minutes=1))
     )
-    assert not dal.ingest_in_progress(
-        dal.finish_ingest(dal.get_upload(upload["id"]), turns=1)
+    assert not dal.in_progress(dal.finish_ingest(dal.get_upload(upload["id"]), turns=1))
+
+
+# -- the graph build queue ----------------------------------------------------
+
+#: Far enough back that the test's rows are the oldest waiting, whatever else
+#: the database holds: the queue is global, oldest first.
+_LONG_AGO = timedelta(days=10_000)
+
+
+def _waiting(scope: str, conversation_id: str = "c1", *, age: int = 0) -> dict:
+    """An ingested upload, older than anything else in the queue by *age* days."""
+    return _backdate(_ingested(scope, conversation_id), _LONG_AGO + timedelta(days=age))
+
+
+def _claim() -> dict:
+    claimed = dal.claim_next_build()
+    assert claimed is not None
+    return claimed
+
+
+def _lapse(upload: dict) -> dict:
+    store().query_write(
+        s.conversation_upload.update()
+        .where(s.conversation_upload.c.id == upload["id"])
+        .values(build_heartbeat_at=func.now() - dal.BUILD_LEASE - timedelta(minutes=1))
     )
+    return dal.get_upload(upload["id"])
+
+
+def test_the_oldest_waiting_upload_is_claimed_first_as_building(scope: str) -> None:
+    newer = _waiting(scope, "c1")
+    older = _waiting(scope, "c2", age=1)
+
+    first = _claim()
+    second = _claim()
+
+    assert [first["id"], second["id"]] == [older["id"], newer["id"]]
+    assert first["status"] == "building"
+    assert first["build_heartbeat_at"] is not None
+    assert dal.in_progress(first)
+
+
+def test_a_build_is_claimed_again_only_once_its_heartbeat_lapses(scope: str) -> None:
+    upload = _waiting(scope)
+    building = _claim()
+    assert building["id"] == upload["id"]
+
+    again = dal.claim_next_build()
+    assert again is None or again["id"] != upload["id"]
+
+    assert not dal.in_progress(_lapse(building))
+    assert _claim()["id"] == upload["id"]
+
+
+def test_a_heartbeat_belongs_to_the_attempt_it_was_claimed_for(scope: str) -> None:
+    _waiting(scope)
+    building = _claim()
+
+    assert dal.heartbeat_build(building)
+    taken_over = _backdate(building, timedelta(seconds=1))
+    assert not dal.heartbeat_build(building)
+    assert dal.heartbeat_build(taken_over)
+
+
+def test_a_finished_build_is_ready(scope: str) -> None:
+    _waiting(scope)
+
+    ready = dal.finish_build(_claim())
+
+    assert ready["status"] == "ready"
+    assert ready["graph_built_at"] is not None
+    assert ready["build_heartbeat_at"] is None
+    assert not dal.in_progress(ready)
+
+
+def test_a_build_in_progress_holds_the_transcript(scope: str) -> None:
+    _waiting(scope)
+    building = _claim()
+
+    with pytest.raises(dal.UploadConflictError) as replaced:
+        _started(scope, file_name="new.json", replace=True)
+    with pytest.raises(dal.UploadConflictError) as deleted:
+        dal.delete_upload(building["id"])
+
+    assert replaced.value.in_progress and deleted.value.in_progress
+
+
+# -- rebuild ------------------------------------------------------------------
+
+
+def test_a_built_graph_can_be_queued_again(scope: str) -> None:
+    _waiting(scope)
+    ready = dal.finish_build(_claim())
+
+    queued = dal.request_rebuild(ready["id"])
+
+    assert queued["status"] == "ingested"
+    assert queued["graph_built_at"] == ready["graph_built_at"]
+
+
+def test_a_failed_build_is_queued_again_without_its_error(scope: str) -> None:
+    _waiting(scope)
+    failed = dal.fail_upload(_claim(), error="429 Too Many Requests")
+
+    queued = dal.request_rebuild(failed["id"])
+
+    assert (queued["status"], queued["error"], queued["turns"]) == ("ingested", None, 1)
+
+
+def test_a_build_left_by_a_dead_worker_can_be_queued_again(scope: str) -> None:
+    _waiting(scope)
+    dead = _lapse(_claim())
+
+    assert dal.request_rebuild(dead["id"])["status"] == "ingested"
+
+
+def test_a_failed_ingest_has_nothing_to_rebuild(scope: str) -> None:
+    failed = dal.fail_upload(_start(scope), error="embedding endpoint down")
+
+    with pytest.raises(dal.NotBuildableError, match="upload it again"):
+        dal.request_rebuild(failed["id"])
+
+    assert dal.get_upload(failed["id"])["status"] == "failed"
+
+
+def test_a_live_build_is_not_rebuilt(scope: str) -> None:
+    _waiting(scope)
+    building = _claim()
+
+    with pytest.raises(dal.UploadConflictError):
+        dal.request_rebuild(building["id"])
+
+
+def test_a_waiting_upload_is_left_as_it_is(scope: str) -> None:
+    upload = _ingested(scope)
+
+    assert dal.request_rebuild(upload["id"]) == upload
+
+
+def test_rebuilding_a_missing_upload_returns_none() -> None:
+    assert dal.request_rebuild(str(uuid.uuid4())) is None
 
 
 def test_uploads_are_listed_newest_first(scope: str) -> None:
