@@ -164,6 +164,31 @@ def test_result_without_a_database_reports_none(
     assert events[-1]["target_db"] is None
 
 
+def test_an_unanswered_run_reports_no_database(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored database marks a turn as answered; an explanation of why the
+    question could not be answered is not one."""
+
+    events = _run(
+        main,
+        monkeypatch,
+        [
+            {
+                "react_sql_agent": {
+                    "path_state": {
+                        "target_db": "sales",
+                        "unconstructable_explanation": "No table holds refunds.",
+                    }
+                }
+            },
+        ],
+    )
+
+    assert events[-1]["type"] == "result"
+    assert events[-1]["target_db"] is None
+
+
 def test_generator_iterates_lazily(
     main: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -202,6 +202,7 @@ class ReactSQLAgent(BaseAgent):
             path_state["relevant_tables"] = tables_in_database(
                 path_state["relevant_tables"], ctx.submitted_database
             )
+            path_state["target_db"] = ctx.submitted_database
         path_state["sql_code"] = submission.sql
         analyses_used = custom_analyses_used(ctx, submission.sql, dialect)
         if answer_synthesis_enabled():

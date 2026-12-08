@@ -279,10 +279,15 @@ def stream_agent_response(
         logger.debug("Final answer (%.2fs):\n%s", elapsed, answer)
         # Read from the final state rather than the request: without a
         # requested database, routing picks one while the run is under way.
+        # A run that ended without an answer reports none, so a stored
+        # database marks an answered turn.
+        answered = not final_path_state.get("unconstructable_explanation")
         yield {
             "type": "result",
             "answer": answer,
-            "target_db": final_path_state.get("target_db") or None,
+            "target_db": (final_path_state.get("target_db") or None)
+            if answered
+            else None,
         }
 
     except Exception as exc:
