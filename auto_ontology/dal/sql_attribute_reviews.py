@@ -113,6 +113,14 @@ def lock_review_target(attr_id: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+def review_exists(attr_id: str) -> bool:
+    """Whether *attr_id* has a review; read under :func:`lock_review_target`."""
+    rows = store().query_read(
+        select(literal(1)).where(_review.c.attribute_id == attr_id)
+    )
+    return bool(rows)
+
+
 def record_review(
     attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]
 ) -> None:

@@ -230,6 +230,7 @@
     "mark_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
     "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]) -> None",
     "record_unreviewable": "(attr_id: str, expression: str, database_id: str, database_name: str) -> bool",
+    "review_exists": "(attr_id: str) -> bool",
     "review_sources": "(attr_id: str, expression: str) -> list[tuple[str, str | None]]",
     "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
     "type_family": "(data_type: sqlalchemy.sql.elements.ColumnElement[str]) -> sqlalchemy.sql.elements.ColumnElement[str]",

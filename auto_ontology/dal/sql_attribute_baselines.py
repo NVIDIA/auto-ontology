@@ -17,6 +17,7 @@ from auto_ontology.dal.sql_attribute_reviews import (
     lock_review_target,
     record_review,
     record_unreviewable,
+    review_exists,
     review_sources,
     untracked_certified,
     untracked_certified_by_id,
@@ -185,6 +186,10 @@ def _backfill_one(
             locked = lock_review_target(attr_id)
             if locked is None or locked["expression"] != expression:
                 return "skipped"
+            # A review written since discovery is newer than this baseline,
+            # and replacing it would clear a flag a refresh just set.
+            if review_exists(attr_id):
+                return None
             record_review(
                 attr_id, expression, query.get_tables_ids(), query.get_column_ids()
             )

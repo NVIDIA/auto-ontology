@@ -35,7 +35,7 @@ from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_all_tables_without_term
 from auto_ontology.dal.model_interchange import fetch_export_rows
-from auto_ontology.dal import reset
+from auto_ontology.dal import reset, sql_attribute_baselines
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
 from auto_ontology.dal.sql_attributes import get_full_sql_attribute_by_id
@@ -522,6 +522,57 @@ def test_a_refresh_that_adds_the_missing_table_baselines_untracked_sql(
         "orders",
         "added",
     }
+
+
+def test_a_stale_baseline_candidate_keeps_a_review_written_meanwhile(
+    world: ReviewWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None,
+        path,
+        "shop",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, amount INTEGER);
+        INSERT INTO orders VALUES (1, 10), (2, 20);
+    """,
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    attr_id = world.create(
+        shop, "orders", "Large", "SELECT COUNT(*) FROM orders WHERE amount > 15"
+    )
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id == attr_id)
+        .values(certified=True)
+    )
+    # What an overlapping refresh discovered before this one baselined it.
+    stale = sql_attribute_baselines.untracked_certified(shop.database_name)
+    assert [row["id"] for row in stale] == [attr_id]
+    with sqlite3.connect(path) as db:
+        db.executescript(
+            """
+            CREATE TABLE new_orders (id INTEGER PRIMARY KEY, amount TEXT);
+            INSERT INTO new_orders SELECT * FROM orders;
+            DROP TABLE orders;
+            ALTER TABLE new_orders RENAME TO orders;
+        """
+        )
+    ingest_catalog(shop)
+    assert _status(attr_id) == "incompatible"
+    flagged = _last_review(attr_id)
+
+    monkeypatch.setattr(
+        sql_attribute_baselines, "untracked_certified", lambda _name: stale
+    )
+    result = sql_attribute_baselines.backfill_reviews(
+        shop.database_name, flag_invalid=True
+    )
+
+    assert attr_id not in result["recorded"]
+    assert _last_review(attr_id) == flagged
+    assert _status(attr_id) == "incompatible"
 
 
 def test_a_refresh_that_drops_the_table_of_deferred_sql_still_flags_it(
