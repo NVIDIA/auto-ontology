@@ -196,6 +196,20 @@ def test_pgvector_is_untouched_when_nothing_embeds(upserts: list) -> None:
     get_vdb.assert_not_called()
 
 
+def test_partial_embedding_skips_reset_to_preserve_previous_vectors(
+    upserts: list,
+) -> None:
+    """#967: A partially refused chunk must not wipe the conversation's existing vectors."""
+    vdb = _FakeVdb(written=1)
+    two_row_chunk = pd.DataFrame([{"text": "t1"}, {"text": "t2"}])
+    with _embedding([two_row_chunk], vdb, records=("r1",)):
+        written = run_conversation_ingest(_conversation(2), database_name="beam_42")
+
+    assert written == 1
+    assert vdb.cleared == []
+    assert vdb.upserts == [True]
+
+
 def test_a_blank_database_name_is_refused(upserts: list) -> None:
     with pytest.raises(ValueError, match="database_name"):
         run_conversation_ingest(_conversation(1), database_name="   ")
