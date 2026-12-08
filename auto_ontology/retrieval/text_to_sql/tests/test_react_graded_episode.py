@@ -168,6 +168,34 @@ def test_a_wrong_grade_sends_the_model_to_the_user_before_the_next_guess(
     assert result.reason == "submitted"
 
 
+def test_the_caller_can_hold_a_submission_back_without_grading_it(
+    ctx: ToolContext,
+) -> None:
+    held = {"left": 1}
+
+    def refusal() -> str | None:
+        if held["left"]:
+            held["left"] -= 1
+            return "Not submitted: ask first."
+        return None
+
+    ctx.submit_refusal = refusal
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=RIGHT_SQL, response="x")),
+            _reply(call("submit", "2", sql=RIGHT_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert _observations(result)[0] == "Not submitted: ask first."
+    assert grader.graded == [RIGHT_SQL]
+    assert result.reason == "submitted"
+
+
 def test_a_query_graded_wrong_is_not_sent_again(ctx: ToolContext) -> None:
     grader = Grader(
         [

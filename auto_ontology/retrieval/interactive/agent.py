@@ -57,7 +57,8 @@ class InteractiveHooks:
     ``submit_sql`` receives the SQL to grade and replies with a
     :class:`SubmitOutcome`; ``ask_user`` receives a question and returns the
     user's reply. ``cost_status``, ``can_ask`` and ``can_run_queries`` read the
-    budget, fresh on each call.
+    budget, fresh on each call. ``submit_refusal`` says why a submission should
+    not be graded yet, or ``None`` to grade it.
     """
 
     ask_user: Callable[[str], str]
@@ -65,6 +66,7 @@ class InteractiveHooks:
     cost_status: Callable[[], str | None] | None = None
     can_ask: Callable[[], bool] | None = None
     can_run_queries: Callable[[], bool] | None = None
+    submit_refusal: Callable[[], str | None] | None = None
 
 
 @dataclass
@@ -124,6 +126,7 @@ def run_interactive_task(
         can_ask=hooks.can_ask,
         cost_status=hooks.cost_status,
         can_run_queries=hooks.can_run_queries,
+        submit_refusal=hooks.submit_refusal,
         max_tool_calls=task.max_tool_calls,
     )
     submitted: list[str] = []

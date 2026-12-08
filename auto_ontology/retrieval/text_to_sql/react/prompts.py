@@ -408,9 +408,11 @@ submit, the task ends.
 Before you ask anything:
 {lookups}\
 - Ask the user only what the lookups leave open: which of several meanings is \
-intended, a threshold, formula or filter that nothing defines. A term a lookup \
-defines is settled; do not ask about it, and never name tables or columns in a \
-question.
+intended, a threshold, formula or filter that nothing defines. A definition \
+settles its term only when it fits the data: when several columns could each \
+answer a term, or a definition does not match what the columns store, the \
+term is ambiguous -- ask which is meant. Describe each candidate by what it \
+means, in business words, never by table or column name.
 {ask_lines}\
 Then the query:
 - run_sql only for what you cannot know otherwise: stored values, a join's grain, \

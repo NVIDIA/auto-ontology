@@ -378,6 +378,8 @@ def _graded(
             "submission.",
             None,
         )
+    if ctx.submit_refusal is not None and (refusal := ctx.submit_refusal()):
+        return refusal, None
     outcome = ctx.submit_sql(submission)
     if outcome.status in (SubmitStatus.PASSED, SubmitStatus.UNAFFORDABLE):
         return outcome.message or observation, submission
