@@ -194,6 +194,38 @@ def _count(vdb: Any) -> int:
         ).fetchone()[0]
 
 
+def _snapshot(vdb: Any) -> list[tuple[str, str, str]]:
+    with psycopg.connect(vdb.connection_string) as conn:
+        return conn.execute(
+            f"SELECT langchain_metadata ->> 'id', content, embedding::text "
+            f"FROM vdb.{vdb.collection_name} "
+            "ORDER BY langchain_metadata ->> 'id'"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("upsert", [False, True])
+def test_a_failed_copy_chunk_rolls_back_the_whole_write(vdb: Any, upsert: bool) -> None:
+    """A later failing chunk must undo earlier chunks in the same write."""
+    vdb.create_index()
+    if upsert:
+        vdb.run(to_vdb_records([_turn("existing", "c1", 0)]), upsert=True)
+    before = _snapshot(vdb)
+
+    good = _turn("existing" if upsert else "new", "c1", 1)
+    bad = _turn("bad", "c1", 0)
+    bad["metadata"]["embedding"] = [1.0]
+
+    # The first chunk is valid. The second fails while COPY is writing it.
+    with pytest.raises(psycopg.Error):
+        vdb.write_to_index(
+            to_vdb_records([good, bad]),
+            batch_size=1,
+            upsert=upsert,
+        )
+
+    assert _snapshot(vdb) == before
+
+
 def test_an_upsert_replaces_the_vector_rather_than_adding_a_copy(vdb: Any) -> None:
     vdb.run(to_vdb_records([_turn("t1", "c1", 0)]), upsert=True)
     vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
