@@ -51,7 +51,7 @@ def kumo_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["run"] = question
         seen["organization"] = organization
         seen["origins"] = origins
-        return PREDICTED
+        return seen.get("result_response", PREDICTED)
 
     monkeypatch.setattr(kumo, "PredictionContext", _Built)
     monkeypatch.setattr(kumo, "build_prediction_context", build)
@@ -271,8 +271,49 @@ def test_the_prediction_is_the_final_response(monkeypatch: pytest.MonkeyPatch) -
 
     assert result["decision"] == "predicted"
     assert result["path_state"]["final_response"] == PREDICTED
+    assert result["path_state"]["target_db"] == "shop"
     assert result["messages"][-1].content == PREDICTED["response"]
     assert pipeline.route_react(result) is None
+
+
+def test_a_failed_prediction_is_not_an_answer(kumo_calls: dict[str, Any]) -> None:
+    failed = {**PREDICTED, "response": "Prediction could not be completed."}
+    kumo_calls["result_response"] = {**failed, "answered": False}
+
+    _observation, prediction = predict(_ctx(seen_tables={"t1": CUSTOMERS}))
+
+    assert prediction == Prediction(failed, answered=False)
+
+
+def test_a_prediction_that_raised_is_not_an_answer(
+    kumo_calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("kumo down")
+
+    monkeypatch.setattr(kumo, "run_prediction", boom)
+
+    _observation, prediction = predict(_ctx(seen_tables={"t1": CUSTOMERS}))
+
+    assert prediction is not None
+    assert prediction.answered is False
+    assert "answered" not in prediction.response
+
+
+def test_an_unanswered_prediction_records_no_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored database marks a turn as answered; a prediction that only
+    explains why it failed is not one."""
+
+    prediction = Prediction(PREDICTED, answered=False)
+    episode = EpisodeResult(None, "predicted", 2, [], prediction=prediction)
+    monkeypatch.setattr(agent_module, "run_episode", lambda *a, **k: episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state(prediction_override=True))
+
+    assert result["decision"] == "predicted"
+    assert result["path_state"]["target_db"] is None
 
 
 def test_a_refusal_explains_an_unanswered_episode(

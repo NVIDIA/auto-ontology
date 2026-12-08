@@ -32,9 +32,14 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Prediction:
-    """A KumoRFM answer, in the final-response shape the client renders."""
+    """A KumoRFM answer, in the final-response shape the client renders.
+
+    ``answered`` is false when the response only explains why KumoRFM could
+    not produce a prediction.
+    """
 
     response: dict[str, Any]
+    answered: bool = True
 
 
 def _pql_tables(pql: str) -> set[str]:
@@ -249,5 +254,8 @@ def predict(
             "sql_columns": [],
             "custom_analyses_used": [],
             "sql_response_from_db": None,
+            "answered": False,
         }
-    return "Prediction complete.", Prediction(response)
+    answered = response.get("answered", True)
+    response = {k: v for k, v in response.items() if k != "answered"}
+    return "Prediction complete.", Prediction(response, answered=answered)

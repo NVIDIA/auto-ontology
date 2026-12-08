@@ -163,6 +163,8 @@ class ReactSQLAgent(BaseAgent):
                 "custom_analyses_used": custom_analyses_used(ctx, None, dialect),
             }
             path_state["final_response"] = response
+            if not result.prediction.answered:
+                path_state["target_db"] = None
             return {
                 "decision": "predicted",
                 "messages": list(state.get("messages") or [])
