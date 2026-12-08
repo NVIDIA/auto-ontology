@@ -859,6 +859,9 @@ class TableSemanticFk(ApiModel):
     hit's retriever distance, ``join_verified`` whether joining the two
     columns returned a row, and ``rationale`` the model's stated reason. Each
     is ``None`` when it was not measured or the edge predates them.
+    ``verified`` is whether the data backs the edge: false for ``llm_pick``,
+    ``meaning_judged`` and an edge with no method, whose join routes the SQL
+    agent is shown as unverified.
     """
 
     source_table_id: str
@@ -878,6 +881,7 @@ class TableSemanticFk(ApiModel):
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    verified: bool = False
 
 
 class TableExplorationDetails(ApiModel):

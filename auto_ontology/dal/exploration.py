@@ -30,6 +30,7 @@ from sqlalchemy import and_, case, func, literal, or_, select
 
 from auto_ontology.catalog.constants import Edges, Labels
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.attributes import semantic_fk_is_verified
 
 # Private on purpose, and imported across modules on purpose: these are the one
 # definition of a table's column/sql/term counts, and the SQL shared them the
@@ -524,7 +525,9 @@ def _fetch_table_semantic_fks(
     An edge runs from a source column to the column owning the referenced
     attribute. Both ends must be visible; outgoing edges come first, then by
     name, capped at :data:`_MAX_TABLE_SEMANTIC_FKS`. The evidence fields are
-    ``None`` for an edge written before they were recorded.
+    ``None`` for an edge written before they were recorded. ``verified`` is
+    :func:`semantic_fk_is_verified` of the method, the same judgement join
+    routes shown to the SQL agent are marked by.
     """
     fk = s.column__semantic_fk
     source_column = s.catalog_column.alias("sfk_source_column")
@@ -588,7 +591,14 @@ def _fetch_table_semantic_fks(
             source_table.c.id.in_(table_filter), target_table.c.id.in_(table_filter)
         )
     return [
-        {key: value for key, value in dict(row).items() if key != "direction_rank"}
+        {
+            **{
+                key: value
+                for key, value in dict(row).items()
+                if key != "direction_rank"
+            },
+            "verified": semantic_fk_is_verified(row["method"]),
+        }
         for row in store().query_read(statement)
     ]
 

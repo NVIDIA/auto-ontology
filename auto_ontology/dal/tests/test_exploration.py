@@ -494,9 +494,25 @@ def test_table_details_lists_semantic_fks_both_ways_with_evidence(world) -> None
         "vector_distance": 0.2,
         "join_verified": True,
         "rationale": "named after the customer key",
+        "verified": True,
     }
     assert outgoing["semantic_fks"] == [expected]
     assert incoming["semantic_fks"] == [expected]
+
+
+def test_table_details_mark_a_semantic_fk_picked_by_name_unverified(world) -> None:
+    attribute = _customer_reference(world)
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(s.column__semantic_fk.c.attribute_id == attribute)
+        .values(method="llm_pick")
+    )
+    try:
+        details = e.fetch_table_exploration_details(world.tables["orders"])
+    finally:
+        _drop_attribute(attribute)
+
+    assert [fk["verified"] for fk in details["semantic_fks"]] == [False]
 
 
 def test_table_details_hide_a_semantic_fk_into_an_out_of_zone_table(world) -> None:

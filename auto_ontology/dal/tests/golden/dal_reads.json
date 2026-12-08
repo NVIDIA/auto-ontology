@@ -6746,7 +6746,8 @@
           "target_table_id": "<table:pagila.public.film>",
           "target_table_name": "film",
           "use_in_join_paths": true,
-          "vector_distance": null
+          "vector_distance": null,
+          "verified": false
         }
       ],
       "terms": [
