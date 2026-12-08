@@ -165,6 +165,8 @@ class ReactSQLAgent(BaseAgent):
             path_state["final_response"] = response
             if not result.prediction.answered:
                 path_state["target_db"] = None
+            elif result.prediction.database:
+                path_state["target_db"] = result.prediction.database
             return {
                 "decision": "predicted",
                 "messages": list(state.get("messages") or [])
