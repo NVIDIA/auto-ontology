@@ -263,6 +263,59 @@ export const settingsSemanticInput = {
 	failedToDeletePrompt: 'Failed to delete custom prompt.',
 };
 
+export const settingsPii = {
+	title: 'PII Settings',
+	description:
+		'When enabled, ingest classifies catalog columns and attaches the shared PII tag. Turn it off to skip that step; existing tags are left in place.',
+	detectionLabel: 'PII Detection',
+	detectionAriaLabel: 'PII Detection',
+	enabledDescription: 'On — ingest classifies columns and tags PII.',
+	disabledDescription: 'Off — ingest skips PII classification.',
+	enabledMessage: 'PII detection enabled — applies from the next ingest.',
+	disabledMessage: 'PII detection disabled — ingest will skip PII classification.',
+	failedToUpdate: 'Failed to update PII detection. Please try again.',
+};
+
+export const settingsSemanticCompilation = {
+	title: 'Semantic Compilation',
+	description:
+		'When enabled, the ingestion service compiles the semantic layer for every connected database on startup and once every 24 hours. Enabling it also triggers a compilation run immediately.',
+	connectDataSource: 'Please connect any data source',
+	running: 'Semantic compilation is running',
+	failed: 'Semantic compilation failed',
+	ready: 'Semantic compilation is ready',
+	lastAttempt: 'Last attempt: {date}',
+	lastCompilation: 'Last semantic compilation: {date}',
+	runningTitle: 'Semantic Compilation Is Running',
+	failedTitle: 'Semantic Compilation Failed',
+	readyTitle: 'Semantic Compilation Is Ready',
+	enableHint: 'You can enable the semantic compilation',
+	probingLabel: 'Distinct Value Scanning',
+	probingAriaLabel: 'Distinct Value Scanning',
+	probingEnabledDescription:
+		'Scans low-cardinality text columns for their full value set, so rare categories are captured too.',
+	probingDisabledDescription: 'Off — columns keep only the values seen in each table’s row sample.',
+	enableLabel: 'Enable Semantic Compilation',
+	enableAriaLabel: 'Enable Semantic Compilation',
+	enabledDescription: 'Running on the 24h schedule.',
+	disabledDescription: 'Currently off.',
+	resetLabel: 'Reset Semantic Layer',
+	resetDescription: 'Deletes the semantic layer for every database, and rebuild it from scratch.',
+	resetButton: 'Reset',
+	resetTitle: 'Reset Semantic Layer',
+	resetMessage: 'This deletes the semantic layer and a rebuild will be triggered.',
+	resetStarted: 'Semantic layer reset started — it runs in the background.',
+	enabledMessage: 'Semantic compilation enabled — a compilation run has been triggered.',
+	disabledMessage: 'Semantic compilation disabled.',
+	probingEnabledMessage:
+		'Distinct value scanning enabled — applies from the next compilation run.',
+	probingDisabledMessage:
+		'Distinct value scanning disabled — applies from the next compilation run.',
+	failedToUpdate: 'Failed to update semantic compilation. Please try again.',
+	failedToUpdateProbing: 'Failed to update distinct value scanning. Please try again.',
+	failedToReset: 'Failed to reset the semantic layer. Please try again.',
+};
+
 /**
  * The kinds a global search can hit, in the singular: used as a result's
  * label, and as the name of a kind in a filter.
@@ -467,6 +520,8 @@ export const dictionaries = {
 		settingsUsers,
 		settingsZones,
 		settingsSemanticInput,
+		settingsPii,
+		settingsSemanticCompilation,
 	},
 } as const;
 
