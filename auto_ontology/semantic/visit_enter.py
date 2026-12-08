@@ -62,6 +62,7 @@ from auto_ontology.server.sql_attributes.service import (
     create_sql_attribute,
 )
 from auto_ontology.utils.sql_identifiers import quoted_identifier
+from auto_ontology.utils.sql_limits import with_row_limit
 
 if TYPE_CHECKING:
     from auto_ontology.connectors.base import SQLDatabase
@@ -399,13 +400,23 @@ def _distinct_values_if_low_cardinality(
     most-common-values behaviour. The ``LIMIT`` keeps the probe cheap even on
     huge, high-cardinality columns (the scan stops after cap + 1 distinct rows).
     """
-    quoted = quoted_identifier(col_name, getattr(connector, "dialect", None))
+    dialect = getattr(connector, "dialect", None)
+    quoted = quoted_identifier(col_name, dialect)
+    # Built outside the ``try``: a query sqlglot cannot rewrite says nothing
+    # about the warehouse, so it must not reach the sampling breaker.
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT DISTINCT {quoted} FROM {qualified} "
-            f"WHERE {quoted} IS NOT NULL LIMIT {cap + 1}",
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL",
+            cap + 1,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Distinct-value probe on %s.%s skipped: %s", qualified, col_name, exc
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         # Falling back to the row sample's top-N is a fine outcome, but a probe
         # that times out is not free: it is a full column scan per text column,
@@ -444,14 +455,26 @@ def probe_ascending_distinct_values(
     """
     if _sampling_breaker.is_open(connector):
         return None
-    quoted = quoted_identifier(column_name, getattr(connector, "dialect", None))
+    dialect = getattr(connector, "dialect", None)
+    quoted = quoted_identifier(column_name, dialect)
     qualified = connector.qualify(schema_name, table_name)
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL "
-            f"ORDER BY {quoted} LIMIT {KEY_DISTINCT_VALUES_LIMIT}",
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} "
+            f"WHERE {quoted} IS NOT NULL ORDER BY {quoted}",
+            KEY_DISTINCT_VALUES_LIMIT,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Ascending distinct-value probe on %s.%s skipped: %s",
+            qualified,
+            column_name,
+            exc,
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -497,6 +520,43 @@ def _store_key_distinct_values(
         if probed:
             values[column_name] = probed
     store_column_distinct_values(table["id"], values)
+
+
+def _catalog_names_by_label(
+    labels: Sequence[Any], catalog_names: Sequence[str]
+) -> dict[Any, str]:
+    """Map the sample frame's column labels to the table's catalog column names.
+
+    A driver may return result labels in another case than the catalog holds,
+    while everything profiling stores or returns is matched on the catalog
+    name. In order: a label equal to a catalog name is that column; otherwise
+    a label whose case-folded form equals the case-folded name of exactly one
+    catalog column is that column. A label left without a column, or sharing
+    one with another label, is absent from the result and is not profiled.
+    """
+    names = set(catalog_names)
+    names_by_folded: dict[str, list[str]] = defaultdict(list)
+    for name in names:
+        names_by_folded[name.casefold()].append(name)
+    label_texts = {str(label) for label in labels}
+
+    targets: list[str | None] = []
+    for label in labels:
+        text = str(label)
+        if text in names:
+            targets.append(text)
+            continue
+        alike = names_by_folded.get(text.casefold(), [])
+        # A column whose exact name is among the labels belongs to that label.
+        folds_to_one = len(alike) == 1 and alike[0] not in label_texts
+        targets.append(alike[0] if folds_to_one else None)
+
+    claims = Counter(target for target in targets if target is not None)
+    return {
+        label: target
+        for label, target in zip(labels, targets)
+        if target is not None and claims[target] == 1
+    }
 
 
 def calculate_columns_profiling(
@@ -570,8 +630,13 @@ def calculate_columns_profiling(
     all.
 
     Returns ``{column_name: {"sample_values": [top-5 values], "is_unique":
-    bool, "format": str | None}}`` for *all* columns (values unfiltered —
-    includes dates, uuids and long strings).
+    bool, "format": str | None}}`` for every profiled column (values
+    unfiltered — includes dates, uuids and long strings).
+
+    Every column name above is the catalog column name, not the sample frame's
+    label: the labels are mapped once, before the per-column work (see
+    ``_catalog_names_by_label``), and a label that maps to no single catalog
+    column is not profiled.
     """
     schema_name = table.get("schema_name")
     table_name = table["name"]
@@ -602,10 +667,16 @@ def calculate_columns_profiling(
         select_list = "*"
 
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT {select_list} FROM {qualified} LIMIT {_PROFILING_SAMPLE_LIMIT}",
+        sql = with_row_limit(
+            f"SELECT {select_list} FROM {qualified}",
+            _PROFILING_SAMPLE_LIMIT,
+            getattr(connector, "dialect", None),
         )
+    except ValueError as exc:
+        logger.warning("[%s] column profiling skipped: %s", table_name, exc)
+        return {}
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -627,8 +698,25 @@ def calculate_columns_profiling(
     distinct_ratios: dict[str, float] = {}
     date_formats: dict[str, str] = {}
 
-    for column in df.columns:
-        col_name = str(column)
+    labels = list(df.columns)
+    # A label may map only to a column that was allowed into the sample: a
+    # driver that shortens a label must not point it at a withheld PII column.
+    mappable_names = [name for name in type_by_column if name not in pii_columns]
+    catalog_name_by_label = _catalog_names_by_label(labels, mappable_names)
+    skipped = len(labels) - len(catalog_name_by_label)
+    if skipped:
+        logger.warning(
+            "[%s] %d of %d sampled column label(s) match no single catalog "
+            "column — not profiled",
+            table_name,
+            skipped,
+            len(labels),
+        )
+
+    for column in labels:
+        col_name = catalog_name_by_label.get(column)
+        if col_name is None:
+            continue
         try:
             series = df[column].dropna()
             values = [_json_ready_sample(v) for v in series.tolist()]
