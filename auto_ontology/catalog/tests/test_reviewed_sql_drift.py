@@ -483,6 +483,111 @@ def test_certifying_refuses_sql_that_names_a_table_the_catalog_lacks(
     assert {b["table_name"] for b in _last_review(with_cte)["bindings"]} == {"orders"}
 
 
+def test_a_refresh_that_adds_the_missing_table_baselines_untracked_sql(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None,
+        path,
+        "shop",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
+    """,
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    stays_missing = world.create(
+        shop, "orders", "Gone", "SELECT COUNT(*) FROM orders CROSS JOIN gone"
+    )
+    gets_added = world.create(
+        shop, "orders", "Added", "SELECT COUNT(*) FROM orders CROSS JOIN added"
+    )
+    # Certified before reviews were tracked: no review row.
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id.in_([stays_missing, gets_added]))
+        .values(certified=True)
+    )
+    assert _status(stays_missing) == _status(gets_added) == "untracked"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE added (id INTEGER PRIMARY KEY)")
+
+    ingest_catalog(shop)
+
+    assert _status(stays_missing) == "incompatible"
+    assert _status(gets_added) == "current"
+    assert {b["table_name"] for b in _last_review(gets_added)["bindings"]} == {
+        "orders",
+        "added",
+    }
+
+
+def test_a_refresh_that_drops_the_table_of_deferred_sql_still_flags_it(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None,
+        path,
+        "shop",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        CREATE TABLE notes (id INTEGER PRIMARY KEY);
+    """,
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    target = world.create(
+        shop, "notes", "Gone", "SELECT COUNT(*) FROM orders CROSS JOIN missing"
+    )
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id == target)
+        .values(certified=True)
+    )
+    assert _status(target) == "untracked"
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE orders")
+
+    ingest_catalog(shop)
+
+    assert _status(target) == "incompatible"
+
+
+def test_untracked_sql_shared_by_two_sources_is_flagged_when_one_drifts(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    ddl = """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
+    """
+    depot_path = tmp_path / f"{world.prefix}_depot.sqlite"
+    shop = _sqlite_copy(None, tmp_path / f"{world.prefix}_shop.sqlite", "shop", ddl)
+    depot = _sqlite_copy(None, depot_path, "depot", ddl)
+    world.sources.extend([shop, depot])
+    for source in world.sources:
+        ingest_catalog(source)
+    shared = "SELECT COUNT(*) FROM orders WHERE status = 'Active'"
+    in_depot = world.create(depot, "orders", "Depot active", shared)
+    in_shop = world.create(shop, "orders", "Shop active", shared)
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id.in_([in_depot, in_shop]))
+        .values(certified=True)
+    )
+
+    ingest_catalog(shop)
+    assert _status(in_shop) == _status(in_depot) == "untracked"
+
+    with sqlite3.connect(depot_path) as db:
+        db.execute("ALTER TABLE orders DROP COLUMN status")
+    ingest_catalog(depot)
+
+    assert _status(in_shop) == _status(in_depot) == "incompatible"
+
+
 def test_certifying_sql_shared_by_two_sources_names_both(
     world: ReviewWorld, tmp_path: Path
 ) -> None:

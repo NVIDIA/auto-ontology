@@ -17,6 +17,7 @@ from __future__ import annotations
 from sqlalchemy import ColumnElement, FromClause, case, false, func, select
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.column_attribute_reviews import effective_certified, with_review
 
 
 def name_contains(column: ColumnElement, search: str) -> ColumnElement:
@@ -67,12 +68,18 @@ def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElemen
 def _attribute_certified(
     column_id: ColumnElement, link_table: FromClause
 ) -> ColumnElement:
-    """``certified`` of the attribute :func:`_attribute_description` picks."""
+    """Effective certification of the attribute :func:`_attribute_description` picks.
+
+    Not the raw flag: an attribute whose column changed since review, or is
+    gone, must not be shown as certified.
+    """
     attribute = s.column_attribute
     return (
-        select(attribute.c.certified)
+        select(effective_certified())
         .select_from(
-            link_table.join(attribute, attribute.c.id == link_table.c.attribute_id)
+            with_review(
+                link_table.join(attribute, attribute.c.id == link_table.c.attribute_id)
+            )
         )
         .where(
             link_table.c.column_id == column_id,
