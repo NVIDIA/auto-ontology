@@ -607,6 +607,47 @@ def test_a_refresh_that_drops_the_table_of_deferred_sql_still_flags_it(
     assert _status(target) == "incompatible"
 
 
+def test_deferred_sql_keeps_its_source_when_another_still_links_it(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    shop_path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None,
+        shop_path,
+        "shop",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY);
+        CREATE TABLE notes (id INTEGER PRIMARY KEY);
+    """,
+    )
+    depot = _sqlite_copy(
+        None,
+        tmp_path / f"{world.prefix}_depot.sqlite",
+        "depot",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY);
+        CREATE TABLE extra (id INTEGER PRIMARY KEY);
+    """,
+    )
+    world.sources.extend([shop, depot])
+    for source in world.sources:
+        ingest_catalog(source)
+    shared = "SELECT COUNT(*) FROM orders CROSS JOIN extra"
+    in_shop = world.create(shop, "notes", "Shop extra", shared)
+    in_depot = world.create(depot, "orders", "Depot extra", shared)
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id.in_([in_shop, in_depot]))
+        .values(certified=True)
+    )
+    with sqlite3.connect(shop_path) as db:
+        db.execute("DROP TABLE orders")
+
+    ingest_catalog(shop)
+
+    assert _status(in_shop) == "incompatible"
+
+
 def test_untracked_sql_shared_by_two_sources_is_flagged_when_one_drifts(
     world: ReviewWorld, tmp_path: Path
 ) -> None:

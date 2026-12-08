@@ -166,9 +166,13 @@ def _backfill_one(
     ``None`` when a review appeared meanwhile and nothing was written.
     """
     attr_id, expression = row["id"], row["expression"]
-    # Empty once a refresh cascaded the statement's links away; the source
-    # the row was found in is then the only candidate.
-    sources = review_sources(attr_id, expression) or [(row["database_name"], None)]
+    # A refresh that drops the tables of the source the row was found in
+    # cascades its links away, leaving only other sources' links, if any. That
+    # source is still validated, or SQL it no longer fits would be recorded
+    # against the others alone.
+    sources = review_sources(attr_id, expression)
+    if row["database_name"] not in {name for name, _ in sources}:
+        sources.append((row["database_name"], None))
     try:
         query = _validate_everywhere(expression, sources, catalogs)
     except ValueError:
