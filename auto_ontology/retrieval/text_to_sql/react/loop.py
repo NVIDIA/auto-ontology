@@ -42,7 +42,7 @@ from auto_ontology.retrieval.text_to_sql.react import (
     prompts,
     replayable,
 )
-from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
     citations,
     conversation,
@@ -127,7 +127,9 @@ def submit(
 
     A failed submission is an observation, not the end of the episode: the
     model sees why and can fix it. When the caller's budget can no longer pay
-    for a query, the query is accepted after the schema checks without running.
+    for a query, or the caller grades the submission (``ctx.submit_sql``) and
+    so runs it itself, the query is accepted after the schema checks without
+    running; a query ``run_sql`` just ran keeps that result.
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
@@ -189,8 +191,11 @@ def submit(
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
         if db_response is None:
-            if not _can_run_queries(ctx):
+            graded = ctx.submit_sql is not None
+            if graded or not _can_run_queries(ctx):
                 # Running it would be refused, and a refusal is not a wrong query.
+                # A caller that grades runs the query itself and reports its
+                # error; running it here first would be paid for twice.
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
                 submission = Submission(
@@ -199,6 +204,8 @@ def submit(
                 ctx.submitted_database = getattr(connector, "database_name", None)
                 if snapshot:
                     return replayable.ACCEPTED_AS_OBSERVATION, submission
+                if graded:
+                    return "Accepted for grading.", submission
                 return (
                     "Accepted without running it: no budget left for a query.",
                     submission,
@@ -266,8 +273,11 @@ def _retrieve(
     rendered three ways and the stated direction is that the sources converge.
     A view is cheap to fold into another view; three sibling tools are not.
     """
-    if purpose == "information" and prompts.information_answers_offered(
-        ctx.information_answers
+    if purpose == "knowledge" and ctx.knowledge is not None:
+        return ctx.knowledge(query)
+    if purpose == "information" and (
+        prompts.information_answers_offered(ctx.information_answers)
+        or ctx.information_lookup
     ):
         answer = information(ctx, query, kinds)
         # Only once the lookup has returned: a lookup that raised must not let a
@@ -294,6 +304,7 @@ def _retrieve(
                 ctx.calculation_answers,
                 ctx.information_answers,
                 ctx.conversation_answers,
+                _lookups(ctx),
             )
         )
         return (
@@ -307,6 +318,76 @@ def _can_run_queries(ctx: ToolContext) -> bool:
     return ctx.can_run_queries is None or ctx.can_run_queries()
 
 
+def _can_ask(ctx: ToolContext) -> bool:
+    return ctx.can_ask is None or ctx.can_ask()
+
+
+def _lookups(ctx: ToolContext) -> tuple[str, ...]:
+    """The view-only ``retrieve`` purposes *ctx* offers."""
+    offered = {
+        "information": ctx.information_lookup,
+        "knowledge": ctx.knowledge is not None,
+    }
+    return tuple(name for name in prompts.LOOKUP_PURPOSES if offered[name])
+
+
+def _start_follow_up(ctx: ToolContext, question: str) -> None:
+    """Make *question* the one the checks read, and drop the last one's memory.
+
+    What the episode was shown -- tables, joins, the user's answers -- is kept:
+    the follow-up is about the same data, and the conversation still holds it.
+    """
+    ctx.question = question
+    ctx.requirements = None
+    ctx.requirements_checked.clear()
+    ctx.empty_result_checked.clear()
+    ctx.fanout_refused.clear()
+    ctx.snapshot_checked.clear()
+    ctx.saw_empty_source_probe = False
+    ctx.last_run = None
+    ctx.graded_wrong.clear()
+    ctx.follow_ups += 1
+
+
+def _graded(
+    ctx: ToolContext, observation: str, submission: Submission | None
+) -> tuple[str, Submission | None]:
+    """*submission* sent to the caller's grader, when the caller grades.
+
+    Only a submission the local checks accepted is sent: a refused one costs
+    the caller nothing. A query already graded wrong is refused without
+    grading, since sending it again would be charged for the same answer.
+    """
+    if submission is None or ctx.submit_sql is None or not submission.sql:
+        return observation, submission
+    if submission.sql in ctx.graded_wrong:
+        return (
+            "Not submitted: this exact query was already graded wrong. Change it "
+            "before submitting again.",
+            None,
+        )
+    outcome = ctx.submit_sql(submission)
+    if outcome.status in (SubmitStatus.PASSED, SubmitStatus.UNAFFORDABLE):
+        return outcome.message or observation, submission
+    if outcome.status == SubmitStatus.PHASE1_PASSED:
+        _start_follow_up(ctx, outcome.follow_up)
+        return (
+            f"{outcome.message or 'Submitted and graded correct.'}\n\n"
+            f"FOLLOW-UP QUESTION\n{outcome.follow_up}"
+        ), None
+    ctx.graded_wrong.add(submission.sql)
+    return outcome.message or "Submitted and graded wrong.", None
+
+
+def _ask_refusal(ctx: ToolContext) -> str | None:
+    if _can_ask(ctx):
+        return None
+    return (
+        "Not asked: the budget cannot pay for another question and still "
+        "submit. Answer from what you have."
+    )
+
+
 def _submit_draft(
     ctx: ToolContext, draft: str | None, calls: int, trajectory: list[dict[str, Any]]
 ) -> EpisodeResult | None:
@@ -316,6 +397,10 @@ def _submit_draft(
     # The model gets no turn to resend a draft that is sent back.
     ctx.last_answer_attempt = True
     observation, submission = submit(ctx, draft)
+    if submission is not None and ctx.submit_sql is not None:
+        if submission.sql in ctx.graded_wrong:
+            return None
+        ctx.submit_sql(submission)
     trajectory.append({"role": "draft_submission", "content": observation})
     if submission is None:
         return None
@@ -330,6 +415,8 @@ def _with_cost_status(ctx: ToolContext, text: str) -> str:
 def _ask_user(ctx: ToolContext, question: str) -> str:
     if question in ctx.answered_questions:
         return _REPEATED_CALL
+    if refusal := _ask_refusal(ctx):
+        return refusal
     reply = ctx.ask_user(question)
     ctx.answered_questions.add(question)
     return reply
@@ -343,7 +430,10 @@ def _dispatch(
     # conversation-only episode to the catalog, which on a database of
     # transcripts holds nothing and may not even have the tables to be asked.
     purposes = prompts.purposes_for(
-        ctx.calculation_answers, ctx.information_answers, ctx.conversation_answers
+        ctx.calculation_answers,
+        ctx.information_answers,
+        ctx.conversation_answers,
+        _lookups(ctx),
     )
     first_purpose = purposes[0] if purposes else "sql"
     handlers: dict[str, Callable[..., str]] = {
@@ -363,7 +453,7 @@ def _dispatch(
         if name not in offered:
             return f"Unknown tool {name!r}. Use {', '.join(offered)}.", None
         if name == ToolName.SUBMIT:
-            return submit(ctx, **args)
+            return _graded(ctx, *submit(ctx, **args))
         if name == ToolName.RUN_SQL and prompts.is_answer(name, args):
             final_args = {k: v for k, v in args.items() if k != "final"}
             return submit(
@@ -400,7 +490,8 @@ def run_episode(
     organization's sections from :func:`prompts.custom_prompts_section`.
     *sql_examples*, *value_anchors* and *shorten_answer* shape a SQL answer, so
     a ``predict`` episode ignores them. When *ctx* has ``ask_user`` and
-    :func:`config.ask_user_enabled` is on, a ``sql`` episode offers the
+    :func:`config.ask_user_enabled` is on, or *ctx* has ``submit_sql``, a
+    ``sql`` episode offers the
     ``ask_user`` tool beside its own, except on the turns for the answer alone
     (the last one, and those after the queries run out); each call of it
     counts against the budget like any other.
@@ -425,6 +516,12 @@ def run_episode(
         system_prompt = f"{system_prompt}\n\n{dialect_rules}"
     if shorten_answer and writes_sql:
         system_prompt = f"{system_prompt}\n\n{prompts.SHORT_ANSWER_RULES}"
+    can_ask = ctx.ask_user is not None and (
+        ctx.submit_sql is not None or config.ask_user_enabled()
+    )
+    if ctx.submit_sql is not None and writes_sql:
+        rules = prompts.interactive_rules(can_ask=can_ask, lookups=_lookups(ctx))
+        system_prompt = f"{system_prompt}\n\n{rules}"
     # Anchored, a phrase's stored spelling is already in the message; a column's
     # sample values beside it would only compete with it as the value to filter on.
     ctx.value_anchors_shown = bool(
@@ -443,17 +540,23 @@ def run_episode(
     trajectory: list[dict[str, Any]] = [
         {"role": m.type, "content": m.content} for m in messages
     ]
-    can_ask = ctx.ask_user is not None and config.ask_user_enabled()
-    tools = prompts.tools_for(
-        mode,
-        calculation_answers=ctx.calculation_answers,
-        information_answers=ctx.information_answers,
-        conversation_answers=ctx.conversation_answers,
-        ask_user=can_ask,
-    )
-    offered = [t["function"]["name"] for t in tools]
-    bound = llm.bind_tools(tools)
-    budget = config.max_tool_calls()
+
+    def tools_now(answer_only: bool) -> list[dict]:
+        # Read each turn: a caller that charges for asking can stop affording
+        # it mid-episode, and the tool should go with it.
+        return prompts.tools_for(
+            mode,
+            last_turn=answer_only,
+            calculation_answers=ctx.calculation_answers,
+            information_answers=ctx.information_answers,
+            conversation_answers=ctx.conversation_answers,
+            ask_user=can_ask and _can_ask(ctx),
+            lookups=_lookups(ctx),
+        )
+
+    offered: list[str] = []
+    bound = llm
+    budget = ctx.max_tool_calls or config.max_tool_calls()
     calls = 0
     nudges = 0
     made: set[str] = set()
@@ -467,16 +570,6 @@ def run_episode(
             no_queries_left = prompts.no_queries_left_for()
             messages.append(HumanMessage(content=no_queries_left))
             trajectory.append({"role": "human", "content": no_queries_left})
-            tools = prompts.tools_for(
-                mode,
-                last_turn=True,
-                calculation_answers=ctx.calculation_answers,
-                information_answers=ctx.information_answers,
-                conversation_answers=ctx.conversation_answers,
-                ask_user=can_ask,
-            )
-            offered = [t["function"]["name"] for t in tools]
-            bound = llm.bind_tools(tools)
         if last_turn:
             last_call = prompts.last_call_for(
                 mode,
@@ -486,14 +579,8 @@ def run_episode(
             )
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
-            tools = prompts.tools_for(
-                mode,
-                last_turn=True,
-                calculation_answers=ctx.calculation_answers,
-                information_answers=ctx.information_answers,
-                conversation_answers=ctx.conversation_answers,
-                ask_user=can_ask,
-            )
+        tools = tools_now(last_turn or out_of_queries)
+        if [t["function"]["name"] for t in tools] != offered:
             offered = [t["function"]["name"] for t in tools]
             bound = llm.bind_tools(tools)
         try:
@@ -565,7 +652,12 @@ def run_episode(
                 ctx.last_answer_attempt = calls >= budget
                 made.add(key)
                 calls += 1
+                follow_ups = ctx.follow_ups
                 observation, answer = _dispatch(ctx, name, args, offered)
+                if ctx.follow_ups != follow_ups:
+                    # The draft answered the question before; submitted for
+                    # the follow-up when the budget ends, it would be wrong.
+                    draft = None
             if answer is None:
                 observation = _with_cost_status(ctx, observation)
             messages.append(

@@ -30,6 +30,7 @@ from auto_ontology.dal.attributes import (
     fetch_direct_join_edges,
 )
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
+from auto_ontology.retrieval.text_to_sql.react import jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.catalog import _meaning_hits
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import (
@@ -128,11 +129,21 @@ def matched_descriptions(hits: list[dict[str, Any]], db_name: str | None) -> str
     for row in columns.to_dict("records"):
         description = str(row.get("description") or "").strip()
         if str(row["id"]) in wanted and description and _here(row):
-            lines.append(
+            head = (
                 f"- {row['table_name']}.{row['column_name']} "
                 f"({row.get('data_type') or '?'}): "
-                + description.replace("\n", "\n    ")
             )
+            json_keys = jsonb_render.parse(description, row.get("data_type"))
+            if json_keys is None:
+                lines.append(head + description.replace("\n", "\n    "))
+                continue
+            keys = jsonb_render.key_lines(
+                str(row["column_name"]),
+                row.get("data_type"),
+                json_keys,
+                lambda text: text,
+            )
+            lines.append("\n".join([head + json_keys.summary, *keys]))
     return "\n".join(dict.fromkeys(lines))
 
 

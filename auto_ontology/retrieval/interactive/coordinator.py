@@ -34,23 +34,18 @@ from .evidence import (
 from .followup_merge import merge_follow_up_question
 from .grounding import ground_external_knowledge
 from .merge import merge_clarification
+from . import sql_postprocess
 from .types import AskUserAction, InteractivePhase, SubmitSQLAction, TurnType
 from .state import InteractiveSessionState
-from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_connector_from_tables,
 )
 from auto_ontology.retrieval.text_to_sql.numeric_types import (
     dominant_kind,
-    flip_numeric_output_types,
-    float_json_arithmetic,
     numeric_column_kinds,
     opposite_target,
     order_by_leading_aggregate,
-    order_groups_by_identifier,
-    order_periods_chronologically,
     result_values_digest,
-    sum_decimal_casts_to_integer,
 )
 
 logger = logging.getLogger(__name__)
@@ -385,38 +380,20 @@ def _align_mixed_numeric_types(session: InteractiveSessionState, sql: str) -> st
     if not kinds or not ({"decimal", "float"} <= set(kinds)):
         return sql
 
-    connector = resolve_connector_from_tables(
+    aligned, df = sql_postprocess.align_mixed_numeric_types(
+        _session_connector(session), sql, kinds, session.task_id
+    )
+    if df is not None:
+        session.path_state["result_numeric_kinds"] = numeric_column_kinds(df)
+        session.path_state["result_numeric_kinds_sql"] = aligned.strip()
+        session.path_state["result_values_digest"] = result_values_digest(df)
+    return aligned
+
+
+def _session_connector(session: InteractiveSessionState) -> Any:
+    return resolve_connector_from_tables(
         session.path_state.get("relevant_tables") or [], session.connectors
     )
-    if connector is None:
-        return sql
-    aligned = flip_numeric_output_types(
-        sql, getattr(connector, "dialect", None), kinds, "numeric"
-    )
-    if not aligned:
-        return sql
-    try:
-        df = execute_chat_sql(connector, aligned, kind="mixed numeric type alignment")
-    except Exception as exc:  # noqa: BLE001 — fall back to the SQL as generated
-        logger.warning(
-            "[%s] Mixed numeric type alignment did not run (%s); keeping the generated SQL",
-            session.task_id,
-            exc,
-        )
-        return sql
-    from auto_ontology.retrieval.text_to_sql.numeric_types import (
-        numeric_column_kinds,
-        result_values_digest,
-    )
-
-    session.path_state["result_numeric_kinds"] = numeric_column_kinds(df)
-    session.path_state["result_numeric_kinds_sql"] = aligned.strip()
-    session.path_state["result_values_digest"] = result_values_digest(df)
-    logger.info(
-        "[%s] Unified mixed decimal/float output columns to numeric",
-        session.task_id,
-    )
-    return aligned
 
 
 def _flip_numeric_types_for_retry(session: InteractiveSessionState, sql: str) -> str:
@@ -459,31 +436,13 @@ def _flip_numeric_types_for_retry(session: InteractiveSessionState, sql: str) ->
         )
         return _align_mixed_numeric_types(session, sql)
 
-    connector = resolve_connector_from_tables(
-        session.path_state.get("relevant_tables") or [], session.connectors
-    )
-    if connector is None:
-        return sql
-    flipped = flip_numeric_output_types(
-        sql, getattr(connector, "dialect", None), kinds, opposite_target(first_kind)
-    )
-    if not flipped:
-        return sql
-    try:
-        execute_chat_sql(connector, flipped, kind="numeric type retry")
-    except Exception as exc:  # noqa: BLE001 — fall back to the SQL as generated
-        logger.warning(
-            "[%s] Numeric type retry did not run (%s); keeping the generated SQL",
-            session.task_id,
-            exc,
-        )
-        return sql
-    logger.info(
-        "[%s] Debug retry: numeric columns moved to the opposite type (first submit was %s)",
+    return sql_postprocess.flip_numeric_types(
+        _session_connector(session),
+        sql,
+        kinds,
+        opposite_target(first_kind),
         session.task_id,
-        first_kind,
     )
-    return flipped
 
 
 def _retry_double_without_a_recorded_type(
@@ -498,30 +457,9 @@ def _retry_double_without_a_recorded_type(
     still has the other side left: ``double precision``. The rewritten
     statement is kept only when it executes.
     """
-    connector = resolve_connector_from_tables(
-        session.path_state.get("relevant_tables") or [], session.connectors
+    return sql_postprocess.flip_numeric_types(
+        _session_connector(session), sql, kinds, "double", session.task_id
     )
-    if connector is None:
-        return sql
-    flipped = flip_numeric_output_types(
-        sql, getattr(connector, "dialect", None), kinds, "double"
-    )
-    if not flipped:
-        return sql
-    try:
-        execute_chat_sql(connector, flipped, kind="numeric type retry")
-    except Exception as exc:  # noqa: BLE001 — fall back to the SQL as generated
-        logger.warning(
-            "[%s] Decimal-to-double retry did not run (%s); keeping the generated SQL",
-            session.task_id,
-            exc,
-        )
-        return sql
-    logger.info(
-        "[%s] Debug retry: decimal columns moved to double precision (no first-submit numeric type)",
-        session.task_id,
-    )
-    return flipped
 
 
 # ── LLM accessor ────────────────────────────────────────────────────────────
@@ -739,40 +677,16 @@ def _real_column_names(session: InteractiveSessionState, sql: str) -> set[str]:
     cached = session.path_state.get("real_column_names")
     if cached is not None:
         return set(cached)
-    connector = resolve_connector_from_tables(
-        session.path_state.get("relevant_tables") or [], session.connectors
-    )
+    connector = _session_connector(session)
     if connector is None:
         return set()
-    try:
-        frame = execute_chat_sql(
-            connector,
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_schema = 'public' "
-            "AND data_type IN ('real', 'double precision')",
-            kind="real column names",
-        )
-    except Exception as exc:  # noqa: BLE001 — no catalog, no float rewrite
-        logger.warning(
-            "[%s] Could not list real columns (%s); leaving numeric casts",
-            session.task_id,
-            exc,
-        )
-        return set()
-    columns = getattr(frame, "columns", [])
-    if frame is None or "column_name" not in columns:
-        return set()
-    names = {str(value).lower() for value in frame["column_name"].dropna()}
+    names = sql_postprocess.real_column_names(connector, session.task_id)
     session.path_state["real_column_names"] = sorted(names)
     return names
 
 
 def _postgres_dialect(session: InteractiveSessionState) -> str | None:
-    for connector in session.connectors or []:
-        dialect = getattr(connector, "dialect", None)
-        if dialect and str(dialect).lower() in ("postgres", "postgresql"):
-            return str(dialect)
-    return None
+    return sql_postprocess.postgres_dialect(session.connectors)
 
 
 def _submit_if_it_runs(
@@ -783,66 +697,17 @@ def _submit_if_it_runs(
     *,
     same_values: bool = False,
 ) -> tuple[str, list | None]:
-    """Use *rewritten* only when it actually executes.
-
-    A failed rewrite must not replace a query that already ran. The second
-    value is the numeric column kinds of the rewrite that ran, or ``None``
-    when *rewritten* was not kept. A kept rewrite can change the type the
-    grader sees, so the first-submit kind has to come from this frame.
-
-    When *same_values* is set, the rewrite is also dropped unless its result
-    matches *sql* once numbers are rounded the way the grader rounds them.
-    ``CAST(numeric AS int)`` rounds fractional values and still executes.
-    """
+    """Use *rewritten* only when it actually executes (see `sql_postprocess.keep_if_it_runs`)."""
     if not rewritten or rewritten == sql:
         return sql, None
-    connector = resolve_connector_from_tables(
-        session.path_state.get("relevant_tables") or [], session.connectors
-    )
-    if connector is None:
-        return sql, None
-    try:
-        frame = execute_chat_sql(connector, rewritten, kind=kind)
-    except Exception as exc:  # noqa: BLE001 — keep the SQL that already executed
-        logger.warning(
-            "[%s] %s did not run (%s); keeping the previous SQL",
-            session.task_id,
-            kind,
-            exc,
-        )
-        return sql, None
-    if same_values and not _result_values_match(session, connector, sql, frame, kind):
-        return sql, None
-    logger.info("[%s] %s", session.task_id, kind)
-    return rewritten, numeric_column_kinds(frame)
-
-
-def _result_values_match(
-    session: InteractiveSessionState,
-    connector: Any,
-    sql: str,
-    rewritten_frame: Any,
-    kind: str,
-) -> bool:
-    """Whether *sql* and an already-run rewrite round to the same result."""
-    try:
-        original_frame = execute_chat_sql(connector, sql, kind=f"{kind} original")
-    except Exception as exc:  # noqa: BLE001 — an unverified rewrite is not submitted
-        logger.warning(
-            "[%s] %s could not be compared (%s); keeping the previous SQL",
-            session.task_id,
-            kind,
-            exc,
-        )
-        return False
-    if result_values_digest(original_frame) == result_values_digest(rewritten_frame):
-        return True
-    logger.warning(
-        "[%s] %s changed the result values; keeping the previous SQL",
-        session.task_id,
+    return sql_postprocess.keep_if_it_runs(
+        _session_connector(session),
+        sql,
+        rewritten,
         kind,
+        same_values=same_values,
+        label=session.task_id,
     )
-    return False
 
 
 def _stabilize_submitted_order(
@@ -852,10 +717,7 @@ def _stabilize_submitted_order(
 
     Runs after the numeric-type flip so a flip back to ``double precision``
     does not undo the chronological average, and so an integer ``SUM`` is not
-    wrapped again as ``numeric``. Each rewrite is kept only if it executes.
-    The integer sum is also kept only when its values match: a fractional
-    ``numeric`` or ``real`` rounds into ``int`` and the rewritten statement
-    still runs.
+    wrapped again as ``numeric``.
 
     The kinds are those of the last rewrite that ran, or ``None`` when nothing
     was rewritten. ``first_submit_values_digest`` is not taken from these
@@ -865,31 +727,13 @@ def _stabilize_submitted_order(
     dialect = _postgres_dialect(session)
     if dialect is None or not sql.strip():
         return sql, None
-    kinds: list | None = None
-
-    def _apply(rewritten: str, label: str, *, same_values: bool = False) -> None:
-        nonlocal sql, kinds
-        sql, step_kinds = _submit_if_it_runs(
-            session, sql, rewritten, label, same_values=same_values
-        )
-        if step_kinds is not None:
-            kinds = step_kinds
-
-    _apply(order_groups_by_identifier(sql, dialect), "grouped identifier tie-break")
-    _apply(
-        order_periods_chronologically(sql, dialect),
-        "chronological order for a per-period ranking",
+    return sql_postprocess.stabilize_order(
+        _session_connector(session),
+        sql,
+        dialect,
+        lambda statement: _real_column_names(session, statement),
+        session.task_id,
     )
-    _apply(
-        sum_decimal_casts_to_integer(sql, dialect),
-        "integer sum of a whole-number cast",
-        same_values=True,
-    )
-    _apply(
-        float_json_arithmetic(sql, dialect, _real_column_names(session, sql)),
-        "float arithmetic for a real column mixed with JSON metrics",
-    )
-    return sql, kinds
 
 
 def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:

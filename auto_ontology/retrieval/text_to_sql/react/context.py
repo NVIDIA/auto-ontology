@@ -13,10 +13,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.retrieval.evidence import Citations, Reference
+
+if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.react.loop import Submission
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,29 @@ class SqlRun:
     sql: str
     connector: SQLDatabase
     frame: Any
+
+
+class SubmitStatus:
+    """What the caller's grader made of a submission; see :class:`SubmitOutcome`."""
+
+    PASSED = "passed"
+    PHASE1_PASSED = "phase1_passed"
+    FAILED = "failed"
+    UNAFFORDABLE = "unaffordable"
+
+
+@dataclass(frozen=True)
+class SubmitOutcome:
+    """The reply of a caller that grades each submission itself.
+
+    ``PASSED`` and ``UNAFFORDABLE`` end the episode. ``FAILED`` hands
+    *message* back to the model to fix the query. ``PHASE1_PASSED`` starts the
+    next question in the same conversation: *follow_up* is that question.
+    """
+
+    status: str
+    message: str = ""
+    follow_up: str = ""
 
 
 @dataclass
@@ -94,9 +120,27 @@ class ToolContext:
     ``ask_user`` is for callers whose user can be asked, such as a benchmark's
     simulated user: it takes the model's question and returns the user's reply.
     The episode offers the ``ask_user`` tool only when it is set and
-    ``TEXT_TO_SQL_REACT_ASK_USER`` is on, and only in a ``sql`` episode.
+    ``TEXT_TO_SQL_REACT_ASK_USER`` is on or ``submit_sql`` is set, and only in
+    a ``sql`` episode.
     ``answered_questions`` holds the questions the user replied to; asking one
     again is refused, while a question whose call failed can be asked again.
+    ``can_ask`` is for a caller that charges for asking: False once the next
+    question could not be paid for, which takes ``ask_user`` off the tools.
+
+    ``information_lookup`` offers ``retrieve(purpose="information")`` as a view
+    only, unlike ``information_answers``: ``submit`` still needs SQL.
+    ``knowledge`` is a caller's own reference text, searched by
+    ``retrieve(purpose="knowledge")``: it takes the query and returns what it
+    found, and ``None`` means there is none.
+
+    ``submit_sql`` is for a caller that grades every submission itself, such as
+    a benchmark's checker. A submission the local checks accept is sent to it,
+    with the result it got, and its :class:`SubmitOutcome` decides whether the episode ends, fixes the
+    query, or goes on to a follow-up question. ``max_tool_calls`` overrides
+    :func:`config.max_tool_calls` for such an episode, which spans several
+    attempts and is bounded by the caller's budget rather than by the count.
+    ``graded_wrong`` holds the queries the grader failed for the current
+    question; ``follow_ups`` counts the follow-up questions started.
 
     ``empty_result_checked`` holds the queries ``submit`` held back once for
     an empty result to check their filters, with the connector and result; the
@@ -171,6 +215,13 @@ class ToolContext:
     cost_status: Callable[[], str | None] | None = None
     can_run_queries: Callable[[], bool] | None = None
     ask_user: Callable[[str], str] | None = None
+    can_ask: Callable[[], bool] | None = None
+    information_lookup: bool = False
+    knowledge: Callable[[str], str] | None = None
+    submit_sql: Callable[[Submission], SubmitOutcome] | None = None
+    max_tool_calls: int | None = None
+    graded_wrong: set[str] = field(default_factory=set)
+    follow_ups: int = 0
     answered_questions: set[str] = field(default_factory=set)
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False

@@ -191,10 +191,10 @@ def test_descriptions_show_the_matched_columns_whole(monkeypatch):
     assert asked == [["t-markets", "c-compliance", "c-code"]]
     assert text.startswith("- TABLE markets: Platforms.\n")
     assert (
-        "- markets.platform_compliance (jsonb): JSONB column.\n    field_0: BIGINT."
-        in text
-    )
-    assert "field_39: BIGINT." in text
+        "- markets.platform_compliance (jsonb): JSONB column.\n"
+        "    (platform_compliance->>'field_0')::bigint BIGINT"
+    ) in text
+    assert "(platform_compliance->>'field_39')::bigint BIGINT" in text
     assert "- markets.PlatCode (text): Platform key." in text
     assert "Unmatched." not in text
 

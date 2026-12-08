@@ -235,7 +235,9 @@ def ask_user_enabled() -> bool:
     """Whether an episode whose caller can reach the user offers ``ask_user``.
 
     Off by default. ``TEXT_TO_SQL_REACT_ASK_USER=true`` turns it on; the tool
-    is still offered only when the caller sets ``ToolContext.ask_user``.
+    is still offered only when the caller sets ``ToolContext.ask_user``. A
+    graded episode (``ToolContext.submit_sql`` set) offers it whenever the
+    caller sets ``ask_user``: its caller is the one paying for the answers.
     """
     return _bool_env("TEXT_TO_SQL_REACT_ASK_USER", False)
 

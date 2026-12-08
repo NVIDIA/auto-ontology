@@ -66,7 +66,7 @@ from auto_ontology.dal.search import fetch_global_search, search_tokens
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
-from auto_ontology.retrieval.text_to_sql.react import config
+from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
 from auto_ontology.utils.column_types import is_string_type
@@ -508,12 +508,21 @@ def _column_line(
     key_marks: dict[str, str],
     matched: set[str] | frozenset[str] = frozenset(),
 ) -> str:
-    """One column; *matched* is the lowercase names the search matched."""
+    """One column; *matched* is the lowercase names the search matched.
+
+    A JSON column whose description documents its keys gets one more line per
+    key, with the expression that reads it (:mod:`.jsonb_render`).
+    """
     parts = [_column_head(column, key_marks)]
     if str(column.get("name") or "").lower() in matched:
         parts.append(_MATCH_MARK)
+    json_keys = jsonb_render.parse(column.get("description"), column.get("data_type"))
     details = []
-    if column.get("description"):
+    if json_keys is not None:
+        details.append(
+            _described(json_keys.summary, column.get("description_certified"))
+        )
+    elif column.get("description"):
         details.append(
             _described(column["description"], column.get("description_certified"))
         )
@@ -525,7 +534,16 @@ def _column_line(
         details.append(f"references {column['semantic_fk']}")
     if details:
         parts.append(" — " + "; ".join(details))
-    return "".join(parts)
+    line = "".join(parts)
+    if json_keys is None:
+        return line
+    keys = jsonb_render.key_lines(
+        str(column.get("name") or ""),
+        column.get("data_type"),
+        json_keys,
+        lambda text: _clip(text, _MAX_DESCRIPTION_CHARS),
+    )
+    return "\n".join([line, *keys])
 
 
 def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
@@ -614,6 +632,16 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
         if column.get("semantic_fk"):
             line += f" — references {column['semantic_fk']}"
         lines.append(line)
+    for column in kept:
+        json_keys = jsonb_render.parse(
+            column.get("description"), column.get("data_type")
+        )
+        if json_keys is not None:
+            name = str(column.get("name") or "")
+            lines.append(
+                f"  {name} keys: "
+                + jsonb_render.key_names(name, column.get("data_type"), json_keys)
+            )
     if hidden := len(columns) - len(kept):
         lines.append(
             f"  … {hidden} more columns not shown; retrieve {_qualified(table)} "
