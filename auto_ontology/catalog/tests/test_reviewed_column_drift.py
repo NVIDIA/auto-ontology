@@ -18,7 +18,7 @@ from sqlalchemy import select
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.tests import catalog_inspector as catalog
 from auto_ontology.connectors.sqlite import SQLiteDatabase
-from auto_ontology.dal import reset
+from auto_ontology.dal import column_attribute_reviews, reset
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.column_attribute_reviews import (
@@ -278,6 +278,26 @@ def test_a_refresh_baselines_a_certification_that_predates_reviews(
     assert review is not None
     assert [b["column_name"] for b in review["bindings"]] == ["amount"]
     assert _status(attr_id) == "current"
+
+
+def test_a_failed_baseline_leaves_no_review_without_bindings(
+    world: ColumnWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attr_id = world.attribute("amount")
+    _certify_untracked(attr_id)
+
+    def _fail() -> None:
+        raise RuntimeError("binding insert failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(column_attribute_reviews, "_owning_columns", _fail)
+        with pytest.raises(RuntimeError):
+            column_attribute_reviews.backfill_column_reviews(world.source.database_name)
+
+    assert _review(attr_id) is None
+    assert _status(attr_id) == "untracked"
+    world.ingest()
+    assert [b["column_name"] for b in _review(attr_id)["bindings"]] == ["amount"]
 
 
 def test_the_baseline_predates_the_refresh_that_changes_the_column(

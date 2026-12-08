@@ -27,7 +27,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.sql.elements import ColumnElement
 
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.session import IN_QUERY_BATCH, store
+from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import type_family
 
 _review = s.column_attribute_review
@@ -112,6 +112,9 @@ def backfill_column_reviews(database_name: str) -> int:
     column is bound, including those in other sources. An attribute already
     without a column needs none: :func:`review_status` reports it incompatible
     as it is. Returns the number of reviews recorded.
+
+    One transaction: a review left without its bindings would read as current
+    and never detect drift, and having a review it is not backfilled again.
     """
     owned_here = (
         select(1)
@@ -128,28 +131,31 @@ def backfill_column_reviews(database_name: str) -> int:
         .correlate(_attribute)
         .exists()
     )
-    headers = store().query_write(
-        insert(_review)
-        .from_select(
-            ["attribute_id"],
-            select(_attribute.c.id).where(
-                _attribute.c.certified.is_(True),
-                owned_here,
-                ~select(1).where(_review.c.attribute_id == _attribute.c.id).exists(),
-            ),
-        )
-        .on_conflict_do_nothing(index_elements=[_review.c.attribute_id])
-        .returning(_review.c.attribute_id)
-    )
-    attribute_ids = [row["attribute_id"] for row in headers]
-    for start in range(0, len(attribute_ids), IN_QUERY_BATCH):
-        batch = attribute_ids[start : start + IN_QUERY_BATCH]
-        store().query_write(
-            insert(_binding).from_select(
-                list(_BINDING),
-                _owning_columns().where(_owner.c.attribute_id.in_(batch)),
+    with write_transaction():
+        headers = store().query_write(
+            insert(_review)
+            .from_select(
+                ["attribute_id"],
+                select(_attribute.c.id).where(
+                    _attribute.c.certified.is_(True),
+                    owned_here,
+                    ~select(1)
+                    .where(_review.c.attribute_id == _attribute.c.id)
+                    .exists(),
+                ),
             )
+            .on_conflict_do_nothing(index_elements=[_review.c.attribute_id])
+            .returning(_review.c.attribute_id)
         )
+        attribute_ids = [row["attribute_id"] for row in headers]
+        for start in range(0, len(attribute_ids), IN_QUERY_BATCH):
+            batch = attribute_ids[start : start + IN_QUERY_BATCH]
+            store().query_write(
+                insert(_binding).from_select(
+                    list(_BINDING),
+                    _owning_columns().where(_owner.c.attribute_id.in_(batch)),
+                )
+            )
     return len(attribute_ids)
 
 
