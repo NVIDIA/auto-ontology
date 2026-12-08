@@ -10,6 +10,7 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
 import { Toast } from '@/common/Toast';
+import { useTranslate } from '@/hooks/useTranslate';
 
 // Only one provider is supported; its id is a fixed constant. It's the DB key
 // and the providerId segment of the native callback (/api/auth/sso/callback/sso).
@@ -19,6 +20,7 @@ const inputClass =
 	'w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-disabled dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:disabled:bg-zinc-800/50 dark:disabled:text-zinc-400';
 
 export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvider[] }) => {
+	const t = useTranslate();
 	// Seeded from the server (see page.tsx) so the correct view renders on first
 	// paint; re-fetched after register/delete to stay in sync.
 	const [providers, setProviders] = useState<SsoProvider[]>(initialProviders);
@@ -54,12 +56,12 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 		});
 
 		if (result.error) {
-			setError(result.error.message ?? 'Failed to save the SSO provider.');
+			setError(result.error.message ?? t('settingsSso.failedToSave'));
 			setSubmitting(false);
 			return;
 		}
 
-		setMessage('SSO provider saved.');
+		setMessage(t('settingsSso.saved'));
 		setClientSecret('');
 		setSubmitting(false);
 		setProviders(await authApi.listProviders());
@@ -68,7 +70,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	const handleDelete = async (id: string) => {
 		if (
 			!window.confirm(
-				`Delete SSO provider "${id}"? Users will no longer be able to sign in with it.`,
+				t('settingsSso.deleteConfirm', { id }),
 			)
 		) {
 			return;
@@ -81,12 +83,12 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 		const result = await authApi.deleteProvider(id);
 
 		if (result.error) {
-			setError(result.error.message ?? 'Failed to delete the SSO provider.');
+			setError(result.error.message ?? t('settingsSso.failedToDelete'));
 			setDeletingId(null);
 			return;
 		}
 
-		setMessage(`SSO provider "${id}" deleted.`);
+		setMessage(t('settingsSso.deleted', { id }));
 		setDeletingId(null);
 		setProviders(await authApi.listProviders());
 	};
@@ -98,11 +100,10 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 		<div className="h-full overflow-auto p-6">
 			<div className="mx-auto max-w-xl">
 				<h1 className="mb-1 text-lg font-semibold text-heading dark:text-zinc-100">
-					Single Sign-On (OIDC)
+					{t('settingsSso.title')}
 				</h1>
 				<p className="mb-4 text-xs text-secondary">
-					Configure a single OpenID Connect provider. Endpoints are discovered from the
-					issuer. The client secret is stored securely and never shown again.
+					{t('settingsSso.description')}
 				</p>
 
 				<form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -111,7 +112,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 							htmlFor="issuer"
 							className="text-xs font-medium text-body dark:text-zinc-400"
 						>
-							Issuer URL
+						{t('settingsSso.issuerLabel')}
 						</label>
 						<input
 							id="issuer"
@@ -129,7 +130,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 							htmlFor="clientId"
 							className="text-xs font-medium text-body dark:text-zinc-400"
 						>
-							Client ID
+						{t('settingsSso.clientIdLabel')}
 						</label>
 						<input
 							id="clientId"
@@ -146,7 +147,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 							htmlFor="clientSecret"
 							className="text-xs font-medium text-body dark:text-zinc-400"
 						>
-							Client Secret
+						{t('settingsSso.clientSecretLabel')}
 						</label>
 						<input
 							id="clientSecret"
@@ -171,8 +172,8 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 								disabled={deletingId === provider.provider_id}
 							>
 								{deletingId === provider.provider_id
-									? 'Deleting…'
-									: 'Delete provider'}
+									? t('settingsSso.deleting')
+									: t('settingsSso.deleteProvider')}
 							</Button>
 						</div>
 					) : (
@@ -183,7 +184,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 								type="submit"
 								disabled={submitting}
 							>
-								{submitting ? 'Saving…' : 'Save provider'}
+								{submitting ? t('settingsSso.saving') : t('settingsSso.saveProvider')}
 							</Button>
 						</div>
 					)}
