@@ -261,6 +261,7 @@ def test_a_two_column_join_is_one_hop(joined) -> None:
             "target_column": "id",
             "target_type": "",
             "trim": False,
+            "method": None,
         }
     ]
 
@@ -623,6 +624,7 @@ def test_endpoints_are_tables_to_connect_not_required_join_columns(world) -> Non
             "target_column": "id",
             "target_type": "",
             "trim": False,
+            "method": None,
         }
     ]
 
@@ -788,7 +790,9 @@ def test_of_parallel_edges_the_better_supported_one_joins(world, declared) -> No
         world.columns["orders.customer_id"], world.columns["customers.id"]
     )
 
-    assert [hop["source_column"] for hop in hops] == [declared]
+    assert [(hop["source_column"], hop["method"]) for hop in hops] == [
+        (declared, "declared")
+    ]
 
 
 @pytest.mark.parametrize("confirmed", ["left", "right"])
@@ -821,7 +825,10 @@ def test_of_equally_short_routes_the_better_supported_one_wins(
         world.columns[f"orders.{confirmed}_id"], world.columns["regions.id"]
     )
 
-    assert [hop["target_table"] for hop in hops] == [confirmed, "regions"]
+    assert [(hop["target_table"], hop["method"]) for hop in hops] == [
+        (confirmed, "declared"),
+        ("regions", "value_confirmed"),
+    ]
 
 
 def test_find_table_join_hops_queries_once_regardless_of_fan_out(world) -> None:

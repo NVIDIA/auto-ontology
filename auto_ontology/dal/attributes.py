@@ -1353,8 +1353,11 @@ def _find_table_join_hops(
     anchor_table_id: str,
     dest_table_id: str,
     database_id: str,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str | None]]:
     """Find table-to-table joins, oriented from anchor table to destination.
+
+    Each hop is ``(source_column_id, target_column_id, method)``, the method
+    being how the crossed edge was found.
 
     Each semantic relationship becomes a table edge whose payload is the
     actual FK/owner column pair, letting input column choice be irrelevant.
@@ -1382,7 +1385,9 @@ def _find_table_join_hops(
         _SEMANTIC_TABLE_EDGES,
         {"database_id": database_id},
     )
-    adjacency: dict[str, list[tuple[str, str, str, SemanticFkRank]]] = defaultdict(list)
+    adjacency: dict[str, list[tuple[str, str, str, SemanticFkRank, str | None]]] = (
+        defaultdict(list)
+    )
     for row in rows:
         fk_table_id = row["fk_table_id"]
         owner_table_id = row["owner_table_id"]
@@ -1394,30 +1399,37 @@ def _find_table_join_hops(
             row["vector_distance"],
             row["join_verified"],
         )
+        method = row["method"]
         adjacency[fk_table_id].append(
-            (owner_table_id, row["fk_column_id"], row["owner_column_id"], rank)
+            (owner_table_id, row["fk_column_id"], row["owner_column_id"], rank, method)
         )
         if row["owner_is_key"]:
             adjacency[owner_table_id].append(
-                (fk_table_id, row["owner_column_id"], row["fk_column_id"], rank)
+                (fk_table_id, row["owner_column_id"], row["fk_column_id"], rank, method)
             )
     for edges in adjacency.values():
-        edges.sort()
+        # The method can be None beside a str, which don't compare.
+        edges.sort(key=lambda edge: edge[:4])
 
     # Layer by layer, so every shortest route to a table is weighed before the
     # next layer starts from it. A table's entry is its route's weakest edge
     # rank and its hops; ``()`` sorts before every rank.
-    best: dict[str, tuple[SemanticFkRank | tuple[()], list[tuple[str, str]]]] = {
+    Hop = tuple[str, str, str | None]
+    best: dict[str, tuple[SemanticFkRank | tuple[()], list[Hop]]] = {
         anchor_table_id: ((), [])
     }
     layer = [anchor_table_id]
     for _ in range((MAX_PATH_DEPTH + 2) // 4):
-        reached: dict[str, tuple[SemanticFkRank, list[tuple[str, str]]]] = {}
+        reached: dict[str, tuple[SemanticFkRank, list[Hop]]] = {}
         for table_id in layer:
             weakest, hops = best[table_id]
-            for next_table_id, source_col_id, target_col_id, rank in adjacency.get(
-                table_id, []
-            ):
+            for (
+                next_table_id,
+                source_col_id,
+                target_col_id,
+                rank,
+                method,
+            ) in adjacency.get(table_id, []):
                 if next_table_id in best:
                     continue
                 route_weakest = max(weakest, rank)
@@ -1427,7 +1439,7 @@ def _find_table_join_hops(
                 ):
                     reached[next_table_id] = (
                         route_weakest,
-                        [*hops, (source_col_id, target_col_id)],
+                        [*hops, (source_col_id, target_col_id, method)],
                     )
         if dest_table_id in reached:
             return reached[dest_table_id][1]
@@ -1654,7 +1666,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
 
     The endpoint columns identify the tables to connect; they do not have to be
     the join columns. Returned hops contain the actual columns for each
-    adjacent table crossing.
+    adjacent table crossing, and the ``method`` that found its edge.
 
     ``[]`` when both columns belong to the same table, no semantic route exists,
     either endpoint is missing, or the endpoints belong to different databases.
@@ -1695,12 +1707,12 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     if not hop_pairs:
         return []
 
-    col_ids = list(dict.fromkeys(col_id for pair in hop_pairs for col_id in pair))
+    col_ids = list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
     names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
     hops: list[dict] = []
-    for source_id, target_id in hop_pairs:
+    for source_id, target_id, method in hop_pairs:
         source_context = contexts.get(source_id, {})
         target_context = contexts.get(target_id, {})
         hops.append(
@@ -1716,6 +1728,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
                 "target_column": names.get(target_id, ""),
                 "target_type": types.get(target_id, ""),
                 "trim": source_id in padded or target_id in padded,
+                "method": method,
             }
         )
     return hops
@@ -1989,7 +2002,7 @@ def find_table_bridge(
         excludes the two endpoint tables themselves.
       - ``hops``: join hop dicts in the same shape :func:`find_join_path`
         produces (``{source_schema, source_table, source_column,
-        target_schema, target_table, target_column}``), describing the
+        target_schema, target_table, target_column, method}``), describing the
         actual FK columns connecting table_a -> ... -> table_b. Without
         this, callers only learn a bridge table's *name*, not how to join
         it — earlier versions of this function returned table names alone
@@ -2017,7 +2030,7 @@ def find_table_bridge(
         if not hop_pairs:
             continue
 
-        col_ids = list(dict.fromkeys(cid for pair in hop_pairs for cid in pair))
+        col_ids = list(dict.fromkeys(cid for hop in hop_pairs for cid in hop[:2]))
         names, types, padded = _join_columns(col_ids)
         col_ctx = fetch_col_table_contexts(col_ids)
 
@@ -2026,7 +2039,7 @@ def find_table_bridge(
         bridge_ids = list(
             dict.fromkeys(
                 col_ctx.get(target_id, {}).get("table_id")
-                for _, target_id in hop_pairs[:-1]
+                for _, target_id, _ in hop_pairs[:-1]
             )
         )
         bridge_ids = [tid for tid in bridge_ids if tid]
@@ -2044,7 +2057,7 @@ def find_table_bridge(
             continue
 
         hops: list[dict] = []
-        for source_id, target_id in hop_pairs:
+        for source_id, target_id, method in hop_pairs:
             source_context = col_ctx.get(source_id, {})
             target_context = col_ctx.get(target_id, {})
             hops.append(
@@ -2058,6 +2071,7 @@ def find_table_bridge(
                     "target_column": names.get(target_id, ""),
                     "target_type": types.get(target_id, ""),
                     "trim": source_id in padded or target_id in padded,
+                    "method": method,
                 }
             )
         table_names = _name_tables(bridge_ids)
