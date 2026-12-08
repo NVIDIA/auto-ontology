@@ -16,6 +16,7 @@ import {
 	type ConversationDetail,
 } from '@/api/conversations';
 import { semanticCompilationApi } from '@/api/settings';
+import { useTranslate } from '@/hooks/useTranslate';
 import { ChatSidebar } from './ChatSidebar';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
@@ -25,6 +26,7 @@ export const ChatView = () => {
 	const router = useRouter();
 	const pathname = usePathname();
 	const searchParams = useSearchParams();
+	const t = useTranslate();
 	const rawFocus = searchParams.get('focus');
 	const focusId = rawFocus != null && rawFocus.trim() !== '' ? rawFocus.trim() : null;
 
@@ -69,7 +71,7 @@ export const ChatView = () => {
 			setConversations(
 				summaries.map((s: ConversationSummary) => ({
 					id: s.id,
-					title: s.title || 'New conversation',
+					title: s.title || t('chat.newConversation'),
 					messages: [],
 					createdAt: new Date(s.created_at).getTime(),
 				})),
@@ -77,7 +79,7 @@ export const ChatView = () => {
 		} catch {
 			// ignore fetch errors
 		}
-	}, []);
+	}, [t]);
 
 	// First load. `sidebarLoading` already starts true, so nothing is set up front.
 	useEffect(() => {
@@ -215,7 +217,7 @@ export const ChatView = () => {
 			let convId = activeConvId;
 			if (!convId) {
 				try {
-					const title = text.slice(0, 50) || 'New conversation';
+					const title = text.slice(0, 50) || t('chat.newConversation');
 					const created = await conversationsApi.create(title);
 					convId = created.id;
 					loadedFocusRef.current = convId;
@@ -228,7 +230,7 @@ export const ChatView = () => {
 			}
 			return sendMessage(text, convId);
 		},
-		[activeConvId, sendMessage, refreshConversations, updateFocusInUrl],
+		[activeConvId, sendMessage, refreshConversations, updateFocusInUrl, t],
 	);
 
 	return (
@@ -248,7 +250,10 @@ export const ChatView = () => {
 			<main className="flex min-w-0 flex-1 flex-col">
 				{semanticReady == null ? (
 					<div className="flex flex-1 items-center justify-center">
-						<Spinner aria-label="Checking semantic layer" className="h-10 w-10" />
+						<Spinner
+							aria-label={t('chat.checkingSemanticLayer')}
+							className="h-10 w-10"
+						/>
 					</div>
 				) : !semanticReady ? (
 					<SemanticNotReady />

@@ -6,6 +6,40 @@ import { IconName } from '@/common/icons';
 import { SearchObjectType } from '@/enums/search';
 import type { GlobalSearchItem } from '@/types/search';
 
+/**
+ * The catalogue entry naming each kind, in the singular and as a tab.
+ *
+ * Two records rather than one because a result is labelled by what it is and a
+ * tab by the set of them it holds, and English has both forms.
+ */
+export const SEARCH_TYPE_LABEL_KEY: Record<SearchObjectType, string> = {
+	[SearchObjectType.Term]: 'objectTypes.term',
+	[SearchObjectType.Attribute]: 'objectTypes.attribute',
+	[SearchObjectType.SqlAttribute]: 'objectTypes.sqlAttribute',
+	[SearchObjectType.Analysis]: 'objectTypes.analysis',
+	[SearchObjectType.PqlAnalysis]: 'objectTypes.pqlAnalysis',
+	[SearchObjectType.Db]: 'objectTypes.db',
+	[SearchObjectType.Schema]: 'objectTypes.schema',
+	[SearchObjectType.Table]: 'objectTypes.table',
+	[SearchObjectType.View]: 'objectTypes.view',
+	[SearchObjectType.Column]: 'objectTypes.column',
+	[SearchObjectType.Tag]: 'objectTypes.tag',
+};
+
+export const SEARCH_TYPE_TAB_LABEL_KEY: Record<SearchObjectType, string> = {
+	[SearchObjectType.Term]: 'objectTypeTabs.term',
+	[SearchObjectType.Attribute]: 'objectTypeTabs.attribute',
+	[SearchObjectType.SqlAttribute]: 'objectTypeTabs.sqlAttribute',
+	[SearchObjectType.Analysis]: 'objectTypeTabs.analysis',
+	[SearchObjectType.PqlAnalysis]: 'objectTypeTabs.pqlAnalysis',
+	[SearchObjectType.Db]: 'objectTypeTabs.db',
+	[SearchObjectType.Schema]: 'objectTypeTabs.schema',
+	[SearchObjectType.Table]: 'objectTypeTabs.table',
+	[SearchObjectType.View]: 'objectTypeTabs.view',
+	[SearchObjectType.Column]: 'objectTypeTabs.column',
+	[SearchObjectType.Tag]: 'objectTypeTabs.tag',
+};
+
 const VIEW_TABLE_TYPES = new Set(['view', 'materialized view']);
 
 export const isViewTableType = (tableType: string | null | undefined): boolean =>

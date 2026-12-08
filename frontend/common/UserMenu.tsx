@@ -12,11 +12,30 @@ import { SelectButton } from '@/common/Button';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { Text } from '@/common/Text';
 import { SelectButtonTheme } from '@/enums/button';
+import { Role } from '@/enums/auth';
+import { useTranslate } from '@/hooks/useTranslate';
 import { TextVariant } from '@/enums/text';
+
+/** The catalogue entry naming a role, for a role the catalogue does not name. */
+const ROLE_LABEL_KEY: Record<string, string> = {
+	[Role.Admin]: 'roles.admin',
+	[Role.Viewer]: 'roles.viewer',
+};
+
+/**
+ * Title-cases a role the catalogue does not name.
+ *
+ * Kept as the fallback rather than dropped: a deployment can hold a role this
+ * build has never heard of, and an empty line under the name would be less
+ * use than an untranslated one.
+ */
+const titleCase = (role: string): string =>
+	role.charAt(0).toUpperCase() + role.slice(1).toLowerCase();
 
 export const UserMenu = ({ version }: { version?: string }) => {
 	const { data } = useSession();
 	const router = useRouter();
+	const t = useTranslate();
 	const [signingOut, setSigningOut] = useState(false);
 
 	if (!data) return null;
@@ -24,10 +43,9 @@ export const UserMenu = ({ version }: { version?: string }) => {
 	const { user } = data;
 	const initial = (user.name || user.email || '?').charAt(0).toUpperCase();
 	const fullName = user.name || user.email;
-	// Title-case the role, e.g. "admin" → "Admin".
-	const roleLabel = user.role
-		? user.role.charAt(0).toUpperCase() + user.role.slice(1).toLowerCase()
-		: null;
+	const roleLabelKey = user.role == null ? null : ROLE_LABEL_KEY[user.role];
+	const roleLabel =
+		user.role == null ? null : roleLabelKey == null ? titleCase(user.role) : t(roleLabelKey);
 
 	const canManageTokens = userCan(
 		{ id: user.id, role: user.role ?? null },
@@ -49,7 +67,11 @@ export const UserMenu = ({ version }: { version?: string }) => {
 				// clipped against, since the menu is otherwise as wide as its
 				// widest item.
 				<div className="w-56 px-3 py-1 text-xs text-secondary dark:text-zinc-500">
-					{version ? <p>Version {version}</p> : null}
+					{version ? (
+						<p>
+							{t('chrome.version')} {version}
+						</p>
+					) : null}
 					<Text text={fullName} variant={TextVariant.Strong} />
 					{roleLabel ? <p className="text-[10px]">{roleLabel}</p> : null}
 				</div>
@@ -58,13 +80,13 @@ export const UserMenu = ({ version }: { version?: string }) => {
 				...(canManageTokens
 					? [
 							{
-								label: 'API Tokens',
+								label: t('chrome.apiTokens'),
 								onClick: () => router.push('/account/api-tokens'),
 							},
 						]
 					: []),
 				{
-					label: signingOut ? 'Signing out…' : 'Sign out',
+					label: signingOut ? t('chrome.signingOut') : t('chrome.signOut'),
 					onClick: () => {
 						void handleSignOut();
 					},
@@ -77,7 +99,7 @@ export const UserMenu = ({ version }: { version?: string }) => {
 					onClick={toggle}
 					aria-haspopup="menu"
 					aria-expanded={open}
-					aria-label="User menu"
+					aria-label={t('chrome.userMenuAriaLabel')}
 				>
 					{initial}
 				</SelectButton>

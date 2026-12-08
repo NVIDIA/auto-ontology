@@ -15,49 +15,60 @@ import {
 } from 'react';
 import { usePathname } from 'next/navigation';
 import type { BreadcrumbItem } from '@/common/Breadcrumbs';
+import { useTranslate } from '@/hooks/useTranslate';
 
+/**
+ * The route each section lives at, and the catalogue entry naming it.
+ *
+ * Keys rather than names, so a crumb follows the language switcher: the trail
+ * is drawn from the URL on every navigation, which happens in a client render
+ * and can therefore read the catalogue rather than a module-level constant.
+ */
 const SECTION_LABELS: Record<string, string> = {
-	'/chat': 'Chat',
-	'/discovery': 'Discovery',
-	'/terms': 'Business Glossary',
-	'/analysis': 'Analysis',
-	'/exploration': 'Exploration',
-	'/data': 'All Data',
-	'/analytics': 'Analytics',
-	'/settings': 'Settings',
+	'/chat': 'sections.chat',
+	'/discovery': 'sections.discovery',
+	'/terms': 'sections.terms',
+	'/analysis': 'sections.analysis',
+	'/exploration': 'sections.exploration',
+	'/data': 'sections.data',
+	'/analytics': 'sections.analytics',
+	'/settings': 'sections.settings',
 };
 
 const SETTINGS_SECTION_LABELS: Record<string, string> = {
-	connections: 'Connections',
-	zones: 'Zones',
-	tags: 'Tags',
-	rules: 'Rules',
-	'semantic-input': 'Semantic Input',
-	'semantic-compilation': 'Semantic Compilation',
-	pii: 'PII Settings',
-	'agent-settings': 'Agent Settings',
-	users: 'Users',
-	sso: 'Single Sign-On',
-	'import-export': 'Import / Export',
+	connections: 'settingsSections.connections',
+	zones: 'settingsSections.zones',
+	tags: 'settingsSections.tags',
+	rules: 'settingsSections.rules',
+	'semantic-input': 'settingsSections.semantic-input',
+	'semantic-compilation': 'settingsSections.semantic-compilation',
+	pii: 'settingsSections.pii',
+	'agent-settings': 'settingsSections.agent-settings',
+	users: 'settingsSections.users',
+	sso: 'settingsSections.sso',
+	'import-export': 'settingsSections.import-export',
 };
 
 const EMPTY_TRAIL: BreadcrumbItem[] = [];
 
-const sectionForPath = (path: string): BreadcrumbItem | null => {
+type TranslateKey = (key: string) => string;
+
+const sectionForPath = (path: string, t: TranslateKey): BreadcrumbItem | null => {
 	const href = Object.keys(SECTION_LABELS).find(
 		(prefix) => path === prefix || path.startsWith(`${prefix}/`),
 	);
-	const label = href == null ? undefined : SECTION_LABELS[href];
-	return href != null && label != null ? { label, href } : null;
+	if (href == null) return null;
+	return { label: t(SECTION_LABELS[href]), href };
 };
 
-const crumbsForPath = (path: string): BreadcrumbItem[] => {
-	const section = sectionForPath(path);
+const crumbsForPath = (path: string, t: TranslateKey): BreadcrumbItem[] => {
+	const section = sectionForPath(path, t);
 	if (section == null) return EMPTY_TRAIL;
 	if (section.href !== '/settings') return [section];
 
 	const slug = path.split('/')[2];
-	const label = slug == null ? undefined : SETTINGS_SECTION_LABELS[slug];
+	const labelKey = slug == null ? undefined : SETTINGS_SECTION_LABELS[slug];
+	const label = labelKey == null ? undefined : t(labelKey);
 	return label == null ? [section] : [section, { label, href: `/settings/${slug}` }];
 };
 
@@ -80,6 +91,7 @@ const BreadcrumbContext = createContext<BreadcrumbContextValue>({
 
 export const BreadcrumbProvider = ({ children }: { children: ReactNode }) => {
 	const pathname = usePathname();
+	const t = useTranslate();
 	const [prevPath, setPrevPath] = useState<string | null>(null);
 	const [routeCrumbs, setRouteCrumbs] = useState<BreadcrumbItem[]>(EMPTY_TRAIL);
 	const [trail, setTrailRaw] = useState<BreadcrumbItem[]>(EMPTY_TRAIL);
@@ -92,8 +104,8 @@ export const BreadcrumbProvider = ({ children }: { children: ReactNode }) => {
 	}, []);
 
 	if (pathname !== prevPath) {
-		const current = crumbsForPath(pathname);
-		const parent = prevPath == null ? null : sectionForPath(prevPath);
+		const current = crumbsForPath(pathname, t);
+		const parent = prevPath == null ? null : sectionForPath(prevPath, t);
 		const first = current[0];
 		setRouteCrumbs(
 			first != null && parent != null && parent.href !== first.href

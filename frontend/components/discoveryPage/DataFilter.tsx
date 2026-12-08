@@ -13,6 +13,7 @@ import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
+import { useTranslate } from '@/hooks/useTranslate';
 import { mergeSchemasIntoDatabase } from '@/lib/data/datasource-tree-merge';
 import type { Database } from '@/types/datasources';
 
@@ -83,6 +84,7 @@ const toDataIds = (databases: Database[], selection: Set<string>): string[] => {
  * picker goes on offering every kind, and the tabs report what was found.
  */
 export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
+	const t = useTranslate();
 	const [databases, setDatabases] = useState<Database[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [failed, setFailed] = useState(false);
@@ -131,14 +133,19 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 	// count here is of databases and schemas mixed, stored at whichever level
 	// describes the selection, so "Selected (2)" could mean two schemas or two
 	// whole databases.
-	const summary = selected === null ? 'All' : selected.length === 0 ? 'None' : 'Filtered';
+	const summary =
+		selected === null
+			? t('search.dataFilter.all')
+			: selected.length === 0
+				? t('search.dataFilter.none')
+				: t('search.dataFilter.filtered');
 
 	const emptyMessage = failed
-		? 'Could not load databases'
+		? t('search.dataFilter.loadFailed')
 		: loading
-			? 'Loading databases…'
+			? t('search.dataFilter.loading')
 			: databases.length === 0
-				? 'No databases are connected'
+				? t('search.dataFilter.noneConnected')
 				: null;
 
 	return (
@@ -154,7 +161,7 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 					theme={SelectButtonTheme.SelectField}
 					onClick={togglePanel}
 					aria-expanded={open}
-					aria-label="Filter by database or schema"
+					aria-label={t('search.dataFilter.filterAriaLabel')}
 				>
 					<span className="truncate">{summary}</span>
 					<Icon
@@ -168,7 +175,7 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 				<div className="flex flex-col">
 					<div className="flex items-center justify-between gap-2 px-2 py-1">
 						<span className="text-xs font-medium text-secondary dark:text-zinc-400">
-							Filter By
+							{t('search.filterBy')}
 						</span>
 						<Button
 							theme={ButtonTheme.Minimal}
@@ -177,7 +184,7 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 							onClick={() => onChange(selected === null ? [] : null)}
 							disabled={emptyMessage !== null}
 						>
-							{selected === null ? 'Deselect All' : 'Select All'}
+							{selected === null ? t('search.deselectAll') : t('search.selectAll')}
 						</Button>
 					</div>
 					{emptyMessage !== null ? (

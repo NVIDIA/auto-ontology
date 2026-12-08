@@ -20,6 +20,7 @@ import { RENDERERS, type Mark } from './renderers';
 import { ChartToolbar } from './ChartToolbar';
 import { ChartDataTable } from './ChartDataTable';
 import { KpiTiles } from './ChartKpi';
+import { useTranslate } from '@/hooks/useTranslate';
 import type { Truncation } from './normalize';
 import type { ChartSpec } from './types';
 
@@ -72,6 +73,7 @@ export const ResultChart: FC<{ spec: ChartSpec; truncation?: Truncation | null }
 	const [tooltip, setTooltip] = useState<Tooltip | null>(null);
 	const [dataOpen, setDataOpen] = useState(false);
 	const dataId = useId();
+	const t = useTranslate();
 	const gradPrefix = `rc${dataId.replace(/:/g, '')}`;
 
 	const tipHandlers = (text: string) => ({
@@ -88,7 +90,7 @@ export const ResultChart: FC<{ spec: ChartSpec; truncation?: Truncation | null }
 		<figure
 			ref={wrapRef}
 			className="result-chart"
-			aria-label={`${spec.type} chart: ${spec.title}`}
+			aria-label={t('common.chartAriaLabel', { type: spec.type, title: spec.title })}
 		>
 			<ChartToolbar
 				spec={spec}
@@ -115,7 +117,7 @@ export const ResultChart: FC<{ spec: ChartSpec; truncation?: Truncation | null }
 				viewBox={`0 0 ${CHART_WIDTH} ${layout.height}`}
 				preserveAspectRatio="xMidYMid meet"
 				role="img"
-				aria-label={`${spec.type} chart: ${spec.title}`}
+				aria-label={t('common.chartAriaLabel', { type: spec.type, title: spec.title })}
 				className="result-chart-svg"
 			>
 				<defs>
@@ -139,7 +141,10 @@ export const ResultChart: FC<{ spec: ChartSpec; truncation?: Truncation | null }
 			</svg>
 			{truncation && (
 				<p className="result-chart-note">
-					Showing top {truncation.shown} of {truncation.total}
+					{t('common.chartNoteTop', {
+						shown: truncation.shown,
+						total: truncation.total,
+					})}
 				</p>
 			)}
 			{dataOpen && <ChartDataTable spec={spec} id={dataId} />}

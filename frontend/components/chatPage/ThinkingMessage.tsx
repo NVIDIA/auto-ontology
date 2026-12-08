@@ -7,6 +7,7 @@
 import type { GraphStep } from '@/types/chat';
 import { Icon, IconName } from '@/common/icons';
 import { SqlBlock } from '@/common/SqlBlock';
+import { useTranslate } from '@/hooks/useTranslate';
 
 type ThinkingMessageProps = {
 	steps: GraphStep[];
@@ -31,6 +32,7 @@ const Dot = ({ delay }: { delay: string }) => (
 export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 	const activeStep = [...steps].reverse().find((s) => s.status === 'active');
 	const completedSteps = steps.filter((s) => s.status === 'completed');
+	const t = useTranslate();
 
 	return (
 		<div className="flex justify-start">
@@ -47,7 +49,7 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 						<Icon name={IconName.NvidiaLogo} className="h-4 w-4 text-[#76b900]" />
 					</div>
 					<span className="text-xs font-semibold text-body dark:text-zinc-200">
-						Auto Ontology Agent
+						{t('chat.agentName')}
 					</span>
 				</div>
 

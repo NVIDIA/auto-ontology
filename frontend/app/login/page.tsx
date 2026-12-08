@@ -14,21 +14,25 @@ import { authApi, type SsoProvider } from '@/api/auth';
 import { useSession } from '@/auth/auth-client';
 import { resumeAuthorizeFromApp } from '@/auth/oauth-loopback';
 import { SkeletonVariant } from '@/enums/skeleton';
+import { useTranslate } from '@/hooks/useTranslate';
 
 const inputClass =
 	'w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300';
 
-const LoginLoading = () => (
-	<div
-		className="w-full max-w-sm space-y-4 py-6"
-		role="status"
-		aria-label="Loading sign-in options"
-	>
-		<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-10 w-full" />
-		<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-10 w-full" />
-		<SkeletonBlock className="mx-auto h-3 w-1/3" />
-	</div>
-);
+const LoginLoading = () => {
+	const t = useTranslate();
+	return (
+		<div
+			className="w-full max-w-sm space-y-4 py-6"
+			role="status"
+			aria-label={t('auth.loadingProviders')}
+		>
+			<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-10 w-full" />
+			<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-10 w-full" />
+			<SkeletonBlock className="mx-auto h-3 w-1/3" />
+		</div>
+	);
+};
 
 // An MCP client sends a user here to sign in, by way of an authorize request
 // that arrived without a session (see the `mcp` plugin's `loginPage` in
@@ -46,6 +50,7 @@ const resumeAuthorize = (params: URLSearchParams): string | null =>
 const LoginForm = () => {
 	const router = useRouter();
 	const params = useSearchParams();
+	const t = useTranslate();
 	const next = params.get('next') || resumeAuthorize(params) || '/chat';
 
 	// The authorize endpoint is a route handler, not a page. Resume it with a
@@ -100,7 +105,7 @@ const LoginForm = () => {
 		setError(null);
 		const result = await authApi.signInWithPassword(email, password);
 		if (result.error) {
-			setError(result.error.message ?? 'Invalid email or password.');
+			setError(result.error.message ?? t('auth.invalidCredentials'));
 			setSubmitting(false);
 			return;
 		}
@@ -136,7 +141,7 @@ const LoginForm = () => {
 						type="button"
 						onClick={() => handleSso(provider.provider_id)}
 					>
-						Sign In with SSO
+						{t('auth.signInWithSso')}
 					</Button>
 				))}
 				<Button
@@ -148,7 +153,7 @@ const LoginForm = () => {
 						setShowPasswordLogin(true);
 					}}
 				>
-					Sign In with Password
+					{t('auth.signInWithPassword')}
 				</Button>
 			</div>
 		);
@@ -159,7 +164,7 @@ const LoginForm = () => {
 		<form onSubmit={handleSubmit} className="flex w-full max-w-sm flex-col gap-4">
 			<div className="flex flex-col gap-1.5">
 				<label htmlFor="email" className="text-xs font-medium text-body dark:text-zinc-400">
-					Email
+					{t('auth.email')}
 				</label>
 				<input
 					id="email"
@@ -176,7 +181,7 @@ const LoginForm = () => {
 					htmlFor="password"
 					className="text-xs font-medium text-body dark:text-zinc-400"
 				>
-					Password
+					{t('auth.password')}
 				</label>
 				<input
 					id="password"
@@ -197,7 +202,7 @@ const LoginForm = () => {
 				type="submit"
 				disabled={submitting}
 			>
-				{submitting ? 'Signing in…' : 'Sign in'}
+				{submitting ? t('auth.signingIn') : t('auth.signIn')}
 			</Button>
 
 			{ssoEnabled ? (
@@ -210,27 +215,30 @@ const LoginForm = () => {
 						setShowPasswordLogin(false);
 					}}
 				>
-					Back to SSO
+					{t('auth.backToSso')}
 				</Button>
 			) : null}
 		</form>
 	);
 };
 
-const LoginPage = () => (
-	<div className="flex h-full w-full items-center justify-center bg-white p-6 dark:bg-zinc-950">
-		<div className="flex flex-col items-center gap-6">
-			<div className="flex items-center gap-2">
-				<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />
-				<span className="text-lg font-semibold text-heading dark:text-zinc-100">
-					Auto Ontology
-				</span>
+const LoginPage = () => {
+	const t = useTranslate();
+	return (
+		<div className="flex h-full w-full items-center justify-center bg-white p-6 dark:bg-zinc-950">
+			<div className="flex flex-col items-center gap-6">
+				<div className="flex items-center gap-2">
+					<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />
+					<span className="text-lg font-semibold text-heading dark:text-zinc-100">
+						{t('brand.name')}
+					</span>
+				</div>
+				<Suspense fallback={<LoginLoading />}>
+					<LoginForm />
+				</Suspense>
 			</div>
-			<Suspense fallback={<LoginLoading />}>
-				<LoginForm />
-			</Suspense>
 		</div>
-	</div>
-);
+	);
+};
 
 export default LoginPage;
