@@ -23,6 +23,7 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -173,6 +174,17 @@ def _text_prefix(model_name: str, input_type: InputType) -> str:
     return ""
 
 
+#: The start of an inline image. A multimodal endpoint reads one anywhere in a
+#: text as an attached image, whatever ``modality`` says, and rejects the whole
+#: request for a text that has two -- code that builds a data URI is enough.
+_INLINE_IMAGE = re.compile(r"data:(?=image/)", re.IGNORECASE)
+
+
+def _no_inline_images(text: str) -> str:
+    """*text* with every inline-image prefix broken, so it is embedded as text."""
+    return _INLINE_IMAGE.sub("data: ", text)
+
+
 def embed_texts(
     texts: list[str],
     params: EmbedParams,
@@ -205,7 +217,7 @@ def embed_texts(
     def _embed_batch(indices: tuple[int, ...]) -> None:
         response = client.embeddings.create(
             model=params.model_name,
-            input=[prefix + stripped[i] for i in indices],
+            input=[prefix + _no_inline_images(stripped[i]) for i in indices],
             encoding_format="float",
             extra_body={
                 "input_type": input_type,

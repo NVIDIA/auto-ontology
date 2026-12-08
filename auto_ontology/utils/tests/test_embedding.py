@@ -213,6 +213,22 @@ def test_blank_texts_are_not_sent(endpoint) -> None:
     assert json.loads(seen[0].content)["input"] == ["a", "b"]
 
 
+def test_an_inline_image_in_the_text_is_sent_as_text(endpoint) -> None:
+    """Two would make a multimodal endpoint reject the whole batch as images."""
+    seen = endpoint(_ok)
+    code = (
+        'return {"a": f"data:image/png;base64,{x}", "b": f"DATA:image/jpeg;base64,{y}"}'
+    )
+
+    embed_texts([code, "data: plain"], _params(), "passage")
+
+    sent = json.loads(seen[0].content)["input"]
+    assert sent[0] == code.replace("data:image", "data: image").replace(
+        "DATA:image", "data: image"
+    )
+    assert sent[1] == "data: plain"
+
+
 def test_nothing_to_send_makes_no_request(endpoint) -> None:
     seen = endpoint(_ok)
     assert embed_texts(["", " "], _params(), "passage") == [None, None]
