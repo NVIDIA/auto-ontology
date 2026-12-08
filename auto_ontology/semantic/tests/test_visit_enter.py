@@ -2474,6 +2474,63 @@ def test_a_timed_out_count_counts_against_the_sampling_breaker(
     assert isinstance(record_failure.call_args.args[1], TimeoutError)
 
 
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_counts_that_time_out_table_after_table_stop_the_counting_only(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    """Each table's bounded sample succeeds, which resets the sampling streak."""
+    connector = _CountingConnector(
+        _full_sample(filled=1, blank=None), count_error=TimeoutError("cancelled")
+    )
+    tables = _MAX_CONSECUTIVE_SAMPLE_FAILURES + 2
+
+    for position in range(tables):
+        _profile(
+            {"id": f"t{position}", "name": f"stock_{position}", "schema_name": "raw"},
+            _typed("filled", "blank"),
+            connector,
+        )
+
+    assert len(connector.counts) == _MAX_CONSECUTIVE_SAMPLE_FAILURES
+    assert _sampling_breaker.count_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    samples = [sql for sql, _ in connector.calls if sql.startswith("SELECT *")]
+    assert len(samples) == tables
+    # What was not counted is not kept from last time.
+    store_empty_marks.assert_called_with(f"t{tables - 1}", [], ["filled", "blank"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_count_that_succeeds_resets_the_count_streak(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(_full_sample(filled=1, blank=None))
+    outcomes = [TimeoutError("cancelled")] * (_MAX_CONSECUTIVE_SAMPLE_FAILURES - 1)
+    outcomes += [None] + outcomes
+
+    for position, error in enumerate(outcomes):
+        connector.count_error = error
+        _profile(
+            {"id": f"t{position}", "name": f"stock_{position}", "schema_name": "raw"},
+            _typed("filled", "blank"),
+            connector,
+        )
+
+    assert len(connector.counts) == len(outcomes)
+    assert not _sampling_breaker.count_is_open(connector)
+    assert store_empty_marks.call_count == len(outcomes)
+
+
 @pytest.mark.parametrize(
     ("n_rows", "count"),
     [

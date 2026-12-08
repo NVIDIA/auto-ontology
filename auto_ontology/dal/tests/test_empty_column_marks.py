@@ -12,6 +12,7 @@ touches no column that holds anything else.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -36,6 +37,8 @@ class _RecordingStore:
 def written(monkeypatch: pytest.MonkeyPatch) -> _RecordingStore:
     recorder = _RecordingStore()
     monkeypatch.setattr(d, "store", lambda: recorder)
+    # The real transaction opens a connection; the PostgreSQL tests keep it.
+    monkeypatch.setattr(d, "write_transaction", nullcontext)
     return recorder
 
 

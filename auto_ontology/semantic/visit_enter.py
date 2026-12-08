@@ -207,12 +207,20 @@ class _SamplingCircuitBreaker:
     Only timeouts and connectivity failures count. A table that raises because
     of a permission or a type the driver cannot decode says nothing about the
     warehouse, and must not disable sampling for the other 85.
+
+    The statement that counts a table's empty columns keeps a streak of its own
+    (``record_failure(..., counting=True)``). A bounded sample that succeeds
+    resets the streak above, so without it a count that times out on every
+    table would never trip the breaker and would cost its timeout each time.
+    Tripping it stops the counting only: the samples go on.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._failures: dict[str, int] = defaultdict(int)
         self._tripped: set[str] = set()
+        self._count_failures: dict[str, int] = defaultdict(int)
+        self._count_tripped: set[str] = set()
 
     @staticmethod
     def _key(connector: "SQLDatabase") -> str:
@@ -231,11 +239,46 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._failures.pop(self._key(connector), None)
 
-    def record_failure(self, connector: "SQLDatabase", error: BaseException) -> bool:
-        """Count *error* against the warehouse. Returns whether it counted."""
+    def count_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._count_tripped
+
+    def record_count_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._count_failures.pop(self._key(connector), None)
+
+    def record_failure(
+        self,
+        connector: "SQLDatabase",
+        error: BaseException,
+        *,
+        counting: bool = False,
+    ) -> bool:
+        """Count *error* against the warehouse. Returns whether it counted.
+
+        *counting* marks a failure of the empty-column count, which also adds
+        to the streak only successful counts reset.
+        """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
             return False
         key = self._key(connector)
+        if counting:
+            with self._lock:
+                self._count_failures[key] += 1
+                newly_tripped = (
+                    self._count_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._count_tripped
+                )
+                if newly_tripped:
+                    self._count_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Counting empty columns disabled for %s — %d consecutive "
+                    "counts timed out or could not reach the warehouse. Sampling "
+                    "continues.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
         with self._lock:
             self._failures[key] += 1
             if self._failures[key] < _MAX_CONSECUTIVE_SAMPLE_FAILURES:
@@ -257,6 +300,8 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._failures.pop(key, None)
             self._tripped.discard(key)
+            self._count_failures.pop(key, None)
+            self._count_tripped.discard(key)
 
 
 _sampling_breaker = _SamplingCircuitBreaker()
@@ -477,7 +522,9 @@ def _count_empty_columns(
     dialect = getattr(connector, "dialect", None)
     empty: list[str] = []
     for start in range(0, len(candidates), _EMPTY_COLUMN_COUNT_BATCH):
-        if _sampling_breaker.is_open(connector):
+        if _sampling_breaker.is_open(connector) or _sampling_breaker.count_is_open(
+            connector
+        ):
             break
         batch = candidates[start : start + _EMPTY_COLUMN_COUNT_BATCH]
         counts = ", ".join(
@@ -490,8 +537,9 @@ def _count_empty_columns(
             )
             n_rows = _read_count(df.iat[0, 0])
             non_null = [_read_count(df.iat[0, i + 1]) for i in range(len(batch))]
+            _sampling_breaker.record_count_success(connector)
         except Exception as exc:
-            _sampling_breaker.record_failure(connector, exc)
+            _sampling_breaker.record_failure(connector, exc, counting=True)
             logger.warning(
                 "[%s] counting the values of %d all-null column(s) failed (%s) — "
                 "leaving them unmarked",
