@@ -164,8 +164,16 @@ def test_result_without_a_database_reports_none(
     assert events[-1]["target_db"] is None
 
 
+@pytest.mark.parametrize(
+    "agent_path_state",
+    [
+        {"target_db": "sales", "unconstructable_explanation": "No refunds table."},
+        # The agent raised: the wrapper routes to the same step, unexplained.
+        {"target_db": "sales"},
+    ],
+)
 def test_an_unanswered_run_reports_no_database(
-    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch, agent_path_state: dict
 ) -> None:
     """A stored database marks a turn as answered; an explanation of why the
     question could not be answered is not one."""
@@ -176,10 +184,13 @@ def test_an_unanswered_run_reports_no_database(
         [
             {
                 "react_sql_agent": {
-                    "path_state": {
-                        "target_db": "sales",
-                        "unconstructable_explanation": "No table holds refunds.",
-                    }
+                    "path_state": agent_path_state,
+                    "decision": "unconstructable",
+                }
+            },
+            {
+                "unconstructable_sql_response": {
+                    "path_state": {**agent_path_state, "final_response": {}}
                 }
             },
         ],

@@ -8,7 +8,11 @@ from typing import Generator
 
 from langchain_core.messages import HumanMessage
 
-from auto_ontology.retrieval.text_to_sql.pipeline import create_steps, run_steps
+from auto_ontology.retrieval.text_to_sql.pipeline import (
+    UNCONSTRUCTABLE_STEP,
+    create_steps,
+    run_steps,
+)
 from auto_ontology.infra import feature_flags
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_target_database_name,
@@ -280,8 +284,9 @@ def stream_agent_response(
         # Read from the final state rather than the request: without a
         # requested database, routing picks one while the run is under way.
         # A run that ended without an answer reports none, so a stored
-        # database marks an answered turn.
-        answered = not final_path_state.get("unconstructable_explanation")
+        # database marks an answered turn. The agent reaches that step both
+        # when it gives up and when it raises.
+        answered = last_step != UNCONSTRUCTABLE_STEP
         yield {
             "type": "result",
             "answer": answer,
