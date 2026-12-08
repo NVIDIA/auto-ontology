@@ -24,6 +24,7 @@ import { analyses } from '@/api/analyses';
 import { pqlAnalyses } from '@/api/pqlAnalyses';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { DEFAULT_PAGE_SIZE, useInfiniteList } from '@/hooks/useInfiniteList';
+import { useTranslate } from '@/hooks/useTranslate';
 
 export type AnalysisViewProps = Record<string, never>;
 
@@ -343,12 +344,13 @@ export const AnalysisView = () => {
 		setModalOpen(false);
 	};
 
+	const t = useTranslate();
 	return (
 		<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
 				<Icon name={IconName.ChartBar} className="h-5 w-5 text-body dark:text-zinc-300" />
 				<h1 className="text-lg font-semibold tracking-tight text-heading dark:text-zinc-100">
-					{isPql ? 'PQL Analyses' : 'Custom Analyses'}
+					{isPql ? t('pagesAnalysis.titlePql') : t('pagesAnalysis.titleSql')}
 				</h1>
 				<div className="ml-4 flex items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
 					<SelectButton
@@ -375,7 +377,7 @@ export const AnalysisView = () => {
 						shadow
 					>
 						<Icon name={IconName.Plus} className="h-4 w-4" />
-						Create New {MODE_LABEL[mode]} Analysis
+						{t('pagesAnalysis.createNew')}
 					</Button>
 				</div>
 			</header>
@@ -391,8 +393,8 @@ export const AnalysisView = () => {
 					<SearchInput
 						value={searchQuery}
 						onChange={setSearchQuery}
-						placeholder={`Search ${MODE_LABEL[mode]} Analyses…`}
-						aria-label={`Search ${MODE_LABEL[mode]} analyses`}
+						placeholder={t('pagesAnalysis.searchPlaceholder')}
+						aria-label={t('pagesAnalysis.searchAriaLabel')}
 						className="mb-6 w-full"
 					/>
 				)}

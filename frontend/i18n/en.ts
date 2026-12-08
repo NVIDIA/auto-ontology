@@ -400,6 +400,37 @@ export const settingsConnections = {
 	failedToUpdate: 'Failed to update connection.',
 };
 
+export const pagesAnalysis = {
+	titleSql: 'Custom Analyses',
+	titlePql: 'PQL Analyses',
+	searchPlaceholder: 'Search Analyses…',
+	searchAriaLabel: 'Search analyses',
+	createNew: 'Create New Analysis',
+	noAnalysesMatch: 'No Analyses Match Your Search',
+	noAnalysesYet: 'No Analyses Created Yet',
+	deleteTitle: 'Delete {mode} Analysis',
+	deleteMessage: 'Are you sure you want to delete this analysis? This action cannot be undone.',
+	failedToLoad: 'Failed to load analyses.',
+	failedToCreate: 'Failed to create analysis.',
+	failedToUpdate: 'Failed to update analysis.',
+	failedToDelete: 'Failed to delete analysis.',
+};
+
+export const pagesTerms = {
+	title: 'Business Glossary',
+	searchPlaceholder: 'Search Terms…',
+	searchAriaLabel: 'Search terms',
+	createNew: 'Create New Term',
+	noTermsMatch: 'No Terms Match Your Search',
+	noTermsYet: 'No Terms Created Yet',
+	deleteTitle: 'Delete Term',
+	deleteMessage: 'Are you sure you want to delete this term? This action cannot be undone.',
+	failedToLoad: 'Failed to load terms.',
+	failedToCreate: 'Failed to create term.',
+	failedToUpdate: 'Failed to update term.',
+	failedToDelete: 'Failed to delete term.',
+};
+
 /**
  * The kinds a global search can hit, in the singular: used as a result's
  * label, and as the name of a kind in a filter.
@@ -610,6 +641,8 @@ export const dictionaries = {
 		settingsAgent,
 		settingsImportExport,
 		settingsConnections,
+		pagesAnalysis,
+		pagesTerms,
 	},
 } as const;
 

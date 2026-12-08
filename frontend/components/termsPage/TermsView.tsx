@@ -50,6 +50,7 @@ import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import { SqlEditor } from '@/common/SqlBlock';
 import { Toast } from '@/common/Toast';
 import { OwnerLabel } from '@/common/OwnerLabel';
+import { useTranslate } from '@/hooks/useTranslate';
 import type { Owner } from '@/types/owners';
 import type { ColumnAttribute, SqlAttribute, Term, TermCount, TermDetail } from '@/types/terms';
 
@@ -1686,12 +1687,13 @@ export const TermsView = () => {
 		);
 	}
 
+	const t = useTranslate();
 	return (
 		<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
 				<Icon name={IconName.Terms} className="h-5 w-5 text-body dark:text-zinc-300" />
 				<h1 className="text-lg font-semibold tracking-tight text-heading dark:text-zinc-100">
-					Business Glossary
+					{t('pagesTerms.title')}
 				</h1>
 			</header>
 
@@ -1709,8 +1711,8 @@ export const TermsView = () => {
 					<SearchInput
 						value={searchQuery}
 						onChange={setSearchQuery}
-						placeholder="Search Terms…"
-						aria-label="Search terms"
+						placeholder={t('pagesTerms.searchPlaceholder')}
+						aria-label={t('pagesTerms.searchAriaLabel')}
 						className="mb-6 w-full"
 					/>
 				)}
