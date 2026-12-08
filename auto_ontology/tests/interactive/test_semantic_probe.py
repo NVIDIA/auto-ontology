@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import pandas as pd
 import pytest
 
 from auto_ontology.retrieval.interactive import clarify, semantic_probe
@@ -96,28 +97,143 @@ def test_matched_attributes_keep_column_attribute_hits_in_this_database(
     ]
 
 
-def test_definitions_look_up_the_whole_question_and_clip_it(monkeypatch):
+_HITS = [{"id": "c-margin", "label": "Column"}]
+
+
+def test_definitions_render_the_whole_question_and_clip_it(monkeypatch):
     asked: list[str] = []
 
-    def lookup(ctx, query):
+    def render(ctx, query, hits):
         asked.append(query)
         return "TERM margin: revenue minus cost\n" + "x" * 9000
 
-    monkeypatch.setattr(semantic_probe, "information", lookup)
+    monkeypatch.setattr(semantic_probe, "render_hits", render)
 
-    text = semantic_probe.semantic_definitions("Margin by region", "db")
+    text = semantic_probe.semantic_definitions("Margin by region", "db", _HITS)
 
     assert asked == ["Margin by region"]
     assert text.startswith("TERM margin: revenue minus cost")
     assert len(text) <= semantic_probe._MAX_DEFINITION_CHARS
 
 
-def test_no_match_gives_no_definitions(monkeypatch):
+def test_no_hits_give_no_definitions(monkeypatch):
     monkeypatch.setattr(
-        semantic_probe, "information", lambda ctx, query: "No matches for 'x'."
+        semantic_probe, "render_hits", lambda ctx, query, hits: "No matches for 'x'."
     )
 
-    assert semantic_probe.semantic_definitions("x", "db") == ""
+    assert semantic_probe.semantic_definitions("x", "db", []) == ""
+    assert semantic_probe.semantic_definitions("x", "db", _HITS) == ""
+
+
+def _frames(monkeypatch, tables: list[dict], columns: list[dict]) -> list[list[str]]:
+    asked: list[list[str]] = []
+
+    def fetch(ids):
+        asked.append(ids)
+        return pd.DataFrame(tables), pd.DataFrame(columns), "cyber"
+
+    monkeypatch.setattr(semantic_probe, "fetch_tables_and_columns_by_node_ids", fetch)
+    return asked
+
+
+def test_descriptions_show_the_matched_columns_whole(monkeypatch):
+    long = "JSONB column.\n" + "\n".join(f"field_{i}: BIGINT." for i in range(40))
+    monkeypatch.setattr(
+        semantic_probe,
+        "fetch_attr_column_contexts",
+        lambda ids, database_name: {"attr-code": {"col_id": "c-code"}},
+    )
+    asked = _frames(
+        monkeypatch,
+        [
+            {
+                "id": "t-markets",
+                "table_name": "markets",
+                "description": "Platforms.",
+                "database_name": "cyber",
+            }
+        ],
+        [
+            {
+                "id": "c-compliance",
+                "table_name": "markets",
+                "column_name": "platform_compliance",
+                "data_type": "jsonb",
+                "description": long,
+                "database_name": "cyber",
+            },
+            {
+                "id": "c-code",
+                "table_name": "markets",
+                "column_name": "PlatCode",
+                "data_type": "text",
+                "description": "Platform key.",
+                "database_name": "cyber",
+            },
+            {
+                "id": "c-other",
+                "table_name": "markets",
+                "column_name": "PlatName",
+                "data_type": "text",
+                "description": "Unmatched.",
+                "database_name": "cyber",
+            },
+        ],
+    )
+    hits = [
+        {"id": "c-compliance", "label": "Column"},
+        {"id": "attr-code", "label": "ColumnAttribute"},
+        {"id": "t-markets", "label": "Table"},
+    ]
+
+    text = semantic_probe.matched_descriptions(hits, "cyber")
+
+    assert asked == [["t-markets", "c-compliance", "c-code"]]
+    assert text.startswith("- TABLE markets: Platforms.\n")
+    assert (
+        "- markets.platform_compliance (jsonb): JSONB column.\n    field_0: BIGINT."
+        in text
+    )
+    assert "field_39: BIGINT." in text
+    assert "- markets.PlatCode (text): Platform key." in text
+    assert "Unmatched." not in text
+
+
+def test_descriptions_leave_out_other_databases_and_empty_ones(monkeypatch):
+    _frames(
+        monkeypatch,
+        [],
+        [
+            {
+                "id": "c-a",
+                "table_name": "t",
+                "column_name": "a",
+                "data_type": "text",
+                "description": "Elsewhere.",
+                "database_name": "other",
+            },
+            {
+                "id": "c-b",
+                "table_name": "t",
+                "column_name": "b",
+                "data_type": "text",
+                "description": None,
+                "database_name": "cyber",
+            },
+        ],
+    )
+    hits = [{"id": "c-a", "label": "Column"}, {"id": "c-b", "label": "Column"}]
+
+    assert semantic_probe.matched_descriptions(hits, "cyber") == ""
+
+
+def test_no_matched_columns_or_tables_need_no_lookup(monkeypatch):
+    asked = _frames(monkeypatch, [], [])
+
+    assert (
+        semantic_probe.matched_descriptions([{"id": "x", "label": "Term"}], "db") == ""
+    )
+    assert asked == []
 
 
 def _session():

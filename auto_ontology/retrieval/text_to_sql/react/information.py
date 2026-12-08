@@ -244,12 +244,23 @@ def information(ctx: ToolContext, query: str, kinds: list[str] | None = None) ->
     query = (query or "").strip()
     if not query:
         return _list_all(ctx, kinds)
+    return render_hits(ctx, query, search_hits(ctx, query, kinds))
+
+
+def search_hits(
+    ctx: ToolContext, query: str, kinds: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """The catalog and semantic hits :func:`information` shows for *query*."""
     labels = resolve_kinds(kinds)
-    hits = _merge_hits(
+    return _merge_hits(
         _meaning_hits(ctx, query, labels),
         _uncovered_physical_hits(ctx, query, labels),
         _name_hits(ctx, query, labels),
     )
+
+
+def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str:
+    """*hits* of *query* as :func:`information` shows them."""
     terms = (
         _database_terms(ctx) if any(h.get("label") == LABEL_TERM for h in hits) else {}
     )

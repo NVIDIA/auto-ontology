@@ -10,6 +10,8 @@ free:
 
 - **Definitions**: the ReAct agent's information lookup run on the whole
   question. A term the semantic layer defines needs no question.
+- **Descriptions**: the stored descriptions, unclipped, of the columns and
+  tables that lookup matched -- a JSONB column's lists its fields.
 - **Relationships**: the one-hop joins between the tables of the column
   attributes the question matches. Two tables joined by a single key are
   settled; joined by several keys (an order's billing and shipping customer)
@@ -20,14 +22,20 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from typing import Any
 
+from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     fetch_direct_join_edges,
 )
+from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
 from auto_ontology.retrieval.text_to_sql.react.catalog import _meaning_hits
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.information import information
+from auto_ontology.retrieval.text_to_sql.react.information import (
+    render_hits,
+    search_hits,
+)
 from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE
 
 logger = logging.getLogger(__name__)
@@ -40,6 +48,10 @@ knowledge: a definition or SQL shown here says what a term means, so do not ask 
 define it again. A term of the question that is missing here, or only named with no \
 definition or formula, is still unresolved:
 {definitions}
+
+Full descriptions of the columns and tables the question matches. A field, value or \
+meaning described here is known, so do not ask the user about it:
+{descriptions}
 
 How the entities in the question are related:
 {relationships}
@@ -61,16 +73,67 @@ def _context(db_name: str | None) -> ToolContext:
     return ToolContext(connectors=[], database_name=db_name, information_answers=True)
 
 
-def semantic_definitions(question: str, db_name: str | None) -> str:
-    """The information lookup for *question*, or ``""`` when nothing matched."""
+def question_hits(question: str, db_name: str | None) -> list[dict[str, Any]]:
+    """What the information lookup finds for *question*; ``[]`` when it fails."""
     try:
-        found = information(_context(db_name), question)
+        return search_hits(_context(db_name), question)
     except Exception:
         logger.warning("Semantic probe — lookup failed", exc_info=True)
+        return []
+
+
+def semantic_definitions(
+    question: str, db_name: str | None, hits: list[dict[str, Any]]
+) -> str:
+    """The information lookup's *hits* for *question*, or ``""`` when none."""
+    if not hits:
+        return ""
+    try:
+        found = render_hits(_context(db_name), question, hits)
+    except Exception:
+        logger.warning("Semantic probe — rendering the lookup failed", exc_info=True)
         return ""
     if not found or found.startswith("No matches"):
         return ""
     return _clip(found, _MAX_DEFINITION_CHARS)
+
+
+def matched_descriptions(hits: list[dict[str, Any]], db_name: str | None) -> str:
+    """The stored descriptions, whole, of the columns and tables among *hits*.
+
+    A column attribute stands for its column. Columns and tables outside
+    *db_name* and ones with no description are left out.
+    """
+    column_ids = [str(h["id"]) for h in hits if h.get("label") == Labels.COLUMN]
+    attr_ids = [str(h["id"]) for h in hits if h.get("label") == LABEL_COLUMN_ATTRIBUTE]
+    if attr_ids:
+        contexts = fetch_attr_column_contexts(attr_ids, database_name=db_name)
+        column_ids += [str(c["col_id"]) for c in contexts.values() if c.get("col_id")]
+    table_ids = [str(h["id"]) for h in hits if h.get("label") == Labels.TABLE]
+    if not column_ids and not table_ids:
+        return ""
+    tables, columns, _ = fetch_tables_and_columns_by_node_ids(
+        list(dict.fromkeys(table_ids + column_ids))
+    )
+
+    def _here(row: dict[str, Any]) -> bool:
+        return not db_name or row.get("database_name") == db_name
+
+    lines: list[str] = []
+    for row in tables.to_dict("records"):
+        description = str(row.get("description") or "").strip()
+        if description and _here(row):
+            lines.append(f"- TABLE {row['table_name']}: {description}")
+    wanted = set(column_ids)
+    for row in columns.to_dict("records"):
+        description = str(row.get("description") or "").strip()
+        if str(row["id"]) in wanted and description and _here(row):
+            lines.append(
+                f"- {row['table_name']}.{row['column_name']} "
+                f"({row.get('data_type') or '?'}): "
+                + description.replace("\n", "\n    ")
+            )
+    return "\n".join(dict.fromkeys(lines))
 
 
 def matched_attributes(question: str, db_name: str | None) -> list[tuple[str, str]]:
@@ -128,7 +191,13 @@ def join_relationships(attributes: list[tuple[str, str]], db_name: str | None) -
 
 def semantic_context(question: str, db_name: str | None) -> str:
     """The decide-prompt block for *question*, or ``""`` when the layer adds nothing."""
-    definitions = semantic_definitions(question, db_name)
+    hits = question_hits(question, db_name)
+    definitions = semantic_definitions(question, db_name, hits)
+    try:
+        descriptions = matched_descriptions(hits, db_name)
+    except Exception:
+        logger.warning("Semantic probe — description lookup failed", exc_info=True)
+        descriptions = ""
     try:
         relationships = join_relationships(
             matched_attributes(question, db_name), db_name
@@ -136,14 +205,16 @@ def semantic_context(question: str, db_name: str | None) -> str:
     except Exception:
         logger.warning("Semantic probe — join lookup failed", exc_info=True)
         relationships = ""
-    if not definitions and not relationships:
+    if not definitions and not descriptions and not relationships:
         return ""
     logger.info(
-        "Semantic probe — %d definition chars, relationships:\n%s",
+        "Semantic probe — %d definition chars, %d description chars, relationships:\n%s",
         len(definitions),
+        len(descriptions),
         relationships or "None",
     )
     return _CONTEXT_BLOCK.format(
         definitions=definitions or "None",
+        descriptions=descriptions or "None",
         relationships=relationships or "None",
     )
