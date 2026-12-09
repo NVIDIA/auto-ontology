@@ -480,7 +480,7 @@ def test_key_queries_avoid_lateral_for_redshift(method: str) -> None:
     sql = _key_query_sql(method)
     assert "LATERAL" not in sql
     assert "WITH ORDINALITY" not in sql
-    assert "GENERATE_SERIES(1, 32)" in sql
+    assert "GENERATE_SERIES(1, CURRENT_SETTING('MAX_INDEX_KEYS')::INT)" in sql
 
 
 _WIDE_KEY_DDL = """

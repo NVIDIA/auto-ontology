@@ -19,13 +19,13 @@ from psycopg_pool import ConnectionPool
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
-# Upper bound on the columns in one key: Postgres caps keys at INDEX_MAX_KEYS
-# (32 unless rebuilt). Key positions are produced with
-# ``generate_series(1, _KEY_POSITIONS)`` and an array subscript, because
-# ``CROSS JOIN LATERAL unnest(...)`` does not parse on Redshift, which reaches
-# this connector through the same wire protocol and catalog tables. A subscript
-# past the end of ``conkey`` is NULL, so the join drops it.
-_KEY_POSITIONS = 32
+# Key positions are produced with ``generate_series`` over the server's own
+# key-width limit and an array subscript, because ``CROSS JOIN LATERAL
+# unnest(...)`` does not parse on Redshift, which reaches this connector through
+# the same wire protocol and catalog tables. ``max_index_keys`` is INDEX_MAX_KEYS
+# as compiled (32 unless rebuilt), so no key is cut short. A subscript past the
+# end of ``conkey`` is NULL, so the join drops it.
+_KEY_POSITIONS = "current_setting('max_index_keys')::int"
 
 
 _INTEGER_TYPES = {postgres_types.get(name).oid for name in ("int2", "int4", "int8")}
