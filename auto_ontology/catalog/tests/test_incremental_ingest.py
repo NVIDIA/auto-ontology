@@ -216,6 +216,71 @@ def test_refresh_lock_is_held_before_reading_the_source(
     assert catalog.tables(source_db) == {"customer", "orders", "later"}
 
 
+def test_the_refresh_lock_session_outlives_idle_timeouts(source_db: str) -> None:
+    from auto_ontology.dal.catalog_refreshes import lock_refresh
+
+    with lock_refresh(source_db) as lock:
+        [(timeout,)] = lock.execute("SHOW idle_session_timeout").fetchall()
+        parameters = lock.info.get_parameters()
+
+    assert timeout == "0"
+    assert parameters["keepalives"] == "1"
+    assert parameters["keepalives_idle"] == "30"
+
+
+def test_a_lost_refresh_lock_stops_the_refresh_before_reconciling(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.catalog import ingest
+    from auto_ontology.dal.catalog_refreshes import (
+        RefreshLockLost,
+        key_checkpoint,
+        list_refreshes,
+    )
+    from auto_ontology.dal.semantic_reconciliation import pending_semantic_refreshes
+    from auto_ontology.dal.session import store
+
+    _ingest(source_db)
+    [first] = list_refreshes(source_db, 1)
+    queued = pending_semantic_refreshes(source_db)
+    _mutate(source_db, "CREATE TABLE shop.invoice (invoice_id integer PRIMARY KEY)")
+    sessions: list[psycopg.Connection] = []
+    publish = ingest.lock_catalog_publication
+    write_catalog = ingest.populate_tabular_data
+
+    def remember_session(connection: psycopg.Connection, name: str):
+        sessions.append(connection)
+        return publish(connection, name)
+
+    def drop_session_after_write(*args: object, **kwargs: object) -> dict:
+        schemas = write_catalog(*args, **kwargs)
+        store().query_read(
+            "SELECT pg_terminate_backend(:pid)", {"pid": sessions[0].info.backend_pid}
+        )
+        return schemas
+
+    with monkeypatch.context() as dropped:
+        dropped.setattr(ingest, "lock_catalog_publication", remember_session)
+        dropped.setattr(ingest, "populate_tabular_data", drop_session_after_write)
+        with pytest.raises(RefreshLockLost):
+            _ingest(source_db)
+
+    assert "invoice" in catalog.tables(source_db)
+    assert key_checkpoint(source_db) is not None
+    assert pending_semantic_refreshes(source_db) == queued
+    [latest] = list_refreshes(source_db, 1)
+    assert latest["id"] == first["id"]
+
+    _ingest(source_db)
+
+    assert key_checkpoint(source_db) is None
+    assert {job["name"] for job in pending_semantic_refreshes(source_db)} == {
+        "customer",
+        "orders",
+        "invoice",
+    }
+
+
 def test_first_publication_recovers_its_queue_after_an_interrupted_write(
     source_db: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

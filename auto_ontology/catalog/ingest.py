@@ -35,6 +35,7 @@ from auto_ontology.dal.catalog_refreshes import (
     catalog_snapshot,
     clear_key_checkpoint,
     description_rows,
+    ensure_lock_held,
     key_checkpoint,
     lock_refresh,
     record_refresh,
@@ -64,6 +65,8 @@ from auto_ontology.dal.sql_attribute_reviews import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    import psycopg
+
     from auto_ontology.catalog.model.schema import Schema
     from auto_ontology.connectors.base import SQLDatabase
 
@@ -95,7 +98,7 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
             return empty
         if database_name:
             with lock_catalog_publication(lock, database_name):
-                schemas = _refresh_source(database_name, data, connector.dialect)
+                schemas = _refresh_source(database_name, data, connector.dialect, lock)
         else:
             schemas = populate_tabular_data(
                 data, num_workers=4, dialect=connector.dialect
@@ -112,8 +115,10 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
     return tables_df, columns_df
 
 
-def _refresh_source(database_name: str, data: dict, dialect: str) -> dict[str, Schema]:
-    """Refresh one source while its write lock is held."""
+def _refresh_source(
+    database_name: str, data: dict, dialect: str, lock: psycopg.Connection
+) -> dict[str, Schema]:
+    """Refresh one source while its write lock, held by *lock*, is held."""
     started_at = datetime.now(timezone.utc)
     before = catalog_snapshot(database_name)
     inventory = (
@@ -146,6 +151,9 @@ def _refresh_source(database_name: str, data: dict, dialect: str) -> dict[str, S
         database_name, {**before, "semantic_inventory": inventory}
     )
     schemas = populate_tabular_data(data, num_workers=4, dialect=dialect)
+    # Without the lock, another refresh may be reconciling the same catalog.
+    # The checkpoint stays for the next refresh to recover from.
+    ensure_lock_held(lock, database_name)
     confirmed_empty = data.get("confirmed_empty", False)
     if not schemas and not confirmed_empty:
         # An incomplete empty writer result has made no changes, but the

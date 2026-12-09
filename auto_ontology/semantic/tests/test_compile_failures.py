@@ -20,6 +20,7 @@ import pytest
 
 import auto_ontology.semantic.compile as compile_mod
 from auto_ontology.dal.attributes import SemanticFkEvidence
+from auto_ontology.dal.catalog_refreshes import RefreshLockLost
 from auto_ontology.semantic import pipeline, semantic_fk, unmatched_fks
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.pipeline import TableCompilationError
@@ -53,6 +54,7 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     )
     monkeypatch.setattr(compile_mod, "is_cancelled", lambda: False)
     monkeypatch.setattr(compile_mod, "lock_refresh", lambda _db: nullcontext())
+    monkeypatch.setattr(compile_mod, "ensure_lock_held", lambda *_: None)
     monkeypatch.setattr(compile_mod, "key_checkpoint", lambda _db: None)
     monkeypatch.setattr(compile_mod, "pending_semantic_refreshes", lambda _db: [])
     monkeypatch.setattr(compile_mod, "pending_semantic_report", lambda _db: None)
@@ -233,4 +235,27 @@ def test_a_cancelled_pass_does_not_consume_the_reconciliation_receipt(
     assert compile_mod.run_semantic_compilation("wwi") == 1
 
     report.assert_called_once_with(receipt, {"status": "cancelled"})
+    complete.assert_not_called()
+
+
+def test_a_lost_refresh_lock_leaves_the_receipt_and_queue_alone(
+    monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
+) -> None:
+    receipt = {"id": 7}
+    monkeypatch.setattr(compile_mod, "pending_semantic_report", lambda _db: receipt)
+    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *a, **k: 1)
+
+    def lost(_lock: object, name: str) -> None:
+        raise RefreshLockLost(f"Lost the catalog refresh lock for {name}")
+
+    monkeypatch.setattr(compile_mod, "ensure_lock_held", lost)
+    report = MagicMock()
+    complete = MagicMock()
+    monkeypatch.setattr(compile_mod, "write_semantic_report", report)
+    monkeypatch.setattr(compile_mod, "complete_semantic_refreshes", complete)
+
+    with pytest.raises(RefreshLockLost):
+        compile_mod.run_semantic_compilation("wwi")
+
+    report.assert_not_called()
     complete.assert_not_called()

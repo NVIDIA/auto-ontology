@@ -13,6 +13,8 @@ from typing import Any
 
 from auto_ontology.catalog.semantic_report import build_semantic_report
 from auto_ontology.dal.catalog_refreshes import (
+    RefreshLockLost,
+    ensure_lock_held,
     key_checkpoint,
     lock_refresh,
     pending_semantic_report,
@@ -86,7 +88,10 @@ def run_semantic_compilation(
     :class:`~auto_ontology.semantic.pipeline.TableCompilationError` after the
     later stages have run.
     """
-    with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT), lock_refresh(database_name):
+    with (
+        limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT),
+        lock_refresh(database_name) as lock,
+    ):
         if key_checkpoint(database_name) is not None:
             raise RuntimeError(f"Catalog refresh has not completed for {database_name}")
         refreshes = pending_semantic_refreshes(database_name)
@@ -99,6 +104,8 @@ def run_semantic_compilation(
                 refreshes=refreshes,
                 deferred_embeddings=deferred_embeddings,
             )
+            # A refresh may have taken over the queue and receipt meanwhile.
+            ensure_lock_held(lock, database_name)
             if is_cancelled():
                 if receipt is not None:
                     write_semantic_report(receipt, {"status": "cancelled"})
@@ -136,7 +143,7 @@ def run_semantic_compilation(
                     )
             return count
         except Exception as exc:
-            if receipt is not None:
+            if receipt is not None and not isinstance(exc, RefreshLockLost):
                 failure: dict[str, Any] = {
                     "status": "failed",
                     "error": type(exc).__name__,

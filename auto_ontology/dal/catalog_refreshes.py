@@ -35,16 +35,38 @@ _fk = s.column__foreign_key
 _refresh = s.catalog_refresh
 _checkpoint = s.catalog_refresh_checkpoint
 _REFRESH_LOCK_NAMESPACE = 0x414F4352  # AOCR: Auto-Ontology catalog refresh.
+# The lock session idles through extraction and compilation. Probe it often
+# enough to outlive NAT, load balancer and firewall idle timeouts.
+_LOCK_KEEPALIVES = {
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+
+
+class RefreshLockLost(RuntimeError):
+    """The session holding a source's refresh lock ended before its work did."""
 
 
 @contextmanager
 def lock_refresh(database_name: str) -> Iterator[psycopg.Connection]:
-    """Serialize a source's catalog extraction, publication, and reconciliation."""
+    """Serialize a source's catalog extraction, publication, and reconciliation.
+
+    Session advisory locks need a direct connection or a session-mode pooler;
+    a transaction-mode pooler cannot hold one.
+    """
     # Use a dedicated session: schema writer threads need the DAL pool, and
     # the lock must outlive each of their separately committed transactions.
     with psycopg.connect(
-        get_postgres_connection_string(), autocommit=True, connect_timeout=3
+        get_postgres_connection_string(),
+        autocommit=True,
+        connect_timeout=3,
+        **_LOCK_KEEPALIVES,
     ) as connection:
+        if connection.info.server_version >= 140000:
+            # Ending an idle session would silently release its lock.
+            connection.execute("SET idle_session_timeout = 0")
         acquired = connection.execute(
             "SELECT pg_try_advisory_lock(%s, hashtext(%s))",
             (_REFRESH_LOCK_NAMESPACE, database_name),
@@ -52,6 +74,21 @@ def lock_refresh(database_name: str) -> Iterator[psycopg.Connection]:
         if not acquired or not acquired[0]:
             raise RuntimeError(f"Catalog refresh already running for {database_name}")
         yield connection
+
+
+def ensure_lock_held(connection: psycopg.Connection, database_name: str) -> None:
+    """Raise :class:`RefreshLockLost` if *connection*'s session has ended.
+
+    The lock lives exactly as long as its session, and psycopg never reconnects
+    one, so a session that still answers still holds the lock. Call this before
+    committing work that relies on the lock.
+    """
+    try:
+        connection.execute("SELECT 1")
+    except psycopg.Error as exc:
+        raise RefreshLockLost(
+            f"Lost the catalog refresh lock for {database_name}"
+        ) from exc
 
 
 def key_checkpoint(database_name: str) -> dict[str, Any] | None:

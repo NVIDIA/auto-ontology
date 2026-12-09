@@ -27,6 +27,7 @@ from auto_ontology.catalog.ingest import ingest_catalog
 def _isolate_catalog_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ingest, "lock_refresh", lambda _name: nullcontext())
     monkeypatch.setattr(ingest, "lock_catalog_publication", lambda *_: nullcontext())
+    monkeypatch.setattr(ingest, "ensure_lock_held", lambda *_: None)
     monkeypatch.setattr(
         ingest,
         "catalog_snapshot",
