@@ -106,7 +106,7 @@ export const TermEditCard = ({
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
 					{/* "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside draws no box of its own. */}
-					<div className="flex min-h-9 min-w-0 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-3">
+					<div className="flex min-h-9 min-w-0 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-3 focus-within:ring-1 focus-within:ring-link">
 						<TextInput
 							value={name}
 							readOnly={disabled}
@@ -141,7 +141,7 @@ export const TermEditCard = ({
 			</div>
 
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
-			<div className="mt-1 flex min-h-[38px] items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2">
+			<div className="mt-1 flex min-h-[38px] items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 focus-within:ring-1 focus-within:ring-link">
 				<Textarea
 					fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
 					autoGrow

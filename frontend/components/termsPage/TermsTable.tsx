@@ -42,7 +42,7 @@ export const TermsTable = ({ terms, owners, counts, edit }: TermsTableProps) => 
 			cell: (term) =>
 				edit != null ? (
 					edit.canEdit(term) ? (
-						<div className="flex min-h-7 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2">
+						<div className="flex min-h-7 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 focus-within:ring-1 focus-within:ring-link">
 							<TextInput
 								value={edit.drafts[term.id]?.name ?? term.name}
 								readOnly={edit.disabled}

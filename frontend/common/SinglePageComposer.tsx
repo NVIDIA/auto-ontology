@@ -618,7 +618,7 @@ const EditableTextCard = ({
 				icon={IconName.Description}
 			>
 				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design; the field inside draws no box of its own. */}
-				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
+				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<Textarea
 						ref={textareaRef}
 						fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
@@ -704,7 +704,7 @@ const EditableTagListCard = ({
 				title={section.title}
 				icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
 			>
-				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
+				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<TagInput
 						catalog
 						value={tags}
@@ -1882,7 +1882,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				{isEditingActive && titleEditable && catalogStyle ? (
 					// "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside
 					// draws no box of its own and keeps the title's type.
-					<div className="flex min-h-9 min-w-0 flex-1 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-3">
+					<div className="flex min-h-9 min-w-0 flex-1 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-3 focus-within:ring-1 focus-within:ring-link">
 						<TextInput
 							ref={titleInputRef}
 							key={title}
