@@ -28,6 +28,8 @@ export type FileUploadProps = {
 	description?: string;
 	/** Return an error message to reject a file (e.g. wrong extension), or `null` to accept it. */
 	validate?: (file: File) => string | null;
+	/** An upload failure, shown under the zone with the design system's error mark. */
+	error?: string | null;
 	/** Called with the message returned by `validate` when a file is rejected. */
 	onError?: (message: string) => void;
 	'aria-label'?: string;
@@ -43,6 +45,7 @@ export const FileUpload = ({
 	label = 'Click to upload',
 	description,
 	validate,
+	error = null,
 	onError,
 	'aria-label': ariaLabel = 'Upload a file',
 	className = '',
@@ -93,48 +96,45 @@ export const FileUpload = ({
 	};
 
 	return (
-		<div
-			onDragOver={handleDragOver}
-			onDragLeave={handleDragLeave}
-			onDrop={handleDrop}
-			aria-disabled={disabled || undefined}
-			aria-busy={uploading || undefined}
-			className={`flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
-				disabled
-					? `cursor-default border-link bg-surface-upload ${uploading ? '' : 'opacity-60'}`
-					: `${
-							isDragOver
-								? 'border-action bg-action-light-hover'
-								: 'border-link bg-surface-upload hover:[&_button:enabled]:text-link-hover'
-						}`
-			} ${className}`}
-		>
-			{uploading ? <Spinner aria-label="Uploading" /> : null}
-			{value ? (
-				<div className="flex items-center gap-2">
-					<span className="text-sm font-semibold text-heading">{value.name}</span>
-					<Button
-						theme={ButtonTheme.IconNeutral}
-						size={Size.SMALL}
-						iconOnly
-						type="button"
-						disabled={disabled}
-						onClick={(event) => {
-							event.stopPropagation();
-							handleClear();
-						}}
-						aria-label="Remove selected file"
-					>
-						<Icon name={IconName.Close} className="h-6 w-6" />
-					</Button>
-				</div>
-			) : (
-				<>
-					<div className="flex flex-col items-center gap-2 text-sm text-body">
-						<Text as="p" variant={TextVariant.Strong} text="Drag and drop" />
-						<Text as="p" variant={TextVariant.Body} text="-or-" />
+		<div className="flex flex-col items-stretch gap-2">
+			<div
+				onDragOver={handleDragOver}
+				onDragLeave={handleDragLeave}
+				onDrop={handleDrop}
+				aria-disabled={disabled || undefined}
+				aria-busy={uploading || undefined}
+				className={`flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+					disabled
+						? `cursor-default border-link bg-surface-upload ${uploading ? '' : 'opacity-60'}`
+						: isDragOver
+							? 'border-link-hover bg-surface-upload'
+							: 'border-link bg-surface-upload hover:border-link-hover hover:[&_button:enabled]:text-link-hover'
+				} ${className}`}
+			>
+				{value ? (
+					<div className="flex items-center gap-1 text-sm text-link">
+						<span>{value.name}</span>
+						<Button
+							theme={ButtonTheme.IconNeutral}
+							size={Size.SMALL}
+							iconOnly
+							type="button"
+							disabled={disabled}
+							onClick={(event) => {
+								event.stopPropagation();
+								handleClear();
+							}}
+							aria-label="Remove selected file"
+						>
+							<Icon name={IconName.CloseX} className="h-6 w-6" />
+						</Button>
 					</div>
-					{uploading ? null : (
+				) : (
+					<>
+						<div className="flex flex-col items-center gap-2 text-sm text-body">
+							<Text as="p" variant={TextVariant.Strong} text="Drag and drop" />
+							<Text as="p" variant={TextVariant.Note} text="-or-" />
+						</div>
 						<Button
 							theme={ButtonTheme.HyperlinkOutline}
 							size={Size.REGULAR}
@@ -147,20 +147,35 @@ export const FileUpload = ({
 							<Icon name={IconName.Upload} className="h-6 w-6" />
 							{label}
 						</Button>
-					)}
-					{description ? (
-						<Text as="p" variant={TextVariant.Note} text={description} />
-					) : null}
-				</>
-			)}
-			<input
-				ref={fileInputRef}
-				type="file"
-				accept={accept}
-				disabled={disabled}
-				onChange={handleInputChange}
-				className="hidden"
-			/>
+						{description ? (
+							<Text as="p" variant={TextVariant.Note} text={description} />
+						) : null}
+					</>
+				)}
+				<input
+					ref={fileInputRef}
+					type="file"
+					accept={accept}
+					disabled={disabled}
+					onChange={handleInputChange}
+					className="hidden"
+				/>
+			</div>
+			{uploading ? (
+				<div className="flex items-center gap-1 text-sm text-body">
+					<Spinner aria-hidden />
+					<span>Uploading file</span>
+				</div>
+			) : error ? (
+				<div role="alert" className="flex items-center gap-1 text-sm text-body">
+					<Icon
+						name={IconName.StatusError}
+						className="h-6 w-6 shrink-0 opacity-60"
+						aria-hidden
+					/>
+					<span>{error}</span>
+				</div>
+			) : null}
 		</div>
 	);
 };

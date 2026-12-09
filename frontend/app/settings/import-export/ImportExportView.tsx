@@ -361,16 +361,13 @@ export const ImportExportView = () => {
 						value={importFile}
 						uploading={importing}
 						onChange={handleImportFileChange}
+						error={confirmImportOpen ? null : importError}
 						onError={setImportError}
 						validate={validateYamlFile}
 						accept=".yaml,.yml"
 						description="YAML files (.yaml, .yml)"
 						aria-label="Upload a Auto Ontology or Apache Ossie model YAML file"
 					/>
-
-					{importError && !confirmImportOpen ? (
-						<p className="text-sm text-error-text">{importError}</p>
-					) : null}
 
 					<div className="flex items-center justify-between gap-4 rounded-lg border border-divider bg-surface-default px-4 py-3">
 						<div className="flex flex-col gap-0.5">
