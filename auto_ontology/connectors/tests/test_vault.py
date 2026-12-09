@@ -29,9 +29,26 @@ def test_a_stored_secret_is_found(client: MagicMock) -> None:
 
 
 def test_a_missing_secret_is_not(client: MagicMock) -> None:
-    client.secrets.kv.v1.read_secret.side_effect = hvac.exceptions.InvalidPath()
+    client.secrets.kv.v1.read_secret.side_effect = hvac.exceptions.InvalidPath(
+        errors=[]
+    )
 
     assert not vault.has_secret("sales")
+
+
+@pytest.mark.parametrize("errors", [["route entry not found"], None])
+def test_an_unconfirmed_404_cannot_be_used_to_prune_a_connection(
+    client: MagicMock,
+    errors: list[str] | None,
+) -> None:
+    client.secrets.kv.v1.read_secret.side_effect = hvac.exceptions.InvalidPath(
+        errors=errors
+    )
+    with pytest.raises(hvac.exceptions.InvalidPath):
+        vault.has_secret("sales")
+    with pytest.raises(hvac.exceptions.InvalidPath):
+        vault.read_secret("sales", strict=True)
+    assert vault.read_secret("sales") == ""
 
 
 def test_a_failed_lookup_raises_instead_of_reading_as_missing(

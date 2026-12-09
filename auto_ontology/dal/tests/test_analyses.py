@@ -467,7 +467,7 @@ def test_a_vault_secret_wins_over_the_stored_connection(world, monkeypatch) -> N
 
 
 def test_cleanup_protects_both_versions_after_an_incomplete_vault_update(
-    world, monkeypatch
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stored = {"type": "sqlite", "file_path": "previous.db"}
     newer = {"type": "sqlite", "file_path": "current.db"}
@@ -658,7 +658,35 @@ def test_final_cleanup_rechecks_an_acknowledged_vault_removal(
     assert conn.connection_removal_state(name) == "absent"
 
 
-def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
+def test_vault_delete_404_keeps_credential_cleanup_pending(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hvac
+    from unittest.mock import Mock
+    from auto_ontology.connectors import vault
+    from auto_ontology.dal import reset
+
+    client = Mock()
+    monkeypatch.setattr(reset, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(vault, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(vault, "get_client", lambda: client)
+    erase = client.secrets.kv.v1.delete_secret
+    erase.side_effect = hvac.exceptions.InvalidPath()
+    name = world.prefix
+    conn.clear_connection(database_name=name, delete_vault_secret=True)
+    with pytest.raises(hvac.exceptions.InvalidPath):
+        reset.finish_pending_vault_delete(name)
+    with pytest.raises(hvac.exceptions.InvalidPath):
+        reset.reset_connection_data(name, only_if_detached=True)
+    assert conn.connection_removal_state(name) == "credential_cleanup_pending"
+    erase.side_effect = None
+    reset.finish_pending_vault_delete(name)
+    reset.reset_connection_data(name, only_if_detached=True)
+    assert conn.connection_removal_state(name) == "absent"
+
+
+def test_delayed_connection_reset_preserves_a_reused_file(world: World) -> None:
     from auto_ontology.dal.reset import reset_connection_data
 
     settings = {"type": "sqlite", "file_path": "orders.db", "database": world.prefix}
@@ -698,7 +726,9 @@ def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
 
 
 @pytest.mark.parametrize("reuse_name", [True, False], ids=["save", "worker"])
-def test_pending_removal_waits_for_transcript_before_cleanup(world, reuse_name) -> None:
+def test_pending_removal_waits_for_transcript_before_cleanup(
+    world: World, reuse_name: bool
+) -> None:
     from auto_ontology.dal import conversation_uploads, reset
     from auto_ontology.dal.scope_lock import share_scope
     from auto_ontology.infra.connection_work import ConnectionWorkBusy
@@ -706,7 +736,7 @@ def test_pending_removal_waits_for_transcript_before_cleanup(world, reuse_name) 
     name = world.prefix
     settings = {"type": "sqlite", "database": name, "file_path": "replacement.sqlite"}
 
-    def cleanup():
+    def cleanup() -> None:
         if reuse_name:
             conn.insert_connection(database_name=name, connection=json.dumps(settings))
         else:
@@ -1049,7 +1079,7 @@ def test_failed_vector_reset_is_retried_without_vault_or_a_live_connection(
 
 
 def test_pending_reset_leaves_a_recreated_vault_only_connection_alone(
-    world, monkeypatch
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import Mock
     from auto_ontology.dal import reset
@@ -1104,7 +1134,9 @@ def test_busy_file_save_preserves_reference_and_does_not_block_other_resets(
     assert world.prefix not in conn.pending_connection_resets()
 
 
-def test_failed_reuse_cannot_publish_vault_credentials(world, monkeypatch) -> None:
+def test_failed_reuse_cannot_publish_vault_credentials(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from unittest.mock import Mock
     from auto_ontology.dal.reset import reset_connection_data
 
@@ -1134,7 +1166,7 @@ def test_failed_reuse_cannot_publish_vault_credentials(world, monkeypatch) -> No
     assert secret in conn.list_connections()
 
 
-def test_chat_catalog_requires_the_admitted_managed_revision(world) -> None:
+def test_chat_catalog_requires_the_admitted_managed_revision(world: World) -> None:
     from types import SimpleNamespace
     from auto_ontology.dal import datasources as ds
     from auto_ontology.dal.datasources import fetch_tables_by_ids
@@ -1349,7 +1381,9 @@ def test_enabled_pii_pass_must_finish_before_a_file_is_published(
     assert conn.file_ingestion_revisions()[world.prefix] == (revision, revision)
 
 
-def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) -> None:
+def test_empty_file_replaces_previous_catalog_and_vectors(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from types import SimpleNamespace
     from unittest.mock import Mock
     import pandas as pd
@@ -1381,7 +1415,7 @@ def test_empty_file_replaces_previous_catalog_and_vectors(world, monkeypatch) ->
 
 
 def test_only_successful_ingestion_of_the_saved_revision_clears_pending(
-    world, monkeypatch
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -1488,9 +1522,13 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
     vectors.run.side_effect = lambda batch, *, upsert: len(batch[0])
     monkeypatch.setattr(catalog_embed_sync, "get_data_vdb", lambda: vectors)
     pii = tags.get_or_create_tag(name=tags.PII_TAG_NAME)
-    first = tags.get_or_create_tag(name=world.prefix + "-initial")["id"]
-    second = tags.get_or_create_tag(name=world.prefix + "-reviewed")["id"]
-    created = []
+    created: list[str] = []
+    created_tags: list[str] = []
+
+    def create_tag(suffix: str) -> str:
+        tag_id = tags.create_tag(name=f"{world.prefix}-{suffix}")["id"]
+        created_tags.append(tag_id)
+        return tag_id
 
     def save(name: str, term: str, output: str, **filters: list[str]) -> None:
         created.append(
@@ -1505,6 +1543,9 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
         )
 
     try:
+        first = create_tag("initial")
+        second = create_tag("reviewed")
+        unrelated = create_tag("unrelated")
         # The protected rule sorts before its two prerequisites. The reverse
         # edge exercises a seeded cycle without relying on rule name order.
         save("a", pii_name, pii["id"], tags=[second], data=[world.database])
@@ -1514,7 +1555,6 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
         # Neither an invalid search scoped to another database, nor an
         # invalid label outside the prerequisite chain, can block this file.
         save("foreign", "", pii["id"], data=[str(uuid.uuid4())])
-        unrelated = tags.get_or_create_tag(name=world.prefix + "-unrelated")["id"]
         save("unrelated", "", unrelated)
         with monkeypatch.context() as failure:
             failure.setattr(
@@ -1542,6 +1582,8 @@ def test_standing_pii_rule_withholds_file_samples_before_publication(
     finally:
         for rule_id in created:
             rules.delete_rule(rule_id)
+        for tag_id in created_tags:
+            tags.delete_tag(tag_id)
 
 
 @pytest.mark.parametrize("kind", ["sqlite", "duckdb"])

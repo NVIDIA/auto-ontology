@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, select, update
+from sqlalchemy import and_, delete, exists, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.connectors.vault import has_secret
@@ -43,6 +43,7 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.schema import ConversationUploadStatus
 from auto_ontology.dal.scope_lock import wait_for_reset
 from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 
 logger = logging.getLogger(__name__)
 
@@ -223,11 +224,20 @@ def _reserve(
         .values(name=database_name)
         .on_conflict_do_nothing(index_elements=[s.catalog_database.c.name])
     )
-    database_id = store().query_read(
-        select(s.catalog_database.c.id).where(
-            s.catalog_database.c.name == database_name
+    # Other reservations may share the parent, but detachment must wait for
+    # this decision and the upload reservation to commit together.
+    parents = store().query_read(
+        select(s.catalog_database.c.id, s.catalog_database.c.connection_reset_pending)
+        .where(s.catalog_database.c.name == database_name)
+        .with_for_update(read=True)
+    )
+    if not parents:
+        return None  # The last transcript was deleted before we locked its scope.
+    if parents[0]["connection_reset_pending"]:
+        raise ConnectionWorkBusy(
+            f"Connection {database_name!r} is being removed. Retry the upload after cleanup finishes."
         )
-    )[0]["id"]
+    database_id = parents[0]["id"]
     inserted = store().query_write(
         insert(s.conversation_upload)
         .values(database_id=database_id, conversation_id=conversation_id, **values)
@@ -415,8 +425,11 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
     are in another store that cannot join this transaction, so the caller
     clears them first, while the hold keeps the row describing what to clear.
     """
+    # A Vault-only save writes the catalog row even when connection stays null.
+    # Match that row version before pruning on the result of the external lookup.
+    row_version = literal_column("catalog_database.xmin").label("row_version")
     database = store().query_read(
-        select(s.catalog_database.c.id, s.catalog_database.c.connection)
+        select(s.catalog_database.c.id, s.catalog_database.c.connection, row_version)
         .select_from(
             s.conversation_upload.join(
                 s.catalog_database,
@@ -433,6 +446,17 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
     keep_scope = database[0]["connection"] is not None or _in_vault(database_name)
 
     with write_transaction():
+        if not keep_scope:
+            # Lock parent before transcript, in the same order as a reservation.
+            current = store().query_read(
+                select(row_version)
+                .select_from(s.catalog_database)
+                .where(s.catalog_database.c.id == database_id)
+                .with_for_update()
+            )
+            if not current:
+                return None
+            keep_scope = current[0]["row_version"] != database[0]["row_version"]
         locked = store().query_read(
             select(s.conversation_upload.c.id)
             .where(
@@ -502,17 +526,14 @@ def _delete_scope_if_empty(database_id: str) -> bool:
     def holds(table: Any) -> Any:
         return exists(select(table.c.id).where(table.c.database_id == database_id))
 
-    store().query_read(
-        select(s.catalog_database.c.id)
-        .where(s.catalog_database.c.id == database_id)
-        .with_for_update()
-    )
     rows = store().query_write(
         delete(s.catalog_database)
         .where(
             and_(
                 s.catalog_database.c.id == database_id,
                 s.catalog_database.c.connection.is_(None),
+                s.catalog_database.c.file_revision.is_(None),
+                ~s.catalog_database.c.connection_reset_pending,
                 s.catalog_database.c.description.is_(None),
                 s.catalog_database.c.description_certified.is_(False),
                 s.catalog_database.c.owner_id.is_(None),

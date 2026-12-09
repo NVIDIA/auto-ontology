@@ -331,7 +331,9 @@ def test_strict_vault_distinguishes_login_from_absent_key(
     with pytest.raises(hvac.exceptions.InvalidPath):
         vault.read_secret("sample", strict=True)
     client = Mock()
-    client.secrets.kv.v1.read_secret.side_effect = hvac.exceptions.InvalidPath()
+    client.secrets.kv.v1.read_secret.side_effect = hvac.exceptions.InvalidPath(
+        errors=[]
+    )
     monkeypatch.setattr(vault, "get_client", lambda: client)
     assert vault.read_secret("sample", strict=True) == ""
 

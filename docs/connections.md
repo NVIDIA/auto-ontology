@@ -144,6 +144,7 @@ Reusing a removed name finishes cleanup of its previous catalog, semantic
 data and vectors before saving the replacement. On the updated release, a delayed
 removal skips the new connection. Other replicas pick up the
 replacement even if they could never open the previous file.
+A transcript upload already admitted for that database can finish. New or replacement transcript uploads receive HTTP 409 while removal is pending. Retry them after cleanup completes.
 Settings records the pending removal in the catalog. If cleanup is interrupted,
 the ingestion scheduler retries on startup and on its next pass, including
 when there are no connections left. The ingestion reset endpoint preserves active
@@ -358,3 +359,8 @@ Vault is off by default. It turns on only when all four of these are set:
 `VAULT_AUTH_MOUNT` and `VAULT_KV_MOUNT` are optional overrides. A partial
 configuration is ignored with a warning, and credentials fall back to plaintext
 storage in Postgres.
+
+Keep the original Vault address, namespace and KV mount available until credential
+cleanup finishes. An unavailable mount leaves cleanup pending for retry. A
+different valid mount can acknowledge deletion of an absent key, so retry on
+the mount where the credential was saved.

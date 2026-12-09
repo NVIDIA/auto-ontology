@@ -7880,7 +7880,7 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "The conversation exists and replace was not set, it is still being ingested or deleted, or it was replaced, deleted or reset while this upload ingested"
+            "description": "Connection removal is pending, the conversation already exists without replace, or another ingest, deletion or reset conflicts with this upload."
           },
           "413": {
             "description": "The file is larger than the upload limit"

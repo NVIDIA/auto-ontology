@@ -18,6 +18,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal.owners import EditSubject
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.owners import enforce_edit
@@ -42,9 +43,8 @@ _READ = EditSubject(permission="conversationUpload:read", owner_id=None)
     responses={
         409: {
             "description": (
-                "The conversation exists and replace was not set, it is still "
-                "being ingested or deleted, or it was replaced, deleted or reset "
-                "while this upload ingested"
+                "Connection removal is pending, the conversation already exists without "
+                "replace, or another ingest, deletion or reset conflicts with this upload."
             )
         },
         413: {"description": "The file is larger than the upload limit"},
@@ -97,6 +97,7 @@ def upload_conversation(
     except service.InvalidUploadError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (
+        ConnectionWorkBusy,
         service.ConversationExistsError,
         service.UploadInProgressError,
         service.UploadLostError,

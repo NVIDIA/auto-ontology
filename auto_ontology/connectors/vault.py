@@ -88,17 +88,25 @@ def write_secret(database_name: str, secret: dict[str, str]) -> None:
     )
 
 
+def _read_kv_entry(client: hvac.Client, path: str, mount_point: str) -> dict | None:
+    try:
+        return client.secrets.kv.v1.read_secret(path=path, mount_point=mount_point)
+    except hvac.exceptions.InvalidPath as exc:
+        # KV v1 returns an empty errors array for an absent key. A missing route
+        # reports an error, and a proxy 404 may have no Vault response at all.
+        if exc.errors == []:
+            return None
+        raise
+
+
 def read_secret(database_name: str, *, strict: bool = False) -> dict[str, str] | str:
     if not is_vault_configured():
         return ""
     mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
     try:
         client = get_client()
-        try:
-            response = client.secrets.kv.v1.read_secret(
-                path=database_name, mount_point=mount_point
-            )
-        except hvac.exceptions.InvalidPath:
+        response = _read_kv_entry(client, database_name, mount_point)
+        if response is None:
             return ""
         return json.loads(response["data"]["connection"])
     except Exception:
@@ -124,14 +132,7 @@ def has_secret(database_name: str) -> bool:
     if not is_vault_configured():
         return False
     mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
-    # Outside the try: an AppRole login answering 404 raises InvalidPath too,
-    # and that is a failed lookup, not a missing secret.
-    client = get_client()
-    try:
-        client.secrets.kv.v1.read_secret(path=database_name, mount_point=mount_point)
-    except hvac.exceptions.InvalidPath:
-        return False
-    return True
+    return _read_kv_entry(get_client(), database_name, mount_point) is not None
 
 
 def delete_secrets(database_name: str | None = None) -> None:
@@ -145,8 +146,6 @@ def delete_secrets(database_name: str | None = None) -> None:
     def delete(path: str) -> None:
         try:
             client.secrets.kv.v1.delete_secret(path=path, mount_point=mount_point)
-        except hvac.exceptions.InvalidPath:
-            return  # A prior attempt may already have removed the named credential.
         except Exception:
             logger.exception(
                 "Failed to delete Vault secret %r (mount=%s)", path, mount_point
