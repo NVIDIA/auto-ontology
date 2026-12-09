@@ -450,9 +450,10 @@ export const ImportExportView = () => {
 						semantic layer.
 						{replace ? (
 							<>
-								Because <strong>Replace Existing Data </strong> is on,
-								semantic-layer data for the imported databases that isn&apos;t in
-								this file will be deleted. This action cannot be undone.
+								{' '}
+								Because <strong>Replace Existing Data</strong> is on, semantic-layer
+								data for the imported databases that isn&apos;t in this file will be
+								deleted. This action cannot be undone.
 							</>
 						) : null}
 					</>
