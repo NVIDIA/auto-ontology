@@ -273,10 +273,17 @@ none at all. Before downgrading:
 3. Keep the current Fabric-capable API running and delete every saved Fabric
    connection using the UI or `DELETE /api/connections/{database_name}`. Remove
    all `fabric://` entries from every deployment's `CONNECTION_STRINGS` as well.
-   Verify the registrations are gone. API success confirms detachment, not
-   cleanup: its background reset request cannot reach the stopped workers.
-4. With all schedulers and old writers still stopped, perform the scoped reset
-   only for the exclusive removed names verified in step 1, in a one-off
+   Saved Fabric deletion runs catalog and vector cleanup synchronously in the
+   API runtime; ensure it uses the same catalog/vector-store configuration as
+   ingestion. The registration remains visible and locked until cleanup
+   completes, so a same-name connection cannot take its place during deletion.
+   No background reset is queued. If deletion fails, keep writers stopped and
+   retry: catalog changes roll back, but some vector deletions may already have
+   completed. A client timeout is not completion; verify the outcome before
+   retrying or reusing the name.
+4. For environment-only registrations or data left by an older release's
+   asynchronous deletion, keep all schedulers and old writers stopped and
+   perform the scoped reset only for exclusive removed names, in a one-off
    maintenance process using the current release and the same catalog/vector-store
    configuration. The existing
    synchronous reset implementation is
@@ -290,8 +297,19 @@ none at all. Before downgrading:
    any old worker during cleanup. A successful reset cannot prevent a still
    running retired writer from publishing later.
 
-After upgrading again, recover a native model export **before recreating the
-connection or re-ingesting**:
+Choose the recovery path during the rehearsal **before deletion**. Native
+import validates saved SQL using active connector dialects. Without a Fabric
+registration it falls back to generic/PostgreSQL parsing, which rejects Fabric
+SQL such as `SELECT TOP 5 amount FROM dbo.orders`. **If the export needs the
+Fabric dialect, use a tested, version-compatible store-backup recovery path
+instead of the native-import sequence below.** Preserve the catalog identities,
+semantic data and required stores together; do not re-ingest first or register
+a placeholder connection to bypass import validation. If no tested store
+recovery is available, stop the downgrade before deleting anything.
+
+For exports whose complete native import succeeds in the isolated rehearsal
+without a Fabric registration, after upgrading again import **before recreating
+the connection or re-ingesting**:
 
 1. Keep ingestion and semantic-compilation writers stopped and Fabric
    registrations absent. Confirm the removed database name is still absent

@@ -104,6 +104,17 @@ def clear_connection(*, database_name: str) -> None:
     )
 
 
+def lock_connection_database(database_name: str) -> bool:
+    """Lock an existing registration until the caller's write transaction ends."""
+    return bool(
+        store().query_read(
+            select(s.catalog_database.c.id)
+            .where(s.catalog_database.c.name == database_name)
+            .with_for_update()
+        )
+    )
+
+
 def verify_connectivity() -> None:
     """Probe the store. Raises if it is unreachable.
 

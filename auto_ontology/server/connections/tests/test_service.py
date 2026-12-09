@@ -456,7 +456,10 @@ def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> N
     assert updated["password"] == "secret"
 
 
-def test_update_fabric_query_history_reingests_only_when_the_flag_changes() -> None:
+@pytest.mark.parametrize("connection_type", ["fabric", "FABRIC", " Fabric "])
+def test_update_fabric_query_history_reingests_only_when_the_flag_changes(
+    connection_type: str,
+) -> None:
     for previous, enabled, expected_calls in [
         (None, True, 1),
         (True, False, 1),
@@ -469,6 +472,7 @@ def test_update_fabric_query_history_reingests_only_when_the_flag_changes() -> N
                 "_stored_connection",
                 return_value={
                     **_fabric_connection(),
+                    "type": connection_type,
                     "include_query_history": previous,
                 },
             ),
@@ -481,6 +485,7 @@ def test_update_fabric_query_history_reingests_only_when_the_flag_changes() -> N
                 database_name="database",
                 connection={
                     **_fabric_connection(),
+                    "type": connection_type,
                     "include_query_history": enabled,
                 },
             )

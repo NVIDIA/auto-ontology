@@ -30,7 +30,10 @@ from auto_ontology.dal.connections import (
     clear_connection,
     insert_connection,
     list_connections,
+    lock_connection_database,
 )
+from auto_ontology.dal.reset import delete_all_data
+from auto_ontology.dal.session import write_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +121,7 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
     scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
-    if connection.get("type") == "fabric":
+    if str(connection.get("type") or "").strip().lower() == "fabric":
         # Enabling history on a saved connection must start collection, too.
         history = str(connection.get("include_query_history")).strip().lower() in (
             "1",
@@ -383,9 +386,30 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     Deleting the ingested graph stays the service's job and stays best-effort.
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
+
+    Fabric instead finishes cleanup synchronously while holding its catalog
+    registration lock, so a delayed reset cannot remove a replacement.
     """
-    if _stored_connection(database_name) is None:
+    stored = _stored_connection(database_name)
+    if stored is None:
         return None
+
+    if str(stored.get("type") or "").strip().lower() == "fabric":
+        # Keep the registration visible to other sessions until both the row
+        # and vector cleanup finish. The row lock also blocks an upsert that
+        # raced the connected-name check. Never enqueue a name-only reset that
+        # could later delete a successor. A failure rolls back the catalog;
+        # vectors are non-transactional, so retry cleanup before reusing it.
+        with write_transaction():
+            if not lock_connection_database(database_name):
+                return None
+            if _stored_connection(database_name) != stored:
+                raise ValueError("Connection changed during deletion; reload and retry")
+            delete_all_data(database_name=database_name)
+            if is_vault_configured():
+                delete_secrets(database_name)
+        _refresh_connection_caches()
+        return {"database_name": database_name}
 
     # Vault first: `list_connections` prefers a secret over the row, so failing
     # after the row is cleared would resurrect the connection, while failing

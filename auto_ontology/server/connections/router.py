@@ -198,10 +198,11 @@ def delete_connection(
 ) -> dict:
     """Remove a connection, echoing the database name it tore down.
 
-    404 when no connection carries that ``database_name``. The connection
-    record is removed synchronously, but deleting the data already ingested
-    from it is handed to the ingestion service and is best-effort — a 200 means
-    the connection is gone, not that its graph is.
+    404 when no connection carries that ``database_name``. For Fabric, cleanup
+    completes synchronously before the registration lock is released; no
+    background reset is queued. Stop ingestion writers before deleting it.
+    Other connectors detach synchronously and hand data cleanup to the ingestion
+    service as best-effort work: their 200 confirms detachment, not cleanup.
     """
     try:
         row = service.delete_connection(database_name)
