@@ -745,6 +745,8 @@ def fetch_sql_attribute_docs_by_id(
     vector for these attributes. Reproduced literally, including the blank
     description being omitted rather than rendered as an empty clause.
     """
+    if not attr_ids:
+        return {}
     rows = store().query_read(
         select(
             s.sql_attribute.c.id,
