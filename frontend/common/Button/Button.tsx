@@ -68,7 +68,9 @@ const iconOnlySizeClasses: Record<Size, string> = {
 export type IconPosition = 'left' | 'right';
 
 // The design system's icon spacing: the icon's side is tighter (8px, or 4px small)
-// and the label's side keeps the usual padding.
+// and the label's side keeps the usual padding. Every theme has a 1px border (transparent
+// on a filled button) that the design's padding is measured inside, so each side is 1px
+// less than the design's value: 8px reads as `pl-[7px]`, 16px as `px-[15px]`.
 const setPaddingClasses = (
 	size: Size,
 	noPadding: boolean,
@@ -76,13 +78,13 @@ const setPaddingClasses = (
 ): string => {
 	if (noPadding) return 'p-0';
 	if (size === Size.SMALL) {
-		if (iconPosition === 'left') return 'pl-1 pr-2';
-		if (iconPosition === 'right') return 'pl-2 pr-1';
-		return 'px-2';
+		if (iconPosition === 'left') return 'pl-[3px] pr-[7px]';
+		if (iconPosition === 'right') return 'pl-[7px] pr-[3px]';
+		return 'px-[7px]';
 	}
-	if (iconPosition === 'left') return 'pl-2 pr-4';
-	if (iconPosition === 'right') return 'pl-4 pr-2';
-	return 'px-4';
+	if (iconPosition === 'left') return 'pl-[7px] pr-[15px]';
+	if (iconPosition === 'right') return 'pl-[15px] pr-[7px]';
+	return 'px-[15px]';
 };
 
 export type ButtonProps = {
