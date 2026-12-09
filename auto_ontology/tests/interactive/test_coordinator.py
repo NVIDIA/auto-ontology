@@ -248,6 +248,10 @@ def test_sql_generation_passes_shorten_answer_through():
             return_value="",
         ),
         patch(
+            "auto_ontology.retrieval.interactive.coordinator.ground_external_knowledge",
+            return_value="",
+        ),
+        patch(
             "auto_ontology.retrieval.text_to_sql.main.get_agent_response_with_state",
             return_value={"sql_code": "SELECT 1"},
         ) as mock_generate,
