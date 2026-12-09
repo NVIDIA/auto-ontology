@@ -19,6 +19,7 @@ from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
 from auto_ontology.connectors.databricks import DatabricksDatabase
 from auto_ontology.connectors.duckdb import DuckDBDatabase
+from auto_ontology.connectors.fabric import FabricDatabase
 from auto_ontology.connectors.heavydb import HeavyDBDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
@@ -48,6 +49,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "mysql": MySQLDatabase,
     "databricks": DatabricksDatabase,
     "duckdb": DuckDBDatabase,
+    "fabric": FabricDatabase,
     "snowflake": SnowflakeDatabase,
     "clickhouse": ClickHouseDatabase,
     "heavydb": HeavyDBDatabase,
@@ -173,8 +175,8 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, and BigQuery); for others it is ignored so their behaviour is
-    unchanged.
+    Kyuubi, Trino, BigQuery, and Fabric); for others it is ignored so their
+    behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
     it applies to every connector, because it is enforced centrally in
@@ -192,10 +194,7 @@ def create_connector(
         connector_class = CONNECTOR_REGISTRY.get(connector_type)
 
         if connector_class is None:
-            raise ValueError(
-                f"Unsupported database type: {connector_type!r}. "
-                f"Connection string: {connection_string}"
-            )
+            raise ValueError(f"Unsupported database type: {connector_type!r}")
 
         if schemas and connector_class in (
             DatabricksDatabase,
@@ -203,6 +202,7 @@ def create_connector(
             KyuubiDatabase,
             TrinoDatabase,
             BigQueryDatabase,
+            FabricDatabase,
         ):
             connector = connector_class(connection_string, schemas=schemas)
         else:
@@ -306,8 +306,8 @@ def get_connectors() -> list[SQLDatabase]:
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, and BigQuery); it is inert for retrieval,
-        # which executes SQL rather than introspecting. The table filter is
+        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, and Fabric); it is inert
+        # for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
         try:
             specs: list[tuple[str, list[str] | None, TableFilter]] = [

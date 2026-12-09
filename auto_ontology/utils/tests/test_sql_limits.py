@@ -24,14 +24,15 @@ def test_limit_dialects_keep_the_sql_byte_for_byte(dialect: str) -> None:
     assert with_row_limit(_QUERY, 20, dialect) == f"{_QUERY} LIMIT 20"
 
 
-def test_every_registered_connector_keeps_limit() -> None:
-    # Guards the claim above for the real connectors, not a hand-kept list: a
-    # connector whose dialect does not spell LIMIT should be a deliberate change.
+def test_every_registered_connector_uses_its_dialect_limit() -> None:
     for connector_cls in set(CONNECTOR_REGISTRY.values()):
         dialect = connector_cls.dialect.fget(MagicMock())
         if not isinstance(dialect, str):
             continue
-        assert with_row_limit("SELECT 1", 5, dialect) == "SELECT 1 LIMIT 5", (
+        expected = (
+            "SELECT TOP 5 1" if dialect in {"tsql", "fabric"} else "SELECT 1 LIMIT 5"
+        )
+        assert with_row_limit("SELECT 1", 5, dialect) == expected, (
             connector_cls.__name__
         )
 

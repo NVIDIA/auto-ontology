@@ -12,6 +12,7 @@ so this module converts the structured form into the URL the connectors expect.
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any, Mapping
 from urllib.parse import quote
 
@@ -21,6 +22,7 @@ DEFAULT_HEAVYDB_PORT = "6274"
 DEFAULT_KYUUBI_PORT = "10000"
 DEFAULT_TRINO_PORT = "8080"
 DEFAULT_CLICKHOUSE_PORT = "8123"
+DEFAULT_FABRIC_PORT = "1433"
 DEFAULT_HEAVYDB_PROTOCOL = "binary"
 
 
@@ -34,6 +36,45 @@ def _require(connection: Mapping[str, Any], key: str) -> str:
 def _enc(value: str) -> str:
     """Percent-encode a URL component, escaping reserved chars like ``/`` and ``@``."""
     return quote(value, safe="")
+
+
+def _fabric_port(value: str) -> str:
+    """Return a numeric TCP port, never URL or ODBC connection syntax."""
+    value = value.strip()
+    if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+        raise ValueError("Fabric port must be an integer between 1 and 65535")
+    return str(int(value))
+
+
+def _fabric_endpoint(connection: Mapping[str, Any]) -> tuple[str, str]:
+    """Normalize pasted endpoints without letting them supply connector options."""
+    host = _require(connection, "host").rstrip("/")
+    if any(char in host for char in "?#@\\") or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in host
+    ):
+        raise ValueError("Fabric host must not contain credentials or URL options")
+    if host.startswith(("https://", "http://")):
+        # Preserve the documented convenience of pasting a URL with a path.
+        host = host.split("://", 1)[1].split("/", 1)[0]
+    host = host.removeprefix("tcp:")
+    pasted_port = ""
+    if "," in host:
+        host, _, candidate = host.partition(",")
+        pasted_port = _fabric_port(candidate)
+    elif ":" in host:
+        host, _, candidate = host.partition(":")
+        pasted_port = _fabric_port(candidate)
+    # Fabric uses DNS endpoints. Validate every label, allowing a trailing DNS
+    # root dot, so neither URL delimiters nor ODBC attributes can enter the URL.
+    dns_name = host.removesuffix(".")
+    if len(dns_name) > 253 or not all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+        for label in dns_name.split(".")
+    ):
+        raise ValueError("Fabric host must be a valid DNS hostname")
+    explicit = connection.get("port")
+    port = "" if explicit is None else str(explicit).strip()
+    return host, _fabric_port(port) if port else pasted_port or DEFAULT_FABRIC_PORT
 
 
 def _encode_private_key(pem: str) -> str:
@@ -239,6 +280,46 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             params.append(f"http_scheme={_enc(http_scheme)}")
 
         url = f"clickhouse://{credentials}{host}:{port}/{_enc(database)}"
+        if params:
+            url += f"?{'&'.join(params)}"
+        return url
+
+    if conn_type == "fabric":
+        # The portal's "SQL connection string" is a bare host, but a pasted
+        # ``tcp:host,1433`` or a full URL -- scheme, path, and port all
+        # included -- is common enough to accept.
+        host, port = _fabric_endpoint(connection)
+        client_id = _require(connection, "user")
+        secret = _require(connection, "password")
+        database = _require(connection, "database")
+        params = []
+        tenant_id = str(connection.get("tenant_id") or "").strip()
+        # A real bool from the form; string forms from a hand-edited connection.
+        token_auth = connection.get("token_auth")
+        if token_auth is None:
+            token_auth = True
+        if not isinstance(token_auth, bool):
+            if not isinstance(token_auth, str):
+                raise ValueError("Fabric token_auth must be a boolean")
+            flag = token_auth.strip().lower()
+            if flag not in ("1", "true", "yes", "0", "false", "no"):
+                raise ValueError("Fabric token_auth must be a boolean")
+            token_auth = flag in ("1", "true", "yes")
+        if token_auth:
+            if not tenant_id:
+                raise ValueError("Connection is missing required field: 'tenant_id'")
+            params.append("auth=token")
+        else:
+            params.append("auth=service_principal")
+        include_query_history = connection.get("include_query_history")
+        if str(include_query_history).strip().lower() in ("1", "true", "yes"):
+            params.append("include_query_history=true")
+        if tenant_id:
+            params.append(f"tenant_id={_enc(tenant_id)}")
+
+        url = (
+            f"fabric://{_enc(client_id)}:{_enc(secret)}@{host}:{port}/{_enc(database)}"
+        )
         if params:
             url += f"?{'&'.join(params)}"
         return url

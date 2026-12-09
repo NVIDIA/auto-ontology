@@ -9135,6 +9135,18 @@
             ],
             "title": "Referenced Columns"
           },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": ["pending", "untracked", "current", "incompatible"],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Status"
+          },
           "sample_values": {
             "anyOf": [
               {

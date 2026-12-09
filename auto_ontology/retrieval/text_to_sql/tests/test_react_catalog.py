@@ -398,6 +398,21 @@ def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
     assert "BANNED" not in text
 
 
+def test_every_stored_value_is_shown_when_clipping_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    statuses = ["ACTIVE", "CHURNED", "PENDING", "PAUSED", "TRIAL", "BANNED", "CLOSED"]
+    table = {
+        **CUSTOMERS,
+        "columns": [{"name": "status", "data_type": "TEXT", "sample_values": statuses}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert "values: " + ", ".join(repr(s) for s in statuses) in text
+
+
 def test_stored_values_are_left_out_when_the_question_has_value_anchors(
     calls: dict,
 ) -> None:
@@ -424,6 +439,23 @@ def test_a_long_description_is_clipped() -> None:
 
     clipped = " ".join(long.split())[:159] + "…"
     assert text.count(clipped) == 2
+
+
+def test_a_long_description_is_shown_whole_when_clipping_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    long = "word " * 60
+    table = {
+        **CUSTOMERS,
+        "description": long,
+        "columns": [{"name": "status", "data_type": "TEXT", "description": long}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert text.count(" ".join(long.split())) == 2
+    assert "…" not in text
 
 
 def test_a_column_flagged_not_useful_is_left_out(
@@ -462,6 +494,102 @@ def test_the_columns_of_a_composite_key_are_not_marked() -> None:
     assert "PRIMARY KEY" not in text
     assert "  order_id INT\n" in text
     assert "cust_ref INT — Who placed" in text
+
+
+def test_a_column_that_holds_no_value_says_so_first_on_its_line() -> None:
+    bare = {"name": "fld_08", "data_type": "TEXT", "sample_values": []}
+    described = {
+        **bare,
+        "description": "Second address line",
+        "format": "A9",
+        "semantic_fk": "crm.sites.code",
+    }
+
+    assert tool._column_line(bare, {}) == f"  fld_08 TEXT — {tool._EMPTY_COLUMN_MARK}"
+    assert tool._column_line(described, {}) == (
+        f"  fld_08 TEXT — {tool._EMPTY_COLUMN_MARK}; Second address line; "
+        "format: A9; references crm.sites.code"
+    )
+    assert tool._column_line(bare, {}, frozenset({"fld_08"})) == (
+        f"  fld_08 TEXT ← matches the query — {tool._EMPTY_COLUMN_MARK}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "line"),
+    [
+        ({"name": "fld_08", "data_type": "TEXT"}, "  fld_08 TEXT"),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": None},
+            "  fld_08 TEXT",
+        ),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": ["a", "b"]},
+            "  fld_08 TEXT — values: 'a', 'b'",
+        ),
+        # Values that are falsy are still values.
+        (
+            {"name": "fld_08", "data_type": "INT", "sample_values": [0]},
+            "  fld_08 INT — values: 0",
+        ),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": [""]},
+            "  fld_08 TEXT — values: ''",
+        ),
+        # Free text in a description is no record.
+        (
+            {"name": "fld_08", "data_type": "TEXT", "description": "No values yet"},
+            "  fld_08 TEXT — No values yet",
+        ),
+    ],
+)
+def test_only_the_record_marks_a_column_as_empty(column: dict, line: str) -> None:
+    assert tool._column_line(column, {}) == line
+
+
+def test_a_shortened_table_marks_its_empty_columns() -> None:
+    table = {
+        **ORDERS,
+        "columns": [
+            {"name": "order_id", "data_type": "INT", "sample_values": [1, 2]},
+            {"name": "fld_07", "data_type": "TEXT", "sample_values": []},
+            {
+                "name": "fld_08",
+                "data_type": "TEXT",
+                "sample_values": [],
+                "semantic_fk": "crm.sites.code",
+            },
+        ],
+    }
+
+    lines = tool._short_table_block(table, {"fld_07"}).splitlines()
+
+    assert lines[1:] == [
+        "  order_id INT PRIMARY KEY",
+        f"  fld_07 TEXT ← matches the query — {tool._EMPTY_COLUMN_MARK}",
+        f"  fld_08 TEXT — references crm.sites.code — {tool._EMPTY_COLUMN_MARK}",
+    ]
+
+
+def test_the_mark_stays_when_the_question_has_value_anchors(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stored values give way to the anchors; "this column is empty" is no value."""
+    customers = {
+        **CUSTOMERS,
+        "columns": [
+            {"name": "status", "data_type": "TEXT", "sample_values": ["ACTIVE"]},
+            {"name": "fax", "data_type": "TEXT", "sample_values": []},
+        ],
+    }
+    monkeypatch.setitem(TABLES, "t-customers", customers)
+    ctx = _ctx()
+    ctx.value_anchors_shown = True
+
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "ACTIVE" not in text
+    assert f"fax TEXT — {tool._EMPTY_COLUMN_MARK}" in text
 
 
 def test_a_shortened_table_still_marks_its_key() -> None:
@@ -1089,6 +1217,27 @@ def test_a_table_named_only_past_the_clipped_sql_is_not_in_view(
 
     assert "hidden_ledger" not in text
     assert not ctx.was_shown("finance", "hidden_ledger")
+
+
+def test_a_long_definition_sql_is_shown_whole_when_clipping_is_off(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    padding = ", ".join(f"c{i}" for i in range(300))
+    long_sql = (
+        f"SELECT {padding} FROM finance.refunds r "
+        "JOIN finance.hidden_ledger h ON h.id = r.id"
+    )
+    long = {**REVENUE, "sql": long_sql}
+    monkeypatch.setattr(
+        tool, "_get_candidates_information", lambda *a, **k: [dict(long)]
+    )
+    ctx = _ctx()
+
+    text = tool.retrieve(ctx, "refunds")
+
+    assert "JOIN finance.hidden_ledger h ON h.id = r.id" in text
+    assert ctx.was_shown("finance", "hidden_ledger")
 
 
 ORDERS_ARCHIVE = {

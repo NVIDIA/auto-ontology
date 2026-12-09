@@ -30,9 +30,15 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select, union
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.column_attribute_reviews import (
+    mark_column_reviews_of_deleted_sources,
+)
 from auto_ontology.dal.scope_lock import hold_scope
 from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.dal.sql_attribute_reviews import mark_reviews_of_deleted_sources
+from auto_ontology.dal.sql_attribute_reviews import (
+    flag_untracked_of_sources,
+    mark_reviews_of_deleted_sources,
+)
 from auto_ontology.vdb import (
     get_conversation_semantic_vdb,
     get_conversation_vdb,
@@ -356,6 +362,7 @@ def _delete_data_rows(database_name: str | None = None) -> int:
             )
         ]
 
+    flag_untracked_of_sources(database_name)
     statement = delete(s.catalog_database)
     if database_name is not None:
         statement = statement.where(s.catalog_database.c.name == database_name)
@@ -364,6 +371,7 @@ def _delete_data_rows(database_name: str | None = None) -> int:
         for row in store().query_write(statement.returning(s.catalog_database.c.id))
     ]
     mark_reviews_of_deleted_sources(deleted_ids)
+    mark_column_reviews_of_deleted_sources(deleted_ids)
     deleted = len(deleted_ids)
     logger.info(
         "delete_data_layer: removed %d database rows for database %s",
