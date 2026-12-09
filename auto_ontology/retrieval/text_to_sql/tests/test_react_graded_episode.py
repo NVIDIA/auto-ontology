@@ -393,6 +393,22 @@ def test_a_draft_that_passes_phase_one_goes_on_to_the_follow_up(
     )
 
 
+def test_a_phase_one_pass_without_a_follow_up_ends_the_episode(
+    ctx: ToolContext,
+) -> None:
+    ctx.submit_sql = Grader(
+        [SubmitOutcome(SubmitStatus.PHASE1_PASSED, "Correct.", follow_up="  ")]
+    )
+    model = ScriptedModel([_reply(call("submit", "1", sql=RIGHT_SQL, response="x"))])
+
+    result = loop.run_episode(model, ctx, "Revenue of active customers?")
+
+    assert result.reason == "submitted"
+    assert result.submission is not None and result.submission.sql == RIGHT_SQL
+    assert ctx.follow_ups == 0
+    assert "FOLLOW-UP QUESTION" not in _observations(result)[0]
+
+
 def test_unaffordable_ends_the_episode_with_the_submission(ctx: ToolContext) -> None:
     ctx.submit_sql = Grader([SubmitOutcome(SubmitStatus.UNAFFORDABLE, "Out of coins.")])
     model = ScriptedModel([_reply(call("submit", "1", sql=RIGHT_SQL, response="x"))])

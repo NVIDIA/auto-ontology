@@ -506,8 +506,8 @@ def create_session(
     external_kb_children_map: dict | None = None,
     skip_evidence_refinement: bool = False,
     numeric_type_alignment: bool = False,
-    shorten_answer: bool = False,
     column_meanings: str = "",
+    shorten_answer: bool = False,
 ) -> InteractiveSessionState:
     return InteractiveSessionState(
         session_id=session_id,

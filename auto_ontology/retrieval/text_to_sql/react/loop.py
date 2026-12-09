@@ -459,6 +459,11 @@ def _graded(
     if ctx.submit_refusal is not None and (refusal := ctx.submit_refusal()):
         return refusal, None
     outcome = ctx.submit_sql(submission)
+    if outcome.status == SubmitStatus.PHASE1_PASSED and not outcome.follow_up.strip():
+        # A follow-up with no question would send the episode on with nothing
+        # to answer; the submission was graded correct, so it ends here.
+        logger.warning("Grader passed phase 1 without a follow-up question")
+        return outcome.message or observation, submission
     if outcome.status in (SubmitStatus.PASSED, SubmitStatus.UNAFFORDABLE):
         return outcome.message or observation, submission
     if outcome.status == SubmitStatus.PHASE1_PASSED:

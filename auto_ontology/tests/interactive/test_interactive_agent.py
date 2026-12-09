@@ -106,6 +106,11 @@ def test_a_task_runs_both_phases_in_one_episode(shop: None) -> None:
     assert result.reason == "submitted"
     assert graded == [WRONG_SQL, RIGHT_SQL, FOLLOW_UP_SQL]
     assert result.submitted == graded
+    assert [o.status for o in result.outcomes if o is not None] == [
+        SubmitStatus.FAILED,
+        SubmitStatus.PHASE1_PASSED,
+        SubmitStatus.PASSED,
+    ]
     assert asked == ["Gross or net of discount?"]
     assert result.asks == 1
     assert result.lookups == {"knowledge": 1, "information": 1}

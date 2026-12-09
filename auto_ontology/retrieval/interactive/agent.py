@@ -73,7 +73,9 @@ class InteractiveHooks:
 class InteractiveResult:
     """How the episode ended, what it sent to the grader, and how it got there.
 
-    ``submitted`` is each SQL sent to the grader.
+    ``submitted`` is each SQL sent to the grader, whatever it answered, and
+    ``outcomes`` what it answered for each, in the same order: ``None`` where
+    the grader raised.
     ``lookups`` counts the free ``retrieve`` lookups by purpose, and
     ``lookups_before_first_ask`` those made before the first ``ask_user``
     (all of them when the episode never asked).
@@ -83,6 +85,7 @@ class InteractiveResult:
     tool_calls: int
     trajectory: list[dict[str, Any]]
     submitted: list[str] = field(default_factory=list)
+    outcomes: list[SubmitOutcome | None] = field(default_factory=list)
     asks: int = 0
     lookups: dict[str, int] = field(default_factory=dict)
     lookups_before_first_ask: int = 0
@@ -130,10 +133,13 @@ def run_interactive_task(
         max_tool_calls=task.max_tool_calls,
     )
     submitted: list[str] = []
+    outcomes: list[SubmitOutcome | None] = []
 
     def submit_sql(submission: Submission) -> SubmitOutcome:
         submitted.append(submission.sql)
-        return hooks.submit_sql(submission.sql)
+        outcomes.append(None)
+        outcomes[-1] = outcome = hooks.submit_sql(submission.sql)
+        return outcome
 
     ctx.submit_sql = submit_sql
     dialect = getattr(connector_for(ctx), "dialect", None)
@@ -162,6 +168,7 @@ def run_interactive_task(
         tool_calls=result.tool_calls,
         trajectory=result.trajectory,
         submitted=submitted,
+        outcomes=outcomes,
         asks=asks,
         lookups=lookups,
         lookups_before_first_ask=before_first_ask,
