@@ -1185,7 +1185,7 @@ def process_table(
     detect_date_formats: bool = True,
     commit_slot: AbstractContextManager[None] | None = None,
     reconciling: bool = False,
-    allow_fallback: bool = False,
+    initial_compile: bool = False,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
@@ -1219,8 +1219,9 @@ def process_table(
 
     ``commit_slot`` lets the parallel pipeline impose canonical table ordering
     only on persistence. Direct callers fall back to the process-local lock.
-    ``allow_fallback`` preserves initial compilation's placeholder behavior
-    for queued tables that had no Term when the catalog refresh began.
+    ``initial_compile`` identifies queued tables that had no Term when the
+    catalog refresh began. They can use a placeholder and defer failed
+    vector publication without failing the pass.
     """
     table_id = table["id"]
     table_name = table["name"]
@@ -1399,7 +1400,7 @@ def process_table(
         term_result = extract_term(table, ctx, specs, domain_summary=domain_summary)
     apply_display_names_to_specs(term_result, specs)
     fallback_reason = term_result.fallback_reason
-    if reconciling and fallback_reason and not allow_fallback:
+    if reconciling and fallback_reason and not initial_compile:
         raise RuntimeError(f"Cannot reconcile {table_name}: {fallback_reason}")
     spec_by_column = {spec.source_column: spec for spec in specs}
     persisted_terms = terms_with_assignments(term_result, spec_by_column)
@@ -1476,6 +1477,7 @@ def process_table(
                 raise
             logger.warning("[%s] failed to fetch persisted terms", table_name)
 
+        embedding_retry_needed = False
         # The embedding reads sample_values from the catalog; without the PII
         # tags it is not built at all.
         if pii_columns is None and embedder is not None and terms:
@@ -1496,9 +1498,17 @@ def process_table(
                         else:
                             embedder.embed_term(term, term_attrs)
             except Exception:
-                if reconciling:
+                if reconciling and not initial_compile:
                     raise
-                logger.warning("[%s] inline embed failed", table_name)
+                embedding_retry_needed = reconciling
+                if embedding_retry_needed:
+                    logger.warning(
+                        "[%s] Initial semantic vectors incomplete; keeping table queued",
+                        table_name,
+                        exc_info=True,
+                    )
+                else:
+                    logger.warning("[%s] inline embed failed", table_name)
 
     # The Term writes it serializes are complete, and
     # this is one LLM call per Term.
@@ -1543,6 +1553,7 @@ def process_table(
         attr_names=result_attr_names,
         sql_attr_names=result_sql_attr_names,
         sql_attr_failed_terms=sql_attr_failed_terms,
+        embedding_retry_needed=embedding_retry_needed,
     )
 
 

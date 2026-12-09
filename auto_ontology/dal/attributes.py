@@ -530,7 +530,7 @@ def column_participates_in_semantic_fk(col_id: str) -> bool:
 def find_unlinked_fk_columns(
     database_name: str | None = None,
     *,
-    include_declared_with_attributes: bool = False,
+    reconciled_table_ids: frozenset[str] = frozenset(),
     excluded_table_ids: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
@@ -554,8 +554,8 @@ def find_unlinked_fk_columns(
     foreign key still appears with ``None`` — those are exactly the ones the
     semantic resolver is for.
 
-    A retained plain attribute (e.g. certified before a declared FK was
-    added) must not block the declared edge. Only the FK resolver opts in;
+    For source tables in ``reconciled_table_ids``, a retained plain attribute
+    must not block a declared edge. Only the FK resolver opts in;
     unmatched-FK attachment still ignores columns with an attribute.
     """
     has_attribute = (
@@ -564,8 +564,14 @@ def find_unlinked_fk_columns(
         .exists()
     )
     can_resolve = ~has_attribute
-    if include_declared_with_attributes:
-        can_resolve |= s.column__foreign_key.c.target_column_id.is_not(None)
+    if reconciled_table_ids:
+        reconciled = any_(
+            literal(sorted(reconciled_table_ids), ARRAY(s.catalog_table.c.id.type))
+        )
+        can_resolve |= and_(
+            s.catalog_table.c.id == reconciled,
+            s.column__foreign_key.c.target_column_id.is_not(None),
+        )
     statement = (
         select(
             s.catalog_column.c.id,
@@ -601,7 +607,7 @@ def find_unlinked_fk_columns(
             can_resolve,
         )
     )
-    if include_declared_with_attributes:
+    if reconciled_table_ids:
         statement = statement.add_columns(has_attribute.label("has_attribute"))
     if database_name is not None:
         statement = statement.where(

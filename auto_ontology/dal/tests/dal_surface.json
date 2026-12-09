@@ -20,7 +20,7 @@
     "find_kept_table_bridges": "(table_ids: 'list[str]', allowed_table_ids: 'set[str] | None' = None, max_bridge_tables: 'int' = 5) -> 'tuple[list[dict], list[list[dict]], int]'",
     "find_shared_hub_bridge": "(col_a_id: 'str', col_b_id: 'str') -> 'dict'",
     "find_table_bridge": "(table_a_id: 'str', table_b_id: 'str', allowed_table_ids: 'set[str] | None' = None) -> 'tuple[list[dict], list[dict]]'",
-    "find_unlinked_fk_columns": "(database_name: 'str | None' = None, *, include_declared_with_attributes: 'bool' = False, excluded_table_ids: 'frozenset[str]' = frozenset()) -> 'list[dict[str, Any]]'",
+    "find_unlinked_fk_columns": "(database_name: 'str | None' = None, *, reconciled_table_ids: 'frozenset[str]' = frozenset(), excluded_table_ids: 'frozenset[str]' = frozenset()) -> 'list[dict[str, Any]]'",
     "merge_column_attribute": "(*, term_name: 'str', table_id: 'str', source_column: 'str', attr_name: 'str', datatype: 'str', description: 'str | None' = None) -> 'str | None'",
     "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str', evidence: 'SemanticFkEvidence | None' = None) -> 'bool'",
     "not_useful_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",

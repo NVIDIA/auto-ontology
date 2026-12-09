@@ -84,7 +84,7 @@ type SemanticId = { id: string };
 type SemanticRelationshipRef = { column_id: string; attribute_id: string };
 
 type SemanticReconciliation =
-	| { status: 'pending'; table_ids: string[] }
+	| { status: 'pending'; table_ids: string[]; pending_embedding_tables?: string[] }
 	| { status: 'failed'; error: string; failed_tables?: string[] }
 	| { status: 'cancelled' }
 	| { status: 'superseded'; superseded_by: number }

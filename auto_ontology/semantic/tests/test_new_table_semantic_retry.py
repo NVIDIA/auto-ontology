@@ -54,6 +54,8 @@ def test_new_table_retries_after_term_persistence(
     first_table = "new_table" if initial else "already_compiled"
     with sqlite3.connect(path) as connection:
         connection.execute(f"CREATE TABLE {first_table} (id INTEGER PRIMARY KEY)")
+        if initial:
+            connection.execute("CREATE TABLE new_control (id INTEGER PRIMARY KEY)")
     source = SQLiteDatabase(str(path))
     database = source.database_name
     dsn = get_postgres_connection_string()
@@ -111,41 +113,54 @@ def test_new_table_retries_after_term_persistence(
             visits.clear()
             with sqlite3.connect(path) as connection:
                 connection.execute("CREATE TABLE new_table (id INTEGER PRIMARY KEY)")
+                connection.execute("CREATE TABLE new_control (id INTEGER PRIMARY KEY)")
             ingest_catalog(source)
 
-        [job] = pending_semantic_refreshes(database)
-        assert job["name"] == "new_table"
+        jobs = {row["name"]: row for row in pending_semantic_refreshes(database)}
+        assert set(jobs) == {"new_table", "new_control"}
+        job = jobs["new_table"]
         assert job["fingerprint"] and not job["previous_term_ids"]
         [pending] = catalog_refreshes.list_refreshes(database, 1)
 
         failed_after_commit = False
 
-        def fail_vector(
-            _self: embed.SemanticEmbedder, term: dict, _attrs: list[dict]
-        ) -> None:
+        def incomplete_vectors(rows: list[dict], params: EmbedParams) -> pd.DataFrame:
             nonlocal failed_after_commit
-            assert term["name"] == f"{prefix} new_table"
+            term = rows[0]["metadata"]
+            if term["name"] != f"{prefix} new_table":
+                return deterministic(rows, params)
             [written], [attribute] = fetch_terms_and_attributes_for_table(job["id"])
             assert written["id"] == term["id"] and attribute["source_column"] == "id"
+            assert len(rows) == 2
             failed_after_commit = True
-            raise RuntimeError("failed after Term and bindings committed")
+            return deterministic(rows[:1], params)
 
         with monkeypatch.context() as fail:
-            fail.setattr(embed.SemanticEmbedder, "replace_term", fail_vector)
-            with pytest.raises(pipeline.TableCompilationError, match="main.new_table"):
-                compiler.run_semantic_compilation(database)
+            fail.setattr(embed, "batch_embed", incomplete_vectors)
+            assert compiler.run_semantic_compilation(database) == 2
         assert failed_after_commit
+        assert sorted(visits) == ["new_control", "new_table"]
         assert not fetch_all_tables_without_term(database)
         assert [row["id"] for row in pending_semantic_refreshes(database)] == [
             job["id"]
         ]
-        [failed] = catalog_refreshes.list_refreshes(database, 1)
-        assert failed["id"] == pending["id"]
-        assert failed["report"]["semantic_reconciliation"]["status"] == "failed"
+        [partial] = catalog_refreshes.list_refreshes(database, 1)
+        assert partial["id"] == pending["id"]
+        assert partial["report"]["semantic_reconciliation"] == {
+            "status": "pending",
+            "table_ids": [job["id"]],
+            "pending_embedding_tables": ["main.new_table"],
+        }
         [term_before], [attr_before] = fetch_terms_and_attributes_for_table(job["id"])
+        vectors = vdb.fetch_rows_for_diff(database, ["Term", "ColumnAttribute"])
+        assert term_before["id"] not in vectors and attr_before["id"] not in vectors
+        [control_term], [control_attr] = fetch_terms_and_attributes_for_table(
+            jobs["new_control"]["id"]
+        )
+        assert {control_term["id"], control_attr["id"]} <= vectors.keys()
 
         assert compiler.run_semantic_compilation(database) == 1
-        assert visits == ["new_table", "new_table"]
+        assert visits[2:] == ["new_table"]
         [term], [attr] = fetch_terms_and_attributes_for_table(job["id"])
         assert term["id"] == term_before["id"] and attr["id"] == attr_before["id"]
         assert term["generation_status"] == ("fallback" if fallback else "generated")

@@ -82,7 +82,7 @@ def test_queued_new_table_gets_retryable_processing(
 
     assert compile_semantic_layer("dbx", refreshes=[job]) == 1
     assert process.call_args.kwargs["reconciling"] is True
-    assert process.call_args.kwargs["allow_fallback"] is True
+    assert process.call_args.kwargs["initial_compile"] is True
 
 
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")

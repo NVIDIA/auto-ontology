@@ -182,6 +182,7 @@ def compile_semantic_layer(
     domain_summary: DomainSummary | None = None,
     embedder: SemanticEmbedder | None = None,
     refreshes: list[dict[str, Any]] | None = None,
+    deferred_embeddings: dict[str, str] | None = None,
 ) -> int:
     """Run full taxonomy compilation over every table in the store.
 
@@ -193,6 +194,8 @@ def compile_semantic_layer(
     Returns the number of tables compiled. A table that raises does not stop
     the others; once every table has run, :class:`TableCompilationError` is
     raised naming the failed ones, so the pass is not reported as a success.
+    First-time vector failures are reported separately in ``deferred_embeddings``
+    (table ID to qualified name) so the durable queue can retry them.
     """
     # A warehouse that was unreachable during an earlier run in this worker
     # must not stay un-sampled for this one.
@@ -295,7 +298,7 @@ def compile_semantic_layer(
             reconciliation = (
                 {
                     "reconciling": True,
-                    "allow_fallback": not job["previous_term_ids"],
+                    "initial_compile": not job["previous_term_ids"],
                 }
                 if job is not None
                 else {}
@@ -342,6 +345,9 @@ def compile_semantic_layer(
                 failed_tables[failed_table["id"]] = _qualified_name(failed_table)
             elif result is not None:
                 count += 1
+                if result.embedding_retry_needed and deferred_embeddings is not None:
+                    table = futures[future]
+                    deferred_embeddings[table["id"]] = _qualified_name(table)
                 logger.debug(
                     "  terms=%s attrs=%s sql_attrs=%s",
                     result.term_names,

@@ -69,6 +69,15 @@ def test_later_stages_still_run_then_the_failure_is_raised(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(compile_mod, "compile_semantic_layer", _raise_failed)
+    monkeypatch.setattr(
+        compile_mod,
+        "pending_semantic_refreshes",
+        lambda _db: [
+            {"table_id": "changed", "name": "changed", "previous_term_ids": ["term"]},
+            {"table_id": "new", "name": "new", "previous_term_ids": []},
+            {"table_id": "dropped", "name": None, "previous_term_ids": ["term"]},
+        ],
+    )
 
     with caplog.at_level(logging.INFO, logger="auto_ontology.semantic.compile"):
         with pytest.raises(TableCompilationError) as excinfo:
@@ -77,6 +86,11 @@ def test_later_stages_still_run_then_the_failure_is_raised(
     assert excinfo.value.failed_tables == ["sales.orders"]
     for name, mock in stages.items():
         assert mock.call_count == 1, f"{name} was skipped"
+    stages["resolve_semantic_fks"].assert_called_once_with(
+        "wwi",
+        reconciled_table_ids=frozenset({"changed"}),
+        excluded_table_ids=frozenset(),
+    )
     assert "finished successfully" not in caplog.text
     assert "finished with 1 failed table(s)" in caplog.text
 
@@ -148,7 +162,7 @@ def test_fk_stages_skip_tables_that_failed_compilation(
 
     excluded = frozenset({"failed"})
     resolve_candidates.assert_called_once_with(
-        "wwi", include_declared_with_attributes=True, excluded_table_ids=excluded
+        "wwi", reconciled_table_ids=frozenset(), excluded_table_ids=excluded
     )
     attach_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
     write_edge.assert_called_once_with(

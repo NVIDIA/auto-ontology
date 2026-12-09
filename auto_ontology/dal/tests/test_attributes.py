@@ -1247,29 +1247,63 @@ def test_unlinked_reports_a_declared_fk_target_when_there_is_one(world) -> None:
     assert rows["id"]["fk_target_col_id"] is None
 
 
-def test_unlinked_can_include_declared_fks_with_an_existing_plain_attribute(
-    world,
+def test_declared_fk_with_plain_attribute_only_resolves_for_reconciled_source(
+    world: World,
 ) -> None:
-    world.table("customers")
-    world.column("customers", "id")
-    world.table("orders")
-    world.column("orders", "buyer_id")
-    world.attribute("buyer-id", owner="orders.buyer_id")
-    _link(
-        s.column__foreign_key,
-        source_column_id=world.columns["orders.buyer_id"],
-        target_column_id=world.columns["customers.id"],
-    )
-    database = f"{world.prefix}-shopdb"
-    assert "buyer_id" not in {r["name"] for r in a.find_unlinked_fk_columns(database)}
-    rows = {
-        r["name"]: r
-        for r in a.find_unlinked_fk_columns(
-            database, include_declared_with_attributes=True
+    from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
+
+    target_table = world.table("customers")
+    target = world.column("customers", "id")
+    target_attribute = world.attribute("customer-id", owner="customers.id")
+    for table in ("changed_orders", "unchanged_orders", "new_orders"):
+        world.table(table)
+        column = world.column(table, "buyer_id")
+        if table != "new_orders":
+            world.attribute(table, owner=f"{table}.buyer_id")
+        _link(
+            s.column__foreign_key,
+            source_column_id=column,
+            target_column_id=target,
         )
+    world.column("changed_orders", "external_id", position=2)
+    world.attribute("external-id", owner="changed_orders.external_id")
+
+    database = f"{world.prefix}-shopdb"
+    changed = world.columns["changed_orders.buyer_id"]
+    ordinary = world.columns["new_orders.buyer_id"]
+    scope = frozenset({world.tables["changed_orders"], target_table})
+    assert {r["id"] for r in a.find_unlinked_fk_columns(database)} == {ordinary}
+    rows = {
+        r["id"]: r
+        for r in a.find_unlinked_fk_columns(database, reconciled_table_ids=scope)
     }
-    assert rows["buyer_id"]["has_attribute"] is True
-    assert rows["buyer_id"]["fk_target_col_id"] == world.columns["customers.id"]
+    assert set(rows) == {changed, ordinary}
+    assert rows[changed]["has_attribute"] is True
+    assert rows[changed]["fk_target_col_id"] == target
+
+    assert resolve_semantic_fks(database) == 1
+    assert (
+        resolve_semantic_fks(
+            database,
+            reconciled_table_ids=scope,
+            excluded_table_ids=frozenset({target_table}),
+        )
+        == 0
+    )
+    assert resolve_semantic_fks(database, reconciled_table_ids=scope) == 1
+    assert (
+        a.find_column_attribute_by_column_id(changed)
+        == world.attributes["changed_orders"]
+    )
+    edges = store().query_read(
+        select(
+            s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+        ).where(s.column__semantic_fk.c.column_id.in_(world.columns.values()))
+    )
+    assert {(edge["column_id"], edge["attribute_id"]) for edge in edges} == {
+        (changed, target_attribute),
+        (ordinary, target_attribute),
+    }
 
 
 def test_unlinked_scopes_to_one_database(world) -> None:

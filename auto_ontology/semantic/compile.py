@@ -81,26 +81,41 @@ def run_semantic_compilation(
 ) -> int:
     """Compile semantic taxonomy, embed all nodes into the VDB, then resolve FK edges.
 
-    Returns the number of tables processed. Raises
-    :class:`~auto_ontology.semantic.pipeline.TableCompilationError` when any
-    table failed, after the later stages have run over the tables that did
-    compile.
+    Returns the number of tables processed. Incomplete first-time semantic
+    vectors are reported and stay queued for retry. Other table failures raise
+    :class:`~auto_ontology.semantic.pipeline.TableCompilationError` after the
+    later stages have run.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT), lock_refresh(database_name):
         if key_checkpoint(database_name) is not None:
             raise RuntimeError(f"Catalog refresh has not completed for {database_name}")
         refreshes = pending_semantic_refreshes(database_name)
         receipt = pending_semantic_report(database_name)
+        deferred_embeddings: dict[str, str] = {}
         try:
             count = _run_semantic_compilation(
-                database_name, domain_summary=domain_summary, refreshes=refreshes
+                database_name,
+                domain_summary=domain_summary,
+                refreshes=refreshes,
+                deferred_embeddings=deferred_embeddings,
             )
             if is_cancelled():
                 if receipt is not None:
                     write_semantic_report(receipt, {"status": "cancelled"})
             elif receipt is not None or refreshes:
                 with write_transaction():
-                    if receipt is not None:
+                    if receipt is not None and deferred_embeddings:
+                        write_semantic_report(
+                            receipt,
+                            {
+                                "status": "pending",
+                                "table_ids": sorted(deferred_embeddings),
+                                "pending_embedding_tables": sorted(
+                                    deferred_embeddings.values()
+                                ),
+                            },
+                        )
+                    elif receipt is not None:
                         baseline = receipt["semantic_baseline"]
                         result = build_semantic_report(
                             {
@@ -112,7 +127,13 @@ def run_semantic_compilation(
                             fetch_semantic_inventory(database_name),
                         )
                         write_semantic_report(receipt, result, final=True)
-                    complete_semantic_refreshes(refreshes)
+                    complete_semantic_refreshes(
+                        [
+                            job
+                            for job in refreshes
+                            if job["table_id"] not in deferred_embeddings
+                        ]
+                    )
             return count
         except Exception as exc:
             if receipt is not None:
@@ -136,8 +157,11 @@ def _run_semantic_compilation(
     *,
     domain_summary: DomainSummary | None = None,
     refreshes: list[dict[str, Any]] | None = None,
+    deferred_embeddings: dict[str, str] | None = None,
 ) -> int:
     """Body of :func:`run_semantic_compilation`, run under the concurrency bound."""
+    if deferred_embeddings is None:
+        deferred_embeddings = {}
     summary = domain_summary or load_domain_summary(database_name)
 
     started = time.monotonic()
@@ -161,6 +185,7 @@ def _run_semantic_compilation(
             domain_summary=summary,
             embedder=embedder,
             refreshes=refreshes,
+            deferred_embeddings=deferred_embeddings,
         )
     except TableCompilationError as exc:
         table_failure = exc
@@ -216,8 +241,16 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
+        # A retained plain attribute is an exception for tables rebuilt after
+        # catalog drift, not for untouched tables or a first compilation.
         fk_count = resolve_semantic_fks(
-            database_name, excluded_table_ids=failed_table_ids
+            database_name,
+            reconciled_table_ids=frozenset(
+                job["table_id"]
+                for job in refreshes or ()
+                if job["name"] is not None and job["previous_term_ids"]
+            ),
+            excluded_table_ids=failed_table_ids,
         )
         logger.info("Semantic FK edges created: %d", fk_count)
 
@@ -297,15 +330,19 @@ def _run_semantic_compilation(
     # result and not a verdict — there was no way to tell a finished run from one
     # that died after the bridge-table stage. Every stage above propagates its
     # exceptions, so reaching this means every stage completed -- but only a
-    # pass with no failed table is a success.
-    verdict = (
-        "successfully"
-        if table_failure is None
-        else f"with {len(table_failure.failed_tables)} failed table(s)"
-    )
+    # pass with no failed or deferred table is a full success.
+    if table_failure is not None:
+        verdict, level = (
+            f"with {len(table_failure.failed_tables)} failed table(s)",
+            logging.ERROR,
+        )
+    elif deferred_embeddings:
+        verdict, level = "with incomplete semantic vectors", logging.WARNING
+    else:
+        verdict, level = "successfully", logging.INFO
     logger.info("=" * 60)
     logger.log(
-        logging.INFO if table_failure is None else logging.ERROR,
+        level,
         "Semantic calculation finished %s (database=%r) — "
         "%d table(s), %d term family(ies), %d extension table(s), "
         "%d semantic FK edge(s), %d unmatched FK column(s) attached, "

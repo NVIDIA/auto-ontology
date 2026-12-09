@@ -19,6 +19,7 @@ class ProcessTableResult:
     attr_names: list[str] = field(default_factory=list)
     sql_attr_names: list[str] = field(default_factory=list)
     sql_attr_failed_terms: list[str] = field(default_factory=list)
+    embedding_retry_needed: bool = False
 
 
 class TermColumnRef(BaseModel):
