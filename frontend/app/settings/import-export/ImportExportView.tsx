@@ -229,7 +229,7 @@ export const ImportExportView = () => {
 				>
 					<fieldset>
 						<legend className="text-sm font-semibold text-body">Select Format</legend>
-						<div className="mt-2 flex flex-col gap-2">
+						<div className="mt-3 flex flex-col gap-2">
 							{FORMAT_OPTIONS.map(({ value, description }) => (
 								<label
 									key={value}
@@ -273,7 +273,7 @@ export const ImportExportView = () => {
 						</div>
 					) : null}
 
-					<div className="mt-4 flex items-center gap-3">
+					<div className="flex items-center gap-3">
 						<p className="text-sm font-semibold text-body">Select Data</p>
 						{databases.length > 0 ? (
 							<button
@@ -287,7 +287,7 @@ export const ImportExportView = () => {
 					</div>
 
 					{databasesLoading ? (
-						<div className="mt-2">
+						<div>
 							<SkeletonRows rows={3} />
 						</div>
 					) : databasesError ? (
