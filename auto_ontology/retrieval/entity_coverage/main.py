@@ -91,6 +91,12 @@ def get_coverage_response(payload: EntityCoveragePayload) -> dict:
     final_state = run(state, steps)
 
     path_state = final_state.get("path_state", {})
+    if path_state.get("question_extraction_failed"):
+        # The fallback treats the whole question as one entity, which almost any
+        # candidate then "covers", so a grade here would read as fully covered.
+        raise RuntimeError(
+            "The question extraction call failed, so coverage was not graded."
+        )
     final_response = path_state.get("final_response")
     if isinstance(final_response, dict):
         return final_response
