@@ -34,6 +34,7 @@
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
   "catalog_refreshes": {
+    "advance_key_checkpoint": "(checkpoint: dict[str, typing.Any], before: dict[str, list[dict[str, typing.Any]]], closed_span: dict[str, typing.Any]) -> dict[str, typing.Any]",
     "catalog_snapshot": "(database_name: str) -> dict[str, list[dict[str, typing.Any]]]",
     "clear_key_checkpoint": "(database_name: str) -> None",
     "confirmed_empty_catalog": "(database_name: str) -> bool",

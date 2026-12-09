@@ -22,6 +22,8 @@ from auto_ontology.infra.refresh_fence import (
 
 _PUBLICATION_LOCK_NAMESPACE = 0x414F4350  # AOCP: Auto-Ontology catalog publication.
 KEY_REVIEW_EXEMPTIONS = "key_review_exemptions"
+KEY_REVIEW_SPANS = "key_review_spans"
+KEY_REVIEW_BASELINE = "key_review_baseline"
 
 
 class CatalogReviewConflict(RuntimeError):
@@ -97,15 +99,18 @@ def exempt_review_from_pending_key_check(
     kind: Literal["column_attributes", "sql_attributes"],
     attr_id: str,
 ) -> None:
-    """Keep a post-publication review out of that checkpoint's eventual retry.
+    """Record which published catalog a review acknowledges.
 
     A review with the shared lock can see a checkpoint only after its writer
-    released the exclusive lock (success or failure). Certifying against the
-    visible catalog acknowledges any keys already published for that epoch.
-    The exemption commits with the review, and is consumed with the checkpoint.
+    released the exclusive lock. The number of closed spans identifies the
+    active span: the review covers this span and its predecessors, but not a
+    later publication. The value commits with the review.
     """
     checkpoint = s.catalog_refresh_checkpoint
     exemptions = checkpoint.c.baseline[KEY_REVIEW_EXEMPTIONS]
+    span = func.coalesce(
+        func.jsonb_array_length(checkpoint.c.baseline[KEY_REVIEW_SPANS]), 0
+    )
     # Shared attributes may touch several pending checkpoints. Lock checkpoint
     # rows in the same order in every certification transaction.
     for name in sorted(set(database_names)):
@@ -120,7 +125,7 @@ def exempt_review_from_pending_key_check(
                     checkpoint.c.baseline,
                     literal([KEY_REVIEW_EXEMPTIONS, kind], ARRAY(Text)),
                     func.coalesce(exemptions[kind], literal({}, JSONB)).op("||")(
-                        literal({attr_id: True}, JSONB)
+                        func.jsonb_build_object(literal(attr_id, Text), span)
                     ),
                 )
             )

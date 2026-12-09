@@ -32,6 +32,7 @@ from auto_ontology.catalog.refresh_report import (
 )
 from auto_ontology.catalog.write import populate_tabular_data
 from auto_ontology.dal.catalog_refreshes import (
+    advance_key_checkpoint,
     catalog_snapshot,
     clear_key_checkpoint,
     description_rows,
@@ -43,7 +44,9 @@ from auto_ontology.dal.catalog_refreshes import (
     write_descriptions,
 )
 from auto_ontology.dal.catalog_review_lock import (
+    KEY_REVIEW_BASELINE,
     KEY_REVIEW_EXEMPTIONS,
+    KEY_REVIEW_SPANS,
     lock_catalog_publication,
 )
 from auto_ontology.dal.column_attribute_reviews import (
@@ -137,14 +140,16 @@ def _refresh_source(
             # write can mask the change (for example by restoring an old key).
             recovered = _complete_key_check(database_name, pending, before)
         except Exception:  # noqa: BLE001 — a persistent failure must not stop refreshes
-            # Keep the older baseline: the key check after this write compares
-            # it with the refreshed catalog and retries the whole span.
+            # Close the previous key span before any new catalog write. Its
+            # exemptions remain valid for that span, not the next publication.
             logger.exception(
                 "Could not finish the interrupted key check of %s; "
                 "retrying it after this refresh",
                 database_name,
             )
-            carried = pending
+            carried = advance_key_checkpoint(
+                pending, before, _key_review_span(pending["baseline"], before)
+            )
     deferred = _record_review_baselines(database_name)
     # Even the first publication needs recovery: catalog writes can commit
     # before the work for newly discovered tables has been queued.
@@ -459,6 +464,29 @@ def _reconcile_generated(
     )
 
 
+def _key_review_span(
+    baseline: dict[str, Any], after: dict[str, list[dict]]
+) -> dict[str, Any]:
+    table_ids, column_ids = key_dependencies(
+        baseline.get(KEY_REVIEW_BASELINE, baseline), after
+    )
+    return {
+        "table_ids": table_ids,
+        "column_ids": column_ids,
+        # The oldest checkpoints only recorded a timestamp cutoff.
+        "legacy_cutoff": KEY_REVIEW_EXEMPTIONS not in baseline,
+    }
+
+
+def _exempt_in_span(exemptions: dict[str, int | bool], span: int) -> list[str]:
+    # Older checkpoints stored true for a certification in the initial span.
+    return [
+        attr_id
+        for attr_id, reviewed_span in exemptions.items()
+        if (0 if reviewed_span is True else reviewed_span) >= span
+    ]
+
+
 def _complete_key_check(
     database_name: str,
     checkpoint: dict[str, Any],
@@ -466,33 +494,42 @@ def _complete_key_check(
 ) -> _Reconciliation:
     """Flag both review kinds and consume the checkpoint atomically."""
     baseline = checkpoint["baseline"]
-    if same_catalog_snapshot(baseline, after):
+    spans = baseline.get(KEY_REVIEW_SPANS, ())
+    unchanged = same_catalog_snapshot(baseline, after)
+    if unchanged and not spans:
         clear_key_checkpoint(database_name)
         return _Reconciliation()
 
-    table_ids, column_ids = key_dependencies(baseline, after)
-    # Legacy checkpoints have no publication lock or post-publication
-    # exemptions; use their original cutoff when recovering them.
-    exemptions = baseline.get(KEY_REVIEW_EXEMPTIONS)
-    cutoff = checkpoint["started_at"] if exemptions is None else None
-    exemptions = exemptions or {}
+    exemptions = baseline.get(KEY_REVIEW_EXEMPTIONS, {})
     conflicts = _Reconciliation().incompatible
     with write_transaction():
-        if table_ids or column_ids:
-            conflicts["sql_attributes"] = mark_reviews_reading_keys(
+        for index, span in enumerate((*spans, _key_review_span(baseline, after))):
+            table_ids, column_ids = span["table_ids"], span["column_ids"]
+            if not table_ids and not column_ids:
+                continue
+            cutoff = checkpoint["started_at"] if span["legacy_cutoff"] else None
+            conflicts["sql_attributes"] += mark_reviews_reading_keys(
                 database_name,
                 table_ids,
                 column_ids,
-                excluded_review_ids=exemptions.get("sql_attributes", ()),
+                excluded_review_ids=_exempt_in_span(
+                    exemptions.get("sql_attributes", {}), index
+                ),
                 reviewed_before=cutoff,
             )
-            conflicts["column_attributes"] = mark_column_reviews_reading_keys(
+            conflicts["column_attributes"] += mark_column_reviews_reading_keys(
                 table_ids,
                 column_ids,
-                excluded_review_ids=exemptions.get("column_attributes", ()),
+                excluded_review_ids=_exempt_in_span(
+                    exemptions.get("column_attributes", {}), index
+                ),
                 reviewed_before=cutoff,
             )
-        generated = _reconcile_generated(database_name, baseline, after)
+        generated = (
+            _Reconciliation()
+            if unchanged
+            else _reconcile_generated(database_name, baseline, after)
+        )
         clear_key_checkpoint(database_name)
     for kind, ids in conflicts.items():
         if ids:

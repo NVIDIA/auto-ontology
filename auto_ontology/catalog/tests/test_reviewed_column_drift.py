@@ -403,6 +403,50 @@ def test_a_persistently_failing_key_check_does_not_block_refreshes(
     assert key_checkpoint(world.source.database_name) is None
 
 
+@pytest.mark.parametrize("second_key_change", [True, False])
+def test_a_carried_check_only_exempts_keys_visible_at_recertification(
+    world: ColumnWorld, monkeypatch: pytest.MonkeyPatch, second_key_change: bool
+) -> None:
+    before_first_change = world.attribute("id")
+    reviewed_between_changes = world.attribute("id", label="reviewed between")
+    reviewed_after_both = world.attribute("id", label="reviewed after both")
+    untouched = world.attribute("amount")
+    for attr_id in (before_first_change, reviewed_between_changes, untouched):
+        world.certify(attr_id)
+
+    def unavailable(*args: object, **kwargs: object) -> list[str]:
+        raise RuntimeError("Persistent review failure")
+
+    with monkeypatch.context() as active:
+        active.setattr(ingest, "mark_column_reviews_reading_keys", unavailable)
+        world.alter("CREATE TABLE returns (order_id INTEGER REFERENCES orders(id))")
+        world.ingest()
+        world.certify(reviewed_between_changes)
+
+        if second_key_change:
+            # Returning to the original key set must not erase either transition.
+            world.alter("DROP TABLE returns")
+        else:
+            world.alter("ALTER TABLE orders ADD COLUMN note TEXT")
+        world.ingest()
+        world.certify(reviewed_after_both)
+
+    world.ingest()
+
+    assert _status(before_first_change) == "incompatible"
+    assert _status(reviewed_between_changes) == (
+        "incompatible" if second_key_change else "current"
+    )
+    assert _status(reviewed_after_both) == "current"
+    assert _status(untouched) == "current"
+    assert key_checkpoint(world.source.database_name) is None
+    [latest] = list_refreshes(world.source.database_name, 1)
+    expected = {before_first_change}
+    if second_key_change:
+        expected.add(reviewed_between_changes)
+    assert set(latest["report"]["incompatible"]["column_attributes"]) == expected
+
+
 def test_a_recovery_before_an_incomplete_extract_is_still_reported(
     world: ColumnWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

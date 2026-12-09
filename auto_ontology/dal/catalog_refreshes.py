@@ -19,7 +19,11 @@ import psycopg
 from sqlalchemy import Table, func, null, select
 
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.catalog_review_lock import KEY_REVIEW_EXEMPTIONS
+from auto_ontology.dal.catalog_review_lock import (
+    KEY_REVIEW_BASELINE,
+    KEY_REVIEW_EXEMPTIONS,
+    KEY_REVIEW_SPANS,
+)
 from auto_ontology.dal.semantic_reconciliation import (
     snapshot_generated_sql,
     snapshot_inferred_edges,
@@ -126,6 +130,43 @@ def save_key_checkpoint(database_name: str, snapshot: dict[str, Any]) -> dict[st
     )
     # The durable JSON is only read back after an interrupted refresh.
     return {"database_name": database_name, "baseline": baseline, **header}
+
+
+def advance_key_checkpoint(
+    checkpoint: dict[str, Any],
+    before: dict[str, list[dict[str, Any]]],
+    closed_span: dict[str, Any],
+) -> dict[str, Any]:
+    """Close an unchecked publication before starting the next one.
+
+    The original snapshot still drives semantic reconciliation. Only the
+    starting key facts move forward; keep the closed span's changes for retry.
+    """
+    baseline = checkpoint["baseline"]
+    key_baseline = {
+        "tables": [
+            {field: row[field] for field in ("id", "schema", "table", "pk")}
+            for row in before["tables"]
+        ],
+        "foreign_keys": before["foreign_keys"],
+    }
+    [row] = store().query_write(
+        _checkpoint.update()
+        .where(
+            _checkpoint.c.database_name == checkpoint["database_name"],
+            _checkpoint.c.started_at == checkpoint["started_at"],
+        )
+        .values(
+            baseline={
+                **baseline,
+                KEY_REVIEW_BASELINE: key_baseline,
+                KEY_REVIEW_SPANS: [*baseline.get(KEY_REVIEW_SPANS, ()), closed_span],
+                KEY_REVIEW_EXEMPTIONS: baseline.get(KEY_REVIEW_EXEMPTIONS, {}),
+            }
+        )
+        .returning(_checkpoint)
+    )
+    return row
 
 
 def clear_key_checkpoint(database_name: str) -> None:

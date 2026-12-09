@@ -23,6 +23,7 @@ import shutil
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import psycopg
@@ -694,6 +695,88 @@ def test_a_primary_key_change_flags_sql_that_reads_the_table(
         }
     ]
     assert reports[0]["incompatible"]["sql_attributes"] == [regrained]
+
+
+@pytest.mark.parametrize("checkpoint_format", ["epoch", "boolean", "timestamp"])
+def test_a_carried_key_check_does_not_exempt_later_sql_drift(
+    world: ReviewWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    checkpoint_format: str,
+) -> None:
+    path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None,
+        path,
+        "shop",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, line INTEGER, status TEXT);",
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    count = world.create(shop, "orders", "Orders", "SELECT COUNT(*) FROM orders")
+    world.approve(count)
+
+    def change_pk(columns: str) -> None:
+        with sqlite3.connect(path) as db:
+            db.executescript(f"""
+                CREATE TABLE new_orders (
+                    id INTEGER, line INTEGER, status TEXT, PRIMARY KEY ({columns})
+                );
+                DROP TABLE orders;
+                ALTER TABLE new_orders RENAME TO orders;
+            """)
+
+    def unavailable(*args: object, **kwargs: object) -> list[str]:
+        raise RuntimeError("Review check unavailable")
+
+    change_pk("id, line")
+    with monkeypatch.context() as active:
+        active.setattr(ingest, "mark_column_reviews_reading_keys", unavailable)
+        ingest_catalog(shop)
+
+    def use_legacy_checkpoint() -> None:
+        checkpoint = catalog_refreshes.key_checkpoint(shop.database_name)
+        assert checkpoint is not None
+        baseline = checkpoint["baseline"]
+        if checkpoint_format == "boolean":
+            baseline["key_review_exemptions"]["sql_attributes"][count] = True
+        else:
+            baseline.pop("key_review_exemptions")
+        store().query_write(
+            s.catalog_refresh_checkpoint.update()
+            .where(s.catalog_refresh_checkpoint.c.database_name == shop.database_name)
+            .values(baseline=baseline)
+        )
+
+    if checkpoint_format == "timestamp":
+        use_legacy_checkpoint()
+    world.approve(count)
+    assert _status(count) == "current"
+    if checkpoint_format == "boolean":
+        use_legacy_checkpoint()
+
+    original = ingest.mark_column_reviews_reading_keys
+    failed = False
+
+    def fail_only_during_recovery(*args: Any, **kwargs: Any) -> list[str]:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise RuntimeError("Recovery check unavailable")
+        return original(*args, **kwargs)
+
+    change_pk("id, status")
+    with monkeypatch.context() as active:
+        active.setattr(
+            ingest, "mark_column_reviews_reading_keys", fail_only_during_recovery
+        )
+        ingest_catalog(shop)
+
+    assert failed
+    assert _status(count) == "incompatible"
+    assert catalog_refreshes.key_checkpoint(shop.database_name) is None
+    [latest] = catalog_refreshes.list_refreshes(shop.database_name, 1)
+    assert latest["report"]["incompatible"]["sql_attributes"] == [count]
 
 
 def test_sql_certification_cannot_read_the_catalog_mid_publication(
