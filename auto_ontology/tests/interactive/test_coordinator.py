@@ -2,12 +2,14 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from auto_ontology.retrieval.interactive.coordinator import (
+    _accepts_any_value,
     _apply_debug_seed,
     _apply_follow_up_seed,
     _format_user_clarifications,
@@ -245,6 +247,55 @@ def test_merge_guard_accepts_affirmative_retraction_after_negated_phrase() -> No
         "any density is acceptable now.",
     )
     assert sess.working_question == _DROPPED_MERGE
+
+
+# ── A negation governs an or-joined list of any-value phrases ─────────────
+#
+# Regression (CodeRabbit #996): the second phrase in "I'm not saying
+# any density is acceptable, or any value is fine" has no negation in
+# its own look-back window — the backward scan stops at the comma — so
+# it counted as permission and the guard stood down. The negation now
+# carries forward across a purely connective gap.
+
+
+def test_accepts_any_value_negation_governs_or_joined_list() -> None:
+    """One negation can govern a list of any-value phrases: in "I'm not
+    saying any density is acceptable, or any value is fine" the second
+    phrase's own look-back window holds no negation, but the gap
+    between the matches is purely connective, so the negation carries
+    forward and neither phrase counts. The line is drawn at pure
+    connectives: the semicolon retraction pinned above ("...acceptable
+    earlier; any density is acceptable now") starts a fresh statement
+    and counts."""
+    lost = _numeric_thresholds(_DENSITY_QUESTION) - _numeric_thresholds(_DROPPED_MERGE)
+    assert not _accepts_any_value(
+        "I'm not saying any density is acceptable, or any value is fine",
+        _DENSITY_QUESTION,
+        lost,
+    )
+    assert not _accepts_any_value(
+        "I'm not saying any density is acceptable or any value is fine",
+        _DENSITY_QUESTION,
+        lost,
+    )
+    # A third phrase chained onto the same list is governed too.
+    assert not _accepts_any_value(
+        "I'm not saying any density is acceptable, or any value is "
+        "fine, or any cutoff is ok",
+        _DENSITY_QUESTION,
+        lost,
+    )
+
+
+def test_merge_guard_keeps_previous_question_for_or_joined_negation() -> None:
+    """End to end through the guard: the or-joined negation grants no
+    permission, so the merge that drops the confirmed >3 threshold is
+    silent and the previous question is kept."""
+    sess = _answer_with_stubbed_merge(
+        _DROPPED_MERGE,
+        "I'm not saying any density is acceptable, or any value is fine",
+    )
+    assert sess.working_question == _DENSITY_QUESTION
 
 
 def test_merge_guard_keeps_previous_question_for_quoted_negated_phrase() -> None:
@@ -579,6 +630,202 @@ def test_numeric_thresholds_pairs_operator_with_value() -> None:
     assert _numeric_thresholds(
         "density at least 3 and at most 5 g/cm³"
     ) == _numeric_thresholds("density between 3 and 5 g/cm³")
+
+
+# ── Predicate preservation, piece by piece ───────────────────────────────
+#
+# The deterministic guard compares (operator, value) pairs, so it can
+# check the operator and the value individually (the operator flip is
+# pinned by test_merge_guard_keeps_previous_question_when_operator_flips
+# above; the value change is pinned below). It cannot check the field,
+# the units, or the null policy individually: renaming the field
+# (density -> mass), restating the units (g/cm³ -> kg/m³), or dropping
+# only the missing-density exclusion all leave the (operator, value)
+# pair untouched, so the guard accepts those merges — pinned below as
+# the guard's documented boundary. Those pieces are defended by the
+# merge prompt's carry-over rules, and the null policy is covered
+# end to end by the paired SQL test further down: when a merge drops
+# the whole predicate (the #984 failure shape), the guard rejects it
+# and the exclusion rides along with the kept question into both SQL
+# paths.
+
+
+def test_merge_guard_keeps_previous_question_when_value_changes() -> None:
+    """A merge that swaps the confirmed value (>3 -> >5) after a vague
+    reply loses the (operator, value) pair and is rejected."""
+    merged = (
+        "List the Super-Earth planets whose stored density is greater than "
+        "5 g/cm³, excluding planets with missing density."
+    )
+    sess = _answer_with_stubbed_merge(
+        merged,
+        "I do not use that name, and I do not have a precise cutoff in mind.",
+    )
+    assert sess.working_question == _DENSITY_QUESTION
+
+
+def test_merge_guard_boundary_field_units_and_null_policy_only_changes() -> None:
+    """Known boundary, pinned: a merge that changes only the field, only
+    the units, or only the null policy keeps the (operator, value) pair,
+    so the deterministic guard accepts it. See the section comment."""
+    vague = "I do not use that name, and I do not have a precise cutoff in mind."
+    for merged in (
+        # Field renamed, threshold untouched.
+        "List the Super-Earth planets whose stored mass is greater than "
+        "3 g/cm³, excluding planets with missing density.",
+        # Units restated, threshold untouched.
+        "List the Super-Earth planets whose stored density is greater than "
+        "3 kg/m³, excluding planets with missing density.",
+        # Null policy dropped, threshold untouched.
+        "List the Super-Earth planets whose stored density is greater than 3 g/cm³.",
+    ):
+        sess = _answer_with_stubbed_merge(merged, vague)
+        assert sess.working_question == merged, merged
+
+
+# ── Held-out paired SQL test for the #984 density scenario ───────────────
+#
+# The merge guard alone only proves the working question kept the
+# predicate. This test drives the real coordinator the rest of the way:
+# the vague follow-up and the predicate-dropping merge happen through
+# apply_user_answer, then BOTH SQL-generation paths that consume the
+# merged question — the initial submit (step INITIAL) and the
+# debug/retry submit (step DEBUG) — run the real _run_sql_generation
+# with the text-to-SQL agent stubbed by a faithful generator: it emits
+# a density filter exactly when the question/evidence it is handed
+# still carries the confirmed predicate, and the missing-density
+# exclusion exactly when the text still states it. The assertions are
+# on the resulting WHERE scope (the set of conditions), not on one
+# exact SQL string, and each captured payload's evidence is checked
+# directly, so the pair cannot pass by the stub inventing filters the
+# coordinator never passed on.
+
+
+def _faithful_density_agent(captured: list) -> object:
+    def _agent(payload):
+        captured.append(payload)
+        text = payload["question"] + "\n" + payload["evidence"]
+        sql = "SELECT name FROM planets WHERE category = 'Super-Earth'"
+        # The filter keys on the natural-language predicate only, not
+        # on SQL syntax: on the debug path the evidence echoes the
+        # first attempt's SQL ("density > 3") under "Previous Attempt",
+        # and matching that would let the initial step's output feed
+        # the debug step's assertion.
+        if re.search(
+            r"density\s+(?:is\s+)?(?:greater than|exceeding|above)\s+3\b",
+            text,
+        ):
+            sql += " AND density > 3"
+        if "missing density" in text and "exclud" in text:
+            sql += " AND density IS NOT NULL"
+        return {"sql_code": sql, "path_state": {}}
+
+    return _agent
+
+
+def _where_conditions(sql: str) -> set:
+    return {part.strip() for part in sql.split(" WHERE ", 1)[1].split(" AND ")}
+
+
+def _density_session_after_vague_reply(answer: str) -> InteractiveSessionState:
+    """A session whose user confirmed the density predicate, then gave
+    *answer* to a follow-up while the stubbed merge model dropped the
+    whole predicate (the #984 failure shape)."""
+    sess = _make_session(
+        original_question="List the Super-Earth planets.",
+        working_question=_DENSITY_QUESTION,
+    )
+    sess._pending_question = "Should the density cutoff stay as part of the definition?"
+    mock_llm = MagicMock()
+    mock_llm.invoke.return_value.content = _DROPPED_MERGE
+    with (
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator._get_llm",
+            return_value=mock_llm,
+        ),
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator._get_fast_llm",
+            return_value=mock_llm,
+        ),
+    ):
+        apply_user_answer(sess, answer)
+    # Grounding for this exact question is already done, so SQL
+    # generation does not need the KB or another LLM call.
+    sess._grounded_knowledge_for = sess.working_question
+    return sess
+
+
+def _run_both_sql_paths(sess: InteractiveSessionState) -> tuple:
+    captured: list = []
+    with (
+        patch(
+            "auto_ontology.retrieval.text_to_sql.main.get_agent_response_with_state",
+            side_effect=_faithful_density_agent(captured),
+        ),
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator.should_clarify",
+            return_value=(False, None),
+        ),
+        # step() evaluates _get_llm() as should_clarify's argument even
+        # when should_clarify itself is stubbed.
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator._get_llm",
+            return_value=MagicMock(),
+        ),
+    ):
+        initial = step(sess, turn_type=TurnType.INITIAL)
+        debug = step(
+            sess,
+            turn_type=TurnType.DEBUG,
+            debug_error='column "name" does not exist',
+        )
+    return initial, debug, captured
+
+
+def test_confirmed_density_predicate_survives_into_both_sql_paths() -> None:
+    """#984 held-out scenario: after the vague follow-up, the initial
+    SQL and the debug/retry SQL both still filter density > 3 AND
+    exclude missing density — the confirmed predicate survived the
+    merge into both generation paths."""
+    sess = _density_session_after_vague_reply(
+        "I do not use that name, and I do not have a precise cutoff in mind."
+    )
+    assert sess.working_question == _DENSITY_QUESTION
+
+    initial, debug, captured = _run_both_sql_paths(sess)
+
+    expected = {"category = 'Super-Earth'", "density > 3", "density IS NOT NULL"}
+    for action in (initial, debug):
+        assert isinstance(action, SubmitSQLAction)
+        assert _where_conditions(action.sql) == expected
+    # Both payloads carried the predicate in the expanded question the
+    # coordinator put into evidence; the debug payload also carried the
+    # rejected first attempt, which is what makes it the debug path.
+    assert len(captured) == 2
+    for payload in captured:
+        assert "greater than 3" in payload["evidence"]
+        assert "excluding planets with missing density" in payload["evidence"]
+    assert "Previous Attempt" in captured[1]["evidence"]
+
+
+def test_sql_paths_drop_predicate_after_explicit_retraction() -> None:
+    """Control: when the user explicitly retracts the cutoff, the merge
+    stands and the generated SQL really does lose both conditions on
+    both paths — so the paired test above can tell the difference."""
+    sess = _density_session_after_vague_reply(
+        "Drop the density cutoff entirely, and include planets with "
+        "missing density too."
+    )
+    assert sess.working_question == _DROPPED_MERGE
+
+    initial, debug, captured = _run_both_sql_paths(sess)
+
+    for action in (initial, debug):
+        assert isinstance(action, SubmitSQLAction)
+        assert _where_conditions(action.sql) == {"category = 'Super-Earth'"}
+    assert len(captured) == 2
+    for payload in captured:
+        assert "greater than 3" not in payload["evidence"]
 
 
 def test_format_user_clarifications_concatenates_usable_answers():

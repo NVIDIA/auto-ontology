@@ -1112,6 +1112,23 @@ def _supplies_number_word_value(answer: str) -> bool:
     return False
 
 
+# A negation can govern a whole list of any-value phrases: "I am not
+# saying any density is acceptable, or any value is fine" negates both
+# phrases, even though the second phrase's own look-back window holds
+# no negation (the backward scan stops at the comma). So in
+# _accepts_any_value a negation carries forward to the next match when
+# the text between the two matches is purely connective — commas,
+# spaces, and the words or/and/nor/that, nothing else. The line is
+# drawn there: a semicolon or period, or any content word in the gap
+# (a time word like "earlier", a verb, anything), starts a fresh
+# statement, so "I did not say any density is acceptable earlier; any
+# density is acceptable now" still grants the second phrase. Known
+# limit: a filler word in the gap ("or even any value is fine") also
+# breaks the chain, so that phrasing is read as a fresh statement; the
+# chain covers the pure-connective shapes only.
+_CONNECTIVE_GAP_RE = re.compile(r"(?:\s|,|\b(?:or|and|nor|that)\b)*", re.IGNORECASE)
+
+
 def _accepts_any_value(
     answer: str, previous_question: str, lost: set[tuple[str, float]]
 ) -> bool:
@@ -1131,10 +1148,21 @@ def _accepts_any_value(
     but it does not end the check, because a later phrase can retract
     it ("I did not say any density is acceptable earlier; any density
     is acceptable now."). An answer whose only phrase is negated still
-    grants nothing.
+    grants nothing. One negation can also govern a whole list of
+    phrases joined by pure connectives ("...any density is
+    acceptable, or any value is fine"): it carries forward across such
+    a gap (see _CONNECTIVE_GAP_RE for where the line is drawn).
     """
+    negated_chain = False
+    previous_end = 0
     for match in _ANY_VALUE_ACCEPTABLE_RE.finditer(answer):
-        if _negated_before(answer, match.start(), 3):
+        if negated_chain and not _CONNECTIVE_GAP_RE.fullmatch(
+            answer[previous_end : match.start()]
+        ):
+            negated_chain = False
+        previous_end = match.end()
+        if negated_chain or _negated_before(answer, match.start(), 3):
+            negated_chain = True
             continue
         noun = match.group(1).lower()
         if noun in _FUNCTION_WORDS:
