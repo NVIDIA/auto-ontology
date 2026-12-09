@@ -764,23 +764,34 @@ def extract_tables_and_columns(
     #      stopping as soon as all are resolved.
     table_to_schema: dict[str, str] = {}
     bare_tables: set[str] = set()
-    schema_keys_lower = {k.lower() for k in all_schemas}
+    source_schemas: dict[str, set[str]] = {}
+    for table in statement.find_all(exp.Table):
+        if table.db:
+            source_schemas.setdefault(_qualified_table_name(table), set()).add(table.db)
 
     for tbl_key in source_table_names:
         if "." in tbl_key:
-            schema_part, _ = tbl_key.split(".", 1)
-            if schema_part in schema_keys_lower:
-                table_to_schema[tbl_key] = schema_part
+            requested = source_schemas.get(tbl_key, set())
+            if len(requested) == 1:
+                name = next(iter(requested))
+                candidates = (
+                    [name]
+                    if name in all_schemas
+                    else [
+                        key for key in all_schemas if key.casefold() == name.casefold()
+                    ]
+                )
+                if len(candidates) == 1:
+                    table_to_schema[tbl_key] = candidates[0]
         else:
             bare_tables.add(tbl_key)
 
     for schema_key, s in all_schemas.items():
         if not bare_tables:
             break
-        skey = schema_key.lower()
         for tbl in list(bare_tables):
             if s.table_exists(tbl):
-                table_to_schema[tbl] = skey
+                table_to_schema[tbl] = schema_key
                 bare_tables.discard(tbl)
 
     result: dict[str, TableMatch] = {

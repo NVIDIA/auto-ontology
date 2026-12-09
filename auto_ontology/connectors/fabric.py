@@ -28,9 +28,8 @@ Properties of the engine that shape this connector:
   ``sys.key_constraints`` and ``sys.foreign_keys``, so they are read from
   there. A Lakehouse SQL endpoint usually declares none, in which case
   those reads come back empty.
-* **T-SQL.** The pipeline emits ``LIMIT n`` in its profiling and probe
-  queries, which T-SQL rejects; such statements are rewritten to ``TOP n``
-  through sqlglot before they are sent.
+* **T-SQL.** Callers use native ``TOP`` or ``OFFSET/FETCH`` row limits.
+  Queries containing ``LIMIT`` are refused before opening a connection.
 * **Read-only by design.** :meth:`FabricDatabase.execute` refuses anything but
   a single ``SELECT`` / ``WITH`` query before it reaches the endpoint. The
   grant on the endpoint remains the real boundary; this keeps a generated
@@ -313,270 +312,11 @@ def _has_limit_keyword(sql: str, dialect: str) -> bool:
     return any(token.token_type == TokenType.LIMIT for token in tokens)
 
 
-# A positional ``?`` is swapped for a numbered T-SQL variable before a rewrite,
-# so its binding can be followed through rendering: sqlglot may reorder
-# arguments (``STRPOS(a, b)`` renders as ``CHARINDEX(b, a)``).
-_MARKER_PREFIX = "@__ao_param_"
-_MARKER_NAME = re.compile(re.escape(_MARKER_PREFIX[1:]) + r"(\d+)")
-
-
-def _mark_placeholders(sql: str, dialect: str) -> str:
-    """*sql* with its n-th ``?`` (in source order) replaced by marker n."""
-    tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
-    spans = [(t.start, t.end) for t in tokens if t.token_type == TokenType.PLACEHOLDER]
-    for index in range(len(spans) - 1, -1, -1):
-        start, end = spans[index]
-        sql = f"{sql[:start]}{_MARKER_PREFIX}{index}{sql[end + 1 :]}"
-    return sql
-
-
-def _unmark_placeholders(sql: str, dialect: str) -> tuple[str, list[int]]:
-    """*sql* with each marker turned back into ``?``, and their source indices.
-
-    Markers are found by token, so marker-shaped text inside a string literal
-    is left as it is.
-    """
-    tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
-    found: list[tuple[int, int, int]] = []
-    for at, nxt in zip(tokens, tokens[1:]):
-        match = _MARKER_NAME.fullmatch(nxt.text)
-        if (
-            at.token_type == TokenType.PARAMETER
-            and nxt.start == at.end + 1
-            and match is not None
-        ):
-            found.append((at.start, nxt.end, int(match.group(1))))
-    for start, end, _ in reversed(found):
-        sql = f"{sql[:start]}?{sql[end + 1 :]}"
-    return sql, [index for _, _, index in found]
-
-
-# Comment attached to every LIMIT in the source before parsing. sqlglot parses
-# ``LIMIT n`` and native ``TOP n`` into the same node, and only a cap that came
-# from LIMIT may be moved; this tag is how the two are told apart.
-_LIMIT_TAG = "__ao_limit"
-
-
-def _tag_limits(sql: str, dialect: str) -> str:
-    """*sql* with a :data:`_LIMIT_TAG` comment right after each LIMIT keyword."""
-    tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
-    ends = [t.end for t in tokens if t.token_type == TokenType.LIMIT]
-    for end in reversed(ends):
-        sql = f"{sql[: end + 1]} /*{_LIMIT_TAG}*/{sql[end + 1 :]}"
-    return sql
-
-
-def _from_limit(limit: exp.Expression | None) -> bool:
-    return limit is not None and _LIMIT_TAG in (limit.comments or [])
-
-
-def _untag_limits(tree: exp.Expression) -> None:
-    for limit in tree.find_all(exp.Limit):
-        if limit.comments:
-            limit.comments = [c for c in limit.comments if c != _LIMIT_TAG] or None
-
-
-def _leftmost_select(node: exp.Expression) -> exp.Select | None:
-    """The SELECT whose list names a set operation's output columns."""
-    while not isinstance(node, exp.Select):
-        if isinstance(node, exp.SetOperation):
-            node = node.this
-        elif isinstance(node, (exp.Subquery, exp.Paren)):
-            node = node.this
-        else:
-            return None
-    return node
-
-
-def _set_output_names(node: exp.SetOperation) -> list[exp.Identifier] | None:
-    """Unique names for a set operation's output columns, as a derived table needs.
-
-    Named columns keep their names, so the outer ORDER BY and the caller's
-    column names still match; an unnamed column gets ``_col<n>`` and a repeated
-    name gets ``<name>_<n>``. ``None`` means a lone ``*`` over one table, whose
-    names are the table's own and already unique.
-
-    Raises:
-        ReadOnlyViolation: the output names cannot be known, so the wrapped
-            query could fail on the server for unnamed or duplicate columns.
-    """
-    first = _leftmost_select(node)
-    refusal = ReadOnlyViolation(
-        "Fabric connector cannot apply a LIMIT to this UNION/INTERSECT/EXCEPT "
-        "without knowing its output column names; list the columns in the "
-        "first SELECT, or write SELECT TOP (n) * FROM (<set operation>) AS s"
-    )
-    if first is None:
-        raise refusal
-    stars = [
-        e
-        for e in first.expressions
-        if isinstance(e, exp.Star)
-        or (isinstance(e, exp.Column) and isinstance(e.this, exp.Star))
-    ]
-    if stars:
-        if len(first.expressions) == 1 and not first.args.get("joins"):
-            return None
-        raise refusal
-    # Every name the query spells out is reserved first, so a generated name
-    # can never take one that appears later in the list (``a, a, a_2`` must
-    # not hand ``a_2`` to the second ``a``). Names compare case-insensitively,
-    # as on the default Fabric collation.
-    own = [_projection_name(e) for e in first.expressions]
-    reserved = {name.lower() for name in own if name}
-    taken: set[str] = set()
-    names: list[exp.Identifier] = []
-    for position, name in enumerate(own, start=1):
-        if not name or name.lower() in taken:
-            base = f"{name}_{position}" if name else f"_col{position}"
-            name, attempt = base, 1
-            while name.lower() in reserved or name.lower() in taken:
-                attempt += 1
-                name = f"{base}_{attempt}"
-        taken.add(name.lower())
-        names.append(exp.to_identifier(name, quoted=True))
-    return names
-
-
-def _projection_name(expression: exp.Expression) -> str:
-    """The name T-SQL gives a SELECT-list item: its alias, a bare column's own
-    name, or ``""`` for any other expression."""
-    if isinstance(expression, exp.Alias):
-        return expression.alias
-    if isinstance(expression, exp.Column):
-        return expression.name
-    return ""
-
-
-def _sort_reference(
-    key: exp.Expression, first: exp.Select, names: list[exp.Identifier]
-) -> exp.Expression:
-    """What an outer query over the wrapped set operation sorts by for *key*.
-
-    *key* is one ORDER BY item of the set operation, which T-SQL binds to the
-    first SELECT's columns: by position, by output name, by a (qualified)
-    column reference, or by repeating a selected expression. It is resolved to
-    the output column it binds to and returned as that column's derived-table
-    name, so renaming or dropping a table qualifier can never move the sort to
-    another column.
-
-    Raises:
-        ReadOnlyViolation: *key* does not bind to exactly one output column.
-    """
-    if isinstance(key, exp.Literal) and key.is_int:
-        return key.copy()
-    projections = first.expressions
-    if isinstance(key, exp.Column):
-        # An exact match wins over one that differs only in case, so the sort
-        # binds the same column on case-sensitive and -insensitive endpoints.
-        for fold in (str, str.lower):
-            name, table = fold(key.name), fold(key.table)
-            db, catalog = fold(key.db), fold(key.catalog)
-            for i, projection in enumerate(projections):
-                if isinstance(projection, exp.Alias):
-                    bound = not table and fold(projection.alias) == name
-                else:
-                    bound = (
-                        isinstance(projection, exp.Column)
-                        and fold(projection.name) == name
-                        and (not table or fold(projection.table) == table)
-                        and (not db or fold(projection.db) == db)
-                        and (not catalog or fold(projection.catalog) == catalog)
-                    )
-                if bound:
-                    return exp.column(names[i].copy())
-    else:
-        for i, projection in enumerate(projections):
-            selected = (
-                projection.this if isinstance(projection, exp.Alias) else projection
-            )
-            if selected == key:
-                return exp.column(names[i].copy())
-    raise ReadOnlyViolation(
-        "Fabric connector cannot apply a LIMIT to this UNION/INTERSECT/EXCEPT: "
-        f"ORDER BY {key.sql(dialect=_DIALECT)} does not name a column of the "
-        "first SELECT; order by a selected column, its alias or its position"
-    )
-
-
-def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
-    """Make a trailing LIMIT cap the whole set operation, not its last arm.
-
-    The T-SQL parser hangs ``... UNION ALL SELECT a FROM u LIMIT 5`` (and any
-    ORDER BY before it) on the last arm, which would render as a TOP on that arm
-    alone. T-SQL has no per-arm cap without parentheses, so such a cap always
-    meant the whole result: wrap the set operation in an outer query that
-    orders and caps it. A native ``TOP`` on the last arm is that arm's own and
-    stays put. Nested set operations are handled innermost first, so each
-    keeps its own cap.
-    """
-    # find_all is breadth-first, so reversed it visits children before parents.
-    wrapped = 0
-    for node in reversed(list(tree.find_all(exp.SetOperation))):
-        arm = node.expression
-        owner = node if _from_limit(node.args.get("limit")) else arm
-        if not isinstance(owner, (exp.Select, exp.SetOperation)) or not _from_limit(
-            owner.args.get("limit")
-        ):
-            continue
-        names = _set_output_names(node)
-        limit = owner.args["limit"].pop()
-        # The parser puts ORDER BY on the last arm but OFFSET on the set
-        # operation; both belong to the whole result, as the LIMIT does.
-        offset = node.args.get("offset") or owner.args.get("offset")
-        if offset is not None:
-            offset.pop()
-        order = owner.args.get("order")
-        if order is not None:
-            order.pop()
-            # The outer query sees only the derived table's columns.
-            if names is None:
-                # A lone ``*``: the output columns are the table's own.
-                for column in order.find_all(exp.Column):
-                    column.set("table", None)
-            else:
-                first = _leftmost_select(node)
-                for ordered in order.expressions:
-                    ordered.set("this", _sort_reference(ordered.this, first, names))
-        wrapped += 1
-        alias = exp.TableAlias(this=exp.to_identifier(f"_ao_set{wrapped}"))
-        if names is not None:
-            alias.set("columns", names)
-        outer = exp.select("*").from_(exp.Subquery(this=node.copy(), alias=alias))
-        if order is not None:
-            outer.set("order", order)
-        outer.set("limit", limit)
-        if offset is not None:
-            outer.set("offset", offset)
-        if node is tree:
-            tree = outer
-        else:
-            node.replace(outer)
-    return tree
-
-
 def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
-    """The text to send for *sql*; see :func:`prepare_statement`."""
-    return prepare_statement(sql, None, dialect)[0]
+    """Validate one read-only T-SQL query and preserve its text and binding order.
 
-
-def prepare_statement(
-    sql: str, parameters: Optional[list], dialect: str = _DIALECT
-) -> tuple[str, Optional[list]]:
-    """Return the text and parameters to send for *sql*, refusing anything but one read query.
-
-    A statement sqlglot cannot parse is refused rather than sent unchecked:
-    without a tree there is no telling a read from a write.
-
-    A query carrying ``LIMIT`` -- which T-SQL lacks, but which the profiling and
-    probe queries emit -- is re-rendered so it becomes ``TOP``. Rendering can
-    reorder ``?`` placeholders, so *parameters* are returned reordered to match
-    the text actually sent. Everything else, native ``TOP (?)`` included, is
-    sent exactly as written with *parameters* unchanged.
-
-    Raises:
-        ReadOnlyViolation: *sql* is empty, unparseable, more than one
-            statement, or anything other than a side-effect-free query.
+    Callers must use TOP or OFFSET/FETCH. Internal profiling and join probes
+    generate dialect-specific limits, so this connector does not translate LIMIT.
     """
     try:
         trees = [tree for tree in sqlglot.parse(sql, read=dialect) if tree is not None]
@@ -594,59 +334,12 @@ def prepare_statement(
             "Fabric connector is read-only: only SELECT and WITH queries are "
             f"allowed, not {tree.key.upper()}"
         )
-    if not _has_limit_keyword(sql, dialect):
-        return sql, parameters
-    # Rendering for a dialect without LIMIT (T-SQL/Fabric) moves every LIMIT in
-    # the tree -- subqueries and CTEs included -- to a leading ``TOP``, which
-    # reorders the ``?`` placeholders only if a limit's own value holds one.
-    # ``execute()`` binds the caller's parameter list positionally against the
-    # SQL actually sent, so a parameterized limit anywhere in the tree would
-    # silently bind values to the wrong placeholders. A native ``TOP (?)`` in
-    # the same statement is indistinguishable from a LIMIT once parsed, so it
-    # is refused too rather than guessed at.
-    for limit in tree.find_all(exp.Limit):
-        if limit.find(exp.Placeholder) is not None:
-            raise ReadOnlyViolation(
-                "Fabric connector cannot rewrite a parameterized LIMIT to TOP "
-                "without reordering positional '?' parameters; use a literal "
-                "LIMIT (e.g. 'LIMIT 100'), or write the query with TOP (?) "
-                "and no LIMIT"
-            )
-    has_placeholders = tree.find(exp.Placeholder) is not None
-    text = _mark_placeholders(sql, dialect) if has_placeholders else sql
-    rewritten = _cap_set_operations(
-        sqlglot.parse_one(_tag_limits(text, dialect), read=dialect)
-    )
-    unused_offsets: set[int] = set()
-    for query in rewritten.find_all(exp.Query):
-        limit = query.args.get("limit")
-        offset = query.args.get("offset")
-        if (
-            _from_limit(limit)
-            and isinstance(limit.expression, exp.Literal)
-            and not limit.expression.is_string
-            and limit.expression.this == "0"
-            and offset is not None
-        ):
-            # FETCH 0 is invalid in T-SQL. TOP 0 preserves the projection and
-            # returns no rows, so an offset (and its bindings) is unnecessary.
-            if has_placeholders:
-                _, removed = _unmark_placeholders(offset.sql(dialect=dialect), dialect)
-                unused_offsets.update(removed)
-            query.set("offset", None)
-    _untag_limits(rewritten)
-    rendered = rewritten.sql(dialect=dialect)
-    if not has_placeholders:
-        return rendered, parameters
-    statement, order = _unmark_placeholders(rendered, dialect)
-    if parameters is None:
-        return statement, None
-    if sorted(set(order) | unused_offsets) != list(range(len(parameters))):
+    if _has_limit_keyword(sql, dialect):
         raise ReadOnlyViolation(
-            f"Fabric connector got {len(parameters)} parameters for a query with "
-            f"{len(set(order))} '?' placeholders"
+            "Fabric does not support LIMIT; use SELECT TOP (n) or "
+            "ORDER BY ... OFFSET ... ROWS FETCH NEXT ... ROWS ONLY"
         )
-    return statement, [parameters[index] for index in order]
+    return sql
 
 
 def _literal_list(values: tuple[str, ...]) -> str:
@@ -829,6 +522,10 @@ class FabricDatabase(SQLDatabase):
         Parameters use pyodbc's ``?`` placeholders. With *timeout_s*, the driver
         uses the remaining budget from the start of this call. A dropped
         connection is reopened once, and the retry shares that budget.
+        Lock waits use the same budget. Authentication and connection setup
+        have separate timeouts and can extend the call; their elapsed time is
+        deducted before submitting a statement. ODBC rounds query caps up to
+        whole seconds.
 
         Raises:
             ReadOnlyViolation: *sql* is not a single ``SELECT`` / ``WITH`` query;
@@ -836,9 +533,16 @@ class FabricDatabase(SQLDatabase):
             StatementTimeout: the statement outlived *timeout_s*.
         """
         started = time.monotonic()
-        statement, parameters = prepare_statement(sql, parameters, self.dialect)
+        statement = prepare_read_only(sql, self.dialect)
         pyodbc = _import_pyodbc()
-        with self._lock:
+        wait = (
+            -1
+            if timeout_s is None
+            else max(0, timeout_s - (time.monotonic() - started))
+        )
+        if not self._lock.acquire(timeout=wait):
+            raise StatementTimeout.since(timeout_s, started)
+        try:
             try:
                 return self._run_capped(
                     pyodbc, statement, parameters, timeout_s, started
@@ -860,6 +564,8 @@ class FabricDatabase(SQLDatabase):
                 if _sqlstate(exc) in _CONNECTION_LOST_SQLSTATES:
                     self._reset_connection()
                 raise
+        finally:
+            self._lock.release()
 
     def _run_capped(
         self,

@@ -473,7 +473,7 @@ def test_update_fabric_query_history_does_not_trigger_ingestion() -> None:
                 },
             ),
             patch.object(service, "is_vault_configured", return_value=False),
-            patch.object(service, "insert_connection"),
+            patch.object(service, "insert_connection") as insert_connection,
             patch.object(service, "_refresh_connection_caches"),
             patch.object(service, "trigger_ingest") as trigger_ingest,
         ):
@@ -484,6 +484,8 @@ def test_update_fabric_query_history_does_not_trigger_ingestion() -> None:
                     "include_query_history": enabled,
                 },
             )
+        saved = json.loads(insert_connection.call_args.kwargs["connection"])
+        assert saved["include_query_history"] == enabled
         assert trigger_ingest.call_count == expected_calls
 
 

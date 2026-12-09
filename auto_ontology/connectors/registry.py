@@ -194,10 +194,7 @@ def create_connector(
         connector_class = CONNECTOR_REGISTRY.get(connector_type)
 
         if connector_class is None:
-            raise ValueError(
-                f"Unsupported database type: {connector_type!r}. "
-                f"Connection string: {connection_string}"
-            )
+            raise ValueError(f"Unsupported database type: {connector_type!r}")
 
         if schemas and connector_class in (
             DatabricksDatabase,

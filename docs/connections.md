@@ -107,7 +107,8 @@ After upgrading again, recreate the connections and re-ingest them.
 
 The `fabric` connector reads a Fabric Warehouse or a Lakehouse SQL analytics
 endpoint. Each connection names one warehouse or lakehouse. The connector runs
-read-only `SELECT` and `WITH` queries.
+read-only `SELECT` and `WITH` queries. Use `TOP` or `OFFSET/FETCH` for row
+limits. The connector rejects `LIMIT` before sending a query.
 
 #### Driver prerequisite
 
@@ -138,6 +139,9 @@ fabric://<client_id>:<client_secret>@<workspace>.datawarehouse.fabric.microsoft.
 URL-encode the client secret. Connections use TLS with `Encrypt=yes`.
 The optional `driver` parameter defaults to `ODBC Driver 18 for SQL Server`.
 The optional `login_timeout` parameter sets the login timeout in seconds.
+Query timeouts cover lock waits and statement execution. Authentication and
+connection setup have separate timeouts and can extend the call. The connector
+deducts their elapsed time before submitting a query or retry.
 
 A schema allowlist selects exact names first. If no exact name exists, it
 matches without regard to case. Fabric can have distinct `Sales` and `sales`

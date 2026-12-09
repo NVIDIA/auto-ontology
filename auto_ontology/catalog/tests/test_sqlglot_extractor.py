@@ -297,3 +297,18 @@ def test_parse_query_single_succeeds_for_count_star() -> None:
     assert query_obj is not None
     assert query_obj.get_tables_ids() == ["node-customers"]
     assert query_obj.get_column_ids() == []
+
+
+def test_schema_matches_keep_the_original_catalog_key() -> None:
+    schemas = {
+        name: MagicMock(columns_df=pd.DataFrame()) for name in ("Sales", "sales")
+    }
+    for name in schemas:
+        result = extract_tables_and_columns(
+            f"SELECT 1 FROM [{name}].[orders]", ["fabric"], schemas
+        )
+        assert result.tables["sales.orders"].schema_name == name
+    result = extract_tables_and_columns(
+        "SELECT 1 FROM sales.orders", ["fabric"], {"Sales": schemas["Sales"]}
+    )
+    assert result.tables["sales.orders"].schema_name == "Sales"

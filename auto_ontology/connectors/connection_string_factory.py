@@ -299,7 +299,10 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         if token_auth is None:
             token_auth = True
         if not isinstance(token_auth, bool):
-            token_auth = str(token_auth or "").strip().lower() in ("1", "true", "yes")
+            flag = str(token_auth).strip().lower()
+            if flag not in ("1", "true", "yes", "0", "false", "no"):
+                raise ValueError("Fabric token_auth must be a boolean")
+            token_auth = flag in ("1", "true", "yes")
         if token_auth:
             if not tenant_id:
                 raise ValueError("Connection is missing required field: 'tenant_id'")

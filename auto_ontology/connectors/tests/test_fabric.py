@@ -36,7 +36,6 @@ from auto_ontology.connectors.fabric import (
     _resolve_dialect,
     _token_struct,
     prepare_read_only,
-    prepare_statement,
 )
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 
@@ -633,314 +632,47 @@ def test_read_queries_are_sent_unchanged(sql: str) -> None:
     assert prepare_read_only(sql) == sql
 
 
-def test_limit_is_rewritten_to_top(driver: FakeDriver) -> None:
-    FabricDatabase(URL).execute('SELECT * FROM "dbo"."t" LIMIT 1000')
-
-    assert driver.executed[0][0] == "SELECT TOP 1000 * FROM [dbo].[t]"
-
-
-def test_limit_rewrite_keeps_placeholders() -> None:
-    assert (
-        prepare_read_only("SELECT a FROM t WHERE b = ? LIMIT 1")
-        == "SELECT TOP 1 a FROM t WHERE b = ?"
-    )
-
-
-def test_limit_rewrite_reorders_parameters_with_their_placeholders(
-    driver: FakeDriver,
-) -> None:
-    """Rendering for T-SQL can swap arguments: STRPOS(a, b) is CHARINDEX(b, a).
-
-    The bindings have to follow their placeholders, or the query runs with
-    each value bound to the other's slot.
-    """
-    assert prepare_statement("SELECT STRPOS(?, ?) AS pos LIMIT 1", ["abc", "b"]) == (
-        "SELECT TOP 1 CHARINDEX(?, ?) AS pos",
-        ["b", "abc"],
-    )
-
-    FabricDatabase(URL).execute(
-        "SELECT STRPOS(?, ?) AS pos LIMIT 1", parameters=["abc", "b"]
-    )
-
-    assert driver.executed[0][:2] == (
-        "SELECT TOP 1 CHARINDEX(?, ?) AS pos",
-        ["b", "abc"],
-    )
-
-
-def test_limit_rewrite_ignores_question_marks_in_literals() -> None:
-    assert prepare_statement(
-        "SELECT a FROM t WHERE x = '?' AND b = ? LIMIT 1", [5]
-    ) == (
-        "SELECT TOP 1 a FROM t WHERE x = '?' AND b = ?",
-        [5],
-    )
-
-
-def test_limit_rewrite_leaves_marker_shaped_literals_alone() -> None:
-    assert prepare_statement("SELECT ? AS v, '@__ao_param_0' AS note LIMIT 1", [7]) == (
-        "SELECT TOP 1 ? AS v, '@__ao_param_0' AS note",
-        [7],
-    )
-
-
 @pytest.mark.parametrize(
-    ("sql", "expected"),
+    "sql",
     [
-        (
-            "SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 5",
-            "SELECT TOP 5 * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) "
-            "AS _ao_set1([a])",
-        ),
-        (
-            "SELECT a FROM t UNION SELECT a FROM u ORDER BY a LIMIT 5",
-            "SELECT TOP 5 * FROM (SELECT a FROM t UNION SELECT a FROM u) "
-            "AS _ao_set1([a]) ORDER BY [a]",
-        ),
-        (
-            "WITH c AS (SELECT a FROM t EXCEPT SELECT a FROM u LIMIT 3) SELECT * FROM c",
-            "WITH c AS (SELECT TOP 3 * FROM (SELECT a FROM t EXCEPT SELECT a FROM u) "
-            "AS _ao_set1([a])) SELECT * FROM c",
-        ),
-        (
-            "(SELECT a FROM t LIMIT 2) UNION ALL SELECT a FROM u",
-            "(SELECT TOP 2 a FROM t) UNION ALL SELECT a FROM u",
-        ),
+        "SELECT a FROM t LIMIT 1",
+        "SELECT a FROM t limit 1",
+        "SELECT a FROM t LIMIT 0 OFFSET 2",
+        "SELECT a FROM t WHERE b = ? LIMIT ?",
+        "SELECT * FROM (SELECT a FROM t LIMIT 3) AS x",
+        "WITH c AS (SELECT a FROM t LIMIT 3) SELECT * FROM c",
+        "SELECT TOP (?) a FROM (SELECT a FROM t LIMIT 5) AS x",
+        "SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 5",
+        "SELECT 1 AS a UNION ALL (SELECT 2) ORDER BY a LIMIT 1 OFFSET 1",
     ],
 )
-def test_limit_on_a_set_operation_caps_the_whole_result(
-    sql: str, expected: str
-) -> None:
-    """A trailing LIMIT caps the combined rows, not just the last arm's."""
-    assert prepare_read_only(sql) == expected
-
-
-def test_nested_set_operations_each_keep_their_own_cap() -> None:
-    assert prepare_read_only(
-        "SELECT a FROM (SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 2) AS x "
-        "UNION ALL SELECT a FROM v LIMIT 5"
-    ) == (
-        "SELECT TOP 5 * FROM (SELECT a FROM (SELECT TOP 2 * FROM "
-        "(SELECT a FROM t UNION ALL SELECT a FROM u) AS _ao_set1([a])) AS x "
-        "UNION ALL SELECT a FROM v) AS _ao_set2([a])"
-    )
-
-
-def test_native_top_on_a_union_arm_stays_on_that_arm() -> None:
-    """Only a cap written as LIMIT moves; TOP is the arm's own."""
-    assert prepare_read_only(
-        "SELECT a FROM t UNION ALL SELECT TOP 2 a FROM u "
-        "WHERE a IN (SELECT a FROM v LIMIT 10)"
-    ) == (
-        "SELECT a FROM t UNION ALL SELECT TOP 2 a FROM u "
-        "WHERE a IN (SELECT TOP 10 a FROM v)"
-    )
-
-
-@pytest.mark.parametrize(
-    ("sql", "expected"),
-    [
-        (
-            "SELECT 1 UNION ALL SELECT 2 LIMIT 1",
-            "SELECT TOP 1 * FROM (SELECT 1 UNION ALL SELECT 2) AS _ao_set1([_col1])",
-        ),
-        (
-            "SELECT t.a, u.a FROM t JOIN u ON t.id = u.id "
-            "UNION ALL SELECT x, y FROM w ORDER BY t.a LIMIT 3",
-            "SELECT TOP 3 * FROM (SELECT t.a, u.a FROM t JOIN u ON t.id = u.id "
-            "UNION ALL SELECT x, y FROM w) AS _ao_set1([a], [a_2]) ORDER BY [a]",
-        ),
-        (
-            "SELECT 1 AS n, a, a + 1 UNION ALL SELECT 2, b, c FROM u LIMIT 1",
-            "SELECT TOP 1 * FROM (SELECT 1 AS n, a, a + 1 UNION ALL SELECT 2, b, c "
-            "FROM u) AS _ao_set1([n], [a], [_col3])",
-        ),
-        (
-            "SELECT * FROM t UNION ALL SELECT * FROM u LIMIT 5",
-            "SELECT TOP 5 * FROM (SELECT * FROM t UNION ALL SELECT * FROM u) "
-            "AS _ao_set1",
-        ),
-    ],
-)
-def test_set_operation_cap_names_every_output_column(sql: str, expected: str) -> None:
-    """A derived table needs unique column names, or the server rejects it."""
-    assert prepare_read_only(sql) == expected
-
-
-@pytest.mark.parametrize(
-    ("sql", "expected"),
-    [
-        (
-            # A generated name never takes one the query spells out later.
-            "SELECT 1 AS a, 2 AS a_3, 3 AS a UNION ALL SELECT 4, 5, 6 LIMIT 1",
-            "SELECT TOP 1 * FROM (SELECT 1 AS a, 2 AS a_3, 3 AS a "
-            "UNION ALL SELECT 4, 5, 6) AS _ao_set1([a], [a_3], [a_3_2])",
-        ),
-        (
-            # ...so ORDER BY a_2 still sorts the column the query named a_2.
-            "SELECT a, a, a_2 FROM t UNION ALL SELECT 1, 2, 3 ORDER BY a_2 LIMIT 1",
-            "SELECT TOP 1 * FROM (SELECT a, a, a_2 FROM t UNION ALL "
-            "SELECT 1, 2, 3) AS _ao_set1([a], [a_2_2], [a_2]) ORDER BY [a_2]",
-        ),
-    ],
-)
-def test_set_operation_cap_reserves_explicit_column_names(
-    sql: str, expected: str
-) -> None:
-    assert prepare_read_only(sql) == expected
-
-
-@pytest.mark.parametrize(
-    ("sql", "expected"),
-    [
-        (
-            # A qualified key sorts the column it qualifies, not the first a.
-            "SELECT t.a, s.a FROM t JOIN s ON t.id = s.id "
-            "UNION ALL SELECT 1, 2 ORDER BY s.a LIMIT 3",
-            "SELECT TOP 3 * FROM (SELECT t.a, s.a FROM t JOIN s ON t.id = s.id "
-            "UNION ALL SELECT 1, 2) AS _ao_set1([a], [a_2]) ORDER BY [a_2]",
-        ),
-        (
-            # Names differing only in case: the sort follows the renamed column.
-            "SELECT a AS X, b AS x FROM t UNION ALL SELECT 1, 2 ORDER BY x LIMIT 3",
-            "SELECT TOP 3 * FROM (SELECT a AS X, b AS x FROM t UNION ALL "
-            "SELECT 1, 2) AS _ao_set1([X], [x_2]) ORDER BY [x_2]",
-        ),
-        (
-            "SELECT a + 1, b FROM t UNION ALL SELECT 1, 2 ORDER BY a + 1 DESC LIMIT 3",
-            "SELECT TOP 3 * FROM (SELECT a + 1, b FROM t UNION ALL SELECT 1, 2) "
-            "AS _ao_set1([_col1], [b]) ORDER BY [_col1] DESC",
-        ),
-        (
-            "SELECT a, b FROM t UNION ALL SELECT a, b FROM u ORDER BY 2 LIMIT 3",
-            "SELECT TOP 3 * FROM (SELECT a, b FROM t UNION ALL SELECT a, b FROM u) "
-            "AS _ao_set1([a], [b]) ORDER BY 2",
-        ),
-    ],
-)
-def test_set_operation_cap_keeps_the_sort_column(sql: str, expected: str) -> None:
-    assert prepare_read_only(sql) == expected
-
-
-def test_set_operation_cap_refuses_an_unresolvable_sort_key() -> None:
-    with pytest.raises(ReadOnlyViolation, match="ORDER BY zz"):
-        prepare_read_only(
-            "SELECT a FROM t UNION ALL SELECT a FROM u ORDER BY zz LIMIT 5"
-        )
-
-
-@pytest.mark.parametrize(
-    ("first", "second", "sort"),
-    [
-        ("s1.t.a", "s2.t.a", "s2.t.a"),
-        ("s1.t.a", "s2.t.a", "S2.T.A"),
-        ("db1.s.t.a", "db2.s.t.a", "db2.s.t.a"),
-    ],
-)
-def test_set_operation_cap_preserves_all_sort_qualifiers(
-    first: str, second: str, sort: str
-) -> None:
-    sql = f"SELECT {first}, {second} UNION ALL SELECT 1, 2 ORDER BY {sort} LIMIT 1"
-    assert prepare_read_only(sql).endswith("AS _ao_set1([a], [a_2]) ORDER BY [a_2]")
-
-
-def test_set_operation_cap_refuses_an_unknown_sort_schema() -> None:
-    with pytest.raises(ReadOnlyViolation, match="ORDER BY s3.t.a"):
-        prepare_read_only(
-            "SELECT s1.t.a, s2.t.a UNION ALL SELECT 1, 2 ORDER BY s3.t.a LIMIT 1"
-        )
-
-
-@pytest.mark.parametrize(
-    ("sql", "expected"),
-    [
-        (
-            "SELECT a FROM t UNION ALL SELECT a FROM u ORDER BY a LIMIT 5 OFFSET 2",
-            "SELECT * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) "
-            "AS _ao_set1([a]) ORDER BY [a] OFFSET 2 ROWS FETCH FIRST 5 ROWS ONLY",
-        ),
-        (
-            "SELECT a FROM t UNION ALL SELECT a FROM u LIMIT 5 OFFSET 2",
-            "SELECT * FROM (SELECT a FROM t UNION ALL SELECT a FROM u) "
-            "AS _ao_set1([a]) ORDER BY (SELECT NULL) "
-            "OFFSET 2 ROWS FETCH FIRST 5 ROWS ONLY",
-        ),
-    ],
-)
-def test_set_operation_cap_moves_the_offset_with_the_limit(
-    sql: str, expected: str
-) -> None:
-    """OFFSET skips rows of the whole result, as the LIMIT caps it."""
-    assert prepare_read_only(sql) == expected
-
-
-def test_set_operation_cap_refuses_unknowable_column_names() -> None:
-    with pytest.raises(ReadOnlyViolation, match="output column names"):
-        prepare_read_only(
-            "SELECT * FROM t JOIN u ON t.id = u.id UNION ALL SELECT * FROM w LIMIT 5"
-        )
-
-
-def test_set_operation_cap_keeps_parameters_in_order() -> None:
-    assert prepare_statement(
-        "SELECT a FROM t WHERE b = ? UNION ALL SELECT a FROM u WHERE c = ? LIMIT 5",
-        [1, 2],
-    ) == (
-        "SELECT TOP 5 * FROM (SELECT a FROM t WHERE b = ? UNION ALL "
-        "SELECT a FROM u WHERE c = ?) AS _ao_set1([a])",
-        [1, 2],
-    )
-
-
-def test_limit_rewrite_refuses_a_parameter_count_mismatch() -> None:
-    with pytest.raises(ReadOnlyViolation, match="2 parameters"):
-        prepare_statement("SELECT a FROM t WHERE b = ? LIMIT 1", [1, 2])
-
-
-def test_parameterized_limit_is_refused_rather_than_misbound(
-    driver: FakeDriver,
-) -> None:
-    """A ``?`` LIMIT would move ahead of other placeholders once rewritten to TOP.
-
-    ``execute()`` passes the caller's parameter list positionally against
-    whatever SQL is actually sent, so silently rewriting ``... WHERE b = ?
-    LIMIT ?`` to ``SELECT TOP (?) ... WHERE b = ?`` would bind the LIMIT value
-    to ``b`` and vice versa. Refusing it outright is safer than running a
-    statement with swapped parameters.
-    """
-    with pytest.raises(ReadOnlyViolation, match="parameterized LIMIT"):
-        prepare_read_only("SELECT a FROM t WHERE b = ? LIMIT ?")
-
-    with pytest.raises(ReadOnlyViolation, match="parameterized LIMIT"):
-        FabricDatabase(URL).execute(
-            "SELECT a FROM t WHERE b = ? LIMIT ?", parameters=["x", 10]
-        )
+def test_limit_is_refused_before_connecting(driver: FakeDriver, sql: str) -> None:
+    with pytest.raises(
+        ReadOnlyViolation, match="does not support LIMIT; use SELECT TOP"
+    ) as caught:
+        FabricDatabase(URL).execute(sql)
+    assert not is_infrastructure_error(caught.value, sql)
+    assert driver.connects == []
     assert driver.executed == []
 
 
 @pytest.mark.parametrize(
     "sql",
     [
-        "SELECT * FROM (SELECT a FROM t LIMIT ?) x LIMIT 5",
-        "SELECT * FROM (SELECT a FROM t WHERE id = ? LIMIT ?) AS s LIMIT 10",
-        "WITH c AS (SELECT a FROM t WHERE b = ? LIMIT ?) SELECT a FROM c LIMIT 1",
+        "SELECT TOP 1 'LIMIT 5' AS note",
+        "SELECT TOP 1 [LIMIT] FROM [dbo].[t]",
+        'SELECT TOP 1 "LIMIT" FROM "dbo"."t"',
+        "SELECT TOP 1 a FROM t -- LIMIT 5",
+        "SELECT TOP 1 a FROM t /* LIMIT 5 */",
+        "SELECT TOP 1 a FROM t UNION ALL SELECT TOP 2 a FROM u",
+        "SELECT a FROM t ORDER BY a OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY",
     ],
-    ids=["nested", "nested-after-predicate", "cte"],
 )
-def test_every_parameterized_limit_is_refused_not_just_the_first(sql: str) -> None:
-    """Rendering rewrites every LIMIT in the tree, so every one is checked."""
-    with pytest.raises(ReadOnlyViolation, match="parameterized LIMIT"):
-        prepare_read_only(sql)
-
-
-def test_nested_literal_limits_are_all_rewritten() -> None:
-    assert (
-        prepare_read_only(
-            "SELECT * FROM (SELECT a FROM t WHERE b = ? LIMIT 3) x LIMIT 5"
-        )
-        == "SELECT TOP 5 * FROM (SELECT TOP 3 a AS a FROM t WHERE b = ?) AS x"
-    )
+def test_native_limits_and_quoted_limit_text_are_sent_unchanged(
+    driver: FakeDriver, sql: str
+) -> None:
+    FabricDatabase(URL).execute(sql)
+    assert driver.executed == [(sql, None, 0)]
 
 
 @pytest.mark.parametrize(
@@ -957,12 +689,6 @@ def test_native_parameterized_top_is_sent_unchanged(
     FabricDatabase(URL).execute(sql, parameters=[5, "x"])
 
     assert driver.executed == [(sql, [5, "x"], 0)]
-
-
-def test_native_parameterized_top_beside_a_limit_is_refused() -> None:
-    """Once a LIMIT forces a re-render, a ``TOP (?)`` can't be told apart from it."""
-    with pytest.raises(ReadOnlyViolation, match="parameterized LIMIT"):
-        prepare_read_only("SELECT TOP (?) a FROM (SELECT a FROM t LIMIT 5) AS x")
 
 
 # ----------------------------------------------------------------------
@@ -1419,6 +1145,8 @@ def test_live_fabric_connector_end_to_end() -> None:
     url = os.environ.get("AUTO_ONTOLOGY_FABRIC_TEST_URL")
     if not url:
         pytest.skip("Set AUTO_ONTOLOGY_FABRIC_TEST_URL to run the live Fabric test")
+    if not url.lower().startswith("fabric://"):
+        pytest.fail("AUTO_ONTOLOGY_FABRIC_TEST_URL must use the fabric:// scheme")
     # Asked for explicitly, so a missing driver is a failure, not a skip.
     try:
         import pyodbc  # noqa: F401
@@ -1456,40 +1184,12 @@ def test_live_fabric_connector_end_to_end() -> None:
         if not tables.empty:
             row = tables.iloc[0]
             qualified = database.qualify(row["table_schema"], row["table_name"])
-            assert len(database.execute(f"SELECT * FROM {qualified} LIMIT 1")) <= 1
+            assert len(database.execute(f"SELECT TOP 1 * FROM {qualified}")) <= 1
 
         with pytest.raises(ReadOnlyViolation):
             database.execute("CREATE TABLE dbo.auto_ontology_probe (a INT)")
     finally:
         database.close()
-
-
-@pytest.mark.parametrize("operator", ["UNION ALL", "INTERSECT", "EXCEPT"])
-def test_limit_on_set_node_moves_order_and_offset_together(operator: str) -> None:
-    sql = f"SELECT 1 AS a {operator} (SELECT 2) ORDER BY a LIMIT 1 OFFSET 1"
-    rewritten = prepare_read_only(sql)
-    assert rewritten.endswith("ORDER BY [a] OFFSET 1 ROWS FETCH FIRST 1 ROWS ONLY")
-    assert rewritten.count("OFFSET") == 1
-    assert rewritten.index("OFFSET") > rewritten.index("AS _ao_set1")
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "SELECT ? AS a FROM t LIMIT 0 OFFSET ?",
-        "SELECT ? AS a UNION ALL SELECT 2 ORDER BY a LIMIT 0 OFFSET ?",
-        "SELECT ? AS a UNION ALL (SELECT 2) ORDER BY a LIMIT 0 OFFSET ?",
-    ],
-)
-def test_zero_limit_with_offset_returns_top_zero_and_keeps_projection_binding(
-    sql: str,
-) -> None:
-    rewritten, values = prepare_statement(sql, [42, 2])
-    assert "TOP 0" in rewritten
-    assert "OFFSET" not in rewritten
-    assert "FETCH" not in rewritten
-    assert values == [42]
-    assert rewritten.count("?") == 1
 
 
 def test_double_disconnect_discards_both_connections_without_a_third_attempt(
@@ -1615,3 +1315,80 @@ def test_schema_allowlist_is_cached_until_connection_reset(
         driver.respond = _tables_in("sales")
     assert database.get_tables()["table_schema"].tolist() == ["sales"]
     assert sum(SCHEMA_LIST in sql for sql, _, _ in driver.executed) == 2
+
+
+@pytest.mark.parametrize("flag", ["tru", "", "enabled", 2, [], {}])
+def test_invalid_token_auth_is_rejected(flag: object) -> None:
+    with pytest.raises(ValueError, match="token_auth must be a boolean"):
+        build_connection_string(
+            {
+                "type": "fabric",
+                "host": HOST,
+                "user": "c",
+                "password": "s",
+                "database": "db",
+                "token_auth": flag,
+            }
+        )
+
+
+@pytest.mark.parametrize("flag", [False, "false", "0", "no"])
+def test_explicit_false_selects_driver_sign_in(flag: object) -> None:
+    url = build_connection_string(
+        {
+            "type": "fabric",
+            "host": HOST,
+            "user": "c",
+            "password": "s",
+            "database": "db",
+            "token_auth": flag,
+        }
+    )
+    assert parse_qs(urlparse(url).query)["auth"] == ["service_principal"]
+
+
+def test_timeout_includes_waiting_for_another_query(driver: FakeDriver) -> None:
+    import threading
+    import time
+
+    database = FabricDatabase(URL)
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold_connection() -> None:
+        with database._lock:
+            held.set()
+            release.wait(2)
+
+    worker = threading.Thread(target=hold_connection)
+    worker.start()
+    try:
+        assert held.wait(1)
+        started = time.monotonic()
+        with pytest.raises(StatementTimeout):
+            database.execute("SELECT 1", timeout_s=0.02)
+        assert time.monotonic() - started < 1
+        assert driver.connects == []
+        assert driver.executed == []
+    finally:
+        release.set()
+        worker.join()
+
+
+def test_invalid_live_url_scheme_does_not_expose_credentials(
+    monkeypatch: MonkeyPatch,
+    caplog: LogCaptureFixture,
+) -> None:
+    secret = "scheme-typo-secret"
+    url = f"fabrc://client:{secret}@{HOST}/db"
+    monkeypatch.setenv("AUTO_ONTOLOGY_FABRIC_TEST_URL", url)
+    with pytest.raises(
+        pytest.fail.Exception, match="must use the fabric:// scheme"
+    ) as caught:
+        test_live_fabric_connector_end_to_end()
+    assert secret not in str(caught.value)
+    assert secret not in caplog.text
+    with pytest.raises(ValueError, match="Unsupported database type") as registry_error:
+        create_connector(url)
+    assert secret not in str(registry_error.value)
+    assert secret not in caplog.text
