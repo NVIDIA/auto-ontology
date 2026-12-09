@@ -183,7 +183,9 @@ _DENSITY_QUESTION = (
 _DROPPED_MERGE = "List the Super-Earth planets."
 
 
-def _answer_with_stubbed_merge(merged_text: str, answer: str):
+def _answer_with_stubbed_merge(
+    merged_text: str, answer: str
+) -> InteractiveSessionState:
     sess = _make_session(
         original_question=_DENSITY_QUESTION, working_question=_DENSITY_QUESTION
     )
@@ -204,7 +206,7 @@ def _answer_with_stubbed_merge(merged_text: str, answer: str):
     return sess
 
 
-def test_merge_guard_keeps_previous_question_on_vague_answer():
+def test_merge_guard_keeps_previous_question_on_vague_answer() -> None:
     """A merge that drops the confirmed >3 threshold after a non-specific
     reply (no number, no replacement/retraction language) is rejected: the
     previous question, predicate included, is kept."""
@@ -215,7 +217,7 @@ def test_merge_guard_keeps_previous_question_on_vague_answer():
     assert sess.working_question == _DENSITY_QUESTION
 
 
-def test_merge_guard_accepts_merge_after_explicit_replacement():
+def test_merge_guard_accepts_merge_after_explicit_replacement() -> None:
     """Control: the user supplies a new cutoff, so a merge that replaces >3
     with >4 is accepted even though the old threshold is gone."""
     merged = (
@@ -228,7 +230,7 @@ def test_merge_guard_accepts_merge_after_explicit_replacement():
     assert sess.working_question == merged
 
 
-def test_merge_guard_accepts_merge_after_explicit_retraction():
+def test_merge_guard_accepts_merge_after_explicit_retraction() -> None:
     """Control: the user explicitly drops the cutoff, so a merge without it
     is accepted."""
     sess = _answer_with_stubbed_merge(
@@ -239,7 +241,7 @@ def test_merge_guard_accepts_merge_after_explicit_retraction():
     assert sess.working_question == _DROPPED_MERGE
 
 
-def test_merge_guard_accepts_merge_that_keeps_threshold():
+def test_merge_guard_accepts_merge_that_keeps_threshold() -> None:
     """Control: a merge that carries the >3 threshold over (reworded) after
     a vague reply is accepted — the guard only fires on a lost threshold."""
     merged = (
@@ -253,7 +255,7 @@ def test_merge_guard_accepts_merge_that_keeps_threshold():
     assert sess.working_question == merged
 
 
-def test_merge_guard_accepts_merge_after_keyword_free_retraction():
+def test_merge_guard_accepts_merge_after_keyword_free_retraction() -> None:
     """Regression: "There should be no density cutoff" retracts the cutoff
     without any retraction keyword and without a digit. The merge that
     drops it must be accepted — the guard must not resurrect a predicate
@@ -265,7 +267,7 @@ def test_merge_guard_accepts_merge_after_keyword_free_retraction():
     assert sess.working_question == _DROPPED_MERGE
 
 
-def test_merge_guard_accepts_merge_rewording_threshold_as_exceeding():
+def test_merge_guard_accepts_merge_rewording_threshold_as_exceeding() -> None:
     """A merge that rewords ">3" as "exceeding 3" after a vague reply keeps
     the threshold — the guard compares (operator, value) pairs, and
     "exceeding" canonicalizes to ">"."""
@@ -280,7 +282,7 @@ def test_merge_guard_accepts_merge_rewording_threshold_as_exceeding():
     assert sess.working_question == merged
 
 
-def test_merge_guard_keeps_previous_question_when_operator_flips():
+def test_merge_guard_keeps_previous_question_when_operator_flips() -> None:
     """The threshold is stored with its operator, so a merge that flips
     ">3" to "<3" after a vague reply counts as losing the confirmed
     threshold and is rejected."""
@@ -295,7 +297,7 @@ def test_merge_guard_keeps_previous_question_when_operator_flips():
     assert sess.working_question == _DENSITY_QUESTION
 
 
-def test_merge_guard_stands_down_for_instead_name_objection():
+def test_merge_guard_stands_down_for_instead_name_objection() -> None:
     """Known limitation, pinned: a name objection phrased with "instead"
     reads as retraction language, so the guard stands down and a merge
     that drops the threshold is accepted. Only the merge prompt's rules
@@ -307,7 +309,7 @@ def test_merge_guard_stands_down_for_instead_name_objection():
     assert sess.working_question == _DROPPED_MERGE
 
 
-def test_merge_guard_recognises_retraction_phrasings():
+def test_merge_guard_recognises_retraction_phrasings() -> None:
     """Direct pins for the answer-side matching: retractions phrased with
     inflected keywords ("removing", "dropped", "deleted") or with no
     keyword at all must stand the guard down, while the vague reply from
@@ -339,6 +341,13 @@ def test_merge_guard_recognises_retraction_phrasings():
         "Just skip the cutoff.",
         "Skip filtering by density.",
         "Get rid of it, please.",
+        "The cutoff should be four grams per cubic centimetre.",
+        "Four grams per cubic centimetre.",
+        "The cutoff should be four.",
+        "Density should be greater than four.",
+        "Any density above four is fine.",
+        "Any density is acceptable.",
+        "Any value is fine.",
     )
     for answer in retractions:
         assert not _merge_dropped_confirmed_threshold(
@@ -351,6 +360,16 @@ def test_merge_guard_recognises_retraction_phrasings():
         "I forgot the exact number.",
         "Just skip this question.",
         "I can't say without more info.",
+        "Pick one of the two options.",
+        "Give me one second to think.",
+        "Give me two days to check.",
+        "I have two points to make about the name.",
+        "The cutoff is one of the things I don't understand.",
+        "The cutoff slipped my mind, just one question.",
+        "The number one problem is the name.",
+        "Any name is fine.",
+        "Any is fine.",
+        "Any one is fine.",
     )
     for answer in vague_replies:
         assert _merge_dropped_confirmed_threshold(
@@ -358,17 +377,107 @@ def test_merge_guard_recognises_retraction_phrasings():
         ), answer
 
 
-def test_numeric_thresholds_pairs_operator_with_value():
+def test_merge_guard_accepts_merge_after_word_form_replacement() -> None:
+    """A digit-free replacement stated in words ("four grams per cubic
+    centimetre") is a value, not vagueness: a merge that changes >3 to
+    >4 is accepted."""
+    merged = (
+        "List the Super-Earth planets whose stored density is greater than "
+        "4 g/cm³, excluding planets with missing density."
+    )
+    sess = _answer_with_stubbed_merge(
+        merged, "The cutoff should be four grams per cubic centimetre."
+    )
+    assert sess.working_question == merged
+
+
+def test_merge_guard_accepts_merge_after_any_value_removal() -> None:
+    """A digit-free removal stated in words ("Any density is acceptable")
+    drops the constraint on a field named in the previous question, so
+    a merge without the cutoff is accepted."""
+    sess = _answer_with_stubbed_merge(_DROPPED_MERGE, "Any density is acceptable.")
+    assert sess.working_question == _DROPPED_MERGE
+
+
+def test_merge_guard_accepts_merge_after_word_form_comparison() -> None:
+    """A digit-free replacement stated as a comparison in words
+    ("Density should be greater than four.") is a value, not vagueness:
+    a merge that changes >3 to >4 is accepted."""
+    merged = (
+        "List the Super-Earth planets whose stored density is greater than "
+        "4 g/cm³, excluding planets with missing density."
+    )
+    sess = _answer_with_stubbed_merge(merged, "Density should be greater than four.")
+    assert sess.working_question == merged
+
+
+def test_merge_guard_keeps_previous_question_for_any_name_when_question_names_it() -> (
+    None
+):
+    """The "any <field> is acceptable" stand-down is anchored to the lost
+    threshold: the field must be the first content word walking back
+    from the lost threshold's operator, so "Any name is fine." and "Any
+    planet is fine." must still fire when the question mentions a name
+    or the planet entity outside the predicate."""
+    previous = (
+        "List the name of each planet whose density is greater than "
+        "3 g/cm³, ordered by name, excluding planets with missing density."
+    )
+    assert _merge_dropped_confirmed_threshold(
+        previous, _DROPPED_MERGE, "Any name is fine."
+    )
+    assert _merge_dropped_confirmed_threshold(
+        "List the name of planets with density > 3 g/cm³.",
+        _DROPPED_MERGE,
+        "Any name is fine.",
+    )
+    assert _merge_dropped_confirmed_threshold(
+        "Which planet has density greater than 3?",
+        _DROPPED_MERGE,
+        "Any planet is fine.",
+    )
+
+
+def test_merge_guard_accepts_between_reworded_as_at_least_at_most() -> None:
+    """A merge that rewords "between 3 and 5" as "at least 3 and at most
+    5" keeps both bounds, so the guard does not report a lost threshold."""
+    previous = "List the Super-Earth planets with density between 3 and 5 g/cm³."
+    merged = "List the Super-Earth planets with density at least 3 and at most 5 g/cm³."
+    assert not _merge_dropped_confirmed_threshold(
+        previous,
+        merged,
+        "I do not have a precise cutoff in mind.",
+    )
+
+
+def test_merge_guard_keeps_previous_question_when_between_bound_moves() -> None:
+    """Normalising "between" bounds to >= / <= must not hide a real
+    change: moving the lower bound from 3 to 4 still counts as a loss."""
+    previous = "List the Super-Earth planets with density between 3 and 5 g/cm³."
+    merged = "List the Super-Earth planets with density between 4 and 5 g/cm³."
+    assert _merge_dropped_confirmed_threshold(
+        previous,
+        merged,
+        "I do not have a precise cutoff in mind.",
+    )
+
+
+def test_numeric_thresholds_pairs_operator_with_value() -> None:
     """Extraction pins: the operator travels with the value, negative
-    thresholds are seen, and "between N and M" yields both bounds."""
+    thresholds are seen, and "between N and M" yields its bounds as
+    >= / <=, so rewording a range as "at least N and at most M" extracts
+    the same pairs."""
     assert (">", -3.0) in _numeric_thresholds("density greater than -3 g/cm³")
     assert (">", 3.0) in _numeric_thresholds("density exceeding 3 g/cm³")
     assert (">", 3.0) in _numeric_thresholds("density denser than 3 g/cm³")
     assert (">=", 3.0) in _numeric_thresholds("a density of 3 or greater")
     assert (">=", 3.0) in _numeric_thresholds("a density of 3 or more")
     between = _numeric_thresholds("density between 3 and 5 g/cm³")
-    assert ("between", 3.0) in between
-    assert ("between", 5.0) in between
+    assert (">=", 3.0) in between
+    assert ("<=", 5.0) in between
+    assert _numeric_thresholds(
+        "density at least 3 and at most 5 g/cm³"
+    ) == _numeric_thresholds("density between 3 and 5 g/cm³")
 
 
 def test_format_user_clarifications_concatenates_usable_answers():

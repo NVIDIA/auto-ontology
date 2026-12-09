@@ -748,16 +748,20 @@ def _stabilize_submitted_order(
 # more: not the field a threshold belongs to, not units, not a null policy.
 #
 # Known weakness, by design: the guard stands down whenever the answer
-# contains a digit or replacement/retraction-sounding language, and both
-# triggers are easy to hit by accident. A name objection — the situation
-# this guard was built for — is naturally phrased "use 'rocky planets'
-# instead", "change the name", or "ignore that term", all of which read as
+# contains a digit (or a number word in a value-supplying position) or
+# replacement/retraction-sounding language, and those triggers are easy
+# to hit by accident. A name objection — the situation this guard was
+# built for — is naturally phrased "use 'rocky planets' instead",
+# "change the name", or "ignore that term", all of which read as
 # retraction language; and an incidental digit ("Earth2", "H2O", "the 2nd
 # option") disables it just as completely. In those cases the prompt rules
-# are the only defense. Sharper heuristics that tried to tell a name
-# objection from a retraction would risk overruling answers the user
-# meant, so the guard stays conservative: it only fires on a threshold
-# loss the answer gives no sign of asking for.
+# are the only defense. Two sharper heuristics try to tell a stated value
+# or removal from a vague reply — a number word only counts in a
+# value-supplying position, and "any <field> is acceptable" only counts
+# when the field is the first content word walking back from a lost
+# threshold's operator — but both are deliberately narrow, so the guard
+# stays conservative: it only fires on a threshold loss the answer gives
+# no sign of asking for.
 
 _THRESHOLD_RE = re.compile(
     r"(>=|<=|>|<|=|≥|≤"
@@ -818,6 +822,98 @@ _RETRACTION_NEGATION_RE = re.compile(
     r"|\bget\s+rid\s+of\b",
     re.IGNORECASE,
 )
+# A number written out in words counts as a supplied value only in a
+# value-supplying position: shortly after a threshold noun ("the cutoff
+# should be four"), directly before a unit ("four grams per cubic
+# centimetre"), or directly after a comparison phrase ("greater than
+# four"). A bare number word in prose ("pick one", "one of the two
+# options") is not a value — "one" only counts when it is not followed
+# by "of", and never after a comparison phrase ("more than one option").
+# Time units and "points" are left out of the unit list, because they
+# invite stalls ("give me one second", "give me two days") and tallies
+# ("two points to make"). "number" is not a threshold noun, because
+# "the number one problem is the name" is not a value. The gap after a
+# threshold noun stays at two words: "should actually be four" is not
+# covered, because three words would also accept "the cutoff slipped my
+# mind, just one question".
+_NUMBER_WORDS = (
+    "two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    "|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
+    "|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+    "|hundred|thousand"
+)
+_NUMBER_WORD_VALUE_RE = re.compile(
+    r"\b(?:cutoff|threshold|limit|value)\b(?:\s+\w+){0,2}\s+"
+    rf"(?:one(?!\s+of\b)|{_NUMBER_WORDS})\b"
+    rf"|\b(?:one|{_NUMBER_WORDS})\b\s+"
+    r"(?:grams?|kilograms?|milligrams?|tonnes?|tons?|metres?|meters?"
+    r"|centimetres?|centimeters?|millimetres?|millimeters?|litres?|liters?"
+    r"|percent|degrees?|dollars?|euros?|pounds?|rows?|g|kg|cm|mm|m)\b"
+    rf"|\b(?:greater than|less than|at least|at most|more than|fewer than"
+    rf"|exceed\w*|above|below|over|under|higher than|lower than|denser than)"
+    rf"\s+(?:{_NUMBER_WORDS})\b",
+    re.IGNORECASE,
+)
+# "Any <field> is acceptable" removes the constraint on that field — but
+# only when the field sits just before a lost threshold's operator (see
+# _accepts_any_value), so a name objection ("any name is fine") does not
+# stand the guard down even when the question mentions a name elsewhere.
+_ANY_VALUE_ACCEPTABLE_RE = re.compile(
+    r"\bany\s+(\w+)\s+(?:is\s+)?(?:acceptable|fine|ok|okay)\b",
+    re.IGNORECASE,
+)
+# Words that can never be the field in "any <field> is acceptable":
+# "Any is fine." captures "is" as the noun, and "is" appears in almost
+# every question, so function words must be rejected outright.
+_FUNCTION_WORDS = frozenset(
+    {
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "one",
+        "of",
+        "the",
+        "a",
+        "an",
+        "it",
+        "this",
+        "that",
+    }
+)
+# Nouns that name the threshold itself, so "any value is fine" counts
+# without the proximity check below.
+_THRESHOLD_NOUNS = frozenset({"value", "cutoff", "threshold", "limit", "filter"})
+# Words skipped when walking back from a threshold operator to its field:
+# function words, modals, and qualifiers that sit between the field and
+# the operator ("whose stored density is greater than 3"). Anything else
+# stops the walk — in particular "with", "whose" and "has", so the entity
+# a question is about ("planets with density > 3") is never mistaken for
+# the field the threshold constrains.
+_FIELD_SKIP_WORDS = _FUNCTION_WORDS | {
+    "should",
+    "must",
+    "stored",
+    "mean",
+    "average",
+    "of",
+}
+
+
+def _field_before_threshold(previous_question: str, start: int) -> str | None:
+    """The field a threshold constrains: the first content word walking
+    back from *start* (a threshold operator's offset), skipping only
+    function words, modals and qualifiers. None when no content word
+    precedes the operator."""
+    words = re.findall(r"\w+", previous_question[:start])
+    for word in reversed(words):
+        if word.lower() in _FIELD_SKIP_WORDS:
+            continue
+        return word.lower()
+    return None
+
 
 _GREATER_COMPARATIVES = frozenset(
     {
@@ -894,27 +990,69 @@ def _canonical_suffix_operator(suffix: str) -> str:
     return ">="
 
 
-def _numeric_thresholds(text: str) -> set[tuple[str, float]]:
-    """(operator, value) pairs for the numeric comparisons in *text*."""
-    thresholds: set[tuple[str, float]] = set()
+def _threshold_spans(text: str) -> list[tuple[str, float, int]]:
+    """(operator, value, start) for each numeric comparison in *text*.
+
+    The start offset lets the guard tell which field a threshold
+    constrains: the field noun sits a few words before the operator.
+    """
+    spans: list[tuple[str, float, int]] = []
     for match in _THRESHOLD_RE.finditer(text):
-        thresholds.add(
+        spans.append(
             (
                 _canonical_operator(match.group(1)),
                 float(match.group(2).replace(",", "")),
+                match.start(),
             )
         )
     for match in _THRESHOLD_AFTER_RE.finditer(text):
-        thresholds.add(
+        spans.append(
             (
                 _canonical_suffix_operator(match.group(2)),
                 float(match.group(1).replace(",", "")),
+                match.start(),
             )
         )
     for match in _THRESHOLD_BETWEEN_RE.finditer(text):
-        for group in (1, 2):
-            thresholds.add(("between", float(match.group(group).replace(",", ""))))
-    return thresholds
+        spans.append((">=", float(match.group(1).replace(",", "")), match.start()))
+        spans.append(("<=", float(match.group(2).replace(",", "")), match.start()))
+    return spans
+
+
+def _numeric_thresholds(text: str) -> set[tuple[str, float]]:
+    """(operator, value) pairs for the numeric comparisons in *text*."""
+    return {(op, value) for op, value, _ in _threshold_spans(text)}
+
+
+def _accepts_any_value(
+    answer: str, previous_question: str, lost: set[tuple[str, float]]
+) -> bool:
+    """True when *answer* says any value of a field is acceptable.
+
+    "Any density is acceptable" removes the constraint on density, but
+    only when the named field is the first content word walking back
+    from a *lost* threshold's operator in *previous_question* — so "any
+    name is fine" does not stand the guard down even when the question
+    mentions a name elsewhere ("List the name of planets with density
+    > 3"). A threshold noun ("value", "cutoff", ...) names the
+    threshold itself, so it counts without the walk-back; a function
+    word ("is", "one", ...) never counts, so "Any is fine." does not
+    stand the guard down.
+    """
+    match = _ANY_VALUE_ACCEPTABLE_RE.search(answer)
+    if not match:
+        return False
+    noun = match.group(1).lower()
+    if noun in _FUNCTION_WORDS:
+        return False
+    if noun in _THRESHOLD_NOUNS:
+        return True
+    for op, value, start in _threshold_spans(previous_question):
+        if (op, value) not in lost:
+            continue
+        if _field_before_threshold(previous_question, start) == noun:
+            return True
+    return False
 
 
 def _merge_dropped_confirmed_threshold(
@@ -926,16 +1064,23 @@ def _merge_dropped_confirmed_threshold(
     (operator, value) pair no longer appears in *merged_question* — so
     rewording ">3" as "exceeding 3" is fine, but flipping it to "<3" is a
     loss. The loss is only treated as silent — i.e. a merge error — when
-    *answer* neither supplies a number nor uses replacement/retraction
-    language (keyword stems, or a negation pattern such as "no density
-    cutoff"); otherwise the change is the user's own and the merge stands.
+    *answer* neither supplies a number (digits, or a number word in a
+    value-supplying position) nor uses replacement/retraction language
+    (keyword stems, a negation pattern such as "no density cutoff", or
+    "any <field> is acceptable" for a field the lost threshold
+    constrains); otherwise the change is the user's own and the merge
+    stands.
     """
     lost = _numeric_thresholds(previous_question) - _numeric_thresholds(merged_question)
     if not lost:
         return False
     if re.search(r"\d", answer):
         return False
+    if _NUMBER_WORD_VALUE_RE.search(answer):
+        return False
     if _REPLACEMENT_LANGUAGE_RE.search(answer):
+        return False
+    if _accepts_any_value(answer, previous_question, lost):
         return False
     return _RETRACTION_NEGATION_RE.search(answer) is None
 

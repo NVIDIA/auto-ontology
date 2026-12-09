@@ -41,21 +41,21 @@ def _rendered_prompt(turn: dict) -> str:
     return " ".join(messages[0].content.split())
 
 
-def test_merge_returns_stripped_llm_output():
+def test_merge_returns_stripped_llm_output() -> None:
     llm = MagicMock()
     llm.invoke.return_value.content = "  merged question \n"
     result = merge_clarification(_CURRENT_QUESTION, _VAGUE_TURN, llm)
     assert result == "merged question"
 
 
-def test_merge_prompt_passes_confirmed_predicate_and_answer():
+def test_merge_prompt_passes_confirmed_predicate_and_answer() -> None:
     prompt = _rendered_prompt(_VAGUE_TURN)
     assert "stored density is greater than 3 g/cm³" in prompt
     assert "excluding planets with missing density" in prompt
     assert _VAGUE_TURN["a"] in prompt
 
 
-def test_merge_prompt_wording_keeps_predicate_unless_explicitly_superseded():
+def test_merge_prompt_wording_keeps_predicate_unless_explicitly_superseded() -> None:
     """Wording pin: a non-specific later reply must not erase a confirmed
     predicate — the prompt may only let an explicit replacement or retraction
     supersede it, with field, operator, threshold, units, and null policy
@@ -76,7 +76,7 @@ def test_merge_prompt_wording_keeps_predicate_unless_explicitly_superseded():
     )
 
 
-def test_merge_prompt_wording_honours_explicit_replacement():
+def test_merge_prompt_wording_honours_explicit_replacement() -> None:
     """Wording pin: an explicit correction to >4 replaces the >3 cutoff, and
     the replaced predicate must not stay active alongside its replacement."""
     prompt = _rendered_prompt(_REPLACEMENT_TURN)
@@ -87,14 +87,14 @@ def test_merge_prompt_wording_honours_explicit_replacement():
     )
 
 
-def test_merge_prompt_wording_honours_explicit_retraction():
+def test_merge_prompt_wording_honours_explicit_retraction() -> None:
     """Wording pin: an explicit removal drops the predicate entirely."""
     prompt = _rendered_prompt(_RETRACTION_TURN)
     assert _RETRACTION_TURN["a"] in prompt
     assert "When it explicitly retracts one, remove it" in prompt
 
 
-def test_merge_prompt_wording_keeps_predicate_on_unresolved_conflict():
+def test_merge_prompt_wording_keeps_predicate_on_unresolved_conflict() -> None:
     """Wording pin: a reply that conflicts without resolving the conflict
     must not cause a silent rewrite of the confirmed predicate, and an
     explicit contradiction counts as a replacement, not a conflict."""
@@ -108,9 +108,12 @@ def test_merge_prompt_wording_keeps_predicate_on_unresolved_conflict():
     )
 
 
-def test_merge_prompt_wording_misunderstanding_rule_cannot_alter_predicate():
+def test_merge_prompt_wording_misunderstanding_rule_cannot_alter_predicate() -> None:
     """Wording pin: the rule that lets a vague answer, or one indicating a
     misunderstanding, be reflected in the user's words is scoped so it
-    cannot alter a confirmed predicate."""
+    cannot alter a confirmed predicate — except when the answer
+    explicitly replaces or retracts it, which the explicit-change rules
+    above already require."""
     prompt = _rendered_prompt(_VAGUE_TURN)
     assert "but never alter a confirmed predicate" in prompt
+    assert "unless the answer explicitly replaces or retracts it" in prompt

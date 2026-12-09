@@ -47,7 +47,7 @@ Rewrite the current question to incorporate the new clarification. Rules:
   preserve that identifier name exactly — do not paraphrase or drop it.
 - If the answer describes a calculation vaguely (no exact operator or constants), or indicates a misunderstanding has occured,\
   reflect the description using the user's words — do NOT invent a specific formula or add a guessed example — \
-  but never alter a confirmed predicate.
+  but never alter a confirmed predicate, unless the answer explicitly replaces or retracts it.
 - Do NOT introduce external definitions, formulas, or example expressions beyond what the user \
   explicitly stated in the answer above.
 - Do NOT invent column names. If a metric is a computed expression (e.g. defined in external \
