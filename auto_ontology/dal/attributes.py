@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import (
     ColumnElement,
     FromClause,
+    Select,
     and_,
     any_,
     bindparam,
@@ -1691,7 +1692,12 @@ def fetch_direct_join_edges(table_ids: list[str]) -> list[dict[str, str]]:
     if len(ids) < 2:
         return []
 
-    def _edge_select(kind: str, edges: FromClause, fk_col_id, owner_col_id):
+    def _edge_select(
+        kind: str,
+        edges: FromClause,
+        fk_col_id: ColumnElement[str],
+        owner_col_id: ColumnElement[str],
+    ) -> Select[Any]:
         return (
             select(
                 literal(kind).label("kind"),

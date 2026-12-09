@@ -50,6 +50,23 @@ def test_fractional_outputs_are_averages_and_ratios(
     assert precision.fractional_outputs(_parse(sql)) == outputs
 
 
+@pytest.mark.parametrize(
+    ("text", "mentions"),
+    [
+        ("Rounded to 2 decimal places?", True),
+        ("Should it be truncated or rounded?", True),
+        ("How many significant digits?", True),
+        ("Whole units or an integer?", True),
+        ("Which customers are around the city?", False),
+        ("Is the background status included?", False),
+        ("Wholesale orders only?", False),
+        ("Digital purchases only?", False),
+    ],
+)
+def test_precision_terms_match_whole_words_only(text: str, mentions: bool) -> None:
+    assert precision.mentions_precision(text) is mentions
+
+
 def test_a_question_that_states_the_precision_is_not_asked_again() -> None:
     ctx = ToolContext(connectors=[], question="Average amount, rounded to 2 decimals?")
 

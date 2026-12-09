@@ -25,6 +25,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+from auto_ontology.utils.sql_identifiers import quoted_identifier
+
 #: Expressions are written in PostgreSQL syntax, which only ``jsonb`` implies:
 #: a ``json`` column can be MySQL's, whose paths are written differently.
 _EXPRESSION_TYPES = frozenset({"jsonb"})
@@ -57,6 +59,22 @@ _CASTS = {
 }
 
 _PLAIN_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]*$")
+#: PostgreSQL's reserved key words, including those reserved except as a function
+#: or type name: neither kind can stand bare as a column reference.
+_RESERVED = frozenset(
+    """
+    all analyse analyze and any array as asc asymmetric authorization binary both
+    case cast check collate collation column concurrently constraint create cross
+    current_catalog current_date current_role current_schema current_time
+    current_timestamp current_user default deferrable desc distinct do else end
+    except false fetch for foreign freeze from full grant group having ilike in
+    initially inner intersect into is isnull join lateral leading left like limit
+    localtime localtimestamp natural not notnull null offset on only or order
+    outer overlaps placing primary references returning right select
+    session_user similar some symmetric system_user table tablesample then to
+    trailing true union unique user using variadic verbose when where window with
+    """.split()
+)
 
 
 @dataclass(frozen=True)
@@ -116,7 +134,9 @@ def parse(description: object, data_type: object) -> JsonDescription | None:
 
 
 def _column_reference(column: str) -> str:
-    return column if _PLAIN_IDENTIFIER.match(column) else f'"{column}"'
+    if _PLAIN_IDENTIFIER.match(column) and column not in _RESERVED:
+        return column
+    return quoted_identifier(column, "postgres")
 
 
 def _literal(key: str) -> str:

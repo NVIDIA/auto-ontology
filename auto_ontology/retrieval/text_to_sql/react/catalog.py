@@ -637,22 +637,33 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
         if column.get("semantic_fk"):
             line += f" — references {column['semantic_fk']}"
         lines.append(line)
+    tail = []
+    if hidden := len(columns) - len(kept):
+        tail.append(
+            f"  … {hidden} more columns not shown; retrieve {_qualified(table)} "
+            "to see all of them"
+        )
+    # The key lists are the only part that can grow without bound, so they get
+    # whatever room the table and column lines leave under the observation limit
+    # (less the separator _cap adds); otherwise _cap would drop the whole table.
+    room = config.max_observation_chars() - 2 - len("\n".join(lines + tail))
     for column in kept:
         json_keys = jsonb_render.parse(
             column.get("description"), column.get("data_type")
         )
-        if json_keys is not None:
-            name = str(column.get("name") or "")
-            lines.append(
-                f"  {name} keys: "
-                + jsonb_render.key_names(name, column.get("data_type"), json_keys)
-            )
-    if hidden := len(columns) - len(kept):
-        lines.append(
-            f"  … {hidden} more columns not shown; retrieve {_qualified(table)} "
-            "to see all of them"
+        if json_keys is None:
+            continue
+        name = str(column.get("name") or "")
+        line = f"  {name} keys: " + jsonb_render.key_names(
+            name, column.get("data_type"), json_keys
         )
-    return "\n".join(lines)
+        if len(line) + 1 > room:
+            if room - 1 > len(f"  {name} keys: ") + 1:
+                lines.append(line[: room - 2] + "…")
+            break
+        lines.append(line)
+        room -= len(line) + 1
+    return "\n".join(lines + tail)
 
 
 def _definition_block(hit: dict) -> str | None:

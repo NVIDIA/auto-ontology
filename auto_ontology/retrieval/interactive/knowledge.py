@@ -127,20 +127,31 @@ class SessionKnowledge:
         if not self._entries:
             return "The knowledge base is empty."
         if not query:
-            names = "\n".join(f"- {e.name}" for e in self._entries)
-            return f"{len(self._entries)} knowledge entries:\n{names}"
+            header = f"{len(self._entries)} knowledge entries:"
+            names = _fit([f"- {e.name}" for e in self._entries], "\n", len(header) + 1)
+            return "\n".join([header, *names])
         hits = self.search(query)
         if not hits:
             return (
                 f"No knowledge entry matches {query!r}. Try other words, or an "
                 "empty query to list every entry."
             )
-        shown: list[str] = []
-        used = 0
-        for entry in hits:
-            block = entry.render()
-            if shown and used + len(block) > _MAX_CHARS:
-                break
-            shown.append(block)
-            used += len(block)
-        return "\n\n".join(shown)
+        return "\n\n".join(_fit([entry.render() for entry in hits], "\n\n"))
+
+
+def _fit(blocks: list[str], separator: str, used: int = 0) -> list[str]:
+    """The leading *blocks* that fit in ``_MAX_CHARS`` once joined by *separator*.
+
+    The first block is cut to fit rather than dropped, so a single oversized
+    entry still shows its start.
+    """
+    fitted: list[str] = []
+    for block in blocks:
+        cost = len(block) + (len(separator) if fitted else 0)
+        if used + cost > _MAX_CHARS:
+            if not fitted:
+                fitted.append(block[: max(_MAX_CHARS - used, 0)])
+            break
+        fitted.append(block)
+        used += cost
+    return fitted

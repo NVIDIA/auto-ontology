@@ -250,6 +250,149 @@ def test_a_phase_one_pass_hands_over_the_follow_up_and_resets_the_question(
     assert ctx.follow_ups == 1
 
 
+def test_a_final_run_sql_answer_is_graded_like_a_submit(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_SUBMIT_TOOL", "false")
+    grader = Grader(
+        [
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.PASSED, "Correct."),
+        ]
+    )
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=WRONG_SQL, final=True)),
+            _reply(call("run_sql", "2", sql=RIGHT_SQL, final=True)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert grader.graded == [WRONG_SQL, RIGHT_SQL]
+    assert _observations(result)[0].startswith("Wrong.")
+    assert result.submission is not None and result.submission.sql == RIGHT_SQL
+
+
+def test_ask_user_stays_offered_when_the_queries_run_out(ctx: ToolContext) -> None:
+    ctx.can_run_queries = lambda: False
+    asked: list[str] = []
+    ctx.ask_user = lambda q: asked.append(q) or "Net of discount."
+    grader = Grader(
+        [
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.PASSED, "Correct."),
+        ]
+    )
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=WRONG_SQL, response="x")),
+            _reply(call("ask_user", "2", question="Gross or net?")),
+            _reply(call("submit", "3", sql=RIGHT_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert all("ask_user" in names for names in model.bound_tool_names)
+    assert asked == ["Gross or net?"]
+    assert grader.graded == [WRONG_SQL, RIGHT_SQL]
+    assert result.reason == "submitted"
+
+
+def test_a_resubmission_is_graded_when_ask_user_is_not_offered(
+    ctx: ToolContext,
+) -> None:
+    grader = Grader(
+        [
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.PASSED, "Correct."),
+        ]
+    )
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=WRONG_SQL, response="x")),
+            _reply(call("submit", "2", sql=RIGHT_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert grader.graded == [WRONG_SQL, RIGHT_SQL]
+    assert result.reason == "submitted"
+
+
+def _stuck_after_one_query(ctx: ToolContext, sql: str) -> list[AIMessage]:
+    ctx.can_run_queries = lambda: ctx.sql_runs < 1
+    return [_reply(call("run_sql", "1", sql=sql)), AIMessage(content="Stuck.")]
+
+
+def test_a_draft_the_caller_holds_back_is_not_graded(ctx: ToolContext) -> None:
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    ctx.submit_refusal = lambda: "Not submitted: ask first."
+    model = ScriptedModel(_stuck_after_one_query(ctx, RIGHT_SQL))
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert grader.graded == []
+    assert result.submission is None
+    drafts = [t for t in result.trajectory if t["role"] == "draft_submission"]
+    assert drafts[0]["content"] == "Not submitted: ask first."
+
+
+def test_a_draft_graded_wrong_is_not_sent_again(ctx: ToolContext) -> None:
+    grader = Grader([SubmitOutcome(SubmitStatus.FAILED, "Wrong.")])
+    ctx.submit_sql = grader
+    ctx.can_run_queries = lambda: ctx.sql_runs < 1
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=WRONG_SQL, response="x")),
+            AIMessage(content="Stuck."),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert grader.graded == [WRONG_SQL]
+    assert result.submission is None
+
+
+def test_a_draft_that_passes_phase_one_goes_on_to_the_follow_up(
+    ctx: ToolContext,
+) -> None:
+    grader = Grader(
+        [
+            SubmitOutcome(
+                SubmitStatus.PHASE1_PASSED,
+                "Correct.",
+                follow_up="How many active customers are there?",
+            ),
+            SubmitOutcome(SubmitStatus.PASSED, "Correct."),
+        ]
+    )
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            *_stuck_after_one_query(ctx, RIGHT_SQL),
+            *[AIMessage(content="Stuck.")] * loop._MAX_CONSECUTIVE_NUDGES,
+            _reply(call("submit", "2", sql=FOLLOW_UP_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue of active customers?")
+
+    assert grader.graded == [RIGHT_SQL, FOLLOW_UP_SQL]
+    assert result.reason == "submitted"
+    assert result.submission is not None and result.submission.sql == FOLLOW_UP_SQL
+    assert "FOLLOW-UP QUESTION\nHow many active customers are there?" in (
+        model.seen[-1][-1].content
+    )
+
+
 def test_unaffordable_ends_the_episode_with_the_submission(ctx: ToolContext) -> None:
     ctx.submit_sql = Grader([SubmitOutcome(SubmitStatus.UNAFFORDABLE, "Out of coins.")])
     model = ScriptedModel([_reply(call("submit", "1", sql=RIGHT_SQL, response="x"))])

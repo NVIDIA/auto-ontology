@@ -17,8 +17,10 @@ apply which; this module only applies them, against one connector.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.numeric_types import (
     flip_numeric_output_types,
@@ -164,7 +166,15 @@ def real_column_names(connector: Any, label: str = "") -> set[str]:
     if connector is None:
         return set()
     try:
-        columns = connector.get_columns()
+        # get_columns has no timeout of its own; a thread it is left running in
+        # cannot be cancelled, but it no longer holds up the submission.
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            columns = pool.submit(connector.get_columns).result(
+                timeout=get_sql_query_timeout_seconds()
+            )
+        finally:
+            pool.shutdown(wait=False)
         if {"table_schema", "column_name", "data_type"} <= set(columns.columns):
             floats = columns[
                 (columns["table_schema"] == "public")

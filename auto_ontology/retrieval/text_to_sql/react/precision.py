@@ -21,7 +21,8 @@ from sqlglot import exp
 from .context import ToolContext
 
 _PRECISION_WORDS = re.compile(
-    r"decimal|round|whole|precision|integer|truncat|significant|digit",
+    r"\b(?:decimals?|round(?:s|ed|ing)?|whole|precision|integers?|"
+    r"truncat(?:e|es|ed|ing|ion)|significant|digits?)\b",
     re.IGNORECASE,
 )
 

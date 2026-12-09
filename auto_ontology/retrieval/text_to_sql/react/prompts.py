@@ -193,9 +193,11 @@ even when the rows are right. For superlative or ranking questions (most, least,
 top, highest, lowest, peak, best, worst), select ONLY the item named, the ranking \
 key OR the aggregated value, never both, and never add the ORDER BY metric unless \
 its value is asked. To identify an entity the answer is about (who, which, \
-what, each or list), return ONE column: its PRIMARY KEY, or, in a table that \
-does not store the entity itself, the one column that references the entity's \
-table. Return its name or title instead only when the user asks for a name or \
+what, each or list), return its key and nothing else: its PRIMARY KEY, or, in a \
+table that does not store the entity itself, the column that references the \
+entity's table. That is ONE column when the key is one column, and every column \
+of the key -- and only those -- when the key is composite. Return its name or \
+title instead only when the user asks for a name or \
 title; a name column is often shared by several rows, so it does not identify \
 one.
 - Never add a name beside the key, or a key beside a requested name, unless the \

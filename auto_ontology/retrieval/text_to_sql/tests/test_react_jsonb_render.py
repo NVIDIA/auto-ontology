@@ -2,6 +2,8 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+
 from auto_ontology.retrieval.text_to_sql.react import catalog, jsonb_render
 
 # As stored for archeology_scan.features.feature_analysis.
@@ -66,6 +68,12 @@ def test_a_mixed_case_column_name_is_quoted() -> None:
     )
 
 
+def test_reserved_names_and_embedded_quotes_are_quoted_safely() -> None:
+    assert jsonb_render.access_expression("order", ("Id",), None) == "\"order\"->>'Id'"
+    assert jsonb_render.access_expression('a"b', ("Id",), None) == '"a""b"->>\'Id\''
+    assert jsonb_render.access_expression("payload", ("Id",), None) == "payload->>'Id'"
+
+
 def test_json_without_key_lines_and_other_types_are_not_parsed() -> None:
     assert jsonb_render.parse("Free-form payload of the event.", "jsonb") is None
     assert jsonb_render.parse(GEO_POSITION, "text") is None
@@ -116,3 +124,34 @@ def test_the_shortened_block_keeps_the_key_paths() -> None:
         "  geo_position keys: (geo_position->>'Geo_X')::real, "
         "(geo_position->>'Height_M')::real"
     ) in block.splitlines()
+
+
+def test_a_long_key_list_is_cut_so_the_shortened_block_still_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keys = "\n".join(f"Key_{i}: TEXT. Field {i}." for i in range(500))
+    table = {
+        "schema_name": "public",
+        "name": "events",
+        "pk": ["event_id"],
+        "columns": [
+            {"name": "event_id", "data_type": "text"},
+            {
+                "name": "payload",
+                "data_type": "jsonb",
+                "description": "JSONB column. Event payload\n" + keys,
+            },
+            {"name": "notes", "data_type": "text"},
+        ],
+    }
+    monkeypatch.setattr(catalog.config, "max_observation_chars", lambda: 400)
+
+    lines = catalog._short_table_block(table, {"payload"}).splitlines()
+
+    assert len("\n".join(lines)) + 2 <= 400
+    assert lines[0].startswith("TABLE public.events")
+    assert lines[1].startswith("  event_id")
+    assert lines[2].startswith("  payload")
+    assert lines[3].startswith("  payload keys: payload->>'Key_0'")
+    assert lines[3].endswith("…")
+    assert lines[4].startswith("  … 1 more columns not shown")

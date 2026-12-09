@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from auto_ontology.retrieval.interactive.knowledge import SessionKnowledge
+from auto_ontology.retrieval.interactive.knowledge import _MAX_CHARS, SessionKnowledge
 
 KB = """\
 - Preservation Risk Index (PRI)
@@ -55,6 +55,19 @@ def test_an_empty_query_lists_every_entry_name() -> None:
         "3 knowledge entries:\n- Preservation Risk Index (PRI)\n- Risk Factor\n"
         "- Scan Coverage Ratio"
     )
+
+
+def test_every_lookup_stays_within_the_character_budget() -> None:
+    huge = "- Huge Metric\n  Definition: " + "x" * (_MAX_CHARS * 2)
+    many = "\n".join(f"- Metric {i}\n  Definition: m{i}" for i in range(2000))
+
+    assert len(SessionKnowledge.from_formatted(huge).lookup("huge metric")) == (
+        _MAX_CHARS
+    )
+    listing = SessionKnowledge.from_formatted(many).lookup("")
+    assert listing.startswith("2000 knowledge entries:\n- Metric 0\n")
+    assert len(listing) <= _MAX_CHARS
+    assert len(SessionKnowledge.from_formatted(many).lookup("metric")) <= _MAX_CHARS
 
 
 def test_no_match_and_no_entries_say_so() -> None:

@@ -20,14 +20,11 @@ Relevant external knowledge (one entry per term):
 Extract any formulas, calculation rules, threshold/filter conditions or definitions from the relevant \
 external knowledge that are directly needed to answer the working question above. For each such entry, output one \
 line in SQL-friendly notation:
-  TermName = <formula, threshold, filter condition or definition using column names and values, if present>
-Only include conditions expressible with specific column names and values — skip \
-natural-language qualifiers with no clear SQL translation. \
-Never invent a column-like name (Title_Case/snake_case) for a term with no confirmed \
-mapping. If no term in a formula has a confirmed mapping, omit the line entirely. If \
-only some terms are confirmed, keep the formula structure and substitute \
-[UNRESOLVED: <term>] — using the term's exact original wording from the question — \
-for each unconfirmed operand, never a name that could pass as a real column. \
+  TermName = <formula, threshold, filter condition or definition, if present>
+Write each operand exactly as the external knowledge names it — the SQL generator \
+maps operands to columns later, so keep a formula even when its operands are not \
+column names. Never rename an operand or invent a table or column name for it. \
+Skip natural-language qualifiers with no clear SQL translation. \
 Skip any entry not required by the working question. \
 Entries may include a "# matched from: <terms>" annotation line listing the original \
 natural-language phrases from the question that correspond to this KB entry — use these \

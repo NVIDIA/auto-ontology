@@ -425,15 +425,19 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
 
 
 def _graded(
-    ctx: ToolContext, observation: str, submission: Submission | None
+    ctx: ToolContext,
+    observation: str,
+    submission: Submission | None,
+    ask_offered: bool = False,
 ) -> tuple[str, Submission | None]:
     """*submission* sent to the caller's grader, when the caller grades.
 
     Only a submission the local checks accepted is sent: a refused one costs
     the caller nothing. A query already graded wrong is refused without
     grading, since sending it again would be charged for the same answer, and
-    so is any query after a wrong grade until the user is asked, while a
-    question can still be paid for.
+    so is any query after a wrong grade until the user is asked, while the
+    model is offered ``ask_user`` (*ask_offered*) and a question can still be
+    paid for.
     """
     if submission is None or ctx.submit_sql is None or not submission.sql:
         return observation, submission
@@ -443,7 +447,7 @@ def _graded(
             "before submitting again.",
             None,
         )
-    if ctx.ask_before_resubmit and ctx.ask_user is not None and _can_ask(ctx):
+    if ctx.ask_before_resubmit and ask_offered and _can_ask(ctx):
         return (
             "Not submitted: the last submission was graded wrong, so one of its "
             "assumptions is wrong -- a reading of a term, a formula, a filter, "
@@ -479,21 +483,25 @@ def _ask_refusal(ctx: ToolContext) -> str | None:
 
 def _submit_draft(
     ctx: ToolContext, draft: str | None, calls: int, trajectory: list[dict[str, Any]]
-) -> EpisodeResult | None:
-    """Submit the latest drafted query when the budget ended the episode."""
+) -> EpisodeResult | str | None:
+    """Submit the latest drafted query when the budget ended the episode.
+
+    Returns the episode's result when the draft answers it, the grader's
+    message when the draft started a follow-up question the episode should go
+    on to answer, and ``None`` when the episode ends without an answer.
+    """
     if not draft:
         return None
     # The model gets no turn to resend a draft that is sent back.
     ctx.last_answer_attempt = True
-    observation, submission = submit(ctx, draft)
-    if submission is not None and ctx.submit_sql is not None:
-        if submission.sql in ctx.graded_wrong:
-            return None
-        ctx.submit_sql(submission)
+    follow_ups = ctx.follow_ups
+    observation, submission = _graded(ctx, *submit(ctx, draft))
     trajectory.append({"role": "draft_submission", "content": observation})
-    if submission is None:
-        return None
-    return EpisodeResult(submission, "submitted_draft", calls, trajectory)
+    if submission is not None:
+        return EpisodeResult(submission, "submitted_draft", calls, trajectory)
+    if ctx.follow_ups != follow_ups:
+        return observation
+    return None
 
 
 def _with_cost_status(ctx: ToolContext, text: str) -> str:
@@ -544,12 +552,15 @@ def _dispatch(
     try:
         if name not in offered:
             return f"Unknown tool {name!r}. Use {', '.join(offered)}.", None
+        ask_offered = ToolName.ASK_USER in offered
         if name == ToolName.SUBMIT:
-            return _graded(ctx, *submit(ctx, **args))
+            return _graded(ctx, *submit(ctx, **args), ask_offered)
         if name == ToolName.RUN_SQL and prompts.is_answer(name, args):
             final_args = {k: v for k, v in args.items() if k != "final"}
-            return submit(
-                ctx, **final_args, resubmit="run this version with final=true"
+            return _graded(
+                ctx,
+                *submit(ctx, **final_args, resubmit="run this version with final=true"),
+                ask_offered,
             )
         if name == ToolName.RUN_SQL and not config.submit_tool_enabled():
             args = {k: v for k, v in args.items() if k == "sql"}
@@ -633,18 +644,30 @@ def run_episode(
         {"role": m.type, "content": m.content} for m in messages
     ]
 
-    def tools_now(answer_only: bool) -> list[dict]:
+    def tools_now(last_turn: bool, out_of_queries: bool) -> list[dict]:
         # Read each turn: a caller that charges for asking can stop affording
         # it mid-episode, and the tool should go with it.
-        return prompts.tools_for(
+        asks = can_ask and _can_ask(ctx)
+        tools = prompts.tools_for(
             mode,
-            last_turn=answer_only,
+            last_turn=last_turn or out_of_queries,
             calculation_answers=ctx.calculation_answers,
             information_answers=ctx.information_answers,
             conversation_answers=ctx.conversation_answers,
-            ask_user=can_ask and _can_ask(ctx),
+            ask_user=asks,
             lookups=_lookups(ctx),
         )
+        # A graded episode pays for questions apart from queries, and after a
+        # wrong grade refuses the next submission until the user is asked.
+        if (
+            asks
+            and out_of_queries
+            and not last_turn
+            and ctx.submit_sql is not None
+            and mode == EpisodeMode.SQL
+        ):
+            tools = [*tools, prompts.ASK_USER_TOOL]
+        return tools
 
     offered: list[str] = []
     bound = llm
@@ -671,7 +694,7 @@ def run_episode(
             )
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
-        tools = tools_now(last_turn or out_of_queries)
+        tools = tools_now(last_turn, out_of_queries)
         if [t["function"]["name"] for t in tools] != offered:
             offered = [t["function"]["name"] for t in tools]
             bound = llm.bind_tools(tools)
@@ -701,8 +724,14 @@ def run_episode(
             if last_turn or nudges > _MAX_CONSECUTIVE_NUDGES:
                 if out_of_queries:
                     fallback = _submit_draft(ctx, draft, calls, trajectory)
-                    if fallback is not None:
+                    if isinstance(fallback, EpisodeResult):
                         return fallback
+                    if fallback is not None:
+                        draft, nudges = None, 0
+                        messages.append(
+                            HumanMessage(content=_with_cost_status(ctx, fallback))
+                        )
+                        continue
                 return EpisodeResult(None, "no_submission", calls, trajectory)
             nudge = prompts.nudge_for(
                 mode,
@@ -766,6 +795,12 @@ def run_episode(
         if last_turn:
             if out_of_queries:
                 fallback = _submit_draft(ctx, draft, calls, trajectory)
-                if fallback is not None:
+                if isinstance(fallback, EpisodeResult):
                     return fallback
+                if fallback is not None:
+                    draft = None
+                    messages.append(
+                        HumanMessage(content=_with_cost_status(ctx, fallback))
+                    )
+                    continue
             return EpisodeResult(None, "budget_exhausted", calls, trajectory)
