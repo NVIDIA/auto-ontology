@@ -633,3 +633,57 @@ def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     assert tested["type"] == "databricks"
     assert tested["host"] == "other.databricks.com"
     assert tested["password"] == stored["password"]
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("schemas", [["HR", "hr"], ["HR", '"hr"']])
+def test_oracle_case_colliding_schemas_are_rejected_before_saving(
+    editing: bool,
+    schemas: list[str],
+) -> None:
+    connection = _oracle_connection(schemas=schemas)
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="differ only in case"):
+            if editing:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+            else:
+                service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("schemas", [["HR"], ["hr"], ['"hr"'], ["HR", '"hr "']])
+def test_oracle_individual_schema_selection_is_allowed(
+    editing: bool,
+    schemas: list[str],
+) -> None:
+    connection = _oracle_connection(schemas=schemas)
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        if editing:
+            service.update_connection(database_name="database", connection=connection)
+        else:
+            service.create_connection(connection=connection)
+
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["schemas"] == schemas
+    trigger_ingest.assert_called_once()

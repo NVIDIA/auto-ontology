@@ -24,6 +24,7 @@ import ssl
 import threading
 import time
 import weakref
+from collections.abc import Iterable
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -252,6 +253,36 @@ def _output_type_handler(cursor: Any, metadata: Any) -> Any:
     if metadata.type_code is oracledb.DB_TYPE_BLOB:
         return cursor.var(oracledb.DB_TYPE_LONG_RAW, arraysize=cursor.arraysize)
     return None
+
+
+def validate_oracle_schemas(
+    schemas: Iterable[str] | None, *, unquote: bool = True
+) -> None:
+    """Reject schema names that differ only by case.
+
+    The catalog keys schemas case-insensitively, so ``HR`` and ``"hr"``
+    would land on one key and one of them would vanish from the ingest.
+    """
+    if unquote:
+        normalized: set[str] = set()
+        for raw in schemas or ():
+            name = raw.strip()
+            if not name:
+                continue
+            if len(name) > 2 and name.startswith('"') and name.endswith('"'):
+                name = name[1:-1]
+            normalized.add(name)
+    else:
+        normalized = {name for name in (schemas or ()) if name}
+
+    by_key: dict[str, str] = {}
+    for name in sorted(normalized):
+        other = by_key.setdefault(name.casefold(), name)
+        if other != name:
+            raise ValueError(
+                f"Oracle schemas {other!r} and {name!r} differ only in case, "
+                "and the catalog cannot hold both; select one of them"
+            )
 
 
 class OracleDatabase(SQLDatabase):
@@ -526,14 +557,7 @@ class OracleDatabase(SQLDatabase):
             logger.warning("Oracle schema allowlist entry %r matches no schema", name)
         # The catalog keys schemas case-insensitively, so ``HR`` and ``"hr"``
         # would land on one key and one of them would vanish from the ingest.
-        by_key: dict[str, str] = {}
-        for name in sorted(resolved):
-            other = by_key.setdefault(name.casefold(), name)
-            if other != name:
-                raise ValueError(
-                    f"Oracle schemas {other!r} and {name!r} differ only in case, "
-                    "and the catalog cannot hold both; select one of them"
-                )
+        validate_oracle_schemas(resolved, unquote=False)
         self._resolved_schemas = sorted(resolved)
         return self._resolved_schemas
 

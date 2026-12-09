@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     CONNECTOR_REGISTRY,
@@ -241,9 +242,12 @@ def test_connection(
 
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
-    """Reject invalid Fabric settings before they can break the registry load."""
-    if str(connection.get("type") or "").strip().lower() == "fabric":
+    """Reject invalid connection settings before they can be persisted."""
+    conn_type = str(connection.get("type") or "").strip().lower()
+    if conn_type == "fabric":
         build_connection_string(connection)
+    elif conn_type == "oracle":
+        validate_oracle_schemas(schema_filter(connection))
 
 
 def create_connection(
