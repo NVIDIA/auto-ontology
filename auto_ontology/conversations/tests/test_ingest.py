@@ -196,6 +196,34 @@ def test_pgvector_is_untouched_when_nothing_embeds(upserts: list) -> None:
     get_vdb.assert_not_called()
 
 
+def test_partial_embedding_skips_reset_to_preserve_previous_vectors(
+    upserts: list,
+) -> None:
+    """#967: A partially refused chunk must not wipe the conversation's existing vectors."""
+    vdb = _FakeVdb(written=1)
+    two_row_chunk = pd.DataFrame([{"text": "t1"}, {"text": "t2"}])
+    with _embedding([two_row_chunk], vdb, records=([{"id": "r1"}],)):
+        written = run_conversation_ingest(_conversation(2), database_name="beam_42")
+
+    assert written == 1
+    assert vdb.cleared == []
+    assert vdb.upserts == [True]
+
+
+def test_complete_two_row_chunk_resets_conversation(upserts: list) -> None:
+    """#967: A fully embedded multi-row chunk must still run delete_by_conversation."""
+    vdb = _FakeVdb(written=2)
+    two_row_chunk = pd.DataFrame([{"text": "t1"}, {"text": "t2"}])
+    with _embedding(
+        [two_row_chunk], vdb, records=([{"id": "r1"}, {"id": "r2"}],)
+    ):
+        written = run_conversation_ingest(_conversation(2), database_name="beam_42")
+
+    assert written == 2
+    assert vdb.cleared == [("beam_42", "42")]
+    assert vdb.upserts == [True]
+
+
 def test_a_blank_database_name_is_refused(upserts: list) -> None:
     with pytest.raises(ValueError, match="database_name"):
         run_conversation_ingest(_conversation(1), database_name="   ")
@@ -223,7 +251,7 @@ class _FakeVdb:
 
 @contextlib.contextmanager
 def _embedding(
-    chunks: list[pd.DataFrame], vdb: _FakeVdb, records: Any = ("r",)
+    chunks: list[pd.DataFrame], vdb: _FakeVdb, records: Any = ([{"id": "r"}],)
 ) -> Iterator[Any]:
     with (
         patch("auto_ontology.conversations.ingest.get_embed_params"),

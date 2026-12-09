@@ -201,25 +201,48 @@ def run_conversation_ingest(
 
     vdb = None
     rows_written = 0
-    for chunk in batch_embed_chunks(
-        embed_rows, get_embed_params(), label=database_name
-    ):
-        records = to_vdb_records(chunk)
-        if not records:
-            # Every row in the chunk came back without an embedding. Already
-            # logged as a warning by the embed step; nothing to write.
-            continue
-        if vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write -- resetting up front would delete the stored turns and
-            # then spend minutes embedding, so a bad key or a dead endpoint
-            # would leave retrieval with nothing instead of the previous run.
+    if reset:
+        # Collect all embedded chunks before deciding whether to clear the
+        # conversation's existing vectors. If any chunk had refused rows,
+        # skip delete_by_conversation so refused turns retain their previous
+        # vectors while embedded turns are still updated via upsert.
+        record_batches: list[list[list[dict]]] = []
+        had_refusal = False
+        for chunk in batch_embed_chunks(
+            embed_rows, get_embed_params(), label=database_name
+        ):
+            records = to_vdb_records(chunk)
+            if sum(len(batch) for batch in records) < len(chunk):
+                had_refusal = True
+            if records:
+                record_batches.append(records)
+
+        if record_batches:
             vdb = get_conversation_vdb()
-            if reset:
+            if not had_refusal:
                 vdb.delete_by_conversation(
                     database_name, str(conversation.conversation_id)
                 )
-        rows_written += vdb.run(records, upsert=True)
+            else:
+                logger.warning(
+                    "Conversation %s had unembedded turn(s); skipping full "
+                    "vector reset to preserve previous vectors.",
+                    conversation.conversation_id,
+                )
+            for records in record_batches:
+                rows_written += vdb.run(records, upsert=True)
+    else:
+        for chunk in batch_embed_chunks(
+            embed_rows, get_embed_params(), label=database_name
+        ):
+            records = to_vdb_records(chunk)
+            if not records:
+                # Every row in the chunk came back without an embedding. Already
+                # logged as a warning by the embed step; nothing to write.
+                continue
+            if vdb is None:
+                vdb = get_conversation_vdb()
+            rows_written += vdb.run(records, upsert=True)
 
     logger.info(
         "Conversation ingestion finished for %s -- %d turn(s), "
