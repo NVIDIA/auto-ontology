@@ -66,6 +66,21 @@ const downloadBlob = (blob: Blob, filename: string) => {
 const createdCountEntries = (counts: ImportEntityCounts): [string, number][] =>
 	Object.entries(counts).filter(([, value]) => value > 0);
 
+const importSummaryText = (summary: ImportSummary): string => {
+	const parts = [`Read as ${FORMAT_LABEL[summary.format]}`];
+	for (const [key, value] of createdCountEntries(summary.created)) {
+		parts.push(`Created ${value} ${key.replace(/_/g, ' ')}`);
+	}
+	if (summary.embeddings) {
+		parts.push(
+			summary.embeddings.skipped
+				? 'Embeddings skipped (embed API key not configured)'
+				: `Embedded ${summary.embeddings.data_rows} data row(s) and ${summary.embeddings.semantic_rows} semantic row(s)`,
+		);
+	}
+	return parts.join('; ');
+};
+
 const isYamlFile = (file: File): boolean => /\.ya?ml$/i.test(file.name);
 
 const validateYamlFile = (file: File): string | null =>
@@ -207,7 +222,7 @@ export const ImportExportView = () => {
 		setImportSummary(res.summary);
 		// One success toast at a time, so a new one never sits under an old one.
 		setExportMessage(null);
-		setImportMessage('Model imported successfully.');
+		setImportMessage(importSummaryText(res.summary));
 		setConfirmImportOpen(false);
 		setImportFile(null);
 	};
@@ -404,27 +419,6 @@ export const ImportExportView = () => {
 						/>
 					</div>
 
-					{importSummary ? (
-						<div className="rounded-lg border border-action/30 bg-action-light-hover p-3 text-xs text-body">
-							<p className="font-semibold text-heading">Import Summary</p>
-							<ul className="mt-1.5 space-y-0.5">
-								<li>Read as {FORMAT_LABEL[importSummary.format]}</li>
-								{createdCountEntries(importSummary.created).map(([key, value]) => (
-									<li key={key}>
-										Created {value} {key.replace(/_/g, ' ')}
-									</li>
-								))}
-								{importSummary.embeddings ? (
-									<li>
-										{importSummary.embeddings.skipped
-											? 'Embeddings skipped (embed API key not configured).'
-											: `Embedded ${importSummary.embeddings.data_rows} data row(s) and ${importSummary.embeddings.semantic_rows} semantic row(s).`}
-									</li>
-								) : null}
-							</ul>
-						</div>
-					) : null}
-
 					<div className="flex justify-end">
 						<Button
 							theme={ButtonTheme.Primary}
@@ -469,6 +463,7 @@ export const ImportExportView = () => {
 
 			<Toast
 				open={importMessage !== null}
+				title={`Model Import ${importSummary ? FORMAT_LABEL[importSummary.format] : ''} successfully:`}
 				message={importMessage ?? ''}
 				variant={ToastVariant.Success}
 				onClose={() => setImportMessage(null)}
