@@ -152,14 +152,15 @@ export const UsersManager = () => {
 			setError(null);
 			const result = await invitationsApi.resetPassword(user.id);
 			if (result.error) {
-			setError(result.message ?? t('settingsUsers.failedToResetPassword'));
+				setError(result.message ?? t('settingsUsers.failedToResetPassword'));
 				setBusyId(null);
 				return;
 			}
 			const [listed, invited] = await Promise.all([usersApi.list(), invitationsApi.list()]);
 			setUsers(listed.users);
 			if (listed.error) setError(listed.error);
-			if (invited.error) setError(invited.message ?? t('settingsUsers.failedToLoadInvitations'));
+			if (invited.error)
+				setError(invited.message ?? t('settingsUsers.failedToLoadInvitations'));
 			else setInvitations(invited.invitations);
 			setBusyId(null);
 		})();
@@ -171,7 +172,7 @@ export const UsersManager = () => {
 			setError(null);
 			const result = await invitationsApi.remove(invitation.id);
 			if (result.error) {
-			setError(result.message ?? t('settingsUsers.failedToDeleteInvitation'));
+				setError(result.message ?? t('settingsUsers.failedToDeleteInvitation'));
 				setBusyId(null);
 				return;
 			}
@@ -196,7 +197,10 @@ export const UsersManager = () => {
 			header: t('settingsUsers.columnRole'),
 			width: 'w-32',
 			nowrap: true,
-			cell: (user) => (user.role === Role.Admin ? t('settingsUsers.roleAdmin') : t('settingsUsers.roleViewer')),
+			cell: (user) =>
+				user.role === Role.Admin
+					? t('settingsUsers.roleAdmin')
+					: t('settingsUsers.roleViewer'),
 		},
 		{
 			key: 'actions',
@@ -244,7 +248,9 @@ export const UsersManager = () => {
 									type="button"
 									disabled={busy}
 									onClick={toggle}
-									aria-label={t('settingsUsers.actionsFor', { name: user.name || user.email })}
+									aria-label={t('settingsUsers.actionsFor', {
+										name: user.name || user.email,
+									})}
 								>
 									<Icon name={IconName.DotsVertical} className="h-4 w-4" />
 								</Button>
@@ -267,21 +273,30 @@ export const UsersManager = () => {
 			header: t('settingsUsers.invitationColumnKind'),
 			width: 'w-36',
 			nowrap: true,
-			cell: (invitation) => (invitation.kind === InvitationKind.Invite ? t('settingsUsers.invitationKindInvite') : t('settingsUsers.invitationKindReset')),
+			cell: (invitation) =>
+				invitation.kind === InvitationKind.Invite
+					? t('settingsUsers.invitationKindInvite')
+					: t('settingsUsers.invitationKindReset'),
 		},
 		{
 			key: 'role',
 			header: t('settingsUsers.invitationColumnRole'),
 			width: 'w-28',
 			nowrap: true,
-			cell: (invitation) => (invitation.role === Role.Admin ? t('settingsUsers.roleAdmin') : t('settingsUsers.roleViewer')),
+			cell: (invitation) =>
+				invitation.role === Role.Admin
+					? t('settingsUsers.roleAdmin')
+					: t('settingsUsers.roleViewer'),
 		},
 		{
 			key: 'status',
 			header: t('settingsUsers.invitationColumnStatus'),
 			width: 'w-28',
 			nowrap: true,
-			cell: (invitation) => (invitation.status === InvitationStatus.Active ? t('settingsUsers.invitationStatusActive') : t('settingsUsers.invitationStatusExpired')),
+			cell: (invitation) =>
+				invitation.status === InvitationStatus.Active
+					? t('settingsUsers.invitationStatusActive')
+					: t('settingsUsers.invitationStatusExpired'),
 		},
 		{
 			key: 'expires',

@@ -14,6 +14,7 @@ import {
 	type ConnectionFieldKey,
 	type ConnectionType,
 } from '@/enums/connection';
+import { useTranslate } from '@/hooks/useTranslate';
 
 const EMPTY_KEYS: ReadonlySet<ConnectionFieldKey> = new Set();
 
@@ -44,10 +45,14 @@ export const ConnectionConnectStep = ({
 	testDisabled = false,
 	testingConnection = false,
 }: ConnectionConnectStepProps) => {
+	const t = useTranslate();
 	if (loading) {
 		return (
 			<div className="flex flex-1 items-center justify-center">
-				<Spinner aria-label="Loading connection" className="h-10 w-10" />
+				<Spinner
+					aria-label={t('settingsConnections.loadingConnection')}
+					className="h-10 w-10"
+				/>
 			</div>
 		);
 	}
@@ -58,7 +63,9 @@ export const ConnectionConnectStep = ({
 	return (
 		<div className="flex flex-1 flex-col gap-4 p-2">
 			<p className="text-sm text-body dark:text-zinc-400">
-				Connect to {connectionDisplayName[connectionType]}
+				{t('settingsConnections.connectTo', {
+					name: connectionDisplayName[connectionType],
+				})}
 			</p>
 			<div className="flex w-full flex-col gap-3">
 				{fields.map((field) => {
@@ -130,7 +137,9 @@ export const ConnectionConnectStep = ({
 								/>
 								{encoded !== '' && (
 									<span className="text-xs text-secondary dark:text-zinc-400">
-										{`Loaded ${Math.round((encoded.length * 3) / 4 / 1024)} KB`}
+										{t('settingsConnections.loadedKb', {
+											kb: Math.round((encoded.length * 3) / 4 / 1024),
+										})}
 									</span>
 								)}
 								{field.hint != null && (
@@ -183,7 +192,7 @@ export const ConnectionConnectStep = ({
 							)}
 							{keepsCurrent && (
 								<span className="text-xs text-secondary dark:text-zinc-400">
-									Leave empty to keep the stored value.
+									{t('settingsConnections.leaveEmptyToKeep')}
 								</span>
 							)}
 							{field.hint != null && (
@@ -204,7 +213,9 @@ export const ConnectionConnectStep = ({
 						onClick={onTestConnection}
 						disabled={testButtonDisabled}
 					>
-						{testingConnection ? 'Test Connection…' : 'Test Connection'}
+						{testingConnection
+							? t('settingsConnections.testingConnection')
+							: t('settingsConnections.testConnection')}
 					</Button>
 				)}
 				{testSuccessMessage != null && (

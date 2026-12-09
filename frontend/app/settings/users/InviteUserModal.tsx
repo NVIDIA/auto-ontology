@@ -9,6 +9,7 @@ import { Button } from '@/common/Button';
 import { Modal } from '@/common/modal';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Role } from '@/enums/auth';
+import { useTranslate } from '@/hooks/useTranslate';
 
 const inputClass =
 	'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-heading outline-none focus:border-[#76b900] focus:ring-1 focus:ring-[#76b900] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100';
@@ -27,6 +28,7 @@ type InviteUserModalProps = {
 };
 
 export const InviteUserModal = ({ submitting, error, onClose, onInvite }: InviteUserModalProps) => {
+	const t = useTranslate();
 	const [email, setEmail] = useState('');
 	const [name, setName] = useState('');
 	const [role, setRole] = useState<Role>(Role.Viewer);
@@ -41,15 +43,16 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 				}}
 			>
 				<h2 className="text-sm font-semibold text-heading dark:text-zinc-100">
-					Invite user
+					{t('settingsUserModals.inviteUserTitle')}
 				</h2>
 				<p className="text-xs text-secondary dark:text-zinc-400">
-					Creates a one-time link. Copy it and send it yourself — no email is sent. They
-					set their own password on the link.
+					{t('settingsUserModals.inviteDescription')}
 				</p>
 
 				<label className="block space-y-1.5" htmlFor="invite-email">
-					<span className="text-xs font-medium text-body dark:text-zinc-300">Email</span>
+					<span className="text-xs font-medium text-body dark:text-zinc-300">
+						{t('settingsUserModals.emailLabel')}
+					</span>
 					<input
 						id="invite-email"
 						className={inputClass}
@@ -63,7 +66,7 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 
 				<label className="block space-y-1.5" htmlFor="invite-name">
 					<span className="text-xs font-medium text-body dark:text-zinc-300">
-						Name <span className="font-normal text-secondary">(optional)</span>
+						{t('settingsUserModals.nameOptionalLabel')}
 					</span>
 					<input
 						id="invite-name"
@@ -76,7 +79,9 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 				</label>
 
 				<label className="block space-y-1.5" htmlFor="invite-role">
-					<span className="text-xs font-medium text-body dark:text-zinc-300">Role</span>
+					<span className="text-xs font-medium text-body dark:text-zinc-300">
+						{t('settingsUserModals.roleLabel')}
+					</span>
 					<select
 						id="invite-role"
 						className={inputClass}
@@ -85,8 +90,8 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 							setRole(event.target.value === Role.Admin ? Role.Admin : Role.Viewer)
 						}
 					>
-						<option value={Role.Viewer}>Viewer</option>
-						<option value={Role.Admin}>Admin</option>
+						<option value={Role.Viewer}>{t('settingsUserModals.roleViewer')}</option>
+						<option value={Role.Admin}>{t('settingsUserModals.roleAdmin')}</option>
 					</select>
 				</label>
 
@@ -99,7 +104,7 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 						type="button"
 						onClick={onClose}
 					>
-						Cancel
+						{t('settingsUserModals.cancel')}
 					</Button>
 					<Button
 						theme={ButtonTheme.Primary}
@@ -107,7 +112,9 @@ export const InviteUserModal = ({ submitting, error, onClose, onInvite }: Invite
 						type="submit"
 						disabled={submitting}
 					>
-						{submitting ? 'Inviting…' : 'Invite'}
+						{submitting
+							? t('settingsUserModals.inviting')
+							: t('settingsUserModals.invite')}
 					</Button>
 				</div>
 			</form>

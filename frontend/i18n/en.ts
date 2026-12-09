@@ -255,7 +255,8 @@ export const settingsSemanticInput = {
 	checkingName: 'Checking name…',
 	descriptionPlaceholder: 'Add Short Description',
 	deleteAcronymTitle: 'Delete Acronym',
-	deleteAcronymMessage: 'Are you sure you want to delete this acronym? This action cannot be undone.',
+	deleteAcronymMessage:
+		'Are you sure you want to delete this acronym? This action cannot be undone.',
 	noPrompt: 'No Prompt',
 	failedToLoadPrompts: 'Failed to load custom prompts.',
 	failedToCreatePrompt: 'Failed to create custom prompt.',
@@ -294,7 +295,8 @@ export const settingsSemanticCompilation = {
 	probingAriaLabel: 'Distinct Value Scanning',
 	probingEnabledDescription:
 		'Scans low-cardinality text columns for their full value set, so rare categories are captured too.',
-	probingDisabledDescription: 'Off — columns keep only the values seen in each table’s row sample.',
+	probingDisabledDescription:
+		'Off — columns keep only the values seen in each table’s row sample.',
 	enableLabel: 'Enable Semantic Compilation',
 	enableAriaLabel: 'Enable Semantic Compilation',
 	enabledDescription: 'Running on the 24h schedule.',
@@ -355,7 +357,8 @@ export const settingsImportExport = {
 	formatLabel: 'Format',
 	formatNative: 'Native Auto Ontology',
 	formatOssie: 'Apache Ossie',
-	formatNativeDescription: 'Everything Auto Ontology stores, including catalog objects Ossie cannot name.',
+	formatNativeDescription:
+		'Everything Auto Ontology stores, including catalog objects Ossie cannot name.',
 	formatOssieDescription: 'Open Semantic Interchange model, portable to other Ossie tools.',
 	includeOntology: 'Include Ontology and Mapping',
 	includeOntologyDescription:
@@ -368,7 +371,7 @@ export const settingsImportExport = {
 		'Upload a native Auto Ontology or Apache Ossie model YAML file to write it into the catalog and semantic layer. The format is detected from the file.',
 	replaceExisting: 'Replace Existing Data',
 	replaceExistingDescription:
-		'Deletes semantic-layer data for the imported databases that isn\'t in this file.',
+		"Deletes semantic-layer data for the imported databases that isn't in this file.",
 	regenerateEmbeddings: 'Regenerate Embeddings',
 	regenerateEmbeddingsDescription:
 		'Embeds newly created nodes and pushes them into the vector databases.',
@@ -384,7 +387,8 @@ export const settingsImportExport = {
 	exported: 'Model exported as {format}.',
 	importConfirmTitle: 'Import Model',
 	importConfirmMessage: 'This writes {filename} into the catalog and semantic layer.',
-	importConfirmReplace: 'Because Replace Existing Data is on, semantic-layer data for the imported databases that isn\'t in this file will be deleted. This action cannot be undone.',
+	importConfirmReplace:
+		"Because Replace Existing Data is on, semantic-layer data for the imported databases that isn't in this file will be deleted. This action cannot be undone.",
 	invalidFile: 'Please choose a .yaml or .yml file.',
 };
 
@@ -394,10 +398,104 @@ export const settingsConnections = {
 	noConnections: 'No Connections Created Yet',
 	retry: 'Retry',
 	removeConnection: 'Remove Connection',
-	removeConfirm: 'Are you sure you want to remove {name}? The connection goes away immediately; its ingested data is cleaned up in the background. This action cannot be undone.',
+	removeConfirm:
+		'Are you sure you want to remove {name}? The connection goes away immediately; its ingested data is cleaned up in the background. This action cannot be undone.',
 	remove: 'Remove',
 	failedToDelete: 'Failed to delete connection.',
 	failedToUpdate: 'Failed to update connection.',
+	// ConnectionModal step titles
+	stepSelectConnector: 'Select Connector',
+	stepConnect: 'Connect',
+	stepSelectSchemas: 'Select Schemas',
+	// ConnectionModal titles and buttons
+	editTitle: 'Edit {name}',
+	createTitle: 'Create New Connection',
+	cancel: 'Cancel',
+	back: 'Back',
+	next: 'Next',
+	save: 'Save',
+	create: 'Create',
+	// ConnectionModal alerts
+	connectionTestFailed: 'Connection test failed.',
+	connectionSuccess: 'Connection successful.',
+	testBeforeSave: 'Connection must be tested before saving.',
+	testBeforeCreate: 'Connection must be tested before creating.',
+	failedToUpdateConnection: 'Failed to update the connection.',
+	failedToCreateConnection: 'Failed to create the connection.',
+	// ConnectionConnectStep
+	loadingConnection: 'Loading connection',
+	connectTo: 'Connect to {name}',
+	leaveEmptyToKeep: 'Leave empty to keep the stored value.',
+	loadedKb: 'Loaded {kb} KB',
+	testConnection: 'Test Connection',
+	testingConnection: 'Test Connection…',
+	// ConnectionSelectDataStep
+	noDatabasesToSelect: 'No Databases to Select',
+	noDatabasesDescription:
+		'No databases were discovered for this connection. You can still create it and run ingest later.',
+	selectDatabasesOrSchemas: 'Select databases or schemas to include in the catalog.',
+	leaveEmptyToIngestAll: 'Leave empty to ingest all schemas.',
+	// ConnectionInfoCard
+	actionsForName: 'Actions for {name}',
+	ssoFederationLabel: 'Authenticate as Signed-In User',
+	ssoFederationOn: 'Chat runs SQL with each user’s own Databricks privileges.',
+	ssoFederationOff: 'Chat runs SQL with this connection’s stored access token.',
+	// ConnectionsInfoCardView
+	noResults: 'No Results',
+};
+
+export const settingsUserModals = {
+	// EditUserModal
+	editUserTitle: 'Edit user',
+	nameLabel: 'Name',
+	roleLabel: 'Role',
+	roleViewer: 'Viewer',
+	roleAdmin: 'Admin',
+	cancel: 'Cancel',
+	saving: 'Saving…',
+	save: 'Save',
+	// InviteUserModal
+	inviteUserTitle: 'Invite user',
+	inviteDescription:
+		'Creates a one-time link. Copy it and send it yourself — no email is sent. They set their own password on the link.',
+	emailLabel: 'Email',
+	nameOptionalLabel: 'Name (optional)',
+	inviting: 'Inviting…',
+	invite: 'Invite',
+};
+
+export const settingsGroups = {
+	sectionTitle: 'Groups',
+	sectionDescription: 'A group has its own role. Members keep the role on their account.',
+	createGroup: 'Create group',
+	columnGroup: 'Group',
+	columnRole: 'Role',
+	columnMembers: 'Members',
+	columnActions: 'Actions',
+	edit: 'Edit',
+	delete: 'Delete',
+	actionsForName: 'Actions for {name}',
+	loadingGroups: 'Loading groups',
+	noGroupsFound: 'No Groups Found',
+	createDialogTitle: 'Create Group',
+	editDialogTitle: 'Edit Group',
+	create: 'Create',
+	save: 'Save',
+	nameLabel: 'Name',
+	nameMax: '(Max. {max})',
+	namePlaceholder: 'Finance',
+	descriptionLabel: 'Description',
+	colorLabel: 'Color',
+	roleLabel: 'Role',
+	membersLabel: 'Members',
+	loadingUsers: 'Loading users…',
+	noUsersToAdd: 'No users to add.',
+	failedToLoad: 'Failed to load groups.',
+	failedToSave: 'Could not save the group.',
+	deleteTitle: 'Delete Group',
+	deleteMessage: 'Delete group "{name}"? Members keep their accounts.',
+	roleAdmin: 'Admin',
+	roleViewer: 'Viewer',
 };
 
 export const pagesAnalysis = {
@@ -440,13 +538,13 @@ export const pagesAnalytics = {
 };
 
 export const pagesData = {
-	loadFailed: 'Couldn\'t load databases',
+	loadFailed: "Couldn't load databases",
 	loadingDatabases: 'Loading databases',
 };
 
 export const pagesExploration = {
 	loadFailed: 'Failed to load the graph.',
-	loadError: 'Couldn\'t load exploration: {error}',
+	loadError: "Couldn't load exploration: {error}",
 	noTermsMatch: 'No Terms Match This Filter',
 	noTermsYet: 'No Terms Created Yet',
 	noDataMatch: 'No Data Objects Match This Filter',
@@ -663,6 +761,8 @@ export const dictionaries = {
 		settingsAgent,
 		settingsImportExport,
 		settingsConnections,
+		settingsUserModals,
+		settingsGroups,
 		pagesAnalysis,
 		pagesTerms,
 		pagesAnalytics,

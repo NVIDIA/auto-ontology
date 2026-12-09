@@ -12,6 +12,7 @@ import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { ConnectionType } from '@/enums/connection';
 import type { Connection } from '@/types/connection';
+import { useTranslate } from '@/hooks/useTranslate';
 
 export type ConnectionInfoCardProps = {
 	connection: Connection;
@@ -31,12 +32,13 @@ export const ConnectionInfoCard = ({
 	ssoFederationPending = false,
 	disabled = false,
 }: ConnectionInfoCardProps) => {
+	const t = useTranslate();
 	const menuItems = [
 		...(onEdit == null
 			? []
 			: [
 					{
-						label: 'Edit',
+						label: t('common.edit'),
 						icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
 						onClick: () => onEdit(connection),
 					},
@@ -45,7 +47,7 @@ export const ConnectionInfoCard = ({
 			? []
 			: [
 					{
-						label: 'Remove',
+						label: t('settingsConnections.remove'),
 						icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
 						onClick: () => onDelete(connection.database_name),
 						danger: true,
@@ -90,7 +92,9 @@ export const ConnectionInfoCard = ({
 									iconOnly
 									type="button"
 									onClick={toggle}
-									aria-label={`Actions for ${connection.database_name}`}
+									aria-label={t('settingsConnections.actionsForName', {
+										name: connection.database_name,
+									})}
 								>
 									<Icon name={IconName.DotsVertical} className="h-4 w-4" />
 								</Button>
@@ -114,12 +118,12 @@ export const ConnectionInfoCard = ({
 						/>
 						<span className="min-w-0">
 							<span className="block text-xs font-medium text-heading dark:text-zinc-200">
-								Authenticate as Signed-In User
+								{t('settingsConnections.ssoFederationLabel')}
 							</span>
 							<span className="block text-xs text-secondary dark:text-zinc-400">
 								{ssoFederationOn
-									? 'Chat runs SQL with each user’s own Databricks privileges.'
-									: 'Chat runs SQL with this connection’s stored access token.'}
+									? t('settingsConnections.ssoFederationOn')
+									: t('settingsConnections.ssoFederationOff')}
 							</span>
 						</span>
 					</label>

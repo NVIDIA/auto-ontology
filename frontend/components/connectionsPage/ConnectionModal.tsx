@@ -17,6 +17,7 @@ import {
 	type ConnectionFieldKey,
 } from '@/enums/connection';
 import type { Connection, ConnectionInput, ConnectionParams } from '@/types/connection';
+import { useTranslate } from '@/hooks/useTranslate';
 
 const TYPE_STEP = 'Select Connector';
 const CONNECT_STEP = 'Connect';
@@ -69,6 +70,7 @@ export const ConnectionModal = ({
 	onCancel,
 }: ConnectionModalProps) => {
 	const editing = connection != null;
+	const t = useTranslate();
 
 	const [loading, setLoading] = useState(false);
 	const [testingConnection, setTestingConnection] = useState(false);
@@ -224,26 +226,30 @@ export const ConnectionModal = ({
 
 		if ('error' in res && res.error) {
 			setIsConnectionTested(false);
-			setAlert(res.message ?? 'Connection test failed.');
+			setAlert(res.message ?? t('settingsConnections.connectionTestFailed'));
 			return;
 		}
 
 		if (!('success' in res)) {
 			setIsConnectionTested(false);
-			setAlert('Connection test failed.');
+			setAlert(t('settingsConnections.connectionTestFailed'));
 			return;
 		}
 
 		setIsConnectionTested(true);
-		setTestSuccessMessage('Connection successful.');
+		setTestSuccessMessage(t('settingsConnections.connectionSuccess'));
 		// The test response carries the connection's schemas — feed the picker.
 		setAvailableSchemas(res.schemas);
 		setAlert(null);
-	}, [buildConnection, connection]);
+	}, [buildConnection, connection, t]);
 
 	const handleSubmit = useCallback(async (): Promise<void> => {
 		if (!isConnectionTested) {
-			setAlert(`Connection must be tested before ${editing ? 'saving' : 'creating'}.`);
+			setAlert(
+				editing
+					? t('settingsConnections.testBeforeSave')
+					: t('settingsConnections.testBeforeCreate'),
+			);
 			return;
 		}
 
@@ -257,12 +263,17 @@ export const ConnectionModal = ({
 		setLoading(false);
 
 		if ('error' in res && res.error) {
-			setAlert(res.message ?? `Failed to ${editing ? 'update' : 'create'} the connection.`);
+			setAlert(
+				res.message ??
+					(editing
+						? t('settingsConnections.failedToUpdateConnection')
+						: t('settingsConnections.failedToCreateConnection')),
+			);
 			return;
 		}
 
 		onConfirm();
-	}, [buildConnection, connection, editing, isConnectionTested, onConfirm]);
+	}, [buildConnection, connection, editing, isConnectionTested, onConfirm, t]);
 
 	const renderStepContent = (step: number) => {
 		switch (steps[step]) {
@@ -288,7 +299,7 @@ export const ConnectionModal = ({
 				return (
 					<div className="flex flex-col gap-2">
 						<p className="px-2 text-xs text-secondary dark:text-zinc-400">
-							Leave empty to ingest all schemas.
+							{t('settingsConnections.leaveEmptyToIngestAll')}
 						</p>
 						<ConnectionSelectDataStep
 							availableDatabases={availableSchemas}
@@ -304,13 +315,15 @@ export const ConnectionModal = ({
 
 	const footerActions: StepperFooterAction[] = useMemo(() => {
 		if (onTypeStep) {
-			return [{ label: 'Cancel', onClick: onCancel, variant: 'outline' }];
+			return [
+				{ label: t('settingsConnections.cancel'), onClick: onCancel, variant: 'outline' },
+			];
 		}
 
 		const actions: StepperFooterAction[] = [
 			activeStep === 0
-				? { label: 'Cancel', onClick: onCancel, variant: 'outline' }
-				: { label: 'Back', onClick: handleBack, variant: 'outline' },
+				? { label: t('settingsConnections.cancel'), onClick: onCancel, variant: 'outline' }
+				: { label: t('settingsConnections.back'), onClick: handleBack, variant: 'outline' },
 		];
 
 		const isLastStep = activeStep === steps.length - 1;
@@ -320,14 +333,21 @@ export const ConnectionModal = ({
 		actions.push(
 			isLastStep
 				? {
-						label: editing ? 'Save' : 'Create',
+						label: editing
+							? t('settingsConnections.save')
+							: t('settingsConnections.create'),
 						onClick: () => {
 							void handleSubmit();
 						},
 						disabled: blocked,
 						loading,
 					}
-				: { label: 'Next', onClick: handleNext, disabled: blocked, loading },
+				: {
+						label: t('settingsConnections.next'),
+						onClick: handleNext,
+						disabled: blocked,
+						loading,
+					},
 		);
 
 		return actions;
@@ -344,13 +364,18 @@ export const ConnectionModal = ({
 		onTypeStep,
 		steps.length,
 		testingConnection,
+		t,
 	]);
 
 	return (
 		<ModalWithSteps
 			open={open}
 			onClose={onCancel}
-			title={editing ? `Edit ${connection.database_name}` : 'Create New Connection'}
+			title={
+				editing
+					? t('settingsConnections.editTitle', { name: connection.database_name })
+					: t('settingsConnections.createTitle')
+			}
 			steps={steps}
 			activeStep={activeStep}
 			onActiveStepChange={setActiveStep}

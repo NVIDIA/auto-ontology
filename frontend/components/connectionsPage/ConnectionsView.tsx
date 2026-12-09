@@ -203,9 +203,7 @@ export const ConnectionsView = () => {
 				title={t('settingsConnections.removeConnection')}
 				message={
 					deletingConnection ? (
-						<>
-							{t('settingsConnections.removeConfirm', { name: deletingConnection })}
-						</>
+						<>{t('settingsConnections.removeConfirm', { name: deletingConnection })}</>
 					) : null
 				}
 				confirmLabel={t('settingsConnections.remove')}
