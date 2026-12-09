@@ -63,7 +63,9 @@ def get_schemas(database_name: str | None = None) -> dict:
         return get_schemas_by_ids(schemas_ids)
 
     scoped_ids = fetch_schema_ids_for_database(database_name)
-    return get_schemas_by_ids(scoped_ids)
+    # The loader treats an empty list as every schema. An unpublished or
+    # empty named source has no visible tables of its own.
+    return get_schemas_by_ids(scoped_ids) if scoped_ids else {}
 
 
 def validate_sql(sql: str, dialects: list[str], schemas: dict) -> Any:

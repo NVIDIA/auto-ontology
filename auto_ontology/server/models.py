@@ -682,6 +682,9 @@ class ColumnAttribute(ApiModel):
     table_id: str | None = None
     sample_values: list[str] | None = None
     certified: bool | None = None
+    review_status: Literal["pending", "untracked", "current", "incompatible"] | None = (
+        None
+    )
     zones: list[ZoneChip] | None = None
     tags: list[TagChip] | None = None
     primary_column: ColumnRef | None = None

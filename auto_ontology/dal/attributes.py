@@ -36,8 +36,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.column_attribute_reviews import review_status, with_review
 from auto_ontology.dal.datasources import fetch_col_table_contexts
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
+from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
@@ -234,7 +236,7 @@ def update_column_attribute(
             s.column_attribute.c.description,
             s.column_attribute.c.term_name,
             s.column_attribute.c.source_column,
-            s.column_attribute.c.certified,
+            review_status().label("review_status"),
             s.catalog_column.c.id.label("column_id"),
             s.catalog_column.c.description.label("column_description"),
             s.catalog_column.c.sample_values,
@@ -244,9 +246,11 @@ def update_column_attribute(
             s.catalog_database.c.name.label("database_name"),
         )
         .select_from(
-            s.column_attribute.join(
-                s.column_attribute__term,
-                s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
+            with_review(
+                s.column_attribute.join(
+                    s.column_attribute__term,
+                    s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
+                )
             )
             .join(s.term, s.term.c.id == s.column_attribute__term.c.term_id)
             .outerjoin(
@@ -272,7 +276,9 @@ def update_column_attribute(
         .order_by(s.catalog_column.c.id)
         .limit(1)
     )
-    return dict(rows[0]) if rows else None
+    if not rows:
+        return None
+    return {**rows[0], "certified": rows[0]["review_status"] in CERTIFIED_STATUSES}
 
 
 def find_column_attribute_by_column_id(column_id: str) -> str | None:
