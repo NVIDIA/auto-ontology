@@ -332,7 +332,7 @@ export const ImportExportView = () => {
 								<Spinner aria-hidden />
 								<Text
 									variant={TextVariant.Body}
-									text={`${Math.round(exportProgress.value)}%`}
+									text={`Loading ${Math.round(exportProgress.value)}%`}
 								/>
 							</span>
 						) : null}
