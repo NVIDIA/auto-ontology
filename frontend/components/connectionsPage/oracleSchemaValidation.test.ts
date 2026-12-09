@@ -13,6 +13,8 @@ describe('oracleSchemaValidation', () => {
 		expect(findOracleSchemaCaseConflict(['HR', 'hr'])).toEqual(['HR', 'hr']);
 		expect(findOracleSchemaCaseConflict(['HR', '"hr"'])).toEqual(['HR', 'hr']);
 		expect(findOracleSchemaCaseConflict(['SALES', 'hr', 'HR'])).toEqual(['HR', 'hr']);
+		expect(findOracleSchemaCaseConflict(['Σ', 'ς'])).toEqual(['Σ', 'ς']);
+		expect(findOracleSchemaCaseConflict(['ß', 'SS'])).toEqual(['SS', 'ß']);
 
 		const message = oracleSchemaConflictMessage(['HR', 'hr']);
 		expect(message).toContain('"HR"');
@@ -24,6 +26,8 @@ describe('oracleSchemaValidation', () => {
 		expect(findOracleSchemaCaseConflict(['HR'])).toBeNull();
 		expect(findOracleSchemaCaseConflict(['hr'])).toBeNull();
 		expect(findOracleSchemaCaseConflict(['"hr"'])).toBeNull();
+		expect(findOracleSchemaCaseConflict(['Σ'])).toBeNull();
+		expect(findOracleSchemaCaseConflict(['ς'])).toBeNull();
 		expect(oracleSchemaConflictMessage(['HR'])).toBeNull();
 		expect(oracleSchemaConflictMessage(['hr'])).toBeNull();
 	});

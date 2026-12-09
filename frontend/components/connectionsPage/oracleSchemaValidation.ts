@@ -11,6 +11,12 @@ const normalizeOracleSchemaName = (raw: string): string => {
 };
 
 /**
+ * Match Python's `str.casefold()` for Unicode case-folding pairs where
+ * `toLowerCase()` alone diverges (e.g. `Σ` vs `ς`, `ß` vs `SS`).
+ */
+const caseFold = (value: string): string => value.toLowerCase().toUpperCase().toLowerCase();
+
+/**
  * Return the first pair of Oracle schema names that differ only in case, or
  * `null` when the selection has no case collision.
  *
@@ -25,14 +31,14 @@ export const findOracleSchemaCaseConflict = (
 		new Set(schemas.map(normalizeOracleSchemaName).filter((name) => name.length > 0)),
 	).sort();
 
-	const byLower = new Map<string, string>();
+	const byFolded = new Map<string, string>();
 	for (const name of unique) {
-		const key = name.toLowerCase();
-		const existing = byLower.get(key);
+		const key = caseFold(name);
+		const existing = byFolded.get(key);
 		if (existing != null && existing !== name) {
 			return [existing, name];
 		}
-		byLower.set(key, name);
+		byFolded.set(key, name);
 	}
 	return null;
 };

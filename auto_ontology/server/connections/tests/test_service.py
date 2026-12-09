@@ -635,18 +635,6 @@ def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     assert tested["password"] == stored["password"]
 
 
-def _oracle_connection(**extra: object) -> dict[str, object]:
-    return {
-        "type": "oracle",
-        "host": "oracle.example.com",
-        "port": "1521",
-        "user": "app_user",
-        "password": "secret",
-        "database": "ORCLPDB1",
-        **extra,
-    }
-
-
 @pytest.mark.parametrize("editing", [False, True])
 @pytest.mark.parametrize("schemas", [["HR", "hr"], ["HR", '"hr"']])
 def test_oracle_case_colliding_schemas_are_rejected_before_saving(
@@ -666,7 +654,7 @@ def test_oracle_case_colliding_schemas_are_rejected_before_saving(
         with pytest.raises(ValueError, match="differ only in case"):
             if editing:
                 service.update_connection(
-                    database_name="ORCLPDB1", connection=connection
+                    database_name="database", connection=connection
                 )
             else:
                 service.create_connection(connection=connection)
@@ -677,7 +665,7 @@ def test_oracle_case_colliding_schemas_are_rejected_before_saving(
 
 
 @pytest.mark.parametrize("editing", [False, True])
-@pytest.mark.parametrize("schemas", [["HR"], ["hr"], ['"hr"']])
+@pytest.mark.parametrize("schemas", [["HR"], ["hr"], ['"hr"'], ["HR", '"hr "']])
 def test_oracle_individual_schema_selection_is_allowed(
     editing: bool,
     schemas: list[str],
@@ -692,7 +680,7 @@ def test_oracle_individual_schema_selection_is_allowed(
         patch.object(service, "trigger_ingest") as trigger_ingest,
     ):
         if editing:
-            service.update_connection(database_name="ORCLPDB1", connection=connection)
+            service.update_connection(database_name="database", connection=connection)
         else:
             service.create_connection(connection=connection)
 

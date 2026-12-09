@@ -263,14 +263,17 @@ def validate_oracle_schemas(
     The catalog keys schemas case-insensitively, so ``HR`` and ``"hr"``
     would land on one key and one of them would vanish from the ingest.
     """
-    normalized: set[str] = set()
-    for raw in schemas or ():
-        name = raw.strip()
-        if not name:
-            continue
-        if unquote and len(name) > 2 and name.startswith('"') and name.endswith('"'):
-            name = name[1:-1]
-        normalized.add(name)
+    if unquote:
+        normalized: set[str] = set()
+        for raw in schemas or ():
+            name = raw.strip()
+            if not name:
+                continue
+            if len(name) > 2 and name.startswith('"') and name.endswith('"'):
+                name = name[1:-1]
+            normalized.add(name)
+    else:
+        normalized = {name for name in (schemas or ()) if name}
 
     by_key: dict[str, str] = {}
     for name in sorted(normalized):
