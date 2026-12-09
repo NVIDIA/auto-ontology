@@ -1619,3 +1619,327 @@ def test_the_flag_lets_a_column_show_its_attribute_description(
 
     assert "[certified] [attribute] Lifecycle stage of the customer." in text
     assert "Account status code." not in text
+
+
+# ----------------------------------------------------------------------
+# Partition columns
+# ----------------------------------------------------------------------
+
+EVENTS = {
+    "id": "t-events",
+    "name": "events",
+    "schema_name": "web",
+    "database_name": "shop",
+    "description": "One row per page view",
+    "pk": ["event_id"],
+    "partition_columns": ["event_day"],
+    "columns": [
+        {"name": "event_id", "data_type": "INT"},
+        {"name": "page", "data_type": "TEXT", "description": "Page shown"},
+        {"name": "visitor", "data_type": "INT"},
+        {"name": "event_day", "data_type": "DATE", "description": "Day of the view"},
+        {"name": "event_hour", "data_type": "INT"},
+    ],
+}
+NOTE_ONE = (
+    " [partition column: event_day — filter on it only when the question bounds "
+    "this column's own values; never invent a filter or guess a value]"
+)
+NOTE_TWO = (
+    " [partition columns: event_day, event_hour — filter on one only when the "
+    "question bounds that column's own values; never invent a filter or guess a "
+    "value]"
+)
+
+
+def test_a_full_block_states_the_partition_column_before_the_description() -> None:
+    text = tool._table_block(EVENTS, set(), False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT — Page shown",
+        "  visitor INT",
+        "  event_day DATE — partition column; Day of the view",
+        "  event_hour INT",
+    ]
+
+
+def test_several_partition_columns_are_all_listed_and_marked() -> None:
+    table = {**EVENTS, "partition_columns": ["event_day", "event_hour"]}
+
+    text = tool._table_block(table, set(), False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_TWO} — One row per page view",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT — Page shown",
+        "  visitor INT",
+        "  event_day DATE — partition column; Day of the view",
+        "  event_hour INT — partition column",
+    ]
+
+
+def test_the_note_stands_alone_when_the_table_has_no_description() -> None:
+    table = {**EVENTS, "description": None}
+
+    assert tool._table_block(table, set(), False).splitlines()[0] == (
+        f"TABLE web.events{NOTE_ONE}"
+    )
+
+
+def test_the_note_is_not_clipped_with_a_long_description() -> None:
+    table = {**EVENTS, "description": "word " * 100}
+
+    header = tool._table_block(table, set(), False).splitlines()[0]
+
+    assert header.startswith(f"TABLE web.events{NOTE_ONE} — word word")
+    assert header.endswith("…")
+
+
+def test_a_matched_partition_column_carries_both_marks() -> None:
+    text = tool._table_block(EVENTS, {"event_day"}, False)
+
+    assert (
+        "  event_day DATE ← matches the query — partition column; Day of the view"
+        in text.splitlines()
+    )
+
+
+def test_partition_names_match_columns_whatever_their_case() -> None:
+    table = {**EVENTS, "partition_columns": ["EVENT_DAY"]}
+
+    text = tool._table_block(table, set(), False)
+
+    assert "  event_day DATE — partition column; Day of the view" in text.splitlines()
+
+
+def test_a_shortened_block_states_and_keeps_the_partition_column() -> None:
+    text = tool._short_table_block(EVENTS, set())
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view (shortened to fit)",
+        "  event_id INT PRIMARY KEY",
+        "  event_day DATE",
+        "  … 3 more columns not shown; retrieve web.events to see all of them",
+    ]
+
+
+def test_an_earlier_shown_block_states_the_partition_column() -> None:
+    text = tool._table_block(EVENTS, {"event_day", "page"}, True)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view "
+        "(shown earlier; matched columns only)",
+        "  page TEXT — Page shown",
+        "  event_day DATE — partition column; Day of the view",
+    ]
+
+
+def test_a_wide_table_shows_its_partition_column_like_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+
+    text = tool._table_block(EVENTS, {"visitor"}, False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view",
+        "  visitor INT ← matches the query",
+        "  event_id INT PRIMARY KEY",
+        "  event_day DATE — partition column; Day of the view",
+        "  … 2 more columns not shown; retrieve with a narrower query to see them",
+    ]
+
+
+def test_a_partition_column_keeps_its_place_when_the_matches_fill_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two matches and a cap of three leave one place; the key does not take it."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+
+    text = tool._table_block(EVENTS, {"page", "visitor"}, False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view",
+        "  page TEXT ← matches the query — Page shown",
+        "  visitor INT ← matches the query",
+        "  event_day DATE — partition column; Day of the view",
+        "  … 2 more columns not shown; retrieve with a narrower query to see them",
+    ]
+
+
+def test_the_partition_columns_are_kept_before_the_cap_is_filled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+    table = {**EVENTS, "partition_columns": ["event_day", "event_hour"]}
+
+    text = tool._table_block(table, {"page", "visitor"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["page", "event_day", "event_hour"]
+
+
+def test_a_wide_table_without_the_field_hides_that_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+    table = {**EVENTS, "partition_columns": None}
+
+    text = tool._table_block(table, {"visitor"}, False)
+
+    assert text.splitlines() == [
+        "TABLE web.events — One row per page view",
+        "  visitor INT ← matches the query",
+        "  event_id INT PRIMARY KEY",
+        "  … 3 more columns not shown; retrieve with a narrower query to see them",
+    ]
+
+
+@pytest.mark.parametrize(
+    "unset",
+    [{}, {"partition_columns": None}, {"partition_columns": []}],
+    ids=["no field", "not settled", "not partitioned"],
+)
+def test_a_table_without_partition_columns_renders_as_before(unset: dict) -> None:
+    table = {
+        key: value for key, value in EVENTS.items() if key != "partition_columns"
+    } | unset
+
+    assert tool._table_block(table, {"page"}, False).splitlines() == [
+        "TABLE web.events — One row per page view",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT ← matches the query — Page shown",
+        "  visitor INT",
+        "  event_day DATE — Day of the view",
+        "  event_hour INT",
+    ]
+    assert tool._short_table_block(table, {"page"}).splitlines() == [
+        "TABLE web.events — One row per page view (shortened to fit)",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT ← matches the query",
+        "  … 3 more columns not shown; retrieve web.events to see all of them",
+    ]
+    assert tool._table_block(table, {"page"}, True).splitlines() == [
+        "TABLE web.events — One row per page view (shown earlier; matched columns only)",
+        "  page TEXT — Page shown",
+    ]
+
+
+@pytest.mark.parametrize("stored", ["event_day", 7, {"event_day": True}])
+def test_a_field_that_is_not_a_list_is_not_rendered(stored: object) -> None:
+    table = {**EVENTS, "partition_columns": stored}
+
+    assert "partition" not in tool._table_block(table, set(), False)
+
+
+@pytest.mark.parametrize(
+    "stored", [["gone_col"], ["gone_col", "also_gone"]], ids=["one", "two"]
+)
+def test_a_stored_name_that_is_no_longer_a_column_is_not_rendered(
+    stored: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record can be older than the columns, which are current."""
+    stale = {**EVENTS, "partition_columns": stored}
+    plain = {key: value for key, value in EVENTS.items() if key != "partition_columns"}
+
+    for matched in (set(), {"page"}, {"gone_col"}):
+        assert tool._table_block(stale, matched, False) == tool._table_block(
+            plain, matched, False
+        )
+        assert tool._short_table_block(stale, matched) == tool._short_table_block(
+            plain, matched
+        )
+        assert tool._table_block(stale, matched, True) == tool._table_block(
+            plain, matched, True
+        )
+
+    # Nor does it take a place among the columns of a wide table.
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+    assert tool._table_block(stale, {"visitor"}, False) == tool._table_block(
+        plain, {"visitor"}, False
+    )
+
+
+def test_of_two_stored_names_the_one_still_a_column_is_rendered() -> None:
+    table = {**EVENTS, "partition_columns": ["gone_col", "event_hour"]}
+
+    assert tool._table_block(table, set(), False).splitlines()[0] == (
+        "TABLE web.events [partition column: event_hour — filter on it only when "
+        "the question bounds this column's own values; never invent a filter or "
+        "guess a value] — One row per page view"
+    )
+
+
+def test_a_table_given_without_columns_states_no_partition_column() -> None:
+    table = {**EVENTS, "columns": []}
+
+    assert tool._table_block(table, set(), False) == (
+        "TABLE web.events — One row per page view"
+    )
+
+
+def test_retrieve_renders_the_partition_column_of_a_found_table(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(TABLES, "t-orders", {**ORDERS, "partition_columns": ["amount"]})
+    ctx = _ctx()
+
+    first = tool.retrieve(ctx, "how is revenue calculated")
+    again = tool.retrieve(ctx, "order amount")
+
+    note = (
+        "[partition column: amount — filter on it only when the question bounds "
+        "this column's own values; never invent a filter or guess a value]"
+    )
+    assert f"TABLE sales.orders {note} — One row per order" in first
+    assert "  amount REAL — partition column" in first.splitlines()
+    assert (
+        f"TABLE sales.orders {note} — One row per order "
+        "(shown earlier; matched columns only)\n"
+        "  amount REAL — partition column"
+    ) in again
+
+
+def test_retrieve_is_unchanged_for_tables_without_the_field(calls: dict) -> None:
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert "partition" not in text
+    assert (
+        "TABLE sales.orders — One row per order\n  order_id INT PRIMARY KEY\n" in text
+    )
+
+
+def test_a_partition_column_flagged_not_useful_is_still_shown(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flag drops a column from the table, but not one the table line names."""
+    flagged = {"name": "load_day", "data_type": "DATE", "is_not_useful": True}
+    other = {"name": "rtype", "data_type": "TEXT", "is_not_useful": True}
+    customers = {
+        **CUSTOMERS,
+        "partition_columns": ["load_day"],
+        "columns": [*CUSTOMERS["columns"], flagged, other],
+    }
+    monkeypatch.setattr(
+        tool,
+        "fetch_tables_by_ids",
+        lambda ids: [customers for i in ids if i == customers["id"]],
+    )
+    ctx = _ctx()
+
+    text = tool.retrieve(ctx, "customer status")
+
+    assert (
+        "TABLE crm.customers [partition column: load_day — filter on it only when "
+        "the question bounds this column's own values; never invent a filter or "
+        "guess a value]"
+    ) in text
+    assert "  load_day DATE — partition column" in text.splitlines()
+    assert "rtype" not in text
+    assert [c["name"] for c in ctx.seen_tables["t-customers"]["columns"]] == [
+        "customer_id",
+        "status",
+        "load_day",
+    ]
