@@ -266,8 +266,9 @@ _DEFERRAL = re.compile(
     re.IGNORECASE,
 )
 
-# The delegation markers, shared by _DELEGATION and _DELEGATED_CANDIDATE
-# so the two cannot drift apart.
+# The delegation markers, shared by _DELEGATION and the delegated-
+# candidate fence in _without_delegated_candidates, so they cannot
+# drift apart.
 _DELEGATION_MARKERS = (
     r"you\s+(?:decide|choose|pick|select)"
     r"|up\s+to\s+you"
@@ -284,11 +285,6 @@ _DELEGATION = re.compile(
     re.IGNORECASE,
 )
 
-# A sentence ends at a full stop, "!" or "?" — except a stop inside a
-# decimal ("0.95"), which is part of the number. The delegated-candidate
-# fence uses this so a decimal inside a candidate does not cut it short.
-_SENTENCE_END = r"(?:[^.!?]|\.(?=\d))*"
-
 # A candidate inside a delegation ("You decide whether output should be
 # area × irradiance × efficiency") is a proposal the user handed over, not
 # a calculation they asserted — its arithmetic must not count as
@@ -301,19 +297,54 @@ _SENTENCE_END = r"(?:[^.!?]|\.(?=\d))*"
 # alone. A candidate written in reverse order ("Whether output should be
 # area × efficiency is up to you.") has no marker before "whether" and is
 # not fenced — known limitation.
-_DELEGATED_CANDIDATE = re.compile(
-    rf"\b(?:{_DELEGATION_MARKERS})\b{_SENTENCE_END}?\b(?:whether|if)\b{_SENTENCE_END}",
-    re.IGNORECASE,
-)
+_WHETHER_OR_IF = re.compile(r"\b(?:whether|if)\b", re.IGNORECASE)
+
+
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) spans of *text*'s sentences, end past the final
+    punctuation. A '.' followed by a digit is a decimal point, not a
+    sentence end — so a decimal inside a delegated candidate ("0.95")
+    does not cut its sentence short.
+    """
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for i, ch in enumerate(text):
+        if ch in ".!?" and not (
+            ch == "." and i + 1 < len(text) and text[i + 1].isdigit()
+        ):
+            spans.append((start, i + 1))
+            start = i + 1
+    if start < len(text):
+        spans.append((start, len(text)))
+    return spans
 
 
 def _without_delegated_candidates(answer: str) -> str:
     """The answer with any delegated-candidate clause removed.
 
-    Only the clause the user handed over is removed; the rest of the answer
-    keeps its evidence value (see _DELEGATED_CANDIDATE).
+    Only the clause the user handed over is removed; the rest of the
+    answer keeps its evidence value (see the fence note above).
+
+    The fence is applied sentence by sentence in one pass: a sentence
+    whose first delegation marker is followed by "whether"/"if" loses
+    everything from that marker to its end (its final punctuation
+    stays, as it did under the old regex). The old single regex scanned
+    the remainder of the answer from every marker, so an answer of
+    nothing but markers ("You decide " * 4000) took quadratic time;
+    here each sentence is scanned a constant number of times, so the
+    cost stays linear in the answer's length.
     """
-    return _DELEGATED_CANDIDATE.sub("", answer)
+    parts: list[str] = []
+    for start, end in _sentence_spans(answer):
+        sentence = answer[start:end]
+        marker = _DELEGATION.search(sentence)
+        if marker and _WHETHER_OR_IF.search(sentence, marker.end()):
+            body_end = end - 1 if sentence[-1:] in ".!?" else end
+            parts.append(answer[start : start + marker.start()])
+            parts.append(answer[body_end:end])
+        else:
+            parts.append(sentence)
+    return "".join(parts)
 
 
 def _after_last_question(answer: str) -> str:
@@ -372,6 +403,242 @@ def _term_mentioned(term: str, text: str) -> bool:
         return False
     present = words & set(re.findall(r"[a-z0-9]+", text.lower()))
     return len(present) >= min(2, len(words))
+
+
+# Words that describe a gap's state rather than the part it is missing —
+# they appear in missing descriptions ("exact calculation unspecified",
+# "user referred to an unnamed standard") whatever the gap is about, so
+# they cannot tie an exchange to the missing part.
+_MISSING_STATE_WORDS = frozenset(
+    {
+        "exact",
+        "specification",
+        "unspecified",
+        "missing",
+        "still",
+        "user",
+        "referred",
+        "unnamed",
+        "standard",
+        "calculated",
+        "calculating",
+        "computed",
+        "computing",
+        "derived",
+        "deriving",
+        "included",
+        "include",
+        "including",
+        "required",
+        "needed",
+        "known",
+        "provided",
+        "specified",
+        "considered",
+        "applied",
+        "handled",
+        "unclear",
+        "unknown",
+    }
+)
+
+# English stopwords plus generic phrasing words: question words,
+# pronouns, auxiliaries, prepositions, conjunctions and light verbs a
+# missing description is phrased with ("which named standard defines
+# it", "whether losses are included", "which constant to use for each
+# panel"), and domain phrasing ("value", "number", "named", "defined",
+# "based", "given", "shown", "apply") that names no part either. They
+# appear in exchanges about anything at all, so they cannot tie an
+# exchange to the missing part.
+_MISSING_FUNCTION_WORDS = frozenset(
+    {
+        "about",
+        "above",
+        "across",
+        "after",
+        "again",
+        "against",
+        "all",
+        "also",
+        "any",
+        "are",
+        "because",
+        "been",
+        "before",
+        "being",
+        "below",
+        "between",
+        "both",
+        "can",
+        "could",
+        "did",
+        "does",
+        "doing",
+        "down",
+        "during",
+        "each",
+        "every",
+        "few",
+        "for",
+        "from",
+        "further",
+        "had",
+        "has",
+        "have",
+        "having",
+        "her",
+        "here",
+        "hers",
+        "herself",
+        "him",
+        "himself",
+        "his",
+        "how",
+        "into",
+        "its",
+        "itself",
+        "just",
+        "many",
+        "may",
+        "might",
+        "more",
+        "most",
+        "much",
+        "must",
+        "named",
+        "defines",
+        "defined",
+        "based",
+        "given",
+        "shown",
+        "not",
+        "now",
+        "off",
+        "once",
+        "only",
+        "other",
+        "our",
+        "ours",
+        "ourselves",
+        "out",
+        "over",
+        "own",
+        "per",
+        "same",
+        "shall",
+        "she",
+        "should",
+        "some",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "they",
+        "theirs",
+        "them",
+        "themselves",
+        "then",
+        "there",
+        "these",
+        "this",
+        "those",
+        "through",
+        "too",
+        "under",
+        "until",
+        "upon",
+        "use",
+        "used",
+        "using",
+        "value",
+        "values",
+        "number",
+        "numbers",
+        "applies",
+        "apply",
+        "very",
+        "via",
+        "was",
+        "were",
+        "what",
+        "whatever",
+        "when",
+        "where",
+        "whether",
+        "which",
+        "while",
+        "who",
+        "whom",
+        "whose",
+        "why",
+        "will",
+        "with",
+        "without",
+        "within",
+        "would",
+        "yet",
+        "you",
+        "your",
+        "yours",
+        "yourself",
+        "yourselves",
+    }
+)
+
+
+def _missing_part_mentioned(
+    term: str, missing: str, text: str, other_words: set[str]
+) -> bool:
+    """Whether the question addresses the part this gap is missing.
+
+    A clarification question asks about the part that is actually missing
+    (an operation, a constant, a governing definition), so an answer that
+    settles that part settles it for the parent gap even when the exchange
+    never names the gap's term: "How many hours per year should we use?" /
+    "Use 8,760 hours." supplies the annual operating hours a solar-panel
+    formula gap is missing, though neither text mentions solar, panel or
+    output.
+
+    The tie has to be distinctive, so only a content word of the missing
+    description counts — not a state word ("unspecified", "exact", ...),
+    not a question or function word ("which", "use", ...), not one of
+    the gap's own term words (the term path sets its own bar for those,
+    see _term_mentioned), and not a word another dropped gap's term or
+    missing description also uses: when two gaps are missing an
+    hours-like part, an exchange that settles "hours" for both
+    descriptions equally and names neither gap's distinctive part is
+    ambiguous, and resolves neither.
+
+    *text* is the clarification question, not the whole exchange: the
+    question is what targets the missing part, while the answer only
+    supplies its value — so a word that appears solely in an answer
+    ("Use the operating hours." to a question about something else)
+    cannot create the association.
+    """
+    words = (
+        _significant_words(missing)
+        - _MISSING_STATE_WORDS
+        - _MISSING_FUNCTION_WORDS
+        - _significant_words(term)
+        - other_words
+    )
+    if not words:
+        return False
+    present = words & set(re.findall(r"[a-z0-9]+", text.lower()))
+    return bool(present)
+
+
+def _other_dropped_words(dropped: list[tuple[str, str]], index: int) -> set[str]:
+    """Significant words of the OTHER dropped gaps' terms and missing
+    descriptions — the words a missing-part association for the gap at
+    *index* must not rely on (see _missing_part_mentioned)."""
+    words: set[str] = set()
+    for i, (term, missing) in enumerate(dropped):
+        if i != index:
+            words |= _significant_words(term)
+            words |= _significant_words(missing)
+    return words
 
 
 def _terms_match(dropped_term: str, surviving_term: str) -> bool:
@@ -472,15 +739,20 @@ def _delegation_covers(term: str, last_turn: dict) -> bool:
 
     A delegation about something else ("you decide the sort order") must not
     close a formula gap, so the exchange (question + answer) has to be about
-    the gap's term, with the same overlap the KB path requires (see
-    _term_mentioned) — one shared generic word is not enough ("Which output
-    columns should be shown?" / "Up to you" delegates nothing about a
-    formula). A negated delegation delegates nothing either: "It's not up to
-    you" is the opposite of delegating. Neither does a hedged or deferred
-    one: "Maybe it's up to you; let me check." floats the choice without
-    settling it and promises an answer later, so the hedge and deferral
-    controls apply here just as they do on the confirmation paths — only an
-    unqualified "You decide." delegates.
+    the gap's term — and it has to name the term in full, a stricter tie
+    than the confirmation paths use (see _term_mentioned). A delegation
+    closes a gap with no confirmation at all, and gaps from one question
+    share domain words: "solar panel output formula" and "solar panel
+    efficiency" both overlap an exchange about the output formula in two
+    words, so the looser overlap would let one delegation close both.
+    Only the gap the exchange actually names is delegated; failing closed
+    costs one more clarifying question. A negated delegation delegates
+    nothing either: "It's not up to you" is the opposite of delegating.
+    Neither does a hedged or deferred one: "Maybe it's up to you; let me
+    check." floats the choice without settling it and promises an answer
+    later, so the hedge and deferral controls apply here just as they do
+    on the confirmation paths — only an unqualified "You decide."
+    delegates.
     """
     answer = str(last_turn.get("a") or "")
     if _NEGATION.search(answer):
@@ -489,13 +761,15 @@ def _delegation_covers(term: str, last_turn: dict) -> bool:
         return False
     if not _DELEGATION.search(answer):
         return False
-    if not _significant_words(term):
+    words = _significant_words(term)
+    if not words:
         # A generic-only term ("total rate") cannot be tied to the exchange
         # at all — fail closed like every other path instead of letting any
         # delegation cover it.
         return False
     context = f"{last_turn.get('q') or ''} {answer}"
-    return _term_mentioned(term, context)
+    present = words & set(re.findall(r"[a-z0-9]+", context.lower()))
+    return present == words
 
 
 def _kb_evidence_for(term: str, relevant_knowledge: str) -> bool:
@@ -521,7 +795,11 @@ def _kb_evidence_for(term: str, relevant_knowledge: str) -> bool:
 
 
 def _gap_has_confirmation_evidence(
-    term: str, last_turn: dict, relevant_knowledge: str
+    term: str,
+    missing: str,
+    last_turn: dict,
+    relevant_knowledge: str,
+    other_words: set[str],
 ) -> bool:
     """Whether this turn confirms the calculation for one specific gap.
 
@@ -533,11 +811,16 @@ def _gap_has_confirmation_evidence(
 
     Answer-derived evidence is evaluated at turn level — the answer rarely
     says which gap it settles — so it counts only for a gap the exchange
-    (question + answer) is actually about (see _term_mentioned), regardless
-    of how many gaps are open. With one gap left, a constant-only answer to
-    another question ("Use 3 columns." to an output-column question) must
-    not resolve a formula gap it never mentions; the same answer cannot
-    remove that gap when another gap is open either.
+    (question + answer) is actually about, regardless of how many gaps are
+    open. "About" means the exchange names the gap's term (see
+    _term_mentioned) or the question addresses the part the gap is
+    missing (see _missing_part_mentioned): a clarification may ask only
+    about that part ("How many hours per year should we use?"), and its
+    answer settles the part for the parent gap. With one gap left, a
+    constant-only answer to another question ("Use 3 columns." to an
+    output-column question) must not resolve a formula gap whose term
+    and missing part it never mentions; the same answer cannot remove
+    that gap when another gap is open either.
     """
     answer = str(last_turn.get("a") or "")
     answer_evidence = bool(
@@ -547,16 +830,22 @@ def _gap_has_confirmation_evidence(
     )
     if answer_evidence:
         context = f"{last_turn.get('q') or ''} {answer}"
-        answer_evidence = _term_mentioned(term, context)
+        answer_evidence = _term_mentioned(term, context) or _missing_part_mentioned(
+            term, missing, str(last_turn.get("q") or ""), other_words
+        )
     return answer_evidence or _kb_evidence_for(term, relevant_knowledge)
 
 
 def _gap_has_resolution_evidence(
-    term: str, last_turn: dict, relevant_knowledge: str
+    term: str,
+    missing: str,
+    last_turn: dict,
+    relevant_knowledge: str,
+    other_words: set[str],
 ) -> bool:
     """Whether a dropped gap may stay dropped: confirmed, or delegated."""
     return _gap_has_confirmation_evidence(
-        term, last_turn, relevant_knowledge
+        term, missing, last_turn, relevant_knowledge, other_words
     ) or _delegation_covers(term, last_turn)
 
 
@@ -629,8 +918,14 @@ def _restore_unevidenced_drops(
         return gaps
     restored = [
         gap
-        for gap in dropped
-        if not _gap_has_resolution_evidence(gap[0], last_turn, relevant_knowledge)
+        for i, gap in enumerate(dropped)
+        if not _gap_has_resolution_evidence(
+            gap[0],
+            gap[1],
+            last_turn,
+            relevant_knowledge,
+            _other_dropped_words(dropped, i),
+        )
     ]
     if not restored:
         return gaps
@@ -659,9 +954,15 @@ def find_delegated_drops(
     dropped = _dropped_gaps(gaps, current_gaps)
     return [
         gap
-        for gap in dropped
+        for i, gap in enumerate(dropped)
         if _delegation_covers(gap[0], last_turn)
-        and not _gap_has_confirmation_evidence(gap[0], last_turn, relevant_knowledge)
+        and not _gap_has_confirmation_evidence(
+            gap[0],
+            gap[1],
+            last_turn,
+            relevant_knowledge,
+            _other_dropped_words(dropped, i),
+        )
     ]
 
 

@@ -12,12 +12,14 @@ The stub LLM below returns the COMPLETE verdict the issue's replays produced
 resolution standard, not a live model's behaviour.
 """
 
+import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 from auto_ontology.retrieval.interactive.completeness import (
     _COMPLETENESS_PROMPT,
     _COMPLETENESS_PROMPT_KB_ONLY,
+    _without_delegated_candidates,
     detect_incomplete_formulas,
     find_delegated_drops,
 )
@@ -344,6 +346,105 @@ def test_single_gap_constant_for_another_question_does_not_resolve_gap() -> None
     assert gaps == [_FORMULA_GAP]
 
 
+def test_targeted_constant_answer_resolves_the_gap_missing_that_part() -> None:
+    """The clarification asked only about the part the formula is
+    missing — annual operating hours — and the answer supplies it. The
+    exchange never names the parent gap's term, but the constant is the
+    missing part of that gap, so the COMPLETE verdict stands."""
+    gap = ("solar panel output formula", "annual operating hours unspecified")
+    gaps = _detect(
+        "Use 8,760 hours.",
+        prior=[gap],
+        last_q="How many hours per year should we use?",
+    )
+    assert gaps == []
+
+
+def test_constant_for_another_part_does_not_resolve_the_gap() -> None:
+    """The same gap (missing its annual operating hours) is not resolved
+    by a constant answering an unrelated output-column question: the
+    exchange addresses neither the gap's term nor its missing part."""
+    gap = ("solar panel output formula", "annual operating hours unspecified")
+    gaps = _detect(
+        "Use 3 columns.",
+        prior=[gap],
+        last_q="Which output columns should be shown?",
+    )
+    assert gaps == [gap]
+
+
+def test_missing_part_generic_words_do_not_associate_an_unrelated_answer() -> None:
+    """A missing description phrased with question words ("which named
+    standard defines it" — the wording the completeness prompt itself
+    suggests) or with one of the gap's own term words must not tie an
+    unrelated constant answer to the gap through that generic word."""
+    for missing, last_q, answer in (
+        (
+            "which named standard defines it",
+            "Which output columns should be shown?",
+            "Use 3 columns.",
+        ),
+        (
+            "how output is normalised",
+            "Which output columns should be shown?",
+            "Use 3 columns.",
+        ),
+        (
+            "which constant to use",
+            "How many decimal places should we show?",
+            "Use 2 decimal places.",
+        ),
+        (
+            "whether losses are included",
+            "Which output columns are shown?",
+            "Use 3 columns.",
+        ),
+        (
+            "which constant to use for each panel",
+            "How many decimal places for each value?",
+            "Use 2 decimal places.",
+        ),
+        (
+            "how output is calculated",
+            "How is the capacity factor calculated?",
+            "Use 2 decimal places.",
+        ),
+        (
+            "whether losses are included",
+            "Which columns should be included?",
+            "Use 3 columns.",
+        ),
+        (
+            "which efficiency factor is required",
+            "Which columns are required?",
+            "Use 3 columns.",
+        ),
+        (
+            "which conversion factor they would apply",
+            "Would they want 2 decimals?",
+            "Use 2 decimal places.",
+        ),
+    ):
+        gap = ("solar panel output formula", missing)
+        gaps = _detect(answer, prior=[gap], last_q=last_q)
+        assert gaps == [gap], missing
+
+
+def test_targeted_constant_does_not_resolve_a_sibling_gap_missing_hours() -> None:
+    """Two gaps are both missing an hours-like part. The exchange settles
+    "hours" for both descriptions equally and names neither gap's
+    distinctive part ("annual" / "period"), so it is ambiguous: neither
+    drop stands."""
+    hours_gap = ("solar panel output formula", "annual operating hours unspecified")
+    period_gap = ("capacity factor", "operating period hours unspecified")
+    gaps = _detect(
+        "Use 8,760 hours.",
+        prior=[hours_gap, period_gap],
+        last_q="How many hours per year should we use?",
+    )
+    assert gaps == [hours_gap, period_gap]
+
+
 def test_divided_into_intervals_is_not_formula_evidence() -> None:
     """Data binned into intervals is a data description, not a division
     the user stated as the calculation."""
@@ -656,6 +757,26 @@ def test_delegation_drops_only_the_gap_it_covers() -> None:
     assert gaps == [_CAPACITY_FACTOR_GAP]
 
 
+def test_delegation_for_one_formula_does_not_delegate_a_sibling() -> None:
+    """Two gaps share domain words ("solar panel ..."). The exchange
+    delegates the output formula, which it names in full; the efficiency
+    gap shares two of its three term words with the exchange but is
+    never named, so the delegation must not close it too."""
+    efficiency = ("solar panel efficiency", "efficiency rule unspecified")
+    turn = {
+        "q": "What formula should be used to calculate solar panel output?",
+        "a": "You decide — your call.",
+    }
+    gaps = _detect(
+        turn["a"],
+        prior=[_FORMULA_GAP, efficiency],
+        last_q=turn["q"],
+    )
+    assert gaps == [efficiency]
+    delegated = find_delegated_drops([], [_FORMULA_GAP, efficiency], turn)
+    assert delegated == [_FORMULA_GAP]
+
+
 def test_delegated_candidate_is_recorded_as_delegated_not_confirmed() -> None:
     """ "You decide whether output should be area × efficiency" hands the
     candidate over — the arithmetic inside the delegation is not a
@@ -693,6 +814,17 @@ def test_independently_confirmed_part_is_not_delegated() -> None:
         },
     )
     assert delegated == []
+
+
+def test_delegated_candidate_fence_is_fast_on_marker_only_answer() -> None:
+    """An answer of nothing but delegation markers has no sentence
+    punctuation and no "whether"/"if", so nothing is fenced — but the
+    scan must stay linear instead of rescanning the remainder from
+    every marker."""
+    answer = "You decide " * 4000
+    start = time.perf_counter()
+    assert _without_delegated_candidates(answer) == answer
+    assert time.perf_counter() - start < 2.0
 
 
 # ── Turn-0 KB scan is not gated by the guard ────────────────────────────────
