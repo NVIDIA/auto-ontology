@@ -228,7 +228,7 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database"))
+    database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
 
