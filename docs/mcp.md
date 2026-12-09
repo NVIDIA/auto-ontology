@@ -248,16 +248,22 @@ empty results.
   embedding generation.
 - **Model import**: loading a hand-authored or exported ontology YAML
   containing `semantic_layer` definitions via `POST /api/model/import` (with
-  semantic compilation disabled). Note that `POST /api/model/import` defaults to
-  `replace=true`, which deletes omitted semantic terms whose tables all lie in a
-  database named by the YAML; pass `replace=false` to import without deleting
-  existing semantics.
+  semantic compilation disabled). `POST /api/model/import` defaults to
+  `replace=true`, which can delete omitted semantic terms, column attributes,
+  SQL attributes, and custom analyses in the imported databases (a term is
+  deleted when all of its tables are collectively in the databases named by the
+  YAML, even across multiple named databases). Pass `replace=false` to skip
+  scoped deletions of omitted semantics; note that for any term included in the
+  YAML, an existing term–table link omitted from `represents` is still removed
+  (and the term disappears from glossary reads if that was its only table).
 - **MCP read & discovery tools (backed by the imported semantic layer)**:
   `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`,
   `get_sql_attribute`, `describe_table`, and `check_readiness`. Note that with
-  imported terms, a catalog, and a live connection, `check_readiness` can report
-  `ready=true` without checking chat-model availability — that verdict confirms
-  catalog/glossary/connection state, not that `ask_question` will succeed.
+  imported terms and a catalog, `check_readiness` can report `ready=true`
+  without checking chat-model availability — that verdict reflects only the
+  catalog/glossary/connection checks the signed-in account was permitted to
+  perform (any `403` probe lands in `unverified`), not that `ask_question` will
+  succeed.
 
 ### What requires a server-side chat model
 
