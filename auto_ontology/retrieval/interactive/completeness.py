@@ -177,13 +177,21 @@ _STRONG_FORMULA_EVIDENCE = re.compile(
 # hours" is how an operating period is actually confirmed) — but even a
 # retained unit word describes the data on hand when it is followed by
 # "of data / readings / history / records" ("90 days of data", "24 hours
-# of readings"), so that phrase is fenced off by a lookahead. A refusal
+# of readings"), so that phrase is fenced off by a lookahead — on the unit
+# alternative AND on the "use N" alternative ("Use 90 days of data" is a
+# data description, not a confirmed constant). The "use N" fence also covers
+# months and years ("Use 2 years of data"): the unit alternative never
+# matched those, so without the fence "use N" would let them through. The
+# (?![\d,.]*\d) after the number matters: without it the match backtracks
+# to a prefix ("Use 1." of "Use 1.5 years of data", "Use 2," of "Use 2,000
+# hours of readings") and slips past the lookahead. A refusal
 # that mentions the number ("No, I won't confirm N hours") is the reported
 # failure in numeric form, so any negation — or a hedge ("maybe", "not
 # sure") — in the answer voids numeric evidence altogether (see
 # _answer_constant_evidence).
 _AFFIRMED_CONSTANT = re.compile(
-    r"\buse\s+(?:the\s+)?(?!\d{4}\b)[\d][\d,.]*"
+    r"\buse\s+(?:the\s+)?(?!\d{4}\b)[\d][\d,.]*(?![\d,.]*\d)"
+    r"(?!\s+(?:days?|hours?|hrs?|weeks?|months?|years?)\s+of\s+(?:data|readings|history|records)\b)"
     r"|=\s*[\d][\d,.]*"
     r"|\b[\d][\d,.]*\s*(?:hours?|hrs?|days?|weeks?)\b"
     r"(?!\s+of\s+(?:data|readings|history|records)\b)"
@@ -258,17 +266,70 @@ _DEFERRAL = re.compile(
     re.IGNORECASE,
 )
 
+# The delegation markers, shared by _DELEGATION and _DELEGATED_CANDIDATE
+# so the two cannot drift apart.
+_DELEGATION_MARKERS = (
+    r"you\s+(?:decide|choose|pick|select)"
+    r"|up\s+to\s+you"
+    r"|your\s+(?:call|choice|judgment|judgement|discretion)"
+    r"|i\s+leave\s+(?:it|that|this)\s+to\s+you"
+    r"|whatever\s+you\s+(?:think|prefer|recommend)"
+)
+
 # An explicit delegation ("you decide") closes a gap as delegated, not
 # confirmed — distinct from "use the standard", which names no decision-maker
 # and no rule and is deliberately absent here.
 _DELEGATION = re.compile(
-    r"\byou\s+(?:decide|choose|pick|select)\b"
-    r"|\bup\s+to\s+you\b"
-    r"|\byour\s+(?:call|choice|judgment|judgement|discretion)\b"
-    r"|\bi\s+leave\s+(?:it|that|this)\s+to\s+you\b"
-    r"|\bwhatever\s+you\s+(?:think|prefer|recommend)\b",
+    rf"\b(?:{_DELEGATION_MARKERS})\b",
     re.IGNORECASE,
 )
+
+# A sentence ends at a full stop, "!" or "?" — except a stop inside a
+# decimal ("0.95"), which is part of the number. The delegated-candidate
+# fence uses this so a decimal inside a candidate does not cut it short.
+_SENTENCE_END = r"(?:[^.!?]|\.(?=\d))*"
+
+# A candidate inside a delegation ("You decide whether output should be
+# area × irradiance × efficiency") is a proposal the user handed over, not
+# a calculation they asserted — its arithmetic must not count as
+# confirmation, or the gap vanishes from both the open and the delegated
+# lists. Only the delegated clause is fenced off (up to the end of its
+# sentence): an independently confirmed part of the same answer ("... Use
+# 8,760 hours.") still counts. The clause is recognised by "whether"/"if"
+# after a delegation marker; a bare delegation with no candidate ("You
+# decide: area × efficiency.") states the formula outright and is left
+# alone. A candidate written in reverse order ("Whether output should be
+# area × efficiency is up to you.") has no marker before "whether" and is
+# not fenced — known limitation.
+_DELEGATED_CANDIDATE = re.compile(
+    rf"\b(?:{_DELEGATION_MARKERS})\b{_SENTENCE_END}?\b(?:whether|if)\b{_SENTENCE_END}",
+    re.IGNORECASE,
+)
+
+
+def _without_delegated_candidates(answer: str) -> str:
+    """The answer with any delegated-candidate clause removed.
+
+    Only the clause the user handed over is removed; the rest of the answer
+    keeps its evidence value (see _DELEGATED_CANDIDATE).
+    """
+    return _DELEGATED_CANDIDATE.sub("", answer)
+
+
+def _after_last_question(answer: str) -> str:
+    """The text after the last question mark, or the whole answer.
+
+    Evidence is looked for only here: a question states nothing, and
+    anything after a question that is not its answer ("Let me check.")
+    carries no evidence either. A question followed by its own answer
+    ("Should we divide ...? Yes, divide output by capacity.") still
+    confirms through the answer's sentence. Negation and hedging are
+    checked on the whole answer first (see the callers), so doubt
+    phrased as a question ("Use 8,760 hours. Is that right?") still
+    fails closed instead of being stripped away with the question.
+    """
+    return answer.rsplit("?", 1)[-1]
+
 
 # Words too generic to tie evidence to one specific gap.
 _GENERIC_TERM_WORDS = frozenset(
@@ -342,10 +403,23 @@ def _answer_formula_evidence(answer: str) -> bool:
     operation ("I'm unsure whether to divide by the period", "Perhaps
     multiply by hours?") — failing closed costs one more clarifying
     question, while failing open here is exactly the invented-rule bug.
+    A question states no calculation either ("Should we divide output by
+    capacity?" asks about a candidate; "Divide output by capacity."
+    instructs it) — evidence is looked for only after the last question
+    mark (see _after_last_question), so a question followed by a
+    non-answer confirms nothing. Negation and hedging are checked on the
+    whole answer first, so doubt phrased as a question still fails
+    closed. And a candidate inside a delegation ("You decide whether
+    output should be area × efficiency") is handed over, not asserted:
+    only the rest of the answer can confirm anything (see
+    _without_delegated_candidates).
     """
     if _NEGATION.search(answer) or _HEDGE.search(answer):
         return False
-    return bool(_STRONG_FORMULA_EVIDENCE.search(answer))
+    evidence_text = _after_last_question(answer)
+    return bool(
+        _STRONG_FORMULA_EVIDENCE.search(_without_delegated_candidates(evidence_text))
+    )
 
 
 def _answer_constant_evidence(answer: str) -> bool:
@@ -354,16 +428,17 @@ def _answer_constant_evidence(answer: str) -> bool:
     A bare digit is not evidence: it appears in refusals ("No, I won't
     confirm N hours"), years and prose alike. The constant must sit in an
     affirming context, and any negation — or a hedge ("maybe N, I'm
-    unsure") — in the answer voids it, as does the answer being a
-    question itself ("Use 8,760 hours?" settles nothing): failing closed
+    unsure") — in the answer voids it. Evidence is looked for only after
+    the last question mark (see _after_last_question), so a question
+    itself ("Use 8,760 hours?" settles nothing) and doubt phrased as one
+    ("Use 8,760 hours. Is that right?") confirm nothing: failing closed
     costs one more clarifying question, while failing open here is
     exactly the invented-constant bug.
     """
     if _NEGATION.search(answer) or _HEDGE.search(answer):
         return False
-    if answer.rstrip().endswith("?"):
-        return False
-    return bool(_AFFIRMED_CONSTANT.search(answer))
+    answer = _after_last_question(answer)
+    return bool(_AFFIRMED_CONSTANT.search(_without_delegated_candidates(answer)))
 
 
 def _accepted_proposal_evidence(term: str, last_turn: dict) -> bool:
@@ -401,10 +476,16 @@ def _delegation_covers(term: str, last_turn: dict) -> bool:
     _term_mentioned) — one shared generic word is not enough ("Which output
     columns should be shown?" / "Up to you" delegates nothing about a
     formula). A negated delegation delegates nothing either: "It's not up to
-    you" is the opposite of delegating.
+    you" is the opposite of delegating. Neither does a hedged or deferred
+    one: "Maybe it's up to you; let me check." floats the choice without
+    settling it and promises an answer later, so the hedge and deferral
+    controls apply here just as they do on the confirmation paths — only an
+    unqualified "You decide." delegates.
     """
     answer = str(last_turn.get("a") or "")
     if _NEGATION.search(answer):
+        return False
+    if _HEDGE.search(answer) or _DEFERRAL.search(answer):
         return False
     if not _DELEGATION.search(answer):
         return False
@@ -423,17 +504,24 @@ def _kb_evidence_for(term: str, relevant_knowledge: str) -> bool:
     The grounded knowledge covers the whole question and is identical every
     turn, so only a chunk that both states a calculation and mentions the
     gap's term counts — a formula for something else resolves nothing here.
+    Chunks are KB entries, split at their "- name" headings: an entry keeps
+    its heading and its Definition: line together, so a definition whose
+    heading names the term and whose definition states the calculation
+    passes both checks in one chunk. Text with no entry headings is a
+    single chunk, as before.
     """
     if not relevant_knowledge:
         return False
-    for chunk in re.split(r"\n|(?<=[.!?])\s+", relevant_knowledge):
+    for chunk in re.split(r"(?m)(?=^- )", relevant_knowledge):
+        if not chunk.strip():
+            continue
         if _STRONG_FORMULA_EVIDENCE.search(chunk) and _term_mentioned(term, chunk):
             return True
     return False
 
 
 def _gap_has_confirmation_evidence(
-    term: str, last_turn: dict, relevant_knowledge: str, multi_gap: bool = False
+    term: str, last_turn: dict, relevant_knowledge: str
 ) -> bool:
     """Whether this turn confirms the calculation for one specific gap.
 
@@ -444,12 +532,12 @@ def _gap_has_confirmation_evidence(
     closes a gap without confirming anything.
 
     Answer-derived evidence is evaluated at turn level — the answer rarely
-    says which gap it settles. That is safe while only one gap is open: the
-    verdict can only be dropping that one. Whenever more than one prior gap
-    is open, though, one gap's formula must not carry another — the verdict
-    doing the dropping is the unreliable part — so answer-derived evidence
-    then counts only for a gap the exchange (question + answer) is actually
-    about (see _term_mentioned).
+    says which gap it settles — so it counts only for a gap the exchange
+    (question + answer) is actually about (see _term_mentioned), regardless
+    of how many gaps are open. With one gap left, a constant-only answer to
+    another question ("Use 3 columns." to an output-column question) must
+    not resolve a formula gap it never mentions; the same answer cannot
+    remove that gap when another gap is open either.
     """
     answer = str(last_turn.get("a") or "")
     answer_evidence = bool(
@@ -457,18 +545,18 @@ def _gap_has_confirmation_evidence(
         or _answer_constant_evidence(answer)
         or _accepted_proposal_evidence(term, last_turn)
     )
-    if answer_evidence and multi_gap:
+    if answer_evidence:
         context = f"{last_turn.get('q') or ''} {answer}"
         answer_evidence = _term_mentioned(term, context)
     return answer_evidence or _kb_evidence_for(term, relevant_knowledge)
 
 
 def _gap_has_resolution_evidence(
-    term: str, last_turn: dict, relevant_knowledge: str, multi_gap: bool = False
+    term: str, last_turn: dict, relevant_knowledge: str
 ) -> bool:
     """Whether a dropped gap may stay dropped: confirmed, or delegated."""
     return _gap_has_confirmation_evidence(
-        term, last_turn, relevant_knowledge, multi_gap
+        term, last_turn, relevant_knowledge
     ) or _delegation_covers(term, last_turn)
 
 
@@ -539,13 +627,10 @@ def _restore_unevidenced_drops(
     dropped = _dropped_gaps(gaps, current_gaps)
     if not dropped:
         return gaps
-    multi_gap = len(current_gaps) > 1
     restored = [
         gap
         for gap in dropped
-        if not _gap_has_resolution_evidence(
-            gap[0], last_turn, relevant_knowledge, multi_gap
-        )
+        if not _gap_has_resolution_evidence(gap[0], last_turn, relevant_knowledge)
     ]
     if not restored:
         return gaps
@@ -572,14 +657,11 @@ def find_delegated_drops(
     reported: a gap the user confirmed in the same answer is confirmed.
     """
     dropped = _dropped_gaps(gaps, current_gaps)
-    multi_gap = len(current_gaps) > 1
     return [
         gap
         for gap in dropped
         if _delegation_covers(gap[0], last_turn)
-        and not _gap_has_confirmation_evidence(
-            gap[0], last_turn, relevant_knowledge, multi_gap
-        )
+        and not _gap_has_confirmation_evidence(gap[0], last_turn, relevant_knowledge)
     ]
 
 

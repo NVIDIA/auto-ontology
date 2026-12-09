@@ -27,7 +27,12 @@ from .output_type import (
     SCALAR_HINT,
 )
 from .conditional_output import conditional_output_enabled, get_conditional_output_hint
-from .completeness import _terms_match, detect_incomplete_formulas, find_delegated_drops
+from .completeness import (
+    _dropped_gaps,
+    _terms_match,
+    detect_incomplete_formulas,
+    find_delegated_drops,
+)
 from .evidence import (
     generate_evidence,
 )
@@ -780,6 +785,30 @@ def _stabilize_submitted_order(
     )
 
 
+def _delegated_gap_reopened(
+    delegated_term: str,
+    gaps: list[tuple[str, str]],
+    prior_gaps: list[tuple[str, str]],
+) -> bool:
+    """Whether a delegated gap is open again, so it leaves the record.
+
+    A delegated gap that was a prior gap this turn is judged by the
+    reconciliation identity (_dropped_gaps): it is open again only if it
+    survived — exactly, or renamed to a survivor no other prior gap claims.
+    A distinct still-open prior gap that merely shares domain words ("solar
+    panel efficiency" beside a delegated "solar panel output formula") is
+    that other gap under its own name, not this gap renamed, so it never
+    reopens it. A gap delegated on an earlier turn has no reconciliation
+    identity in this turn's data, so the loose match stays for it: a genuine
+    rename still leaves the record.
+    """
+    prior_terms = {term.lower() for term, _ in prior_gaps}
+    if delegated_term.lower() in prior_terms:
+        dropped_terms = {term.lower() for term, _ in _dropped_gaps(gaps, prior_gaps)}
+        return delegated_term.lower() not in dropped_terms
+    return any(_terms_match(delegated_term, term) for term, _ in gaps)
+
+
 def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
     """Record user answer and merge into working question."""
     if session._pending_question:
@@ -827,6 +856,7 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
             last_turn,
             relevant_knowledge,
         )
+        prior_gaps = list(session.incomplete_formula_terms)
         session.incomplete_formula_terms = gaps
         logger.info("[%s] Incomplete formula terms: %s", session.task_id, gaps)
         if delegated:
@@ -837,13 +867,15 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
             logger.info("[%s] Delegated formula terms: %s", session.task_id, delegated)
         if delegated or gaps:
             # A gap that is open again was not settled by an earlier
-            # delegation — it leaves the delegated record. Terms are matched
-            # loosely (see _terms_match): a gap the completeness step renamed
-            # is the same gap, not a new one.
+            # delegation — it leaves the delegated record. Whether it is
+            # open again is judged by its reconciliation identity (see
+            # _delegated_gap_reopened), not by loose word overlap: a
+            # distinct still-open gap that shares domain words is not this
+            # gap renamed.
             session.delegated_formula_terms = [
                 gap
                 for gap in session.delegated_formula_terms
-                if not any(_terms_match(gap[0], term) for term, _ in gaps)
+                if not _delegated_gap_reopened(gap[0], gaps, prior_gaps)
             ]
 
 

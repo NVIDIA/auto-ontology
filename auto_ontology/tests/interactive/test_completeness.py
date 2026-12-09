@@ -12,12 +12,14 @@ The stub LLM below returns the COMPLETE verdict the issue's replays produced
 resolution standard, not a live model's behaviour.
 """
 
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from auto_ontology.retrieval.interactive.completeness import (
     _COMPLETENESS_PROMPT,
     _COMPLETENESS_PROMPT_KB_ONLY,
     detect_incomplete_formulas,
+    find_delegated_drops,
 )
 from auto_ontology.retrieval.interactive.coordinator import (
     _format_unresolved_formula_gaps,
@@ -44,10 +46,10 @@ _WORKING_QUESTION = "Calculate the solar panel output using the standard formula
 def _detect(
     last_a: str,
     kb: str = "",
-    prior=None,
+    prior: list[tuple[str, str]] | None = None,
     response: str = "COMPLETE",
     last_q: str = "What formula should be used to calculate solar panel output?",
-):
+) -> list[tuple[str, str]]:
     return detect_incomplete_formulas(
         _WORKING_QUESTION,
         {"q": last_q, "a": last_a},
@@ -66,57 +68,63 @@ _CAPACITY_FACTOR_KB = (
     "the maximum possible energy over the same period."
 )
 
+# The same definition as a formatted KB entry: heading on one line, the
+# Definition: line on the next.
+_CAPACITY_FACTOR_KB_ENTRY = (
+    "- Capacity Factor\n  Definition: actual energy produced / maximum possible energy"
+)
+
 
 # ── Incomplete stays incomplete ─────────────────────────────────────────────
 
 
-def test_inputs_units_and_unnamed_standard_do_not_resolve_formula_gap():
+def test_inputs_units_and_unnamed_standard_do_not_resolve_formula_gap() -> None:
     """The solar-panel replay: watts confirmed, 'use the standard' — the
     completeness step said COMPLETE in 2/2 trials and SQL invented a rule."""
     gaps = _detect("Both power inputs are in watts. Use the standard.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_declined_operating_period_does_not_resolve_formula_gap():
+def test_declined_operating_period_does_not_resolve_formula_gap() -> None:
     """The user declined to confirm an operating period; no conventional
     constant (8,760 hours) may be treated as confirmed in its place."""
     gaps = _detect("I would rather not confirm an operating period.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_refusal_mentioning_a_number_does_not_resolve_formula_gap():
+def test_refusal_mentioning_a_number_does_not_resolve_formula_gap() -> None:
     """A refusal that names the constant is still a refusal — a bare digit
     in the answer must not count as confirmation of that constant."""
     gaps = _detect("No, I won't confirm 8,760 hours.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_dash_used_as_punctuation_is_not_formula_evidence():
+def test_dash_used_as_punctuation_is_not_formula_evidence() -> None:
     """A dash between prose words is punctuation, not subtraction."""
     gaps = _detect("Both inputs are in watts - use the standard.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_refusal_with_arithmetic_does_not_resolve_formula_gap():
+def test_refusal_with_arithmetic_does_not_resolve_formula_gap() -> None:
     """The refusal states the arithmetic it refuses to confirm — an
     operator inside a refusal is not evidence of a calculation."""
     gaps = _detect("No, I won't confirm 24 × 365 hours.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_unsure_answer_naming_an_operation_does_not_resolve_formula_gap():
+def test_unsure_answer_naming_an_operation_does_not_resolve_formula_gap() -> None:
     """Naming an operation while declining to choose it ("not sure whether
     to divide") states no confirmed calculation."""
     gaps = _detect("I'm not sure whether to divide by the period — use the standard.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_cannot_state_the_ratio_does_not_resolve_formula_gap():
+def test_cannot_state_the_ratio_does_not_resolve_formula_gap() -> None:
     gaps = _detect("I can't tell you the ratio of those.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_affirmative_with_a_refusal_does_not_accept_proposed_formula():
+def test_affirmative_with_a_refusal_does_not_accept_proposed_formula() -> None:
     """The question proposed a formula and the answer opens with "OK" but
     declines to confirm the period — the declined-operating-period replay:
     nothing was accepted."""
@@ -127,7 +135,7 @@ def test_affirmative_with_a_refusal_does_not_accept_proposed_formula():
     assert gaps == [_FORMULA_GAP]
 
 
-def test_proposal_for_another_gap_does_not_resolve_this_one():
+def test_proposal_for_another_gap_does_not_resolve_this_one() -> None:
     """A "yes" accepts the proposal that was actually made — the
     capacity-factor proposal says nothing about the solar-panel gap."""
     gaps = _detect(
@@ -137,32 +145,32 @@ def test_proposal_for_another_gap_does_not_resolve_this_one():
     assert gaps == [_FORMULA_GAP]
 
 
-def test_date_range_answer_is_not_formula_evidence():
+def test_date_range_answer_is_not_formula_evidence() -> None:
     """Dates are operands at best; the slashes in them are not division."""
     gaps = _detect("Data covers 1/1/2023 to 12/31/2023. Use the standard.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_around_the_clock_answer_is_not_formula_evidence():
+def test_around_the_clock_answer_is_not_formula_evidence() -> None:
     """Around-the-clock shorthand (24/7) is a fraction of convenience, not
     a division the user stated as the formula."""
     gaps = _detect("The plant runs 24/7. Use the standard.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_year_range_answer_is_not_formula_evidence():
+def test_year_range_answer_is_not_formula_evidence() -> None:
     """A year range is not a subtraction, and "is 2023" confirms no
     constant."""
     gaps = _detect("Period is 2023 - 2024. Use the standard.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_quarter_range_answer_is_not_formula_evidence():
+def test_quarter_range_answer_is_not_formula_evidence() -> None:
     gaps = _detect("Report Q1 - Q4. Use the standard.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_operand_mentions_are_not_constant_evidence():
+def test_operand_mentions_are_not_constant_evidence() -> None:
     """Copula and label contexts mention operands or data — they do not
     confirm a constant for the formula."""
     for answer in (
@@ -173,19 +181,31 @@ def test_operand_mentions_are_not_constant_evidence():
         assert _detect(answer) == [_FORMULA_GAP]
 
 
-def test_hedged_constant_does_not_resolve_formula_gap():
+def test_hedged_constant_does_not_resolve_formula_gap() -> None:
     """A value the user floats while unsure is not a confirmation."""
     gaps = _detect("Maybe 8760 hours, I'm unsure.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_negated_delegation_does_not_drop_gap():
+def test_negated_delegation_does_not_drop_gap() -> None:
     """A negated delegation ("it's not up to you") delegates nothing."""
     gaps = _detect("It's not up to you — I'll decide the method myself.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_delegation_about_output_columns_does_not_drop_formula_gap():
+def test_hedged_or_deferred_delegation_does_not_drop_gap() -> None:
+    """A hedged or deferred delegation settles nothing: "Maybe it's up to
+    you; let me check." is not a delegation, and neither is a plain
+    deferral after "You decide"."""
+    for answer in (
+        "Maybe it's up to you; let me check.",
+        "You decide, let me check first.",
+        "Up to you, I guess.",
+    ):
+        assert _detect(answer) == [_FORMULA_GAP]
+
+
+def test_delegation_about_output_columns_does_not_drop_formula_gap() -> None:
     """One shared generic word ("output") does not tie a delegation to the
     formula gap."""
     gaps = _detect(
@@ -195,7 +215,7 @@ def test_delegation_about_output_columns_does_not_drop_formula_gap():
     assert gaps == [_FORMULA_GAP]
 
 
-def test_one_gaps_formula_does_not_carry_another_gap():
+def test_one_gaps_formula_does_not_carry_another_gap() -> None:
     """Two gaps drop in one turn; the answer states the solar-panel
     calculation only, so the capacity-factor gap — never mentioned in the
     exchange — is restored."""
@@ -206,7 +226,7 @@ def test_one_gaps_formula_does_not_carry_another_gap():
     assert gaps == [_CAPACITY_FACTOR_GAP]
 
 
-def test_renamed_gap_is_an_update_not_a_drop():
+def test_renamed_gap_is_an_update_not_a_drop() -> None:
     """The verdict renamed the gap; the new wording survives and the old
     term is not restored alongside it as a second gap."""
     gaps = _detect(
@@ -216,7 +236,7 @@ def test_renamed_gap_is_an_update_not_a_drop():
     assert gaps == [("solar output calculation", "operation still unspecified")]
 
 
-def test_partial_drop_without_evidence_restores_the_dropped_gap():
+def test_partial_drop_without_evidence_restores_the_dropped_gap() -> None:
     other = ("capacity factor", "aggregation level unspecified")
     gaps = _detect(
         "Both power inputs are in watts.",
@@ -226,36 +246,36 @@ def test_partial_drop_without_evidence_restores_the_dropped_gap():
     assert gaps == [_FORMULA_GAP, other]
 
 
-def test_wouldnt_refusal_does_not_resolve_formula_gap():
+def test_wouldnt_refusal_does_not_resolve_formula_gap() -> None:
     """An ordinary contraction is still a negation: "wouldn't" must void
     the constant the answer names, like "won't" does."""
     gaps = _detect("I wouldn't use 8,760 hours.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_isnt_refusal_of_arithmetic_does_not_resolve_formula_gap():
+def test_isnt_refusal_of_arithmetic_does_not_resolve_formula_gap() -> None:
     gaps = _detect("That isn't 24 × 365.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_didnt_say_divide_does_not_resolve_formula_gap():
+def test_didnt_say_divide_does_not_resolve_formula_gap() -> None:
     gaps = _detect("I didn't say divide.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_isnt_up_to_you_is_not_a_delegation():
+def test_isnt_up_to_you_is_not_a_delegation() -> None:
     gaps = _detect("It isn't up to you.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_curly_apostrophe_refusal_does_not_resolve_formula_gap():
+def test_curly_apostrophe_refusal_does_not_resolve_formula_gap() -> None:
     """Phone and rich-text input produce the curly apostrophe in "won’t" —
     the reported refusal exactly as typed."""
     gaps = _detect("I won’t confirm 8,760 hours.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_surviving_gap_cannot_stand_in_for_a_renamed_drop():
+def test_surviving_gap_cannot_stand_in_for_a_renamed_drop() -> None:
     """Two prior gaps share domain words; the verdict keeps only the
     efficiency gap. The output-formula gap must not be treated as
     "updated" by a survivor that is the other gap under its own name —
@@ -269,14 +289,14 @@ def test_surviving_gap_cannot_stand_in_for_a_renamed_drop():
     assert gaps == [_FORMULA_GAP, efficiency]
 
 
-def test_use_with_a_year_is_not_constant_evidence():
+def test_use_with_a_year_is_not_constant_evidence() -> None:
     """A 4-digit year after "use" describes the data, not a confirmed
     constant for the formula."""
     gaps = _detect("Use 2023 data with the standard formula.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_data_describing_numbers_are_not_constant_evidence():
+def test_data_describing_numbers_are_not_constant_evidence() -> None:
     """Counts of years of data or of units describe the operands/data —
     they confirm no constant."""
     for answer in (
@@ -286,7 +306,7 @@ def test_data_describing_numbers_are_not_constant_evidence():
         assert _detect(answer) == [_FORMULA_GAP]
 
 
-def test_hedged_operation_does_not_resolve_formula_gap():
+def test_hedged_operation_does_not_resolve_formula_gap() -> None:
     """A hedged operation word states no chosen calculation — the hedge
     gate applies to the formula path just as it does to constants."""
     for answer in (
@@ -296,7 +316,7 @@ def test_hedged_operation_does_not_resolve_formula_gap():
         assert _detect(answer) == [_FORMULA_GAP]
 
 
-def test_single_drop_with_another_gap_open_needs_its_own_evidence():
+def test_single_drop_with_another_gap_open_needs_its_own_evidence() -> None:
     """Two gaps are open; the answer states the capacity factor's formula
     and the verdict wrongly drops only the solar gap. The term tie keys
     off how many gaps were open, not how many dropped, so the solar gap —
@@ -313,21 +333,32 @@ def test_single_drop_with_another_gap_open_needs_its_own_evidence():
     ]
 
 
-def test_divided_into_intervals_is_not_formula_evidence():
+def test_single_gap_constant_for_another_question_does_not_resolve_gap() -> None:
+    """With one gap left, evidence still has to be about that gap: an
+    answer of "Use 3 columns." to an output-column question confirms a
+    constant for something else, not the solar-panel formula."""
+    gaps = _detect(
+        "Use 3 columns.",
+        last_q="Which output columns should be shown?",
+    )
+    assert gaps == [_FORMULA_GAP]
+
+
+def test_divided_into_intervals_is_not_formula_evidence() -> None:
     """Data binned into intervals is a data description, not a division
     the user stated as the calculation."""
     gaps = _detect("The data is divided into 15-minute intervals.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_defined_as_without_operands_is_not_formula_evidence():
+def test_defined_as_without_operands_is_not_formula_evidence() -> None:
     """A circular "defined as" that names no operand-bearing continuation
     (by/times/plus, an operator) states no calculation."""
     gaps = _detect("Output is defined as the output of the inverter.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_delegation_does_not_cover_a_generic_only_term():
+def test_delegation_does_not_cover_a_generic_only_term() -> None:
     """A term with no significant words ("total rate") fails closed like
     every other path — a delegation about something else covers nothing."""
     gaps = _detect(
@@ -338,7 +369,7 @@ def test_delegation_does_not_cover_a_generic_only_term():
     assert gaps == [("total rate", "exact calculation unspecified")]
 
 
-def test_deferral_after_ok_does_not_accept_proposed_formula():
+def test_deferral_after_ok_does_not_accept_proposed_formula() -> None:
     """A leading "OK" followed by a deferral accepts nothing yet."""
     gaps = _detect(
         "OK, let me check and get back to you.",
@@ -347,7 +378,7 @@ def test_deferral_after_ok_does_not_accept_proposed_formula():
     assert gaps == [_FORMULA_GAP]
 
 
-def test_new_gap_is_added_while_unevidenced_drop_is_restored():
+def test_new_gap_is_added_while_unevidenced_drop_is_restored() -> None:
     gaps = _detect(
         "Both power inputs are in watts.",
         response="INCOMPLETE: efficiency derating | derating rule unspecified",
@@ -358,7 +389,7 @@ def test_new_gap_is_added_while_unevidenced_drop_is_restored():
     ]
 
 
-def test_updated_gap_keeps_its_new_wording():
+def test_updated_gap_keeps_its_new_wording() -> None:
     """A gap whose term survives was narrowed, not dropped — no restore, no
     duplicate."""
     gaps = _detect(
@@ -376,7 +407,7 @@ def test_updated_gap_keeps_its_new_wording():
     ]
 
 
-def test_hedged_acceptance_does_not_accept_proposed_formula():
+def test_hedged_acceptance_does_not_accept_proposed_formula() -> None:
     """A hedged affirmative ("Yeah, maybe.", "OK, perhaps") accepts
     nothing — the hedge gate applies to the accepted-proposal path just
     as it does to the formula and constant paths."""
@@ -388,7 +419,7 @@ def test_hedged_acceptance_does_not_accept_proposed_formula():
         assert gaps == [_FORMULA_GAP]
 
 
-def test_retained_unit_data_descriptions_are_not_constant_evidence():
+def test_retained_unit_data_descriptions_are_not_constant_evidence() -> None:
     """A retained unit word (days/hours/weeks) followed by "of data /
     readings / history / records" still describes the data on hand —
     "90 days of data" confirms no constant, exactly like the year and
@@ -402,7 +433,24 @@ def test_retained_unit_data_descriptions_are_not_constant_evidence():
         assert _detect(answer) == [_FORMULA_GAP]
 
 
-def test_rejected_constant_does_not_resolve_formula_gap():
+def test_use_with_days_of_data_is_not_constant_evidence() -> None:
+    """The data-description fence applies to the "use N" alternative too:
+    "Use 90 days of data" describes the data on hand, it confirms no
+    constant for the formula. A decimal or grouped number must not slip
+    past the fence by backtracking to a prefix ("Use 1.5 years of data",
+    "Use 2,000 hours of readings")."""
+    for answer in (
+        "Use 90 days of data. Use the standard.",
+        "Use 24 hours of readings. Use the standard.",
+        "Use 2 years of data. Use the standard.",
+        "Use 1.5 years of data. Use the standard.",
+        "Use 2,000 hours of readings. Use the standard.",
+        "Use 90.5 days of data. Use the standard.",
+    ):
+        assert _detect(answer) == [_FORMULA_GAP]
+
+
+def test_rejected_constant_does_not_resolve_formula_gap() -> None:
     """A value the user rejects is not confirmed, whichever word the
     rejection uses — "wrong", "incorrect", "nope", "nah", "avoid" and
     "instead of" void numeric evidence like any other negation."""
@@ -417,14 +465,14 @@ def test_rejected_constant_does_not_resolve_formula_gap():
         assert _detect(answer) == [_FORMULA_GAP]
 
 
-def test_rejected_formula_does_not_resolve_formula_gap():
+def test_rejected_formula_does_not_resolve_formula_gap() -> None:
     """The rejection words gate the formula path too: a calculation the
     user calls wrong states no confirmed calculation."""
     gaps = _detect("The ratio of output to capacity is wrong.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_hedged_constant_wording_does_not_resolve_formula_gap():
+def test_hedged_constant_wording_does_not_resolve_formula_gap() -> None:
     """More hedge wordings float a value without settling it:
     "probably", "I think", "I guess" and "might"."""
     for answer in (
@@ -436,31 +484,66 @@ def test_hedged_constant_wording_does_not_resolve_formula_gap():
         assert _detect(answer) == [_FORMULA_GAP]
 
 
-def test_hedged_formula_wording_does_not_resolve_formula_gap():
+def test_hedged_formula_wording_does_not_resolve_formula_gap() -> None:
     """The added hedge words gate the formula path too."""
     gaps = _detect("Probably divide by the period.")
     assert gaps == [_FORMULA_GAP]
 
 
-def test_question_answer_does_not_confirm_constant():
+def test_question_answer_does_not_confirm_constant() -> None:
     """An answer that is itself a question ("Use 8,760 hours?") settles
     nothing — the trailing "?" is a hedge on the constant path."""
     gaps = _detect("Use 8,760 hours?")
     assert gaps == [_FORMULA_GAP]
 
 
-# ── Complete is complete ────────────────────────────────────────────────────
+def test_calculation_question_does_not_resolve_formula_gap() -> None:
+    """A question about a candidate calculation asks, it does not confirm
+    it — the gap stays until the calculation is separately confirmed,
+    even when the question is followed by something that is not an
+    answer ("Let me check.", "I'll ask finance.")."""
+    for answer in (
+        "Should we divide solar panel output by capacity?",
+        "Should we divide solar panel output by capacity? Let me check.",
+        "Should we divide solar panel output by capacity? I'll ask finance.",
+    ):
+        assert _detect(answer) == [_FORMULA_GAP]
 
 
-def test_explicit_formula_in_answer_resolves_gap():
+def test_doubt_phrased_as_a_question_does_not_confirm() -> None:
+    """Doubt phrased as a question is still doubt: a value stated and
+    then questioned ("Use 8,760 hours. Is that right?") confirms nothing,
+    and neither does a calculation followed by "Or should we not?". The
+    negation/hedge gates run on the whole answer, and evidence is looked
+    for only after the last question mark."""
+    for answer in (
+        "Use 8,760 hours. Is that right?",
+        "Use 8,760 hours. Or is that wrong?",
+        "Divide output by capacity. Or should we not?",
+        "Divide output by capacity. Maybe? Let me check.",
+    ):
+        assert _detect(answer) == [_FORMULA_GAP], answer
+
+
+def test_question_then_separate_confirmation_resolves_gap() -> None:
+    """The same question followed by its own answer states the calculation
+    in a separate, non-interrogative sentence — that confirms it."""
     gaps = _detect(
-        "Capacity factor = actual energy produced / "
-        "(nameplate capacity * hours in the period)."
+        "Should we divide solar panel output by capacity? "
+        "Yes, divide output by capacity."
     )
     assert gaps == []
 
 
-def test_natural_language_operation_in_answer_resolves_gap():
+# ── Complete is complete ────────────────────────────────────────────────────
+
+
+def test_explicit_formula_in_answer_resolves_gap() -> None:
+    gaps = _detect("Solar panel output = area \u00d7 irradiance \u00d7 efficiency.")
+    assert gaps == []
+
+
+def test_natural_language_operation_in_answer_resolves_gap() -> None:
     gaps = _detect(
         "Divide the actual energy produced by the nameplate capacity "
         "multiplied by the hours in the period."
@@ -468,32 +551,32 @@ def test_natural_language_operation_in_answer_resolves_gap():
     assert gaps == []
 
 
-def test_explicit_constant_confirmation_resolves_gap():
+def test_explicit_constant_confirmation_resolves_gap() -> None:
     """The user supplying the constant is confirmation — unlike the agent
     assuming 8,760 on its own."""
     gaps = _detect("Use 8,760 hours for the year.")
     assert gaps == []
 
 
-def test_unit_of_operation_still_confirms_constant():
+def test_unit_of_operation_still_confirms_constant() -> None:
     """The data-description fence is narrow: "of operation" is not in
     it, so an operating-period confirmation still resolves the gap."""
     gaps = _detect("Use 24 hours of operation.")
     assert gaps == []
 
 
-def test_word_minus_number_still_resolves_gap():
+def test_word_minus_number_still_resolves_gap() -> None:
     """Genuine subtraction survives the tightened dash patterns."""
     gaps = _detect("The derating is capacity - 5.")
     assert gaps == []
 
 
-def test_number_minus_number_still_resolves_gap():
+def test_number_minus_number_still_resolves_gap() -> None:
     gaps = _detect("The adjustment is 10 - 15.")
     assert gaps == []
 
 
-def test_authoritative_kb_definition_resolves_gap():
+def test_authoritative_kb_definition_resolves_gap() -> None:
     """The KB definition names the gap's own term and states its
     calculation — that binding resolves the gap."""
     gaps = _detect(
@@ -504,14 +587,29 @@ def test_authoritative_kb_definition_resolves_gap():
     assert gaps == []
 
 
-def test_unrelated_kb_formula_does_not_resolve_gap():
+def test_multiline_kb_entry_definition_resolves_gap() -> None:
+    """A formatted KB entry keeps its heading and its Definition: line
+    together, so the entry names the gap's term and states its calculation
+    in one check — while an entry for another term still resolves nothing
+    for the solar-panel gap."""
+    gaps = _detect(
+        "Yes, use that definition.",
+        kb=_CAPACITY_FACTOR_KB_ENTRY,
+        prior=[_CAPACITY_FACTOR_GAP],
+    )
+    assert gaps == []
+    gaps = _detect("Yes, use that definition.", kb=_CAPACITY_FACTOR_KB_ENTRY)
+    assert gaps == [_FORMULA_GAP]
+
+
+def test_unrelated_kb_formula_does_not_resolve_gap() -> None:
     """The grounded KB covers the whole question and never changes between
     turns; a formula for a different term in it must not resolve this gap."""
     gaps = _detect("Yes, use that definition.", kb=_CAPACITY_FACTOR_KB)
     assert gaps == [_FORMULA_GAP]
 
 
-def test_kb_evidence_for_one_gap_does_not_carry_to_another():
+def test_kb_evidence_for_one_gap_does_not_carry_to_another() -> None:
     """Per-gap evidence: the KB resolves the capacity-factor gap it defines
     and leaves the solar-panel gap, which it never mentions, unresolved."""
     gaps = _detect(
@@ -522,7 +620,7 @@ def test_kb_evidence_for_one_gap_does_not_carry_to_another():
     assert gaps == [_FORMULA_GAP]
 
 
-def test_affirmative_answer_accepts_proposed_formula():
+def test_affirmative_answer_accepts_proposed_formula() -> None:
     """The clarify step proposed a concrete formula verbatim and the user
     accepted it — the gap resolves instead of being asked about again."""
     gaps = _detect(
@@ -532,14 +630,14 @@ def test_affirmative_answer_accepts_proposed_formula():
     assert gaps == []
 
 
-def test_delegated_choice_drops_gap_without_confirming_it():
+def test_delegated_choice_drops_gap_without_confirming_it() -> None:
     """An explicitly delegated choice is closed as delegated, not re-asked —
     and is distinct from 'use the standard', which delegates nothing."""
     gaps = _detect("You decide which method to use — your call.")
     assert gaps == []
 
 
-def test_delegation_about_another_topic_does_not_drop_gap():
+def test_delegation_about_another_topic_does_not_drop_gap() -> None:
     """Delegating the sort order delegates nothing about the formula."""
     gaps = _detect(
         "You decide the sort order.",
@@ -548,7 +646,7 @@ def test_delegation_about_another_topic_does_not_drop_gap():
     assert gaps == [_FORMULA_GAP]
 
 
-def test_delegation_drops_only_the_gap_it_covers():
+def test_delegation_drops_only_the_gap_it_covers() -> None:
     """The exchange was about the formula, so the formula gap is delegated;
     the untouched capacity-factor gap stays open."""
     gaps = _detect(
@@ -558,10 +656,49 @@ def test_delegation_drops_only_the_gap_it_covers():
     assert gaps == [_CAPACITY_FACTOR_GAP]
 
 
+def test_delegated_candidate_is_recorded_as_delegated_not_confirmed() -> None:
+    """ "You decide whether output should be area × efficiency" hands the
+    candidate over — the arithmetic inside the delegation is not a
+    confirmation, so the gap is recorded as delegated, not dropped as
+    confirmed. A decimal inside the candidate ("0.95") must not cut the
+    fence short at its point: the clause still ends at its full stop."""
+    for answer in (
+        "You decide whether solar panel output should be "
+        "area \u00d7 irradiance \u00d7 efficiency.",
+        "You decide whether to multiply by 0.95.",
+        "You decide whether output should be area \u00d7 0.95 \u00d7 irradiance.",
+    ):
+        delegated = find_delegated_drops(
+            [],
+            [_FORMULA_GAP],
+            {
+                "q": "What formula should be used to calculate solar panel output?",
+                "a": answer,
+            },
+        )
+        assert delegated == [_FORMULA_GAP], answer
+
+
+def test_independently_confirmed_part_is_not_delegated() -> None:
+    """A delegated constant beside an asserted calculation does not turn
+    the gap into a delegation: the asserted part confirms it. The
+    delegation comes first here, so a fence that ran past the end of its
+    sentence would eat the asserted part and wrongly delegate the gap."""
+    delegated = find_delegated_drops(
+        [],
+        [_FORMULA_GAP],
+        {
+            "q": "What formula should be used to calculate solar panel output?",
+            "a": "You decide whether to use 8,760 hours. Divide output by capacity.",
+        },
+    )
+    assert delegated == []
+
+
 # ── Turn-0 KB scan is not gated by the guard ────────────────────────────────
 
 
-def test_turn0_kb_scan_still_reports_and_clears_gaps():
+def test_turn0_kb_scan_still_reports_and_clears_gaps() -> None:
     llm = _llm_returning("INCOMPLETE: derating | rule unspecified")
     gaps = detect_incomplete_formulas(_WORKING_QUESTION, None, "", [], llm)
     assert gaps == [("derating", "rule unspecified")]
@@ -576,7 +713,7 @@ def test_turn0_kb_scan_still_reports_and_clears_gaps():
 # Wording pin only — the behavioural pins are the guard tests above.
 
 
-def test_prompts_wording_pin_resolution_standard():
+def test_prompts_wording_pin_resolution_standard() -> None:
     assert "use the standard" in _COMPLETENESS_PROMPT
     assert "does NOT resolve a formula gap" in _COMPLETENESS_PROMPT
     # The prompts use a neutral placeholder, not the literal conventional
@@ -588,7 +725,7 @@ def test_prompts_wording_pin_resolution_standard():
 # ── SQL generation sees unresolved gaps ─────────────────────────────────────
 
 
-def _make_session(**kwargs):
+def _make_session(**kwargs: Any) -> InteractiveSessionState:
     defaults = dict(
         session_id="s1",
         task_id="t1",
@@ -602,11 +739,13 @@ def _make_session(**kwargs):
     return InteractiveSessionState(**defaults)
 
 
-def test_format_unresolved_formula_gaps_empty_without_gaps():
+def test_format_unresolved_formula_gaps_empty_without_gaps() -> None:
     assert _format_unresolved_formula_gaps(_make_session()) == ""
 
 
-def test_format_unresolved_formula_gaps_names_terms_and_bans_assumed_constants():
+def test_format_unresolved_formula_gaps_names_terms_and_bans_assumed_constants() -> (
+    None
+):
     sess = _make_session()
     sess.incomplete_formula_terms = [
         ("operating period", "hours per year not confirmed")
@@ -622,7 +761,7 @@ def test_format_unresolved_formula_gaps_names_terms_and_bans_assumed_constants()
 # ── Delegated gaps are recorded, and SQL generation hears about them ────────
 
 
-def test_delegated_gap_is_recorded_on_the_session():
+def test_delegated_gap_is_recorded_on_the_session() -> None:
     """A gap the user delegated leaves the open list but stays on the
     session as delegated — closed, not confirmed."""
     sess = _make_session()
@@ -654,7 +793,7 @@ def test_delegated_gap_is_recorded_on_the_session():
     assert sess.delegated_formula_terms == [_FORMULA_GAP]
 
 
-def test_renamed_reopened_gap_leaves_the_delegated_record():
+def test_renamed_reopened_gap_leaves_the_delegated_record() -> None:
     """A gap delegated under its old name is open again under the renamed
     term the completeness step gave it — it must leave the delegated
     record, or SQL generation would treat an open gap as settled by
@@ -690,7 +829,44 @@ def test_renamed_reopened_gap_leaves_the_delegated_record():
     assert sess.delegated_formula_terms == []
 
 
-def test_format_unresolved_formula_gaps_lists_delegated_separately():
+def test_delegated_gap_survives_distinct_gap_sharing_domain_words() -> None:
+    """The user delegates the output formula while the efficiency gap stays
+    open under its exact prior name. Reconciliation identifies only the
+    output formula as delegated — the still-open efficiency gap shares
+    domain words with it but is a distinct prior gap, so the delegated
+    record survives."""
+    efficiency = ("solar panel efficiency", "efficiency rule unspecified")
+    sess = _make_session()
+    sess._pending_question = "What formula should be used for solar panel output?"
+    sess.incomplete_formula_terms = [_FORMULA_GAP, efficiency]
+    sess.delegated_formula_terms = []
+
+    with (
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator.merge_clarification",
+            return_value="merged question",
+        ),
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator."
+            "detect_incomplete_formulas",
+            return_value=[efficiency],
+        ),
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator._get_llm",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator._get_fast_llm",
+            return_value=MagicMock(),
+        ),
+    ):
+        apply_user_answer(sess, "You decide \u2014 your call.")
+
+    assert sess.incomplete_formula_terms == [efficiency]
+    assert sess.delegated_formula_terms == [_FORMULA_GAP]
+
+
+def test_format_unresolved_formula_gaps_lists_delegated_separately() -> None:
     sess = _make_session()
     sess.delegated_formula_terms = [
         ("operating period", "hours per year left to the agent")
@@ -702,7 +878,7 @@ def test_format_unresolved_formula_gaps_lists_delegated_separately():
     assert "## Unresolved Formula Gaps" not in note
 
 
-def test_sql_generation_evidence_carries_delegated_gaps():
+def test_sql_generation_evidence_carries_delegated_gaps() -> None:
     sess = _make_session(
         data_retriever=MagicMock(),
         semantic_retriever=MagicMock(),
@@ -731,7 +907,7 @@ def test_sql_generation_evidence_carries_delegated_gaps():
     assert "hours per year left to the agent" in evidence
 
 
-def test_stuck_answer_leaves_gaps_untouched():
+def test_stuck_answer_leaves_gaps_untouched() -> None:
     """A stuck answer ("I can't answer that") skips the merge/completeness
     step entirely, so open gaps survive exactly as they were."""
     sess = _make_session()
@@ -747,7 +923,7 @@ def test_stuck_answer_leaves_gaps_untouched():
     ]
 
 
-def test_sql_generation_evidence_carries_unresolved_gaps():
+def test_sql_generation_evidence_carries_unresolved_gaps() -> None:
     sess = _make_session(
         data_retriever=MagicMock(),
         semantic_retriever=MagicMock(),
