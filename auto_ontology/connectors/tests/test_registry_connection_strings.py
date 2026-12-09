@@ -83,6 +83,36 @@ def test_connector_failure_logs_the_redacted_password(
     assert connection_string not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "connection_string, redacted",
+    [
+        (
+            "nosuchdb://user:test-secret@db.example/test",
+            "nosuchdb://user:***@db.example/test",
+        ),
+        (
+            "nosuchdb://db.example/test?token=test-secret",
+            "nosuchdb://db.example/test?token=***",
+        ),
+    ],
+)
+def test_unsupported_scheme_error_redacts_the_connection_string(
+    caplog: pytest.LogCaptureFixture, connection_string: str, redacted: str
+) -> None:
+    # The error carries the URL to the caller, and logger.exception logs its
+    # traceback, so the message itself has to be redacted, not just the log
+    # line's own argument.
+    with (
+        caplog.at_level(logging.ERROR),
+        pytest.raises(ValueError, match="Unsupported database type") as raised,
+    ):
+        create_connector(connection_string)
+
+    assert redacted in str(raised.value)
+    assert "test-secret" not in str(raised.value)
+    assert "test-secret" not in caplog.text
+
+
 def test_parse_connection_strings_accepts_commas_and_newlines() -> None:
     raw = """
         postgresql://localhost/first
