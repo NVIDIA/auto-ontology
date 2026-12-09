@@ -73,8 +73,8 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 	});
 
 	return (
-		<Modal open={term != null} onClose={onClose} className="w-full max-w-2xl">
-			<header className="flex items-center justify-between border-b border-divider px-5 py-4">
+		<Modal open={term != null} onClose={onClose} className="w-full max-w-2xl overflow-hidden">
+			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Link} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h2" variant={TextVariant.Heading}>
@@ -82,14 +82,14 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 					</Text>
 				</div>
 				<Button
-					theme={ButtonTheme.IconNeutral}
+					theme={ButtonTheme.Icon}
 					size={Size.SMALL}
 					iconOnly
 					type="button"
 					onClick={onClose}
 					aria-label="Close SQL attributes"
 				>
-					<Icon name={IconName.Close} className="h-6 w-6" />
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
 			<InfiniteScroll

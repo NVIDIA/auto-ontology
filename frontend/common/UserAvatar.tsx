@@ -31,7 +31,7 @@ type UserAvatarProps = {
 
 /**
  * A person as the app draws them: their photo when they set one on My Profile,
- * their initial on the action colour when they did not.
+ * their initials in the design system's light-green circle when they did not.
  */
 export const UserAvatar = ({ children, image, size = 'md', muted = false }: UserAvatarProps) =>
 	image ? (
@@ -48,7 +48,7 @@ export const UserAvatar = ({ children, image, size = 'md', muted = false }: User
 			className={`flex ${SIZE_CLASS[size]} shrink-0 items-center justify-center rounded-full font-semibold ${
 				muted
 					? 'bg-[var(--color-menu-divider)] text-secondary [tr:hover_&]:bg-action-selected [tr:hover_&]:text-action-text'
-					: 'bg-action text-on-main'
+					: 'bg-action-selected text-action'
 			}`}
 		>
 			{children}

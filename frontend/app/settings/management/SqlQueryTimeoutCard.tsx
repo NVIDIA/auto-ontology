@@ -21,9 +21,12 @@ import {
 export const SqlQueryTimeoutCard = ({
 	initialSeconds,
 	onError,
+	onSaved,
 }: {
 	initialSeconds: number;
 	onError: (message: string) => void;
+	/** Called after the server accepted the new value, with the value it holds. */
+	onSaved: (seconds: number) => void;
 }) => {
 	// `seconds` is what the server holds; `draft` is the raw input text.
 	const [seconds, setSeconds] = useState(initialSeconds);
@@ -47,17 +50,18 @@ export const SqlQueryTimeoutCard = ({
 		}
 		setSeconds(res.seconds);
 		setDraft(String(res.seconds));
+		onSaved(res.seconds);
 	};
 
 	return (
 		<form
-			className="flex items-center justify-between gap-4 rounded-lg border border-divider bg-surface-default   px-4 py-3"
+			className="flex items-center justify-between gap-3 rounded-lg border border-divider bg-surface-default   px-4 py-3"
 			onSubmit={(e) => {
 				e.preventDefault();
 				void handleSave();
 			}}
 		>
-			<div className="flex min-w-0 flex-col pr-4">
+			<div className="flex min-w-0 flex-col">
 				<label htmlFor="sql-query-timeout" className="text-sm font-semibold text-heading">
 					SQL Query Timeout
 				</label>
@@ -67,7 +71,7 @@ export const SqlQueryTimeoutCard = ({
 					{DEFAULT_SQL_QUERY_TIMEOUT_SECONDS})
 				</span>
 			</div>
-			<div className="flex shrink-0 items-center gap-2">
+			<div className="flex shrink-0 items-center gap-3">
 				<TextInput
 					id="sql-query-timeout"
 					type="number"

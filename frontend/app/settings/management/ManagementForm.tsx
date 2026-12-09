@@ -149,7 +149,7 @@ export const ManagementForm = ({
 				<div className="mb-5 flex items-center gap-2">
 					<Icon name={IconName.Settings} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h1" variant={TextVariant.PageTitle}>
-						Configuration
+						Configurations
 					</Text>
 					<Tooltip
 						slotContent={PAGE_HINT}
@@ -206,6 +206,9 @@ export const ManagementForm = ({
 						<SqlQueryTimeoutCard
 							initialSeconds={initialTimeoutSeconds}
 							onError={showError}
+							onSaved={(seconds) =>
+								showMessage(`SQL Query Timeout set to ${seconds} seconds.`)
+							}
 						/>
 					</SettingsSection>
 				</div>

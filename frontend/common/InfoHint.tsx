@@ -11,7 +11,10 @@ type InfoHintProps = {
 	hint: string;
 };
 
-/** An "i" icon that holds a subtitle, to sit right of the title it explains. */
+/**
+ * An "i" icon that holds a subtitle, to sit right of the title it explains. The design
+ * system's Info icon: Text/Primary, and on hover a light-green pill with the action green.
+ */
 export const InfoHint = ({ hint }: InfoHintProps) => (
 	<Tooltip
 		slotContent={hint}
@@ -22,7 +25,7 @@ export const InfoHint = ({ hint }: InfoHintProps) => (
 		<button
 			type="button"
 			aria-label={hint}
-			className="flex shrink-0 cursor-pointer items-center text-secondary transition-colors hover:text-action-fill dark:hover:text-action-fill-hover"
+			className="flex shrink-0 cursor-pointer items-center rounded-full text-body transition-colors hover:bg-action-light-hover hover:text-action focus-visible:bg-action-light-hover focus-visible:text-action focus-visible:outline-2 focus-visible:outline-action"
 		>
 			<Icon name={IconName.Info} className="h-6 w-6" />
 		</button>

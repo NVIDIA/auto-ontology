@@ -18,7 +18,7 @@ import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { ProductSpinner } from '@/common/Spinner';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { ColorPicker } from '@/components/settings/ColorPicker';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Role } from '@/enums/auth';
@@ -29,7 +29,7 @@ import { invalidateOwners } from '@/lib/queries/owners';
 
 const DEFAULT_GROUP_COLOR = '#6bacdb';
 
-const labelClassName = 'mb-1.5 block text-sm font-semibold text-heading';
+const labelClassName = 'mb-1 block text-sm font-semibold text-body';
 
 type Draft = {
 	id: string | null;
@@ -219,15 +219,18 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 						style={{ backgroundColor: group.color }}
 						title={group.color}
 					/>
-					<div className="min-w-0">
-						<div className="font-semibold">{group.name}</div>
-						{group.description ? (
-							<div className="truncate text-xs text-secondary">
-								{group.description}
-							</div>
-						) : null}
-					</div>
+					<span className="min-w-0 truncate font-semibold">{group.name}</span>
 				</div>
+			),
+		},
+		{
+			// Its own column: stacked under the name it would make the row taller than the others.
+			key: 'description',
+			header: 'Description',
+			cell: (group) => (
+				<span className="block truncate text-secondary" title={group.description}>
+					{group.description || '—'}
+				</span>
 			),
 		},
 		{
@@ -252,7 +255,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			width: 'w-px',
 			nowrap: true,
 			// Hugs its button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (group) => (
 				<div className="flex justify-end">
@@ -370,7 +373,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 					}
 				>
 					<Table
-						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 						columns={columns}
 						rows={groups}
 						rowKey={(group) => group.id}

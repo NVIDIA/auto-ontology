@@ -8,6 +8,7 @@ import MenuSvg from './svg/menu.svg';
 import DotsVerticalSvg from './svg/dots-vertical.svg';
 import PencilSvg from './svg/pencil.svg';
 import TrashSvg from './svg/trash.svg';
+import RefreshSvg from './svg/refresh.svg';
 import SendSvg from './svg/send.svg';
 import StopSvg from './svg/stop.svg';
 import CheckSvg from './svg/check.svg';
@@ -119,6 +120,7 @@ export enum IconName {
 	DotsVertical = 'dots-vertical',
 	Pencil = 'pencil',
 	Trash = 'trash',
+	Refresh = 'refresh',
 	Send = 'send',
 	Stop = 'stop',
 	Check = 'check',
@@ -244,6 +246,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.DotsVertical]: DotsVerticalSvg,
 	[IconName.Pencil]: PencilSvg,
 	[IconName.Trash]: TrashSvg,
+	[IconName.Refresh]: RefreshSvg,
 	[IconName.Send]: SendSvg,
 	[IconName.Stop]: StopSvg,
 	[IconName.Check]: CheckSvg,

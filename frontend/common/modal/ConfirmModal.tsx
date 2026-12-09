@@ -39,7 +39,7 @@ export const ConfirmModal = ({
 	confirming = false,
 	error = null,
 	tone = 'danger',
-	icon = IconName.Trash,
+	icon: iconProp,
 	className = 'w-[413px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!',
 }: ConfirmModalProps) => {
 	const cancelRef = useRef<HTMLButtonElement>(null);
@@ -48,7 +48,9 @@ export const ConfirmModal = ({
 		if (open) cancelRef.current?.focus();
 	}, [open]);
 
-	const showTrash = tone === 'danger';
+	// A delete shows the trash; any other confirmation shows an icon only when it is given one.
+	const icon = iconProp ?? IconName.Trash;
+	const showTrash = tone === 'danger' || iconProp !== undefined;
 
 	return (
 		<Modal open={open} onClose={onCancel} className={className}>
@@ -78,7 +80,7 @@ export const ConfirmModal = ({
 					</p>
 				)}
 			</div>
-			<div className="flex items-center justify-end gap-2 rounded-b-lg px-4 py-3">
+			<div className="flex items-center justify-end gap-2 rounded-b-lg border-t border-divider px-4 py-3">
 				<Button
 					ref={cancelRef}
 					onClick={onCancel}
@@ -95,6 +97,7 @@ export const ConfirmModal = ({
 					loading={confirming}
 					theme={tone === 'danger' ? ButtonTheme.DangerOutline : ButtonTheme.Primary}
 					size={Size.REGULAR}
+					iconPosition={showTrash && !confirming ? 'left' : undefined}
 				>
 					{showTrash && !confirming && (
 						<Icon name={icon} className="h-6 w-6" aria-hidden />

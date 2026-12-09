@@ -4,6 +4,8 @@
 
 'use client';
 
+import { Table } from '@/common/Table';
+import type { TableColumn } from '@/types/table';
 import { Textarea } from '@/common/Input';
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
@@ -30,16 +32,7 @@ import type {
 } from '@/types/dataConnectors';
 import { OwnerPermission } from '@/types/owners';
 import type { Schema } from '@/types/datasources';
-import {
-	CatalogToolbar,
-	StatBox,
-	RangeFooter,
-	TABLE_CELL,
-	TABLE_FRAME,
-	TABLE_HEADER_CELL,
-	LinkRow,
-	CARD_SURFACE,
-} from './CatalogListParts';
+import { CatalogToolbar, StatBox, RangeFooter, CARD_SURFACE } from './CatalogListParts';
 
 /** The design's date format for a schema's Added. */
 const addedOrNa = (value: string | null | undefined): string =>
@@ -77,7 +70,9 @@ const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCard
 				</span>
 			</div>
 			{schema.description ? (
-				<p className="py-1 text-sm text-body">{schema.description}</p>
+				<p className="py-1 text-sm whitespace-pre-wrap wrap-anywhere text-body">
+					{schema.description}
+				</p>
 			) : null}
 			<SchemaStats schema={schema} />
 		</>
@@ -118,9 +113,11 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 					/>
 				</div>
 			</div>
-			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
-			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
+			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
+			<div className="flex min-h-[38px] items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2">
 				<Textarea
+					fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
+					autoGrow
 					value={description}
 					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
@@ -135,81 +132,81 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 };
 
 /** The list layout: one row per schema, same fields as the card. */
-const SchemaList = ({ databaseId, schemas, owners, edit }: SchemaListProps) => (
-	<div className={TABLE_FRAME}>
-		<table className="w-full border-collapse text-sm">
-			<thead>
-				<tr>
-					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
-					<th className={TABLE_HEADER_CELL}>Name</th>
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Tables</th>
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Added</th>
-				</tr>
-			</thead>
-			<tbody>
-				{schemas.map((schema) => (
-					<LinkRow
-						key={schema.id}
-						href={schemaPath(databaseId, schema)}
-						disabled={edit != null}
-					>
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							<Icon name={IconName.Schema} className="mx-auto h-6 w-6" aria-hidden />
-							<span className="sr-only">Schema</span>
-						</td>
-						<td className={TABLE_CELL}>
-							{edit != null ? (
-								<span className="block truncate">{schema.schema_name}</span>
-							) : (
-								<Link
-									href={schemaPath(databaseId, schema)}
-									className="block truncate"
-								>
-									{schema.schema_name}
-								</Link>
-							)}
-						</td>
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{edit?.canEdit(schema) ? (
-								<OwnersSelect
-									owners={ownerChoices(
-										owners,
-										OwnerPermission.catalog,
-										schema.owner_id,
-									)}
-									value={
-										(edit.drafts[schema.id]?.owner_id !== undefined
-											? edit.drafts[schema.id]?.owner_id
-											: schema.owner_id) ?? ''
-									}
-									onChange={(next) =>
-										edit.onChange(schema, {
-											owner_id: next === '' ? null : next,
-										})
-									}
-									disabled={edit.disabled}
-									variant="cell"
-								/>
-							) : (
-								<OwnerLabel
-									owner={findOwner(owners, schema.owner_id)}
-									inheritColor
-								/>
-							)}
-						</td>
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{schema.tables_count ?? 0}
-						</td>
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{addedOrNa(schema.created)}
-						</td>
-					</LinkRow>
-				))}
-			</tbody>
-		</table>
-	</div>
-);
+const SchemaList = ({ databaseId, schemas, owners, edit }: SchemaListProps) => {
+	const columns: TableColumn<Schema>[] = [
+		{
+			key: 'type',
+			header: 'Type',
+			width: 'w-px',
+			nowrap: true,
+			cell: () => (
+				<>
+					<Icon name={IconName.Schema} className="h-6 w-6" aria-hidden />
+					<span className="sr-only">Schema</span>
+				</>
+			),
+		},
+		{
+			key: 'name',
+			header: 'Name',
+			cell: (schema) =>
+				edit != null ? (
+					<span className="block truncate">{schema.schema_name}</span>
+				) : (
+					<Link href={schemaPath(databaseId, schema)} className="block truncate">
+						{schema.schema_name}
+					</Link>
+				),
+		},
+		{
+			key: 'owner',
+			header: 'Owner',
+			width: 'w-px',
+			nowrap: true,
+			cell: (schema) =>
+				edit?.canEdit(schema) ? (
+					<OwnersSelect
+						owners={ownerChoices(owners, OwnerPermission.catalog, schema.owner_id)}
+						value={
+							(edit.drafts[schema.id]?.owner_id !== undefined
+								? edit.drafts[schema.id]?.owner_id
+								: schema.owner_id) ?? ''
+						}
+						onChange={(next) =>
+							edit.onChange(schema, { owner_id: next === '' ? null : next })
+						}
+						disabled={edit.disabled}
+						variant="cell"
+					/>
+				) : (
+					<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
+				),
+		},
+		{
+			key: 'tables',
+			header: 'Tables',
+			width: 'w-px',
+			nowrap: true,
+			cell: (schema) => schema.tables_count ?? 0,
+		},
+		{
+			key: 'added',
+			header: 'Added',
+			width: 'w-px',
+			nowrap: true,
+			cell: (schema) => addedOrNa(schema.created),
+		},
+	];
+	return (
+		<Table
+			layout="auto"
+			columns={columns}
+			rows={schemas}
+			rowKey={(schema) => schema.id}
+			rowHref={(schema) => (edit != null ? undefined : schemaPath(databaseId, schema))}
+		/>
+	);
+};
 
 /** A database's page: its schemas as cards or a list, with a toolbar. */
 export const DatabaseSchemas = ({

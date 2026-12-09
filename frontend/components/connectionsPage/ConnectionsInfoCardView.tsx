@@ -31,7 +31,7 @@ export const ConnectionsInfoCardView = ({
 }: ConnectionsInfoCardViewProps) => {
 	if (loading) {
 		return (
-			<div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+			<div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
 				{Array.from({ length: 9 }, (_, i) => (
 					<SkeletonCard key={i} className="min-h-[148px]" />
 				))}
@@ -50,7 +50,7 @@ export const ConnectionsInfoCardView = ({
 	}
 
 	return (
-		<div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+		<div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
 			{connections.map((connection) => (
 				<ConnectionInfoCard
 					key={connection.database_name}

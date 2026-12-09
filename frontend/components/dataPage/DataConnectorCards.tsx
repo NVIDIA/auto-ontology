@@ -4,16 +4,10 @@
 
 'use client';
 
+import { Table } from '@/common/Table';
+import type { TableColumn } from '@/types/table';
 import { NoResults } from '@/common/EmptyState';
-import {
-	CatalogToolbar,
-	RangeFooter,
-	TABLE_CELL,
-	TABLE_FRAME,
-	TABLE_HEADER_CELL,
-	LinkRow,
-	CARD_SURFACE,
-} from './CatalogListParts';
+import { CatalogToolbar, RangeFooter, CARD_SURFACE } from './CatalogListParts';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Icon, IconName } from '@/common/icons';
@@ -83,54 +77,60 @@ const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 
 /** The list layout: one row per connector, same fields as the card. */
 const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
+	const columns: TableColumn<Database>[] = [
+		{
+			key: 'type',
+			header: 'Type',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) => (
+				<>
+					<Icon name={connectorIcon(database)} className="h-6 w-6" aria-hidden />
+					<span className="sr-only">{connectorTypeLabel(database)}</span>
+				</>
+			),
+		},
+		{
+			key: 'name',
+			header: 'Name',
+			cell: (database) => (
+				<Link href={catalogPathFromFocusId(database.id)} className="block truncate">
+					{database.name}
+				</Link>
+			),
+		},
+		{
+			key: 'owner',
+			header: 'Owner',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) => (
+				<OwnerLabel owner={findOwner(owners, database.owner_id)} inheritColor />
+			),
+		},
+		{
+			key: 'created',
+			header: 'Created At',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) => dateOrDash(database.created),
+		},
+		{
+			key: 'pulled',
+			header: 'Last Pulled',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) => dateOrDash(database.pulled),
+		},
+	];
 	return (
-		<div className={TABLE_FRAME}>
-			<table className="w-full border-collapse text-sm">
-				<thead>
-					<tr>
-						<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
-						<th className={TABLE_HEADER_CELL}>Name</th>
-						<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
-						<th className={`${TABLE_HEADER_CELL} w-px`}>Created At</th>
-						<th className={`${TABLE_HEADER_CELL} w-px`}>Last Pulled</th>
-					</tr>
-				</thead>
-				<tbody>
-					{databases.map((database) => (
-						<LinkRow key={database.id} href={catalogPathFromFocusId(database.id)}>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								<Icon
-									name={connectorIcon(database)}
-									className="mx-auto h-6 w-6"
-									aria-hidden
-								/>
-								<span className="sr-only">{connectorTypeLabel(database)}</span>
-							</td>
-							<td className={TABLE_CELL}>
-								<Link
-									href={catalogPathFromFocusId(database.id)}
-									className="block truncate"
-								>
-									{database.name}
-								</Link>
-							</td>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								<OwnerLabel
-									owner={findOwner(owners, database.owner_id)}
-									inheritColor
-								/>
-							</td>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								{dateOrDash(database.created)}
-							</td>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								{dateOrDash(database.pulled)}
-							</td>
-						</LinkRow>
-					))}
-				</tbody>
-			</table>
-		</div>
+		<Table
+			layout="auto"
+			columns={columns}
+			rows={databases}
+			rowKey={(database) => database.id}
+			rowHref={(database) => catalogPathFromFocusId(database.id)}
+		/>
 	);
 };
 

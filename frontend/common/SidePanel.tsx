@@ -59,6 +59,7 @@ const ownerOption = (owner: Owner): ComposerOwnerOption => ({
 	name: owner.name,
 	kind: owner.kind,
 	color: owner.color,
+	image: owner.image,
 });
 
 /**
@@ -114,7 +115,10 @@ const useLiveOwnerOptions = (section: ComposerOwnerSection): ComposerOwnerOption
 
 /** "AO-IL Tags": the design's pill, in the action's green tint; a protected tag is semibold. */
 const AO_TAG_PILL =
-	'inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
+	'inline-flex h-6 max-w-full items-center rounded-lg border bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
+/** A tag that opens something has the outline; one that does not has no line at all. */
+const AO_TAG_PILL_LINK = `${AO_TAG_PILL} border-action`;
+const AO_TAG_PILL_STATIC = `${AO_TAG_PILL} border-transparent`;
 
 /** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
 export const CatalogPanelContext = createContext(false);
@@ -151,8 +155,8 @@ const PanelBlock = ({
 	if (catalog) {
 		return (
 			<section className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default  ">
-				<div className="flex h-9 items-center justify-between gap-2 border-b border-divider px-3 py-0.5 ">
-					<h2 className="text-sm font-semibold text-body">{title}</h2>
+				<div className="flex h-9 items-center justify-between gap-2 border-b border-divider px-3 py-1">
+					<h2 className="text-sm font-semibold text-secondary">{title}</h2>
 					{action}
 				</div>
 				<div className={`min-w-0 ${bodyClassName}`}>{children}</div>
@@ -182,14 +186,14 @@ const ActivityBody = ({ bulk }: { bulk: SidePanelActivity }) => {
 	const label = name || AUTO_GENERATED_LABEL;
 	return (
 		<div className="space-y-3">
-			<span className="flex min-w-0 items-center gap-2 text-sm text-body">
+			<span className="flex min-w-0 items-center gap-1 text-sm text-secondary">
 				<UserAvatar size="md" image={bulk.author?.image} muted={name === ''}>
 					{initials(label)}
 				</UserAvatar>
 				<span className="truncate">{label}</span>
 			</span>
 			{bulk.date != null && (
-				<span className="flex items-center gap-2 text-sm text-body">
+				<span className="flex items-center gap-1 text-sm text-secondary">
 					<Icon
 						name={IconName.Date}
 						className="h-6 w-6 shrink-0 text-secondary"
@@ -329,7 +333,7 @@ const TagList = ({ tags }: { tags: ComposerTagChip[] }) => {
 						// outline buttons are.
 						<Link
 							href={tagPath(tag.id)}
-							className={`${AO_TAG_PILL} transition-colors hover:bg-action-button hover:text-on-button ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+							className={`${AO_TAG_PILL_LINK} transition-colors hover:bg-action-button hover:text-on-button ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 						>
 							<Text text={tag.name} />
 						</Link>
@@ -454,7 +458,7 @@ const CatalogTagsEditor = ({
 						{tags.map((tag) => (
 							<li key={tag.id} className="flex max-w-full min-w-0">
 								<span
-									className={`${AO_TAG_PILL} ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+									className={`${AO_TAG_PILL_STATIC} ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 								>
 									<Text text={tag.name} />
 								</span>
@@ -494,10 +498,13 @@ export const SidePanel = ({
 	bulks,
 	isEditing,
 	onChange,
+	children,
 }: {
 	bulks: SidePanelBulk[];
 	isEditing: boolean;
 	onChange: (id: string, value: string | string[]) => void;
+	/** Extra cards drawn under the bulks. */
+	children?: ReactNode;
 }) => {
 	const catalog = useContext(CatalogPanelContext);
 	return (
@@ -524,11 +531,12 @@ export const SidePanel = ({
 					);
 				}
 				return (
-					<PanelBlock key={bulk.title} title={bulk.title}>
+					<PanelBlock key={bulk.title} title={bulk.title} bodyClassName="p-5">
 						<ActivityBody bulk={bulk} />
 					</PanelBlock>
 				);
 			})}
+			{children}
 		</div>
 	);
 };

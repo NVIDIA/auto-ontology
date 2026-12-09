@@ -36,6 +36,7 @@ export type TermAttributeCounts = {
 
 /** What edit mode has changed on one term and not yet saved. A field left out is unchanged. */
 export type TermDraft = {
+	name?: string;
 	description?: string;
 	/** Null clears the owner. */
 	owner_id?: string | null;

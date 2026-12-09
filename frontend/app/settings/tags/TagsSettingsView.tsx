@@ -31,7 +31,7 @@ import { InputsSearch } from '@/common/InputsSearch';
 import { SortMenu } from '@/common/SortMenu';
 import { SkeletonRows } from '@/common/Skeleton';
 import { ProductSpinner } from '@/common/Spinner';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { AUTO_GENERATED_LABEL, MAX_TAG_NAME_LENGTH } from '@/constants/tags';
@@ -392,7 +392,7 @@ const TagsList = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs the menu button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (tag) =>
 				isProtectedTag(tag) ? null : (
@@ -535,7 +535,6 @@ const TagsList = () => {
 									rowKey={(tag) => tag.id}
 									onRowClick={(tag) => router.push(tagPath(tag.id))}
 									rowClickIsPointerShortcut
-									containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 								/>
 							) : null}
 
@@ -617,7 +616,7 @@ const TagsList = () => {
 				<div>
 					<label
 						htmlFor="tag-name"
-						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading"
+						className="mb-1 flex items-center gap-2 text-sm font-semibold text-body"
 					>
 						<Icon name={IconName.Tag} className="h-6 w-6 text-secondary" />
 						Tag Name

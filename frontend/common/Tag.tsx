@@ -21,6 +21,7 @@ const TAG_MUTED = 'bg-[var(--color-menu-divider)] text-secondary';
 const accentStyle = (color: string): CSSProperties => ({
 	backgroundColor: `${color}26`,
 	color,
+	borderColor: color,
 });
 
 type TagStyleProps = {
@@ -65,7 +66,8 @@ export const Tag = ({
 	const className = [
 		TAG_BASE,
 		muted ? TAG_MUTED : accent ? '' : outline ? TAG_OUTLINE : TAG_ACTION,
-		interactive ? 'cursor-pointer transition-colors' : '',
+		// Clickable tags always carry the outline; a tag with no line is not clickable.
+		interactive ? 'cursor-pointer border border-[var(--color-action)] transition-colors' : '',
 		interactive && !accent && !muted ? TAG_ACTION_HOVER : '',
 	]
 		.filter(Boolean)

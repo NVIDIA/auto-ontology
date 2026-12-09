@@ -4,8 +4,7 @@
 
 'use client';
 
-import type { MouseEvent, ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
+import type { ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
@@ -16,7 +15,6 @@ import { ConnectorView } from '@/enums/connectorList';
 import { Tag } from '@/common/Tag';
 import type {
 	CatalogToolbarProps,
-	LinkRowProps,
 	StatBoxProps,
 	ToolbarIconButtonProps,
 } from '@/types/dataConnectors';
@@ -52,22 +50,6 @@ export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode 
 		</div>
 	</div>
 );
-
-/** "AO-IL Table Headers": 32px, 20px side padding, semibold, a 1px divider on the right. */
-export const TABLE_HEADER_CELL =
-	'h-8 border-r border-divider bg-surface-header px-5 py-1 text-left font-semibold whitespace-nowrap text-heading last:border-r-0  ';
-
-/** "AO-IL Table Cells": 36px, 20px side padding, a 1px divider underneath. */
-// Inline children (an icon, an owner chip) are centred in the line rather than sat on
-// its baseline, which would add a few pixels under them and make the row taller.
-export const TABLE_CELL = 'h-9 px-5 py-1.5 [&>*]:align-middle [&>svg]:block';
-
-/** The rounded frame around a table. */
-export const TABLE_FRAME = 'overflow-x-auto rounded-lg border border-divider bg-surface-default  ';
-
-/** A table row, with the design system's hover colours. */
-export const TABLE_ROW =
-	'border-b border-divider text-body last:border-b-0 hover:bg-action-light-hover hover:text-action-text ';
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
 export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
@@ -200,32 +182,3 @@ export const StatBox = ({ icon, label, children }: StatBoxProps) => (
 		<div className="px-4 py-2.5 text-sm text-body">{children}</div>
 	</div>
 );
-
-/**
- * A table row that opens `href` wherever it is clicked. A link, button or field
- * inside the row acts on its own and is left alone, and a modified click opens
- * a new tab, as it would on a link. `disabled` makes it a plain row, for edit
- * mode where the cells hold controls.
- */
-export const LinkRow = ({ href, disabled = false, children }: LinkRowProps) => {
-	const router = useRouter();
-	const open = (event: MouseEvent<HTMLTableRowElement>) => {
-		if (disabled || event.defaultPrevented || event.button !== 0) return;
-		if (
-			event.target instanceof Element &&
-			event.target.closest('a,button,select,input,textarea')
-		) {
-			return;
-		}
-		if (event.metaKey || event.ctrlKey) {
-			window.open(href, '_blank');
-			return;
-		}
-		router.push(href);
-	};
-	return (
-		<tr onClick={open} className={`${TABLE_ROW}${disabled ? '' : ' cursor-pointer'}`}>
-			{children}
-		</tr>
-	);
-};

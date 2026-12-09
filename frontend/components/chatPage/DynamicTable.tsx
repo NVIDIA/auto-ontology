@@ -7,7 +7,7 @@
 import { useMemo } from 'react';
 import type { ParsedTable, TableRow } from '@/lib/parseSqlResponse';
 import { EmptyState } from '@/common/EmptyState';
-import { Table, TABLE_THEAD_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { usePagination } from '@/hooks/usePagination';
 import type { TableColumn } from '@/types/table';
@@ -47,12 +47,6 @@ export const DynamicTable = ({ table }: DynamicTableProps) => {
 			rows={pageRows}
 			rowKey={(_, index) => String(index)}
 			layout="auto"
-			textClassName="text-xs"
-			cellClassName="px-3 py-2"
-			containerClassName="overflow-hidden rounded-lg border border-divider bg-surface-default"
-			theadClassName={`sticky top-0 ${TABLE_THEAD_CLASSNAME}`}
-			bodyClassName="text-body"
-			rowClassName="border-b border-divider last:border-b-0"
 			scrollClassName="max-h-[478px] overflow-auto"
 			pagination={pagination}
 		/>

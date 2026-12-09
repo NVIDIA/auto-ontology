@@ -52,7 +52,9 @@ export const TermCard = ({ term, owners, stats, onClick }: TermCardProps) => {
 
 			<div className="py-1">
 				{term.description != null && term.description.trim() !== '' ? (
-					<Text as="p" text={term.description} lines={3} variant={TextVariant.Body} />
+					<p className="text-sm whitespace-pre-wrap wrap-anywhere text-body">
+						{term.description}
+					</p>
 				) : (
 					<p className="text-sm italic text-secondary">No Description Available</p>
 				)}

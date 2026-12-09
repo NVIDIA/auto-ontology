@@ -6,8 +6,6 @@
 
 import { useEffect, useState } from 'react';
 import type { GraphController } from '@/components/explorationPage/graph/GraphCanvas';
-import { Button } from '@/common/Button';
-import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 
 type ZoomControlsProps = {
@@ -53,46 +51,41 @@ export const ZoomControls = ({ controller }: ZoomControlsProps) => {
 		void controller.getCamera().animatedReset({ duration: 200 });
 	};
 
+	const buttonClass =
+		'flex h-9 items-center justify-center rounded-lg bg-surface-default text-heading shadow-menu hover:bg-action-light-hover';
+
 	return (
 		<div className="flex items-center gap-2">
-			<div className="flex h-10 items-center rounded-lg border border-divider bg-surface-default shadow-md">
-				<Button
-					theme={ButtonTheme.Icon}
-					size={Size.LARGE}
-					iconOnly
+			<div className={`${buttonClass} gap-1 px-1`}>
+				<button
 					type="button"
 					onClick={zoomOut}
 					aria-label="Zoom out"
+					className="flex h-6 w-6 items-center justify-center rounded text-base"
 				>
 					−
-				</Button>
-				<span className="w-12 text-center text-xs text-body">
+				</button>
+				<span className="w-10 text-center text-xs font-semibold">
 					{Math.round(zoom * 100)}%
 				</span>
-				<Button
-					theme={ButtonTheme.Icon}
-					size={Size.LARGE}
-					iconOnly
+				<button
 					type="button"
 					onClick={zoomIn}
 					aria-label="Zoom in"
+					className="flex h-6 w-6 items-center justify-center rounded text-base"
 				>
 					+
-				</Button>
+				</button>
 			</div>
-			<div className="overflow-hidden rounded-lg border border-divider bg-surface-default shadow-md">
-				<Button
-					theme={ButtonTheme.Icon}
-					size={Size.LARGE}
-					iconOnly
-					type="button"
-					onClick={resetView}
-					aria-label="Reset View to Initial Position"
-					title="Reset View to Initial Position"
-				>
-					<Icon name={IconName.MaximizeView} className="h-6 w-6" aria-hidden />
-				</Button>
-			</div>
+			<button
+				type="button"
+				onClick={resetView}
+				aria-label="Reset View to Initial Position"
+				title="Reset View to Initial Position"
+				className={`${buttonClass} w-9`}
+			>
+				<Icon name={IconName.MaximizeView} className="h-4 w-4" aria-hidden />
+			</button>
 		</div>
 	);
 };

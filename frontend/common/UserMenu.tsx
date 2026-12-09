@@ -119,6 +119,17 @@ export const UserMenu = ({ version }: { version?: string }) => {
 						</div>
 					</div>
 					<div className="mt-3 flex flex-col gap-1">
+						<button
+							type="button"
+							className={itemClasses}
+							onClick={() => {
+								close();
+								router.push('/account/profile');
+							}}
+						>
+							<MenuIcon name="user" />
+							My Profile
+						</button>
 						{canManageTokens ? (
 							<button
 								type="button"

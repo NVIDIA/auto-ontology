@@ -57,7 +57,7 @@ const acronymColumns = (
 		width: 'w-px',
 		nowrap: true,
 		// Hugs its button: tighter side padding than the other columns.
-		headerClassName: 'px-2! text-right',
+		headerClassName: 'px-2!',
 		className: 'px-2!',
 		cell: (acronym) => (
 			<div className="flex justify-end">
@@ -234,7 +234,6 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 				</div>
 			) : hasAcronyms ? (
 				<Table
-					containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 					columns={acronymColumns(openEditModal, setConfirmDelete)}
 					rows={acronyms}
 					rowKey={(a) => a.id}
@@ -254,13 +253,13 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 				onClose={handleClose}
 				icon={IconName.ChatBubble}
 				title={isEditing ? 'Edit Glossary Definition' : 'Add Glossary Definition'}
-				submitLabel="Save"
+				submitLabel={isEditing ? 'Save' : 'Add'}
 				onSubmit={handleSubmit}
 				canSubmit={Boolean(canSubmit)}
 				error={nameExists ? 'An acronym with this name already exists' : null}
 			>
 				<div>
-					<label className="mb-1.5 block text-sm font-semibold text-heading">Name</label>
+					<label className="mb-1 block text-sm font-semibold text-body">Name</label>
 					<TextInput
 						type="text"
 						value={name}
@@ -273,7 +272,7 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 					)}
 				</div>
 				<div>
-					<label className="mb-1.5 block text-sm font-semibold text-heading">
+					<label className="mb-1 block text-sm font-semibold text-body">
 						Description
 					</label>
 					<Textarea
@@ -368,7 +367,7 @@ const CustomPromptsSection = ({
 				{hasPrompts ? (
 					<div className="space-y-3">
 						<div className="rounded-lg border border-[var(--color-menu-divider)] bg-surface-default p-4">
-							<span className="mb-2 block text-xs font-semibold uppercase text-secondary">
+							<span className="mb-1 block text-sm font-semibold text-body">
 								Prompt
 							</span>
 							<p className="whitespace-pre-wrap wrap-anywhere text-sm text-body">
@@ -403,16 +402,14 @@ const CustomPromptsSection = ({
 				onClose={handleCancel}
 				icon={IconName.Pencil}
 				title={hasPrompts ? 'Edit Custom Prompt' : 'Add Custom Prompt'}
-				submitLabel="Save"
+				submitLabel={hasPrompts ? 'Save' : 'Add'}
 				submitting={saving}
 				error={saveError ?? undefined}
 				onSubmit={handleSave}
 				canSubmit={!saving && (hasPrompts || draft.trim() !== '')}
 			>
 				<div>
-					<label className="mb-1.5 block text-sm font-semibold text-heading">
-						Prompt
-					</label>
+					<label className="mb-1 block text-sm font-semibold text-body">Prompt</label>
 					<Textarea
 						value={draft}
 						onChange={(e) => setDraft(e.target.value)}
