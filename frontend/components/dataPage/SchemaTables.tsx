@@ -207,15 +207,18 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 					</div>
 				</div>
 			</div>
-			<Textarea
-				fieldClassName="resize-y border-link! focus:border-link! focus:ring-link!"
-				value={description}
-				readOnly={disabled}
-				onChange={(event) => onChange({ description: event.target.value })}
-				rows={Math.max(1, description.split('\n').length)}
-				placeholder="Add a description"
-				aria-label={`Description of ${table.name}`}
-			/>
+			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
+			<div className="rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-2 py-1">
+				<Textarea
+					fieldClassName="resize-y border-transparent! bg-transparent! focus:border-transparent! focus:ring-0!"
+					value={description}
+					readOnly={disabled}
+					onChange={(event) => onChange({ description: event.target.value })}
+					rows={Math.max(1, description.split('\n').length)}
+					placeholder="Add a description"
+					aria-label={`Description of ${table.name}`}
+				/>
+			</div>
 			<div className="flex items-center gap-2">
 				<StatBox icon={IconName.Column} label="Columns">
 					{table.columns_count ?? 0}
