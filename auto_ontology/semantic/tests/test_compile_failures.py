@@ -18,9 +18,9 @@ from unittest.mock import MagicMock
 import pytest
 
 import auto_ontology.semantic.compile as compile_mod
+from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import pipeline, semantic_fk, unmatched_fks
 from auto_ontology.semantic.models import ProcessTableResult
-from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic.pipeline import TableCompilationError
 
 _STAGES = (
