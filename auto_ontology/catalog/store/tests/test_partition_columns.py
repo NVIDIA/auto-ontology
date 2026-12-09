@@ -1,0 +1,212 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Each ingest replaces the partition columns of a database's tables; views stay unset."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterator
+
+import pandas as pd
+import pytest
+
+pytest.importorskip("psycopg")
+
+from sqlalchemy import select, update  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
+
+from auto_ontology.catalog.constants import TableTypes  # noqa: E402
+from auto_ontology.catalog.store import schemas  # noqa: E402
+from auto_ontology.catalog.store.rows import upsert_row  # noqa: E402
+from auto_ontology.catalog.write import populate_partition_columns  # noqa: E402
+from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.session import store  # noqa: E402
+
+_FIELDS = ["table_schema", "table_name", "partition_columns"]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_schema() -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    try:
+        store().query_read("SELECT 1 FROM catalog_database LIMIT 1")
+    except OperationalError as exc:
+        pytest.skip(f"catalog database not reachable: {exc}")
+
+
+def _database() -> str:
+    return f"part-{uuid.uuid4().hex[:8]}"
+
+
+@pytest.fixture
+def db_names() -> Iterator[list[str]]:
+    names: list[str] = []
+    yield names
+    for name in names:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.name == name)
+        )
+
+
+def _tables(db_name: str, schema: str, **types: str) -> dict[str, str]:
+    db = upsert_row("Database", {"name": db_name}, {"name": db_name})
+    schema_id = upsert_row("Schema", {"name": schema}, {"name": schema}, parent_id=db)
+    return {
+        name: upsert_row(
+            "Table",
+            {"name": name},
+            {"name": name, "table_type": kind},
+            parent_id=schema_id,
+        )
+        for name, kind in types.items()
+    }
+
+
+def _set(table_id: str, columns: list[str] | None) -> None:
+    store().query_write(
+        update(s.catalog_table)
+        .where(s.catalog_table.c.id == table_id)
+        .values(partition_columns=columns)
+    )
+
+
+def _stored(table_id: str) -> list[str] | None:
+    rows = store().query_read(
+        select(s.catalog_table.c.partition_columns).where(
+            s.catalog_table.c.id == table_id
+        )
+    )
+    return rows[0]["partition_columns"]
+
+
+def test_an_ingest_writes_the_list_the_empty_list_or_null(
+    db_names: list[str],
+) -> None:
+    name = _database()
+    db_names.append(name)
+    ids = _tables(
+        name,
+        "shop",
+        orders=TableTypes.BASE_TABLE,
+        customers=TableTypes.BASE_TABLE,
+        events=TableTypes.BASE_TABLE,
+    )
+    # An answer from an earlier ingest that this one cannot settle.
+    _set(ids["events"], ["event_day"])
+
+    populate_partition_columns(
+        pd.DataFrame(
+            [
+                ("shop", "orders", ["order_day", "region"]),
+                ("shop", "customers", []),
+            ],
+            columns=_FIELDS,
+        ),
+        name,
+    )
+
+    assert _stored(ids["orders"]) == ["order_day", "region"]
+    assert _stored(ids["customers"]) == []
+    assert _stored(ids["events"]) is None
+
+
+def test_views_are_reset_and_never_settled(db_names: list[str]) -> None:
+    """Ingestion does not settle a view, whatever the connector reports for it.
+
+    A view's earlier list is cleared: it may be the answer for a table that
+    has since been re-created as a view under the same name.
+    """
+    name = _database()
+    db_names.append(name)
+    ids = _tables(
+        name,
+        "shop",
+        orders_view=TableTypes.VIEW,
+        daily=TableTypes.MATERIALIZED_VIEW,
+    )
+    _set(ids["orders_view"], ["order_day"])
+    _set(ids["daily"], [])
+
+    populate_partition_columns(
+        pd.DataFrame(
+            [("shop", "orders_view", []), ("shop", "daily", ["day"])],
+            columns=_FIELDS,
+        ),
+        name,
+    )
+
+    assert _stored(ids["orders_view"]) is None
+    assert _stored(ids["daily"]) is None
+
+
+def test_an_ingest_leaves_other_databases_alone(db_names: list[str]) -> None:
+    ingested, other = _database(), _database()
+    db_names.extend([ingested, other])
+    _tables(ingested, "shop", orders=TableTypes.BASE_TABLE)
+    others = _tables(other, "shop", orders=TableTypes.BASE_TABLE)
+    _set(others["orders"], ["order_day"])
+
+    populate_partition_columns(pd.DataFrame(columns=_FIELDS), ingested)
+
+    assert _stored(others["orders"]) == ["order_day"]
+
+
+def test_many_tables_are_written_in_several_statements(
+    db_names: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL binds at most 65,535 parameters in one statement."""
+    monkeypatch.setattr(schemas, "_PARTITION_ROWS_PER_STATEMENT", 2)
+    name = _database()
+    db_names.append(name)
+    ids = _tables(name, "shop", **{f"t{n}": TableTypes.BASE_TABLE for n in range(5)})
+
+    populate_partition_columns(
+        pd.DataFrame(
+            [("shop", f"t{n}", [f"day{n}"]) for n in range(5)], columns=_FIELDS
+        ),
+        name,
+    )
+
+    assert [_stored(ids[f"t{n}"]) for n in range(5)] == [[f"day{n}"] for n in range(5)]
+
+
+def test_a_failed_write_keeps_what_is_stored_and_does_not_stop_the_ingest(
+    db_names: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    name = _database()
+    db_names.append(name)
+    ids = _tables(name, "shop", orders=TableTypes.BASE_TABLE)
+    _set(ids["orders"], ["order_day"])
+    real = schemas.store
+
+    class _FailingSecondWrite:
+        """The reset goes through, the write of the lists does not."""
+
+        def __init__(self) -> None:
+            self.writes = 0
+
+        def __getattr__(self, attribute: str) -> object:
+            return getattr(real(), attribute)
+
+        def query_write(self, statement: object, *args: object) -> object:
+            self.writes += 1
+            if self.writes == 2:
+                raise RuntimeError("connection lost")
+            return real().query_write(statement, *args)
+
+    failing = _FailingSecondWrite()
+    monkeypatch.setattr(schemas, "store", lambda: failing)
+
+    populate_partition_columns(
+        pd.DataFrame([("shop", "orders", ["region"])], columns=_FIELDS), name
+    )
+
+    # Rolled back as one unit: the reset did not stick either.
+    assert _stored(ids["orders"]) == ["order_day"]
+    assert any("Partition columns not stored" in r.getMessage() for r in caplog.records)

@@ -17,14 +17,26 @@ import logging
 from threading import Lock
 
 import pandas as pd
-from sqlalchemy import ARRAY, Text, and_, cast, column, delete, func, select, update
+from sqlalchemy import (
+    ARRAY,
+    Text,
+    and_,
+    cast,
+    column,
+    delete,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy import values as sa_values
 
 # The dialect insert, not sqlalchemy.insert: only this one has
 # on_conflict_do_update.
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.sql.elements import ColumnElement
 
-from auto_ontology.catalog.constants import Labels
+from auto_ontology.catalog.constants import Labels, TableTypes
 from auto_ontology.catalog.model.node import CatalogNode
 from auto_ontology.catalog.model.schema import Schema
 from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
@@ -528,6 +540,85 @@ def add_pks(pks_df, database_name: str):
             + incoming.c.key_columns
         )
     )
+
+
+#: Tables per UPDATE of :func:`replace_partition_columns`. Each row binds two
+#: parameters, and PostgreSQL takes at most 65,535 in one statement.
+_PARTITION_ROWS_PER_STATEMENT = 5000
+
+#: Relations whose partition columns ingestion never settles. A view has no
+#: partitions of its own, and what it passes through of the partitions of what
+#: it reads is not read from the source's metadata.
+_UNPARTITIONED_TYPES = (TableTypes.VIEW, TableTypes.MATERIALIZED_VIEW)
+
+
+def _tables_of(database_name: str) -> ColumnElement[bool]:
+    """The condition on ``catalog_table``: of *database_name*."""
+    return s.catalog_table.c.schema_id.in_(
+        select(s.catalog_schema.c.id)
+        .select_from(
+            s.catalog_schema.join(
+                s.catalog_database,
+                s.catalog_schema.c.database_id == s.catalog_database.c.id,
+            )
+        )
+        .where(s.catalog_database.c.name == database_name)
+    )
+
+
+def _partitionable_tables_of(database_name: str) -> ColumnElement[bool]:
+    """The condition on ``catalog_table``: of *database_name*, and not a view."""
+    return and_(
+        _tables_of(database_name),
+        or_(
+            s.catalog_table.c.table_type.is_(None),
+            s.catalog_table.c.table_type.notin_(_UNPARTITIONED_TYPES),
+        ),
+    )
+
+
+def replace_partition_columns(
+    partitions_df: pd.DataFrame | None, database_name: str
+) -> None:
+    """Store each table's partition columns as this ingest read them.
+
+    Every relation of the database is first set to NULL, "not settled", and
+    then each table with a row in *partitions_df* gets its list, an empty one
+    for "settled, not partitioned". A table the connector could not settle is
+    left NULL rather than keeping an answer from an earlier ingest, as for
+    ``pk``. A view is reset too, so that a table re-created as a view does not
+    keep the table's answer, but is never given a list: nothing here settles
+    a view. The caller runs both writes in one transaction.
+    """
+    store().query_write(
+        update(s.catalog_table)
+        .where(_tables_of(database_name))
+        .values(partition_columns=None)
+    )
+    if partitions_df is None or partitions_df.empty:
+        return
+
+    ids = _table_ids_by_name(database_name)
+    settled: dict[str, list[str]] = {}
+    for row in partitions_df.to_dict(orient="records"):
+        table_id = ids.get((row["table_schema"], row["table_name"]))
+        if table_id is not None:
+            settled[table_id] = [str(name) for name in row["partition_columns"]]
+    rows = list(settled.items())
+    for start in range(0, len(rows), _PARTITION_ROWS_PER_STATEMENT):
+        incoming = sa_values(
+            column("table_id", Text),
+            column("partition_columns", ARRAY(Text)),
+            name="incoming",
+        ).data(rows[start : start + _PARTITION_ROWS_PER_STATEMENT])
+        store().query_write(
+            update(s.catalog_table)
+            .where(
+                s.catalog_table.c.id == incoming.c.table_id,
+                _partitionable_tables_of(database_name),
+            )
+            .values(partition_columns=incoming.c.partition_columns)
+        )
 
 
 def _append_to_pk(column, value):

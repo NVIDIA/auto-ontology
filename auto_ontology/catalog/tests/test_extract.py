@@ -15,6 +15,7 @@ from auto_ontology.catalog.extract import (
     IncompleteCatalogExtractionError,
     _relation_keys,
     create_dataframe,
+    data_for_populate_tabular,
 )
 
 
@@ -97,3 +98,53 @@ def test_listed_relation_without_columns_fails_before_catalog_write() -> None:
     assert "2 relation(s)" in message
     assert "1 had no described columns" in message
     assert "private.customers" in message
+
+
+def _reporting(partitions: pd.DataFrame | None) -> SimpleNamespace:
+    connector = _connector(
+        [{"table_schema": "sales", "table_name": "orders"}],
+        [
+            {
+                "table_schema": "sales",
+                "table_name": "orders",
+                "column_name": "order_day",
+                "ordinal_position": 1,
+            }
+        ],
+    )
+    connector.database_name = "lake"
+    connector.get_partition_columns = lambda: partitions
+    return connector
+
+
+def test_reported_partitions_reach_the_catalog_write() -> None:
+    partitions = pd.DataFrame(
+        [("sales", "orders", ["order_day"])],
+        columns=["table_schema", "table_name", "partition_columns"],
+    )
+
+    data = data_for_populate_tabular(_reporting(partitions))
+
+    assert data["partitions"] is partitions
+
+
+def test_a_connector_that_reports_no_partitions_leaves_them_out() -> None:
+    """No key, so the write leaves the stored partition columns as they are."""
+    assert "partitions" not in data_for_populate_tabular(_reporting(None))
+
+
+def test_a_connector_that_fails_to_report_partitions_does_not_stop_the_ingest(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _reporting(None)
+
+    def fail() -> None:
+        raise RuntimeError("the warehouse went away")
+
+    connector.get_partition_columns = fail
+
+    data = data_for_populate_tabular(connector)
+
+    assert "partitions" not in data
+    assert list(data["tables"]["table_name"]) == ["orders"]
+    assert any("Partition columns not read" in r.getMessage() for r in caplog.records)

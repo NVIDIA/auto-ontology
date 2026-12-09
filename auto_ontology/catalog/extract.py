@@ -11,6 +11,7 @@ is otherwise storage- and library-agnostic.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -20,6 +21,8 @@ from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from auto_ontology.connectors.base import SQLDatabase
+
+logger = logging.getLogger(__name__)
 
 
 class IncompleteCatalogExtractionError(RuntimeError):
@@ -116,6 +119,20 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "fks": fks,
         "queries": queries,
     }
+    # After the other reads, which a connector may answer it from. A connector
+    # that reports nothing, or fails to, leaves the stored partition columns as
+    # they are: they are a hint, and must not stop the ingest.
+    try:
+        partitions = connector.get_partition_columns()
+    except Exception:  # noqa: BLE001 - a hint must not fail the ingest
+        logger.warning(
+            "Partition columns not read for %s — keeping what is stored",
+            connector.database_name,
+            exc_info=True,
+        )
+        partitions = None
+    if partitions is not None:
+        data["partitions"] = partitions
     return data
 
 
@@ -123,8 +140,8 @@ def extract_tabular_db_data(connector: "SQLDatabase | None" = None) -> dict[str,
     """Step 1 — pull schema entities from the relational DB into a data dict.
 
     Returns a data dict with keys ``database_name``, ``tables``, ``columns``,
-    ``views``, ``pks``, ``fks`` and ``queries``, or ``{}`` when *connector* is
-    ``None``.
+    ``views``, ``pks``, ``fks``, ``queries`` and, when the connector reports
+    them, ``partitions``, or ``{}`` when *connector* is ``None``.
     """
     if connector is None:
         return {}
