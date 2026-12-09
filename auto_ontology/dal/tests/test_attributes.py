@@ -668,7 +668,7 @@ def test_react_join_uses_the_selected_schema_for_same_named_tables(
     world.table("devices", pk=["id"])
     world.column("devices", "id")
     world.column("devices", "location_id", 2)
-    world.references("devices.location_id", "location-id")
+    world.references("devices.location_id", "location-id", method="llm_pick")
 
     archive_schema = _add(
         s.catalog_schema, database_id=world.databases["shopdb"], name="archive"
@@ -694,7 +694,7 @@ def test_react_join_uses_the_selected_schema_for_same_named_tables(
         else:
             assert [route.line for route in routes] == [
                 "JOIN public.devices ↔ public.locations: "
-                "public.devices.location_id = public.locations.id (unverified)"
+                "public.devices.location_id = public.locations.id /* unverified */"
             ]
 
 

@@ -860,8 +860,8 @@ class TableSemanticFk(ApiModel):
     columns returned a row, and ``rationale`` the model's stated reason. Each
     is ``None`` when it was not measured or the edge predates them.
     ``verified`` is whether the data backs the edge: false for ``llm_pick``,
-    ``meaning_judged`` and an edge with no method, whose join routes the SQL
-    agent is shown as unverified.
+    ``meaning_judged`` and an edge with no method. The SQL agent is shown
+    join routes over the first two as unverified.
     """
 
     source_table_id: str

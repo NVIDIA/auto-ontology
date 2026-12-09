@@ -695,8 +695,11 @@ def _join_operand(
 
 
 def _hop_text(hop: dict, dialect: str = "") -> str:
-    """One join crossing; marked ``(unverified)`` when nothing in the data backs
-    its edge. A hop that reports no method is not marked."""
+    """One join crossing; marked ``/* unverified */`` when its edge was found
+    by a method the data does not back. The mark is a SQL comment so a
+    condition copied into a query still runs. A hop with no method is not
+    marked: edges stored before methods were recorded carry none, declared
+    keys included."""
     left = ".".join(p for p in (hop.get("source_schema"), hop.get("source_table")) if p)
     right = ".".join(
         p for p in (hop.get("target_schema"), hop.get("target_table")) if p
@@ -718,8 +721,9 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         trim=trim,
         dialect=dialect,
     )
-    if "method" in hop and not semantic_fk_is_verified(hop["method"]):
-        return f"{source} = {target} (unverified)"
+    method = hop.get("method")
+    if method is not None and not semantic_fk_is_verified(method):
+        return f"{source} = {target} /* unverified */"
     return f"{source} = {target}"
 
 
