@@ -2394,6 +2394,7 @@ def _import_terms(
 
     represents_rows: list[dict[str, Any]] = []
     newly_created: list[str] = []
+    unrepresented: list[str] = []
     for term in terms:
         live_term_id, was_created = term_results[term.id]
         id_map[term.id] = live_term_id
@@ -2432,6 +2433,18 @@ def _import_terms(
                 )
                 continue
             represents_rows.append({"term_id": live_term_id, "table_id": live_table_id})
+        if was_created and not (
+            represents_rows and represents_rows[-1]["term_id"] == live_term_id
+        ):
+            unrepresented.append(repr(term.name or term.id))
+    if unrepresented:
+        # A term is listed, exported and replaced through the tables that
+        # represent it, so a new one with none would be stored and embedded but
+        # never seen again. Raising rolls the whole import back.
+        raise ModelImportValidationError(
+            "A new term must represent at least one table in this import, but "
+            f"these represent none: {', '.join(unrepresented)}"
+        )
     _link(s.table__term, represents_rows)
     if replace:
         links_after = _term_tables(matched_ids)
