@@ -291,20 +291,35 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
 
     result["semantic_rows"] = 0
     result["backfilled"] = 0
-    if buffer.semantic_rows or buffer.backfill_rows:
+    if buffer.semantic_rows:
         semantic_vdb = get_semantic_vdb()
-        backfill = _missing_rows(semantic_vdb, buffer.backfill_rows)
-        rows = buffer.semantic_rows + backfill
-        if rows:
-            # Embed first: if the endpoint fails, the replaced rows keep their
-            # old vectors, still searchable, instead of none. Deletes run after
-            # the import committed, so a rolled-back import never loses a vector.
-            embedded = embed_rows(rows, get_embed_params(), what="imported")
-            for live_id in sorted(buffer.replaced_semantic_ids):
-                semantic_vdb.delete_by_id(live_id)
-            write_embedded_rows(semantic_vdb, embedded)
-            result["semantic_rows"] = len(embedded)
-            result["backfilled"] = len(backfill)
+        # Embed first: if the endpoint fails, the replaced rows keep their old
+        # vectors, still searchable, instead of none. Deletes run after the
+        # import committed, so a rolled-back import never loses a vector.
+        embedded = embed_rows(buffer.semantic_rows, get_embed_params(), what="imported")
+        for live_id in sorted(buffer.replaced_semantic_ids):
+            semantic_vdb.delete_by_id(live_id)
+        write_embedded_rows(semantic_vdb, embedded)
+        result["semantic_rows"] = len(embedded)
+
+    if buffer.backfill_rows:
+        # After this import's own rows, and on its own: a repair of rows an
+        # earlier import left without vectors must not cost this one its writes.
+        try:
+            semantic_vdb = get_semantic_vdb()
+            backfill = _missing_rows(semantic_vdb, buffer.backfill_rows)
+            if backfill:
+                embedded = embed_rows(backfill, get_embed_params(), what="backfilled")
+                write_embedded_rows(semantic_vdb, embedded)
+                result["semantic_rows"] += len(embedded)
+                result["backfilled"] = len(embedded)
+        except Exception:  # noqa: BLE001 -- the import itself already succeeded
+            result["backfill_failed"] = True
+            logger.warning(
+                "Embedding matched rows with no vector failed; a later import "
+                "retries them",
+                exc_info=True,
+            )
 
     return result
 

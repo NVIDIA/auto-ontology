@@ -36,7 +36,7 @@ from auto_ontology.dal.custom_analyses import (
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attributes import (
     detach_existing_sql_edges,
-    fetch_sql_attribute_docs,
+    fetch_sql_attribute_docs_by_id,
     link_to_term,
 )
 from auto_ontology.semantic.constants import (
@@ -1534,7 +1534,10 @@ def apply_import_model(
 
     if embed_buffer is not None:
         _queue_replacement_rows(embed_buffer)
-        _queue_backfill_rows(embed_buffer, document, id_map)
+        if replace:
+            # Only a replacing import, which already needs catalog-wide edit
+            # rights, republishes vectors for rows it matched.
+            _queue_backfill_rows(embed_buffer, document, id_map)
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
@@ -2374,8 +2377,9 @@ def _committed_semantic_rows(
     sql_places = _term_database_names(
         sorted({t for ts in sql_terms.values() for t in ts})
     )
+    sql_docs = fetch_sql_attribute_docs_by_id(sorted(sql_terms))
     for attr_id, term_ids in sql_terms.items():
-        docs = fetch_sql_attribute_docs(attr_id)
+        docs = sql_docs.get(attr_id)
         if not docs:
             continue
         places = list(dict.fromkeys(p for t in term_ids for p in sql_places.get(t, [])))

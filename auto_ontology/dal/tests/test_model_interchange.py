@@ -1340,6 +1340,17 @@ def test_an_identical_import_queues_its_matched_rows_for_backfill(world) -> None
     assert (world.attribute, world.prefix) in backfill
 
 
+def test_an_additive_import_queues_nothing_for_backfill(world) -> None:
+    """Only a replacing import, which needs catalog-wide edit rights, repairs."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=False, embed_buffer=buffer)
+
+    assert buffer.backfill_rows == []
+
+
 def test_replaced_rows_are_not_also_queued_for_backfill(world) -> None:
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 

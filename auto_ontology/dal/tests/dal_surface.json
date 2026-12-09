@@ -229,6 +229,7 @@
     "detach_existing_sql_edges": "(attr_id: 'str') -> 'None'",
     "fetch_sql_attribute_counts": "(zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, term_ids: 'list[str] | None' = None) -> 'list[dict[str, Any]]'",
     "fetch_sql_attribute_docs": "(attr_id: 'str') -> 'list[dict[str, Any]]'",
+    "fetch_sql_attribute_docs_by_id": "(attr_ids: 'list[str]') -> 'dict[str, list[dict[str, Any]]]'",
     "fetch_sql_attributes_by_term_id": "(term_id: 'str', zone_ids: 'list[str] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "fetch_sql_attributes_with_sql": "(attr_ids: 'list[str]') -> 'list[dict[str, str]]'",
     "fetch_tables_from_sql_attributes": "(attr_ids: 'list[str]') -> 'list[dict[str, Any]]'",

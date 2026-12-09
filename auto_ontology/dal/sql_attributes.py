@@ -731,7 +731,14 @@ def fetch_tables_from_sql_attributes(
 
 
 def fetch_sql_attribute_docs(attr_id: str) -> list[dict[str, Any]]:
-    """One attribute as embedding-ready docs, or ``[]`` if it has no statement.
+    """One attribute as embedding-ready docs, or ``[]`` if it has no statement."""
+    return fetch_sql_attribute_docs_by_id([attr_id]).get(attr_id, [])
+
+
+def fetch_sql_attribute_docs_by_id(
+    attr_ids: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Embedding-ready docs for each of *attr_ids* that has a statement, in one read.
 
     The text format is load-bearing — it is what gets embedded, so changing the
     separators or the order of the parts silently invalidates every stored
@@ -753,10 +760,10 @@ def fetch_sql_attribute_docs(attr_id: str) -> list[dict[str, Any]]:
                 s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
             ).join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
         )
-        .where(s.sql_attribute.c.id == attr_id, _has_sql())
-        .order_by(s.term.c.id)
+        .where(s.sql_attribute.c.id.in_(list(attr_ids)), _has_sql())
+        .order_by(s.sql_attribute.c.id, s.term.c.id)
     )
-    docs: list[dict[str, Any]] = []
+    docs_by_id: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         description = row["description"]
         text = f"sql_attribute: {row['name']}"
@@ -765,7 +772,7 @@ def fetch_sql_attribute_docs(attr_id: str) -> list[dict[str, Any]]:
         if row["term_name"] is not None:
             text += f", term: {row['term_name']}"
         text += f", sql: {row['sql_text']}"
-        docs.append(
+        docs_by_id.setdefault(row["id"], []).append(
             {
                 "text": text,
                 "name": row["name"],
@@ -774,7 +781,7 @@ def fetch_sql_attribute_docs(attr_id: str) -> list[dict[str, Any]]:
                 "source": row["source"] or "",
             }
         )
-    return docs
+    return docs_by_id
 
 
 #: The module's contract, spelled out.
@@ -795,6 +802,7 @@ __all__ = [
     "detach_existing_sql_edges",
     "fetch_sql_attribute_counts",
     "fetch_sql_attribute_docs",
+    "fetch_sql_attribute_docs_by_id",
     "fetch_sql_attributes_by_term_id",
     "fetch_sql_attributes_with_sql",
     "fetch_tables_from_sql_attributes",
