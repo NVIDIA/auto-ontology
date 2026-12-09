@@ -221,19 +221,39 @@ The same applies to Fabric. A release without the Fabric connector cannot
 load a `fabric` connection, and one connection it cannot load leaves it with
 none at all. Before downgrading:
 
-1. Record the exact database names to remove. Stop every ingestion service
-   replica and standalone ingestion or semantic-compilation job, prevent
+1. Inventory the resolved catalog `database_name` of every removed **and
+   retained** connection, including saved settings and environment URLs. The
+   reset is scoped by this name, not by connector type or endpoint. For example,
+   Fabric and PostgreSQL connections both named `sales_wh` share the reset's
+   target; resetting it can delete data used by the retained connection. **Stop
+   if any removed name is shared with a retained connection. Do not detach or
+   reset that shared name.** First establish and verify a migration/preservation
+   plan that separates the data identities and protects the retained data;
+   simply renaming a connection setting does not migrate its existing catalog
+   or semantic data. Continue only with names verified as exclusive to the
+   removed connections.
+2. Stop every ingestion service replica and standalone ingestion or
+   semantic-compilation job, prevent
    automatic restarts and new work, and wait for all old processes to exit.
    An old pass can write prepared embeddings after a reset finishes; cleanup
-   must not overlap those writers.
-2. Keep the current Fabric-capable API running and delete every saved Fabric
+   must not overlap those writers. **Before any deletion, back up or export the
+   affected user-authored semantic data and verify the recovery plan.** A scoped
+   reset deletes SQL attributes and custom analyses whose referenced tables
+   belong only to the removed database, along with other scoped semantic data.
+   Recreating the connection and re-ingesting does **not** restore these authored
+   objects. [Settings → Import / Export](architecture.md) supports model export;
+   verify the export includes the SQL attributes and analyses you need, and use
+   a tested store backup/restore procedure for data outside that export's scope.
+   Keep the backup/export outside the stores being reset.
+3. Keep the current Fabric-capable API running and delete every saved Fabric
    connection using the UI or `DELETE /api/connections/{database_name}`. Remove
    all `fabric://` entries from every deployment's `CONNECTION_STRINGS` as well.
    Verify the registrations are gone. API success confirms detachment, not
    cleanup: its background reset request cannot reach the stopped workers.
-3. With all schedulers and old writers still stopped, perform the scoped reset
-   for each removed name in a one-off maintenance process using the current
-   release and the same catalog/vector-store configuration. The existing
+4. With all schedulers and old writers still stopped, perform the scoped reset
+   only for the exclusive removed names verified in step 1, in a one-off
+   maintenance process using the current release and the same catalog/vector-store
+   configuration. The existing
    synchronous reset implementation is
    [`auto_ontology.dal.reset.delete_all_data`](../auto_ontology/dal/reset.py);
    pass the exact, non-empty `database_name` explicitly (omitting it targets
@@ -241,11 +261,14 @@ none at all. Before downgrading:
    database's catalog, scoped semantic data, and vector rows are absent. If it
    fails, retry the scoped reset while writers remain stopped; repeating the
    Connections API DELETE after detachment does not requeue cleanup.
-4. Only then start the older release. Do not recreate a removed name or resume
+5. Only then start the older release. Do not recreate a removed name or resume
    any old worker during cleanup. A successful reset cannot prevent a still
    running retired writer from publishing later.
 
-After upgrading again, recreate the connections and re-ingest them.
+After upgrading again, recreate the connections and re-ingest their source
+catalogs. Restore the required user-authored semantic data explicitly from the
+verified backup/export using the supported restore/import procedure; ingestion
+alone does not recover it.
 
 ## Vault
 
