@@ -221,10 +221,29 @@ The same applies to Fabric. A release without the Fabric connector cannot
 load a `fabric` connection, and one connection it cannot load leaves it with
 none at all. Before downgrading:
 
-1. Delete every Fabric connection saved in the UI or through the API with
-   `DELETE /api/connections/{database_name}`. This also removes the catalog
-   ingested from it.
-2. Remove any `fabric://` entries from `CONNECTION_STRINGS`.
+1. Record the exact database names to remove. Stop every ingestion service
+   replica and standalone ingestion or semantic-compilation job, prevent
+   automatic restarts and new work, and wait for all old processes to exit.
+   An old pass can write prepared embeddings after a reset finishes; cleanup
+   must not overlap those writers.
+2. Keep the current Fabric-capable API running and delete every saved Fabric
+   connection using the UI or `DELETE /api/connections/{database_name}`. Remove
+   all `fabric://` entries from every deployment's `CONNECTION_STRINGS` as well.
+   Verify the registrations are gone. API success confirms detachment, not
+   cleanup: its background reset request cannot reach the stopped workers.
+3. With all schedulers and old writers still stopped, perform the scoped reset
+   for each removed name in a one-off maintenance process using the current
+   release and the same catalog/vector-store configuration. The existing
+   synchronous reset implementation is
+   [`auto_ontology.dal.reset.delete_all_data`](../auto_ontology/dal/reset.py);
+   pass the exact, non-empty `database_name` explicitly (omitting it targets
+   every database). Wait for it to return successfully and verify the removed
+   database's catalog, scoped semantic data, and vector rows are absent. If it
+   fails, retry the scoped reset while writers remain stopped; repeating the
+   Connections API DELETE after detachment does not requeue cleanup.
+4. Only then start the older release. Do not recreate a removed name or resume
+   any old worker during cleanup. A successful reset cannot prevent a still
+   running retired writer from publishing later.
 
 After upgrading again, recreate the connections and re-ingest them.
 
