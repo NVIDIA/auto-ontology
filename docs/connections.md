@@ -243,8 +243,12 @@ Choose **Keep files and exit** when another draft needs the snapshot.
 
 For files already on the server, select **Shared directory path** and enter
 the relative path, for example `sales/orders.duckdb` or `customers.sqlite`.
-Mount the source directory on both services at `/data/connections`, or set
-`FILE_CONNECTIONS_DIR` in both services to use a different directory.
+Mount the source directory on both services at `/data/connections`. For an
+alternate absolute path in Compose, set `FILE_CONNECTIONS_DIR` in the project
+environment used to render Compose. In Helm, set `connectionUploads.directory`.
+Both deployments mount the upload volume at `.uploads` under the same root used
+by the API and ingestion. For standalone deployments, set `FILE_CONNECTIONS_DIR`
+on both services and mount the same storage there.
 When bind-mounting this parent read-only, create an empty `.uploads` directory
 inside it as the mount point for the separate upload volume.
 

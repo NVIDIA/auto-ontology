@@ -58,7 +58,9 @@ def _run_loop(
 
     remaining = list(connector_batches)
 
-    def fake_get_connectors() -> list[str]:
+    def fake_get_connectors(
+        *, include_managed_files: bool = True, target_db: str | None = None
+    ) -> list[str]:
         return remaining.pop(0) if len(remaining) > 1 else remaining[0]
 
     captured: dict = {}
@@ -67,7 +69,9 @@ def _run_loop(
         captured.update(payload)
         return iter(())
 
-    monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.warm_chat_connectors", fake_get_connectors
+    )
     monkeypatch.setattr(
         "auto_ontology.connectors.registry.get_connectors", fake_get_connectors
     )
@@ -351,7 +355,9 @@ def test_worker_checks_tokenless_authority_before_streaming(
         "auto_ontology.connectors.registry.get_connectors_for_subject_token", resolve
     )
     assert _run_loop(monkeypatch, [["cached-connector"]], target_db="sales") == {}
-    resolve.assert_called_once_with(None, target_db="sales")
+    resolve.assert_called_once_with(
+        None, target_db="sales", include_managed_files=False
+    )
 
 
 @pytest.mark.parametrize("kind", ["duckdb", "sqlite"])

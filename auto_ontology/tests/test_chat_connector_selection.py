@@ -121,3 +121,83 @@ def test_worker_discovers_published_upload_beside_federated_source(
         )
     finally:
         registry.invalidate_connectors_cache()
+
+
+@pytest.mark.parametrize("kind", ["duckdb", "sqlite"])
+def test_network_chat_and_worker_warmup_leave_snapshots_unopened(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    path = tmp_path / f"inventory.{kind}"
+    driver = duckdb.connect if kind == "duckdb" else sqlite3.connect
+    with closing(driver(str(path))) as writer:
+        writer.execute("CREATE TABLE inventory (id INTEGER)")
+        writer.commit()
+
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    first = f"r1:{digest}"
+    second = f"r2:{digest}"
+    network = {
+        "type": "databricks",
+        "database": "sales",
+        "host": "example.invalid",
+        "http_path": "/sql/warehouse",
+        "password": "fixture",
+    }
+    snapshot = {
+        "type": kind,
+        "database": "inventory",
+        "file_path": path.name,
+        "_file_revision": first,
+    }
+    revisions = {"inventory": (first, None)}
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(connections, "list_connections", lambda: [network, snapshot])
+    monkeypatch.setattr(
+        connections, "file_ingestion_revisions", lambda: revisions.copy()
+    )
+    create = Mock(wraps=registry.create_connector)
+    monkeypatch.setattr(registry, "create_connector", create)
+
+    def network_selection(target: str | None) -> list[str]:
+        return [
+            c.database_name
+            for c in registry.get_connectors_for_subject_token(
+                None,
+                target_db=target,
+                include_managed_files=False,
+            )
+        ]
+
+    try:
+        registry.warm_chat_connectors()
+        assert network_selection(None) == ["sales"]  # The file is still pending.
+        revisions["inventory"] = (first, first)
+        assert network_selection("sales") == ["sales"]
+        for target in ("inventory", None):
+            with pytest.raises(PermissionError, match="authenticated chat API"):
+                network_selection(target)
+        assert not any(
+            call.args[0].startswith(f"{kind}+file:") for call in create.call_args_list
+        )
+
+        (published,) = registry.get_connectors_for_subject_token(
+            None, target_db="inventory"
+        )
+        assert published.file_revision == first
+        assert any(
+            call.args[0].startswith(f"{kind}+file:") for call in create.call_args_list
+        )
+
+        # A changed catalog forces a refresh. The independent request must not
+        # check the previously opened file, even when the registry reuses entries.
+        check = Mock(wraps=registry._shared_source_changed)
+        monkeypatch.setattr(registry, "_shared_source_changed", check)
+        revisions["inventory"] = (second, second)
+        snapshot["_file_revision"] = second
+        assert network_selection("sales") == ["sales"]
+        assert all(call.args[0] is not published for call in check.call_args_list)
+    finally:
+        registry.invalidate_connectors_cache()

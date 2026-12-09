@@ -82,8 +82,10 @@ def _worker_loop(
         )
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
-        from auto_ontology.connectors import get_connectors
-        from auto_ontology.connectors.registry import get_connectors_for_subject_token
+        from auto_ontology.connectors.registry import (
+            get_connectors_for_subject_token,
+            warm_chat_connectors,
+        )
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
@@ -100,7 +102,7 @@ def _worker_loop(
         # Eagerly build the heavyweights so they're hot before the first ask.
         data_retriever = get_data_objects_retriever()
         semantic_retriever = get_semantic_objects_retriever()
-        get_connectors()
+        warm_chat_connectors()
         try:
             follow_up_llm = get_non_reasoning_llm_client(max_tokens=4096)
         except Exception:
@@ -149,7 +151,7 @@ def _worker_loop(
             # Recheck per-user authority against the connectors for this ask,
             # including when the router admitted it without an SSO token.
             ask_connectors = get_connectors_for_subject_token(
-                subject_token, target_db=target_db
+                subject_token, target_db=target_db, include_managed_files=file_access
             )
 
             if not file_access and any(

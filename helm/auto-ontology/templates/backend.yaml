@@ -57,7 +57,7 @@ spec:
           {{- with .Values.connectionUploads.existingClaim }}
           volumeMounts:
             - name: connection-uploads
-              mountPath: /data/connections/.uploads
+              mountPath: {{ printf "%s/.uploads" (trimSuffix "/" (include "auto-ontology.connectionFilesDir" $)) | quote }}
           {{- end }}
           image: "{{ include "auto-ontology.image" .Values.backend.image }}"
           imagePullPolicy: {{ .Values.imagePullPolicy }}
@@ -69,6 +69,8 @@ spec:
             - secretRef:
                 name: {{ include "auto-ontology.secretName" . }}
           env:
+            - name: FILE_CONNECTIONS_DIR
+              value: {{ include "auto-ontology.connectionFilesDir" . | quote }}
             - name: DATABASE_UPLOADS_ENABLED
               value: {{ .Values.connectionUploads.existingClaim | empty | not | quote }}
             - name: PORT

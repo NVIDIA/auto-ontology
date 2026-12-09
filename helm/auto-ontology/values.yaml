@@ -62,6 +62,8 @@ connectionStrings: ""
 # Shared ReadWriteMany PVC for uploaded databases. Requires hard links and
 # cross-node flock on both files and directories (see docs/connections.md).
 connectionUploads:
+  # Shared file root in both API and ingestion containers.
+  directory: /data/connections
   existingClaim: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
 vaultAddr: ""
