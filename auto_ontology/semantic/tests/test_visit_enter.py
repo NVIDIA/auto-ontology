@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections.abc import Iterator
+from contextlib import nullcontext
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -31,6 +33,12 @@ from auto_ontology.semantic.visit_enter import (
     reset_sampling_breaker,
 )
 from auto_ontology.utils.sql_identifiers import qualified_name
+
+
+@pytest.fixture(autouse=True)
+def mock_write_transaction() -> Iterator[None]:
+    with patch("auto_ontology.semantic.visit_enter.write_transaction", new=nullcontext):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -1356,6 +1364,35 @@ def test_one_success_clears_the_failure_streak(*_mocks) -> None:
     assert not _sampling_breaker.is_open(failing)
 
 
+@pytest.mark.parametrize(
+    ("probe", "skipped"),
+    [
+        (lambda c: _profile(TABLE, COLUMNS, c), {}),
+        (lambda c: probe_ascending_distinct_values(c, "raw", "elk_log", "id"), None),
+        (lambda c: _distinct_values_if_low_cardinality(c, "t", "id", 5), None),
+    ],
+    ids=["profiling", "ascending", "low-cardinality"],
+)
+def test_a_row_limit_that_cannot_be_written_skips_without_the_breaker(
+    probe: Any, skipped: Any
+) -> None:
+    """A query sqlglot cannot rewrite says nothing about the warehouse.
+
+    The message quotes the SQL, so it can carry a connectivity phrase; the
+    breaker must not see it either way.
+    """
+    connector = _CappedConnector()
+    error = ValueError("Cannot add a oracle row limit: near 'connection refused'")
+    with (
+        patch("auto_ontology.semantic.visit_enter.with_row_limit", side_effect=error),
+        patch.object(_sampling_breaker, "record_failure") as record_failure,
+    ):
+        assert probe(connector) == skipped
+
+    record_failure.assert_not_called()
+    assert connector.calls == []
+
+
 def test_resetting_one_database_leaves_another_run_alone() -> None:
     """Compilations for two datasources overlap; one must not re-arm the other."""
     dead = _CappedConnector(TimeoutError("cancelled"))
@@ -1453,6 +1490,48 @@ def test_key_value_probe_reads_the_lowest_distinct_values() -> None:
     assert connector.execute.call_args.args[0] == (
         'SELECT DISTINCT "Order Id" FROM "raw"."orders" WHERE "Order Id" IS NOT NULL '
         'ORDER BY "Order Id" LIMIT 20'
+    )
+
+
+def test_row_sample_uses_the_dialect_row_limit() -> None:
+    # Oracle has no LIMIT. Hard-coding it failed the sample, which the caller
+    # treats as "no profile", so every table compiled without sample values.
+    connector = _mock_connector("oracle")
+    connector.supports_statement_timeout = False
+    connector.execute.return_value = pd.DataFrame()
+    table = {"id": "t1", "name": "ORDERS", "schema_name": "SALES"}
+
+    calculate_columns_profiling(
+        table,
+        [{"name": "STATUS", "data_type": "VARCHAR2"}],
+        connector,
+        probe_distinct_values=False,
+    )
+
+    assert connector.execute.call_args_list[0][0][0] == (
+        'SELECT * FROM "SALES"."ORDERS" FETCH FIRST 1000 ROWS ONLY'
+    )
+
+
+def test_distinct_probe_uses_the_dialect_row_limit() -> None:
+    connector = _mock_connector("oracle")
+    connector.supports_statement_timeout = False
+    connector.execute.return_value = pd.DataFrame({"STATUS": ["open"]})
+
+    _distinct_values_if_low_cardinality(connector, '"SALES"."ORDERS"', "STATUS", 25)
+
+    assert connector.execute.call_args.args[0].endswith("FETCH FIRST 26 ROWS ONLY")
+
+
+def test_key_value_probe_uses_the_dialect_row_limit() -> None:
+    connector = _mock_connector("oracle")
+    connector.supports_statement_timeout = False
+    connector.execute.return_value = pd.DataFrame({"ID": [1]})
+
+    probe_ascending_distinct_values(connector, "SALES", "ORDERS", "ID")
+
+    assert connector.execute.call_args.args[0].endswith(
+        'ORDER BY "ID" FETCH FIRST 20 ROWS ONLY'
     )
 
 
@@ -1757,3 +1836,290 @@ def test_any_one_sampling_flag_is_enough_to_run_the_sample(
     kwargs = mock_profiling.call_args.kwargs
     assert kwargs[switch] is True
     assert [k for k in _PROFILE_ALL if kwargs[k]] == [switch]
+
+
+# ----------------------------------------------------------------------
+# Sample-frame labels are mapped to catalog column names
+# ----------------------------------------------------------------------
+
+_VISIT_ENTER_LOGGER = "auto_ontology.semantic.visit_enter"
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == _VISIT_ENTER_LOGGER and record.levelname == "WARNING"
+    ]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_lower_cased_labels_are_profiled_under_the_catalog_names(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    store_distinct_ratios: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A driver that lower-cases result labels must not hide mixed-case columns.
+
+    Everything profiling stores is matched on the catalog name, and the
+    declared type is looked up by it, so a label in another case used to leave
+    the column without a type, a DISTINCT probe, a date format or any stored
+    value.
+    """
+    df = pd.DataFrame(
+        {
+            "orderid": [1, 2, 3, 4],
+            "orderstatus": ["open", "open", "closed", "open"],
+            "placedon": ["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"],
+            "plain": [10, 10, 20, 20],
+        }
+    )
+
+    def _fake_execute(sql: str) -> pd.DataFrame:
+        match = re.search(r'SELECT DISTINCT "([^"]+)"', sql)
+        if not match:
+            return df
+        # The probe's own result label is lower-cased too; it is read by
+        # position, so that must not matter.
+        return pd.DataFrame({match.group(1).lower(): ["open", "closed", "held"]})
+
+    connector = _mock_connector()
+    connector.execute.side_effect = _fake_execute
+
+    table = {"id": "t1", "name": "Orders", "schema_name": "public"}
+    columns = [
+        {"name": "OrderId", "data_type": "integer"},
+        {"name": "OrderStatus", "data_type": "text"},
+        {"name": "PlacedOn", "data_type": "text"},
+        {"name": "plain", "data_type": "integer"},
+    ]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector)
+
+    assert _warnings(caplog) == []
+    assert set(result) == {"OrderId", "OrderStatus", "PlacedOn", "plain"}
+    assert result["OrderStatus"]["sample_values"] == ["open", "closed", "held"]
+    assert result["PlacedOn"]["format"] == "YYYY-MM-DD"
+
+    # The one probe names the column as the catalog does, not as the label.
+    statements = [call.args[0] for call in connector.execute.call_args_list]
+    assert statements[1:] == [
+        'SELECT DISTINCT "OrderStatus" FROM "public"."Orders" '
+        'WHERE "OrderStatus" IS NOT NULL LIMIT 26'
+    ]
+
+    mock_store_unique.assert_called_once_with(
+        "t1",
+        {"OrderId": True, "OrderStatus": False, "PlacedOn": True, "plain": False},
+    )
+    store_distinct_ratios.assert_called_once_with(
+        "t1",
+        {"OrderId": 1.0, "OrderStatus": 0.5, "PlacedOn": 1.0, "plain": 0.5},
+    )
+    mock_store_dates.assert_called_once_with("t1", {"PlacedOn": "YYYY-MM-DD"})
+    mock_store_samples.assert_called_once_with(
+        "t1",
+        {
+            "OrderId": [1, 2, 3, 4],
+            "OrderStatus": ["open", "closed", "held"],
+            "PlacedOn": ["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"],
+            "plain": [10, 20],
+        },
+    )
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_json_keys_are_stored_under_the_catalog_name(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+) -> None:
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame(
+        {"payload": [{"Kind": "a"}, {"Kind": "b"}]}
+    )
+    table = {"id": "t1", "name": "events", "schema_name": "public"}
+    columns = [{"name": "PayLoad", "data_type": "jsonb"}]
+
+    result = _profile(table, columns, connector)
+
+    assert result["PayLoad"]["sample_values"] == [{"Kind": "a"}, {"Kind": "b"}]
+    mock_store_samples.assert_called_once_with(
+        "t1", {"PayLoad": ["Kind [e.g. 'a', 'b']"]}
+    )
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_an_exact_label_wins_over_a_case_folded_match(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Where the driver keeps case, each label is its own catalog column."""
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame({"Region": [7, 7], "region": [1, 2]})
+    table = {"id": "t1", "name": "sites", "schema_name": "public"}
+    columns = [
+        {"name": "Region", "data_type": "integer"},
+        {"name": "region", "data_type": "integer"},
+    ]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector)
+
+    assert _warnings(caplog) == []
+    assert result["Region"]["sample_values"] == [7]
+    assert result["region"]["sample_values"] == [1, 2]
+    mock_store_unique.assert_called_once_with("t1", {"Region": False, "region": True})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_an_exact_label_keeps_its_column_against_a_folded_rival(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame({"REGION": [7, 7], "region": [1, 2]})
+    table = {"id": "t1", "name": "sites", "schema_name": "public"}
+    columns = [{"name": "region", "data_type": "integer"}]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector)
+
+    assert set(result) == {"region"}
+    assert result["region"]["sample_values"] == [1, 2]
+    assert len(_warnings(caplog)) == 1
+    assert "1 of 2" in _warnings(caplog)[0]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_one_label_that_folds_to_two_catalog_columns_is_skipped(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    store_distinct_ratios: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One label, two catalog columns it could be: nothing says which.
+
+    Guessing would write one column's values onto the other, so neither is
+    profiled; the rest of the table still is.
+    """
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame({"code": [1, 2], "other": [3, 4]})
+    table = {"id": "t1", "name": "parts", "schema_name": "public"}
+    columns = [
+        {"name": "Code", "data_type": "integer"},
+        {"name": "CODE", "data_type": "integer"},
+        {"name": "Other", "data_type": "integer"},
+    ]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector)
+
+    assert set(result) == {"Other"}
+    assert len(_warnings(caplog)) == 1
+    assert "[parts] 1 of 2" in _warnings(caplog)[0]
+    mock_store_unique.assert_called_once_with("t1", {"Other": True})
+    store_distinct_ratios.assert_called_once_with("t1", {"Other": 1.0})
+    mock_store_samples.assert_called_once_with("t1", {"Other": [3, 4]})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_label_without_a_catalog_column_is_skipped(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame({"known": [1, 2], "extra": [3, 4]})
+    table = {"id": "t1", "name": "parts", "schema_name": "public"}
+    columns = [{"name": "Known", "data_type": "integer"}]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector)
+
+    assert set(result) == {"Known"}
+    assert len(_warnings(caplog)) == 1
+    assert "[parts] 1 of 2" in _warnings(caplog)[0]
+    mock_store_unique.assert_called_once_with("t1", {"Known": True})
+    mock_store_samples.assert_called_once_with("t1", {"Known": [1, 2]})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_two_labels_for_one_catalog_column_are_both_skipped(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame({"AMOUNT": [1, 2], "Amount": [3, 4]})
+    table = {"id": "t1", "name": "parts", "schema_name": "public"}
+    columns = [{"name": "amount", "data_type": "integer"}]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector)
+
+    assert result == {}
+    assert len(_warnings(caplog)) == 1
+    assert "[parts] 2 of 2" in _warnings(caplog)[0]
+    mock_store_unique.assert_called_once_with("t1", {})
+    mock_store_samples.assert_called_once_with("t1", {})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_label_is_never_mapped_to_a_pii_column(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A shortened label must not reach a withheld PII column.
+
+    A driver may keep only the text after the last dot, so the label of
+    ``contact.email`` arrives as ``email``. That label folds to the PII column
+    ``Email``, which the sample left out. It must stay unmapped: no DISTINCT
+    probe on the PII column and nothing stored under it.
+    """
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame({"email": ["x", "x", "y", "x"]})
+    table = {"id": "t1", "name": "contacts", "schema_name": "public"}
+    columns = [
+        {"name": "contact.email", "data_type": "text"},
+        {"name": "Email", "data_type": "text"},
+    ]
+
+    with caplog.at_level("WARNING", logger=_VISIT_ENTER_LOGGER):
+        result = _profile(table, columns, connector, pii_columns={"Email"})
+
+    assert result == {}
+    statements = [call.args[0] for call in connector.execute.call_args_list]
+    assert len(statements) == 1
+    assert "DISTINCT" not in statements[0]
+    assert len(_warnings(caplog)) == 1
+    assert "1 of 1" in _warnings(caplog)[0]
+    mock_store_samples.assert_called_once_with("t1", {})

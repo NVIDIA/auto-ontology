@@ -6,29 +6,45 @@ import { forwardRef, type ButtonHTMLAttributes } from 'react';
 
 import { ButtonTheme, Size } from '@/enums/button';
 
+// The design system's AO-IL Buttons, Normal / Hover / Disabled, Light and Dark.
+// Grey 200 (divider) and Grey 100 (headers) are the theme's menu variables, which
+// carry both modes. Every class is spelled out in full so Tailwind finds it.
+
+/** "Green": a filled brand button. */
+const GREEN =
+	'border border-transparent bg-action-button text-on-button hover:bg-action-button-hover disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)]';
+/** "Green Outline": brand border and text, filled on hover. */
+const GREEN_OUTLINE =
+	'border border-action bg-transparent text-action-text hover:border-transparent hover:bg-action-button-hover hover:text-on-button disabled:border-[var(--color-menu-divider)] disabled:bg-transparent disabled:text-disabled disabled:hover:border-[var(--color-menu-divider)] disabled:hover:bg-transparent disabled:hover:text-disabled';
+/** "Red": the destructive outline, filled on hover. */
+const RED =
+	'border border-error bg-transparent text-error hover:bg-error hover:text-on-action disabled:border-[var(--color-menu-divider)] disabled:bg-transparent disabled:text-disabled disabled:hover:bg-transparent disabled:hover:text-disabled';
+/** "White + Outline": a neutral bordered button. */
+const WHITE_OUTLINE =
+	'border border-[var(--color-menu-divider)] bg-surface-default text-body hover:bg-action-light-hover hover:text-action-dark-hover disabled:border-transparent disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)] disabled:hover:text-disabled';
+/** "Hyperlink + Outline": a neutral border with link-coloured text, lighter on hover. */
+const HYPERLINK_OUTLINE =
+	'border border-[var(--color-menu-divider)] bg-surface-default text-link hover:text-link-hover disabled:text-link/40 disabled:hover:text-link/40';
+/** "Clear": text only, brand colour on hover. */
+const CLEAR =
+	'border border-transparent bg-transparent text-body hover:text-action-dark-hover disabled:text-disabled disabled:hover:text-disabled';
+
 const themeClasses: Record<ButtonTheme, string> = {
-	[ButtonTheme.Primary]:
-		'border border-transparent bg-action text-light hover:bg-action-dark-hover disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
-	[ButtonTheme.Secondary]:
-		'border border-zinc-200 bg-surface-default text-body hover:border-action hover:bg-action-light-hover hover:text-action-fill dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:border-transparent disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
-	[ButtonTheme.Outline]:
-		'border border-action bg-surface-default text-action-fill hover:bg-action-dark-hover hover:text-light dark:bg-zinc-900 disabled:border-zinc-200 disabled:bg-transparent disabled:text-disabled dark:disabled:border-zinc-700',
-	[ButtonTheme.Danger]:
-		'border border-transparent bg-error text-light hover:bg-error disabled:bg-zinc-100 disabled:text-disabled dark:disabled:bg-zinc-800',
-	[ButtonTheme.DangerOutline]:
-		'border border-error bg-surface-default text-error-text hover:bg-error hover:text-light dark:border-error dark:bg-zinc-900 dark:hover:bg-error disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
-	[ButtonTheme.DangerSubtle]:
-		'border border-error bg-surface-default text-error-text hover:bg-error-bg dark:border-error-bg dark:bg-zinc-900 dark:hover:bg-error-bg disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
-	[ButtonTheme.Minimal]:
-		'border border-transparent bg-transparent text-body hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
+	[ButtonTheme.Primary]: GREEN,
+	[ButtonTheme.Secondary]: WHITE_OUTLINE,
+	[ButtonTheme.Outline]: GREEN_OUTLINE,
+	[ButtonTheme.Danger]: RED,
+	[ButtonTheme.DangerOutline]: RED,
+	[ButtonTheme.DangerSubtle]: RED,
+	[ButtonTheme.Minimal]: CLEAR,
 	[ButtonTheme.Icon]:
 		'border border-transparent bg-transparent text-secondary hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.IconNeutral]:
 		'border border-transparent bg-transparent text-secondary hover:bg-zinc-100 hover:text-body dark:hover:bg-zinc-700 disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.IconDanger]:
 		'border border-transparent bg-transparent text-secondary hover:text-error disabled:text-disabled disabled:hover:bg-transparent',
-	[ButtonTheme.Soft]:
-		'border border-action/40 bg-surface-default text-action-fill hover:bg-action-light-hover dark:bg-zinc-900 dark:text-action dark:hover:bg-action-light-hover disabled:border-zinc-200 disabled:bg-surface-default disabled:text-disabled dark:disabled:border-zinc-700 dark:disabled:bg-zinc-900',
+	[ButtonTheme.Soft]: GREEN_OUTLINE,
+	[ButtonTheme.HyperlinkOutline]: HYPERLINK_OUTLINE,
 };
 
 const sizeClasses: Record<Size, string> = {
@@ -38,9 +54,9 @@ const sizeClasses: Record<Size, string> = {
 };
 
 const radiusClasses: Record<Size, string> = {
-	[Size.SMALL]: 'rounded-md',
+	[Size.SMALL]: 'rounded-lg',
 	[Size.REGULAR]: 'rounded-lg',
-	[Size.LARGE]: 'rounded-xl',
+	[Size.LARGE]: 'rounded-lg',
 };
 
 const iconOnlySizeClasses: Record<Size, string> = {
@@ -51,9 +67,22 @@ const iconOnlySizeClasses: Record<Size, string> = {
 
 export type IconPosition = 'left' | 'right';
 
-const setPaddingClasses = (size: Size, noPadding: boolean): string => {
+// The design system's icon spacing: the icon's side is tighter (8px, or 4px small)
+// and the label's side keeps the usual padding.
+const setPaddingClasses = (
+	size: Size,
+	noPadding: boolean,
+	iconPosition: IconPosition | undefined,
+): string => {
 	if (noPadding) return 'p-0';
-	return size === Size.SMALL ? 'px-2' : 'px-4';
+	if (size === Size.SMALL) {
+		if (iconPosition === 'left') return 'pl-1 pr-2';
+		if (iconPosition === 'right') return 'pl-2 pr-1';
+		return 'px-2';
+	}
+	if (iconPosition === 'left') return 'pl-2 pr-4';
+	if (iconPosition === 'right') return 'pl-4 pr-2';
+	return 'px-4';
 };
 
 export type ButtonProps = {
@@ -97,13 +126,15 @@ export const Button = forwardRef<
 			disabled={disabled || loading}
 			aria-busy={loading || undefined}
 			className={[
-				'inline-flex cursor-pointer items-center justify-center whitespace-nowrap font-semibold transition-colors disabled:cursor-default disabled:opacity-100',
+				'inline-flex cursor-pointer items-center justify-center whitespace-nowrap font-normal transition-colors disabled:cursor-default disabled:opacity-100',
 				themeClasses[theme],
 				sizeClasses[size],
 				rounded ? 'rounded-full' : radiusClasses[size],
-				iconOnly ? iconOnlySizeClasses[size] : setPaddingClasses(size, noPadding),
+				iconOnly
+					? iconOnlySizeClasses[size]
+					: setPaddingClasses(size, noPadding, iconPosition),
 				iconOnly && 'p-0',
-				iconPosition && 'gap-1.5',
+				iconPosition && 'gap-1',
 				full && 'w-full',
 				shadow && 'shadow-sm',
 			]

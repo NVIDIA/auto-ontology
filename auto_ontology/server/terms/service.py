@@ -166,7 +166,7 @@ def update_column_attribute(
     else:
         row["sample_values"] = stringify_sample_values(row.get("sample_values"))
 
-    embedder = build_semantic_embedder(row.get("database_name") or "", reset=False)
+    embedder = build_semantic_embedder(row.get("database_name") or "")
     if embedder is not None:
         embedder.vdb.delete_by_id(attr_id)
         attr = {
@@ -197,7 +197,7 @@ def refresh_term_embeddings(term_id: str, *, refresh_dependent_attrs: bool) -> N
     if term is None:
         return
 
-    embedder = build_semantic_embedder(term.get("database_name") or "", reset=False)
+    embedder = build_semantic_embedder(term.get("database_name") or "")
     if embedder is None:
         return
 

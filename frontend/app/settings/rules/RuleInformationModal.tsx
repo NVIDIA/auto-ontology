@@ -9,7 +9,7 @@ import type { ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
-import { Label } from '@/common/Label';
+import { Tag } from '@/common/Tag';
 import { Modal } from '@/common/modal';
 import { SEARCH_TYPE_TAB_LABEL } from '@/common/globalSearchMeta';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -33,7 +33,7 @@ export const scopeLabel = (rule: Rule): string => {
 
 const Row = ({ icon, label, children }: { icon: IconName; label: string; children: ReactNode }) => (
 	<div className="flex items-start gap-2 text-sm">
-		<Icon name={icon} className="mt-0.5 h-4 w-4 shrink-0 text-secondary" aria-hidden />
+		<Icon name={icon} className="mt-0.5 h-6 w-6 shrink-0 text-secondary" aria-hidden />
 		<span className="font-semibold text-heading">{label}:</span>
 		<span className="min-w-0 text-body">{children}</span>
 	</div>
@@ -63,33 +63,33 @@ export const RuleInformationModal = ({
 	rule: Rule | null;
 	onClose: () => void;
 }) => (
-	<Modal open={rule != null} onClose={onClose} className="w-full max-w-lg">
-		<header className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
+	<Modal open={rule != null} onClose={onClose} className="w-[760px] max-w-full overflow-hidden">
+		<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 			<div className="flex min-w-0 items-center gap-2">
-				<Icon name={IconName.Lightning} className="h-5 w-5 shrink-0 text-body" />
-				<h2 className="min-w-0 truncate text-base font-semibold text-heading">
+				<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0 text-body" />
+				<h2 className="min-w-0 truncate text-base leading-6 font-semibold text-heading">
 					{rule?.name}
 				</h2>
 			</div>
 			<Button
-				theme={ButtonTheme.IconNeutral}
+				theme={ButtonTheme.Icon}
 				size={Size.SMALL}
 				iconOnly
 				type="button"
 				onClick={onClose}
 				aria-label="Close rule information"
 			>
-				<Icon name={IconName.Close} className="h-4 w-4" />
+				<Icon name={IconName.Close} className="h-6 w-6" />
 			</Button>
 		</header>
 
 		{rule != null ? (
-			<div className="divide-y divide-zinc-200 dark:divide-zinc-700">
+			<div className="divide-y divide-[var(--color-menu-divider)] bg-surface-system">
 				<div className="space-y-3 px-5 py-4 text-sm">
 					<div className="flex items-center gap-2">
 						<Icon
 							name={IconName.Users}
-							className="h-4 w-4 shrink-0 text-secondary"
+							className="h-6 w-6 shrink-0 text-secondary"
 							aria-hidden
 						/>
 						<span className="font-semibold text-heading">Created By</span>
@@ -103,7 +103,7 @@ export const RuleInformationModal = ({
 						<div className="flex items-center gap-2">
 							<Icon
 								name={IconName.Pencil}
-								className="h-4 w-4 shrink-0 text-secondary"
+								className="h-6 w-6 shrink-0 text-secondary"
 								aria-hidden
 							/>
 							<span className="font-semibold text-heading">Renamed By</span>
@@ -119,7 +119,7 @@ export const RuleInformationModal = ({
 					<Row icon={IconName.Tag} label="Tags">
 						<span className="flex flex-wrap gap-1.5">
 							{rule.tags.map((tag) => (
-								<Label key={tag.id} label={tag.name} />
+								<Tag key={tag.id} label={tag.name} />
 							))}
 						</span>
 					</Row>
@@ -141,5 +141,11 @@ export const RuleInformationModal = ({
 				</div>
 			</div>
 		) : null}
+
+		<div className="flex items-center justify-end bg-surface-default px-4 py-3 border-t border-[var(--color-menu-divider)]">
+			<Button theme={ButtonTheme.Outline} size={Size.REGULAR} type="button" onClick={onClose}>
+				Close
+			</Button>
+		</div>
 	</Modal>
 );

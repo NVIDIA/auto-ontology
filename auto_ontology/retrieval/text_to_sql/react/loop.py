@@ -30,17 +30,29 @@ from langchain_core.messages import (
 )
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.conversations.store import turn_anchors
+from auto_ontology.retrieval.conversation.cutoff import (
+    admits_nothing,
+    parse_cutoff,
+    recorded_by,
+)
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
     response_for_frame,
 )
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
-from auto_ontology.retrieval.text_to_sql.react import config, fanout, prompts
+from auto_ontology.retrieval.text_to_sql.react import (
+    config,
+    fanout,
+    prompts,
+    replayable,
+)
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
     citations,
     conversation,
+    cutoff_refusal,
     read_turn,
     unread_refusal,
 )
@@ -76,13 +88,16 @@ _REPEATED_CALL = "You already made this exact call; its result is above."
 class Submission:
     """A query that passed the checks and ran, or an answer to an information question.
 
-    An information answer has no ``sql`` and no ``db_response``.
+    An information answer has no ``sql`` and no ``db_response``. ``snapshot``
+    marks a query that reads no table, accepted after a read that found
+    nothing: it records what the data held, not a calculation that recomputes it.
     """
 
     sql: str
     response: str
     assumptions: str
     db_response: QueryResponse | None
+    snapshot: bool = False
 
 
 @dataclass
@@ -123,7 +138,9 @@ def submit(
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
-    before it runs (:mod:`.requirements`).
+    before it runs (:mod:`.requirements`). After a read that found nothing, the
+    first query that returns that finding without reading a table comes back,
+    and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
 
     *cited* is what the answer rests on, offered only when
     :func:`config.citations_recorded` is on. It is read against what the
@@ -142,7 +159,9 @@ def submit(
         ctx.conversation_answers
     ):
         ctx.citations = citations(ctx, cited) if cited else None
-        if refusal := unread_refusal(ctx):
+        # The cutoff first: telling the model to read a turn it may not use
+        # spends a call on a refusal.
+        if refusal := cutoff_refusal(ctx) or unread_refusal(ctx):
             return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
@@ -182,10 +201,13 @@ def submit(
             if not _can_run_queries(ctx):
                 # Running it would be refused, and a refusal is not a wrong query.
                 unrun = QueryResponse(result=[], sliced=False)
+                snapshot = replayable.was_sent_back(ctx, check.statement)
                 submission = Submission(
-                    sql, (response or "").strip(), assumptions, unrun
+                    sql, (response or "").strip(), assumptions, unrun, snapshot
                 )
                 ctx.submitted_database = getattr(connector, "database_name", None)
+                if snapshot:
+                    return replayable.ACCEPTED_AS_OBSERVATION, submission
                 return (
                     "Accepted without running it: no budget left for a query.",
                     submission,
@@ -203,13 +225,20 @@ def submit(
                 f"Not accepted. The query only runs as rewritten here; {resubmit} "
                 f"instead:\n{db_response.sql_correction}"
             ), None
-    if rejection := empty_result_rejection(
+    snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
+    if snapshot:
+        if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):
+            ctx.empty_result_checked[check.statement.sql()] = (connector, db_response)
+            return rejection, None
+    elif rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
     ):
         return rejection, None
     response = (response or "").strip()
-    submission = Submission(sql, response, assumptions, db_response)
+    submission = Submission(sql, response, assumptions, db_response, snapshot)
     ctx.submitted_database = getattr(connector, "database_name", None)
+    if snapshot:
+        return replayable.ACCEPTED_AS_OBSERVATION, submission
     return "Accepted.", submission
 
 
@@ -237,8 +266,59 @@ def _call_key(name: str, args: dict) -> str:
     return f"{name}:{json.dumps(args, sort_keys=True, default=str)}"
 
 
+def _set_cutoff(
+    ctx: ToolContext,
+    purpose: str,
+    recorded_through: str | None,
+    recorded_before: str | None,
+) -> str | None:
+    """Store the recorded-time cutoff a search stated; an error to return if any.
+
+    Nothing is searched on an error. Searching anyway, without the limit,
+    would show the model the very turns the user excluded.
+    """
+    if not (recorded_through or "").strip() and not (recorded_before or "").strip():
+        # Leaving the date out does not lift a limit that holds nothing: the
+        # user may have meant it, and a search without it would show them
+        # the turns they excluded.
+        return (purpose == "conversation" and ctx.cutoff_admits_nothing) or None
+    if purpose != "conversation":
+        return (
+            "Error: recorded_through and recorded_before apply to conversation "
+            "searches only."
+        )
+    cutoff = parse_cutoff(recorded_through, recorded_before)
+    if isinstance(cutoff, str):
+        return cutoff
+    if (
+        ctx.recorded_cutoff is not None
+        and cutoff != ctx.recorded_cutoff
+        and not ctx.cutoff_admits_nothing
+    ):
+        return (
+            f"Error: this question is already limited to evidence "
+            f"{ctx.recorded_cutoff.phrase()}, and that limit holds for every "
+            "search. Search again without a different one."
+        )
+    if ctx.recorded_cutoff == cutoff:
+        return ctx.cutoff_admits_nothing or None
+    if not ctx.recorded_anchors and ctx.database_name:
+        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    # Kept even when it holds nothing; only then may a restated date replace
+    # it, which is how a misread year is corrected.
+    ctx.recorded_cutoff = cutoff
+    ctx.cutoff_admits_nothing = admits_nothing(cutoff, ctx.recorded_bounds) or ""
+    return ctx.cutoff_admits_nothing or None
+
+
 def _retrieve(
-    ctx: ToolContext, query: str, kinds: list[str] | None, purpose: str
+    ctx: ToolContext,
+    query: str,
+    kinds: list[str] | None,
+    purpose: str,
+    recorded_through: str | None = None,
+    recorded_before: str | None = None,
 ) -> str:
     """The SQL view, or one of the other two when their source is switched on.
 
@@ -246,6 +326,9 @@ def _retrieve(
     rendered three ways and the stated direction is that the sources converge.
     A view is cheap to fold into another view; three sibling tools are not.
     """
+    refusal = _set_cutoff(ctx, purpose, recorded_through, recorded_before)
+    if refusal is not None:
+        return refusal
     if purpose == "information" and prompts.information_answers_offered(
         ctx.information_answers
     ):
@@ -327,8 +410,8 @@ def _dispatch(
     )
     first_purpose = purposes[0] if purposes else "sql"
     handlers: dict[str, Callable[..., str]] = {
-        ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose: (
-            _retrieve(ctx, query, kinds, purpose)
+        ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose, recorded_through=None, recorded_before=None: (
+            _retrieve(ctx, query, kinds, purpose, recorded_through, recorded_before)
         ),
         ToolName.READ_TURN: lambda conversation="", turn=0: read_turn(
             ctx, conversation, turn

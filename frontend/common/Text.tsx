@@ -53,7 +53,7 @@ const CLAMP_CLASS = {
 
 const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Inherit]: '',
-	[TextVariant.PageTitle]: 'text-xl font-semibold text-heading',
+	[TextVariant.PageTitle]: 'text-xl leading-8 font-semibold text-heading',
 	[TextVariant.CardTitle]: 'text-base font-semibold text-body',
 	[TextVariant.Heading]: 'text-sm font-semibold text-heading',
 	[TextVariant.Subheading]: 'text-sm font-semibold text-heading',
@@ -61,6 +61,8 @@ const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Strong]: 'font-semibold',
 	[TextVariant.Caption]: 'text-xs text-secondary',
 	[TextVariant.Detail]: 'text-xs text-secondary',
+	[TextVariant.Note]: 'text-xs text-body',
+	[TextVariant.NoteStrong]: 'text-xs font-semibold text-body',
 	[TextVariant.Label]: 'text-xs font-semibold text-secondary',
 	[TextVariant.Overline]: 'text-xs font-semibold uppercase text-secondary',
 };

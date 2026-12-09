@@ -21,7 +21,7 @@ export type OpenInvitation = {
 	expires_at: Date;
 };
 
-const generateInviteToken = (): string => randomBytes(32).toString('base64url');
+const generateInviteToken = (): string => randomBytes(16).toString('base64url');
 
 const inviteUrl = (appUrl: string, token: string): string =>
 	`${appUrl.replace(/\/+$/, '')}/invite/${token}`;

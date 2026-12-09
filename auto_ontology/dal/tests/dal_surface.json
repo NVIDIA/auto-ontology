@@ -1,8 +1,9 @@
 {
   "attributes": {
+    "SemanticFkEvidence": "class(object)",
     "column_participates_in_semantic_fk": "(col_id: 'str') -> 'bool'",
     "delete_column_attributes": "(column_id: 'str', attribute_ids: 'list[str]') -> 'list[str]'",
-    "demote_extension_key": "(column_id: 'str', attribute_ids: 'list[str]', parent_attribute_id: 'str') -> 'list[str]'",
+    "demote_extension_key": "(column_id: 'str', attribute_ids: 'list[str]', parent_attribute_id: 'str', *, rationale: 'str | None' = None) -> 'list[str]'",
     "fetch_attr_column_contexts": "(attr_ids: 'list[str]', *, database_name: 'str | None') -> 'dict[str, dict]'",
     "fetch_attr_sample_values": "(attr_ids: 'list[str]') -> 'dict[str, list[str]]'",
     "fetch_attributes_to_describe": "(database_name: 'str') -> 'list[dict[str, Any]]'",
@@ -19,9 +20,9 @@
     "find_kept_table_bridges": "(table_ids: 'list[str]', allowed_table_ids: 'set[str] | None' = None, max_bridge_tables: 'int' = 5) -> 'tuple[list[dict], list[list[dict]], int]'",
     "find_shared_hub_bridge": "(col_a_id: 'str', col_b_id: 'str') -> 'dict'",
     "find_table_bridge": "(table_a_id: 'str', table_b_id: 'str', allowed_table_ids: 'set[str] | None' = None) -> 'tuple[list[dict], list[dict]]'",
-    "find_unlinked_fk_columns": "(database_name: 'str | None' = None) -> 'list[dict[str, Any]]'",
+    "find_unlinked_fk_columns": "(database_name: 'str | None' = None, *, excluded_table_ids: 'frozenset[str]' = frozenset()) -> 'list[dict[str, Any]]'",
     "merge_column_attribute": "(*, term_name: 'str', table_id: 'str', source_column: 'str', attr_name: 'str', datatype: 'str', description: 'str | None' = None) -> 'str | None'",
-    "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str') -> 'bool'",
+    "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str', evidence: 'SemanticFkEvidence | None' = None) -> 'bool'",
     "not_useful_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
     "set_semantic_fk_join_defaults": "(edges: 'list[tuple[str, str]]', enabled: 'set[tuple[str, str]]') -> 'None'",
     "store_attribute_descriptions": "(descriptions: 'dict[str, str]') -> 'int'",
@@ -35,6 +36,21 @@
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "verify_connectivity": "() -> 'None'"
+  },
+  "conversation_uploads": {
+    "DeletedUpload": "class(object)",
+    "StartedUpload": "class(object)",
+    "UploadConflictError": "class(Exception)",
+    "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
+    "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
+    "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
+    "find_database_name": "(name: 'str') -> 'str | None'",
+    "finish_ingest": "(upload: 'Mapping[str, Any]', *, turns: 'int') -> 'dict[str, Any] | None'",
+    "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "hold_for_delete": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
+    "list_uploads": "() -> 'list[dict[str, Any]]'",
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",
@@ -78,6 +94,7 @@
     "fetch_table_column_names": "(database_name: 'str | None') -> 'list[dict[str, Any]]'",
     "fetch_table_context": "(table_id: 'str') -> 'dict[str, Any]'",
     "fetch_table_key_profile": "(table_id: 'str') -> 'dict[str, Any] | None'",
+    "fetch_tables_and_columns_by_database": "(database_name: 'str') -> 'tuple[pd.DataFrame, pd.DataFrame]'",
     "fetch_tables_and_columns_by_node_ids": "(node_ids: 'list[str]') -> 'tuple[pd.DataFrame, pd.DataFrame, str]'",
     "fetch_tables_by_ids": "(table_ids: 'list[str]') -> 'list[dict[str, Any]]'",
     "fetch_tables_for_schema": "(schema_id: 'str', *, database_name: 'str | None' = None, zone_ids: 'list[str] | None' = None) -> 'list[dict[str, Any]]'",
@@ -174,6 +191,7 @@
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {
+    "ConversationUploadStatus": "class(StrEnum)",
     "GroupRole": "class(StrEnum)"
   },
   "schema_version": {
@@ -183,6 +201,11 @@
     "head_revision": "() -> 'str | None'",
     "require_current_schema": "() -> 'None'",
     "schema_state": "() -> 'SchemaState'"
+  },
+  "scope_lock": {
+    "hold_scope": "(database_name: 'str | None') -> 'Iterator[None]'",
+    "share_scope": "(database_name: 'str') -> 'Iterator[None]'",
+    "wait_for_reset": "(database_name: 'str') -> 'None'"
   },
   "search": {
     "count_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None) -> 'dict[str, int]'",
@@ -202,6 +225,19 @@
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"
+  },
+  "sql_attribute_reviews": {
+    "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "expression_hash": "(sql: str) -> str",
+    "incompatible_review": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "incompatible_reviewed_sql": "(database_name: str, sql: str) -> list[str]",
+    "lock_review_target": "(attr_id: str) -> dict[str, typing.Any] | None",
+    "mark_incompatible_reviews": "(database_name: str) -> list[str]",
+    "mark_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
+    "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]) -> None",
+    "review_sources": "(attr_id: str, expression: str) -> list[tuple[str, str | None]]",
+    "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },
   "sql_attributes": {
     "SqlAttributeExpressionConflict": "class(Exception)",
@@ -239,7 +275,7 @@
     "attach_tag": "(*, tag_id: 'str', kind: 'str', item_id: 'str', tagged_by: 'str | None' = None) -> 'list[dict[str, Any]] | None'",
     "attach_tags_by_rule": "(*, rule_id: 'str', tag_ids: 'list[str]', targets: 'list[tuple[str, str]]') -> 'int'",
     "count_tag_targets": "(tag_id: 'str') -> 'int'",
-    "count_tags": "(*, search: 'str | None' = None) -> 'int'",
+    "count_tags": "(*, search: 'str | None' = None, created_by: 'str | None' = None, modified_by: 'str | None' = None) -> 'int'",
     "create_tag": "(*, name: 'str', created_by: 'str | None' = None) -> 'dict[str, Any]'",
     "delete_tag": "(tag_id: 'str') -> 'bool'",
     "detach_tag": "(*, tag_id: 'str', kind: 'str', item_id: 'str') -> 'list[dict[str, Any]] | None'",
@@ -250,7 +286,7 @@
     "get_tag_by_name": "(name: 'str') -> 'dict[str, Any] | None'",
     "is_protected_tag": "(tag: 'dict[str, Any]') -> 'bool'",
     "list_tag_targets": "(tag_id: 'str', *, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
-    "list_tags": "(*, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "list_tags": "(*, search: 'str | None' = None, created_by: 'str | None' = None, modified_by: 'str | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "remove_labels_no_longer_matched": "(*, rule_id: 'str', targets: 'dict[str, Select]') -> 'int'",
     "update_tag": "(*, tag_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
@@ -302,13 +338,13 @@
     "resolve_table_filter": "(zone_ids: 'list[str] | None', column_ref: 'Any', *, data_ids_by_zone: 'dict[str, set[str]] | None' = None) -> 'Any'"
   },
   "zones": {
-    "create_zone": "(*, name: 'str', description: 'str | None', color: 'str', item_ids: 'list[str]') -> 'dict[str, Any]'",
+    "create_zone": "(*, name: 'str', description: 'str | None', color: 'str', item_ids: 'list[str]', owner_id: 'str | None' = None, member_ids: 'list[str] | None' = None) -> 'dict[str, Any]'",
     "delete_zone": "(zone_id: 'str') -> 'bool'",
     "fetch_table_zones_map": "(zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, table_ids: 'list[str] | None' = None) -> 'dict[str, list[dict[str, Any]]]'",
     "get_zone_by_id": "(zone_id: 'str') -> 'dict[str, Any] | None'",
     "list_zones": "() -> 'list[dict[str, Any]]'",
     "set_zone_enabled": "(zone_id: 'str', enabled: 'bool') -> 'dict[str, Any] | None'",
-    "update_zone": "(*, zone_id: 'str', updates: 'dict[str, Any]', item_ids: 'list[str] | None') -> 'dict[str, Any] | None'",
+    "update_zone": "(*, zone_id: 'str', updates: 'dict[str, Any]', item_ids: 'list[str] | None', member_ids: 'list[str] | None' = None) -> 'dict[str, Any] | None'",
     "zone_covers_table": "()"
   }
 }

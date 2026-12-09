@@ -12,7 +12,6 @@ import { PropertyRow } from '@/common/PropertyRow';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { ExplorationLayer } from '@/enums/exploration';
-import { ZonesRow } from '@/common/SinglePageComposer';
 import type {
 	ExplorationGraph,
 	ExplorationTermNode,
@@ -70,12 +69,12 @@ export const ActiveTermCard = ({
 				onClick={onClose}
 				aria-label="Close term details"
 			>
-				<Icon name={IconName.Close} className="h-4 w-4" />
+				<Icon name={IconName.Close} className="h-6 w-6" />
 			</Button>
 		</header>
 		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
 			<div className="flex items-start gap-2">
-				<Icon name={IconName.Terms} className="mt-0.5 h-5 w-5 shrink-0 text-body" />
+				<Icon name={IconName.Terms} className="mt-0.5 h-6 w-6 shrink-0 text-body" />
 				<div className="min-w-0 flex-1 space-y-1">
 					<Text as="h2" text={node.name} variant={TextVariant.Heading} />
 					{node.synonyms.length > 0 && (
@@ -126,7 +125,6 @@ export const ActiveTermCard = ({
 					/>
 				</span>
 			</div>
-			<ZonesRow zones={node.zones} />
 		</div>
 	</section>
 );

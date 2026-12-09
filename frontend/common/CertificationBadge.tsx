@@ -14,7 +14,7 @@ export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
 
 const PILL_CLASS: Record<CertificationStatus, string> = {
 	[CertificationStatus.Certified]:
-		'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action',
+		'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action-text',
 	[CertificationStatus.Partial]:
 		'border-warning-bg bg-warning-bg text-body dark:border-warning-bg dark:bg-warning-bg dark:text-warning',
 	[CertificationStatus.Pending]:
@@ -134,7 +134,7 @@ export const CertificationBadge = ({
 			title={title}
 			className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${PILL_CLASS[status]} ${className}`}
 		>
-			<Icon name={IconName.Certification} className="h-3.5 w-3.5" />
+			<Icon name={IconName.Certification} className="h-6 w-6" />
 			{title}
 		</span>
 	);

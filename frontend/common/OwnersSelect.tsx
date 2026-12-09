@@ -27,8 +27,8 @@ const ITEM_BASE =
 const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
 	if (owner == null) {
 		return (
-			<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-illustration-green text-action">
-				<Icon name={IconName.User} className="h-3.5 w-3.5" />
+			<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action-selected text-action-text">
+				<Icon name={IconName.User} className="h-6 w-6" />
 			</span>
 		);
 	}
@@ -36,7 +36,7 @@ const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
 		return <Icon name={IconName.Users} className="h-6 w-6 shrink-0" />;
 	}
 	return (
-		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#76b900] text-[10px] font-semibold text-white">
+		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action text-[10px] font-semibold text-on-main">
 			{initials(owner.name)}
 		</span>
 	);
@@ -64,8 +64,8 @@ const OwnerItem = ({
 		// "Action/Action Light Hover" fills with the brand-green text.
 		className={`${ITEM_BASE} ${
 			selected
-				? 'bg-action-selected text-action'
-				: 'text-body hover:bg-action-light-hover hover:text-action'
+				? 'bg-action-selected text-action-text'
+				: 'text-body hover:bg-action-light-hover hover:text-action-text'
 		}`}
 	>
 		<span className="flex min-w-0 items-center gap-1">
@@ -270,7 +270,7 @@ export const OwnersSelect = ({
 									'text-inherit'
 								: open
 									? 'text-body'
-									: 'text-body hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[#8ad21a]/12'
+									: 'text-body hover:bg-action-light-hover hover:text-action-text'
 					}`}
 				>
 					<span className="flex min-w-0 items-center gap-1">

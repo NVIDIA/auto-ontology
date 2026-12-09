@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput, Textarea } from '@/common/Input';
 import {
 	PaginationArrowButton,
 	PaginationItemRangeText,
@@ -35,6 +36,7 @@ import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { TagItemType } from '@/enums/tags';
 import { ToastVariant } from '@/enums/toast';
 import { attributeStatus } from '@/lib/certification';
+import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
 import {
 	TAGS_SECTION_ID,
 	entityTagsSection,
@@ -126,7 +128,17 @@ type TermBadgeCounts = {
 };
 
 /** Rows on a page of the table view. */
-const TABLE_PAGE_SIZE = 17;
+// The table view holds as many rows as fit under the toolbar, so it does not
+// scroll. Heights in px: a body row, then what surrounds the rows — the
+// panel's 40px padding top and bottom, the table header and card borders, the
+// gap above the pagination bar and the bar itself. A few px of the bottom
+// padding may be used by the last row.
+const TABLE_ROW_HEIGHT = 37;
+const TABLE_PAGE_CHROME = 80 + 33 + 2 + 16 + 36;
+const TABLE_FIT_TOLERANCE = 4;
+const DEFAULT_TABLE_PAGE_SIZE = 17;
+const MIN_TABLE_PAGE_SIZE = 5;
+const MAX_TABLE_PAGE_SIZE = 50;
 
 const EMPTY_BADGE_COUNTS: TermBadgeCounts = {
 	columnAttributes: new Map(),
@@ -139,9 +151,6 @@ const withCounts = (held: Map<string, number>, rows: TermCount[] | undefined) =>
 	for (const { term_id: termId, count } of rows ?? []) merged.set(termId, count);
 	return merged;
 };
-
-const FIELD_INPUT_CLASSNAME =
-	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
 
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
 
@@ -177,7 +186,38 @@ export const TermsView = () => {
 	// screen — `useInfiniteList` already discards a stale `items`/`total`
 	// response by its own request id, but the badge counts below are a side
 	// effect of that same callback and need the same guard applied by hand.
-	const listingKey = JSON.stringify([debouncedSearchQuery, filters, sortBy, sortDirection]);
+	// The height of the area under the toolbar, which sets the table's page size.
+	const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
+	const [bodyHeight, setBodyHeight] = useState<number | null>(null);
+	useEffect(() => {
+		if (bodyEl == null) return undefined;
+		const observer = new ResizeObserver(() => setBodyHeight(bodyEl.clientHeight));
+		// Reports the first size as soon as it is observed.
+		observer.observe(bodyEl);
+		return () => observer.disconnect();
+	}, [bodyEl]);
+	const tablePageSize =
+		bodyHeight == null
+			? DEFAULT_TABLE_PAGE_SIZE
+			: Math.min(
+					MAX_TABLE_PAGE_SIZE,
+					Math.max(
+						MIN_TABLE_PAGE_SIZE,
+						Math.floor(
+							(bodyHeight - TABLE_PAGE_CHROME + TABLE_FIT_TOLERANCE) /
+								TABLE_ROW_HEIGHT,
+						),
+					),
+				);
+	// Only the table is sized to the window; the cards do not start over when it is resized.
+	const pagedSize = viewMode === TermsViewMode.Table ? tablePageSize : 0;
+	const listingKey = JSON.stringify([
+		debouncedSearchQuery,
+		filters,
+		sortBy,
+		sortDirection,
+		pagedSize,
+	]);
 	// The table view is paged. Another search, filter or order starts it over at page one.
 	const [tablePageState, setTablePageState] = useState({ key: listingKey, page: 1 });
 	const tablePage = tablePageState.key === listingKey ? tablePageState.page : 1;
@@ -265,12 +305,12 @@ export const TermsView = () => {
 		async (skip: number, limit: number) => {
 			const query = debouncedSearchQuery;
 			const requestKey = JSON.stringify([
-				JSON.stringify([query, filters, sortBy, sortDirection]),
+				JSON.stringify([query, filters, sortBy, sortDirection, pagedSize]),
 				viewMode,
 				tablePage,
 			]);
 			// The table reads the window its page covers; the cards read from the top and go on.
-			const offset = viewMode === TermsViewMode.Table ? (tablePage - 1) * TABLE_PAGE_SIZE : 0;
+			const offset = (tablePage - 1) * pagedSize;
 			const res = await termsApi.list({
 				...(query ? { query } : {}),
 				sortBy: sortBy,
@@ -304,7 +344,7 @@ export const TermsView = () => {
 			setHasLoadedTerms(true);
 			return { items: res.terms ?? [], total: res.total ?? 0 };
 		},
-		[debouncedSearchQuery, filters, sortBy, sortDirection, viewMode, tablePage],
+		[debouncedSearchQuery, filters, sortBy, sortDirection, pagedSize, viewMode, tablePage],
 	);
 
 	const {
@@ -318,7 +358,7 @@ export const TermsView = () => {
 		total: totalTerms,
 		reload: reloadTerms,
 	} = useInfiniteList(fetchTermsPage, {
-		pageSize: viewMode === TermsViewMode.Table ? TABLE_PAGE_SIZE : DEFAULT_PAGE_SIZE,
+		pageSize: viewMode === TermsViewMode.Table ? tablePageSize : DEFAULT_PAGE_SIZE,
 		itemKey: (term) => term.id,
 	});
 
@@ -697,6 +737,14 @@ export const TermsView = () => {
 		return { error: false };
 	};
 
+	// Certifying saves immediately, but the confetti waits for Save. Moving to
+	// another entity ends the edit session, so it drops any pending celebration.
+	const celebrate = useCelebrateOnSave();
+	const resetCelebration = celebrate.reset;
+	useEffect(() => {
+		resetCelebration();
+	}, [focusId, sqlAttrId, colAttrId, resetCelebration]);
+
 	const applyTermCertification = (termId: string, certification: CertificationStatus | null) => {
 		if (certification == null) return;
 		patchTerm(termId, { certification });
@@ -709,12 +757,14 @@ export const TermsView = () => {
 		if (focusId == null) return;
 		const payload =
 			id === 'name' ? { name_certified: certified } : { description_certified: certified };
+		const record = celebrate.begin();
 		const res = await termsApi.update(focusId, payload);
 		if (res.error) {
 			setWriteError(res.message ?? 'Failed to update certification');
 			return;
 		}
 		setWriteError(null);
+		record(`${focusId}:${id}`, certified);
 		patchTerm(focusId, {
 			name_certified: res.data.name_certified,
 			description_certified: res.data.description_certified,
@@ -727,6 +777,7 @@ export const TermsView = () => {
 	// argument (name/description) from the composer control is ignored.
 	const handleColumnAttrCertificationChange = async (_id: string, certified: boolean) => {
 		if (focusId == null || focusedColAttr == null) return;
+		const record = celebrate.begin();
 		const res = await termsApi.updateColumnAttribute(focusId, focusedColAttr.id, {
 			certified,
 		});
@@ -735,6 +786,7 @@ export const TermsView = () => {
 			return;
 		}
 		setWriteError(null);
+		record(`col:${focusedColAttr.id}`, certified);
 		setColumnAttrs((prev) =>
 			prev.map((attr) =>
 				attr.id === focusedColAttr.id
@@ -751,12 +803,14 @@ export const TermsView = () => {
 
 	const handleSqlAttrCertificationChange = async (_id: string, certified: boolean) => {
 		if (focusedSqlAttr == null) return;
+		const record = celebrate.begin();
 		const res = await sqlAttributesApi.patch(focusedSqlAttr.id, { certified });
 		if (res.error) {
 			setWriteError(res.message ?? 'Failed to update certification');
 			return;
 		}
 		setWriteError(null);
+		record(`sql:${focusedSqlAttr.id}`, certified);
 		setSqlAttrs((prev) =>
 			prev.map((attr) => (attr.id === focusedSqlAttr.id ? res.data : attr)),
 		);
@@ -774,12 +828,14 @@ export const TermsView = () => {
 	) => {
 		if (sectionId === 'column_attributes') {
 			if (focusId == null) return;
+			const record = celebrate.begin();
 			const res = await termsApi.updateColumnAttribute(focusId, rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
 				return;
 			}
 			setWriteError(null);
+			record(`col:${rowId}`, certified);
 			setColumnAttrs((prev) =>
 				prev.map((attr) =>
 					attr.id === rowId ? { ...attr, certified: res.data.certified } : attr,
@@ -788,12 +844,14 @@ export const TermsView = () => {
 			applyTermCertification(focusId, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
 		} else if (sectionId === 'sql_attributes') {
+			const record = celebrate.begin();
 			const res = await sqlAttributesApi.patch(rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
 				return;
 			}
 			setWriteError(null);
+			record(`sql:${rowId}`, certified);
 			setSqlAttrs((prev) => prev.map((attr) => (attr.id === rowId ? res.data : attr)));
 			applyTermCertification(res.data.term_id, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
@@ -917,7 +975,6 @@ export const TermsView = () => {
 
 			const primaryColumn = attr.primary_column ?? null;
 			const referencedColumns = attr.referenced_columns ?? [];
-			const userZoneIds: string[] | null = null;
 			// Sample values live on the owning Column, so its declared SQL type is
 			// what decides whether they can be edited here.
 			const samplesEditable = sampleValuesEditable(attr.datatype);
@@ -926,7 +983,7 @@ export const TermsView = () => {
 				header: {
 					header: {
 						title: attr.name,
-						icon: IconName.Key,
+						icon: IconName.Attributes,
 						titleEditable: true,
 						certification: { certified: attr.certified, showLabel: true },
 					},
@@ -946,18 +1003,6 @@ export const TermsView = () => {
 						values: Array.isArray(attr.sample_values) ? attr.sample_values : [],
 						editable: samplesEditable,
 						hint: samplesEditable ? undefined : sampleValuesReadOnlyHint(attr.datatype),
-					},
-					{
-						type: ComposerSectionKind.ZONES_CHIPS,
-						id: 'zones',
-						title: 'Zones',
-						zones: (attr.zones ?? []).map((zone) => ({
-							id: zone.id,
-							name: zone.name,
-							color: zone.color,
-							enabled: zone.enabled,
-						})),
-						userZoneIds,
 					},
 					{
 						type: ComposerSectionKind.ENTITY_CHIPS,
@@ -1050,23 +1095,22 @@ export const TermsView = () => {
 						editable: true,
 						suggestable: true,
 					},
+					...(attr.review_status === 'incompatible'
+						? [
+								{
+									type: ComposerSectionKind.TEXT_CARD as const,
+									id: 'review-status',
+									title: 'Source schema changed',
+									body: 'This definition is unavailable to the query agent. Check the SQL against the current schema, then certify it again.',
+								},
+							]
+						: []),
 					{
 						type: ComposerSectionKind.SQL_BLOCK,
 						id: 'sql',
 						title: 'SQL',
 						sql: attr.expression ?? '',
 						editable: true,
-					},
-					{
-						type: ComposerSectionKind.ZONES_CHIPS,
-						id: 'zones',
-						title: 'Zones',
-						zones: (attr.zones ?? []).map((z) => ({
-							id: z.id,
-							name: z.name,
-							color: z.color,
-							enabled: z.enabled,
-						})),
 					},
 				],
 				leftPanel: entitySidePanel({
@@ -1152,17 +1196,6 @@ export const TermsView = () => {
 							id: table.id,
 							name: table.name,
 							focusId: [table.db_id, table.schema_id, table.id].join('|'),
-						})),
-					},
-					{
-						type: ComposerSectionKind.ZONES_CHIPS,
-						id: 'zones',
-						title: 'Zones',
-						zones: term.zones.map((z) => ({
-							id: z.id,
-							name: z.name,
-							color: z.color,
-							enabled: z.enabled,
 						})),
 					},
 					{
@@ -1392,7 +1425,7 @@ export const TermsView = () => {
 											title="Edit"
 											iconPosition="left"
 										>
-											<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+											<Icon name={IconName.Pencil} className="h-6 w-6" />
 											Edit
 										</Button>
 										<Button
@@ -1410,7 +1443,7 @@ export const TermsView = () => {
 											title="Delete"
 											iconPosition="left"
 										>
-											<Icon name={IconName.Trash} className="h-3.5 w-3.5" />
+											<Icon name={IconName.Trash} className="h-6 w-6" />
 											Delete
 										</Button>
 									</>
@@ -1422,10 +1455,12 @@ export const TermsView = () => {
 						onSave={() => {
 							setSqlAttrEditing(false);
 							setSqlAttrEditError(null);
+							celebrate.celebrate();
 						}}
 						onCancel={() => {
 							setSqlAttrEditing(false);
 							setSqlAttrEditError(null);
+							celebrate.reset();
 						}}
 						onEditSql={(_sectionId, sql) => {
 							resetSqlEditModal();
@@ -1467,6 +1502,7 @@ export const TermsView = () => {
 				<ModalCreateNewItem
 					open={sqlEditModalOpen}
 					onClose={handleSqlEditClose}
+					error={sqlEditError}
 					title="SQL Code"
 					submitLabel={sqlEditSubmitting ? 'Saving…' : 'Save'}
 					onSubmit={handleSaveSqlEdit}
@@ -1490,12 +1526,6 @@ export const TermsView = () => {
 					{sqlEditValidationMessage != null && (
 						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
 							{sqlEditValidationMessage}
-						</p>
-					)}
-
-					{sqlEditError != null && (
-						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-							{sqlEditError}
 						</p>
 					)}
 				</ModalCreateNewItem>
@@ -1528,7 +1558,7 @@ export const TermsView = () => {
 										title="Edit"
 										iconPosition="left"
 									>
-										<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+										<Icon name={IconName.Pencil} className="h-6 w-6" />
 										Edit
 									</Button>
 								)}
@@ -1539,10 +1569,12 @@ export const TermsView = () => {
 						onSave={() => {
 							setColumnAttrEditing(false);
 							setColumnAttrEditError(null);
+							celebrate.celebrate();
 						}}
 						onCancel={() => {
 							setColumnAttrEditing(false);
 							setColumnAttrEditError(null);
+							celebrate.reset();
 						}}
 						onCertificationChange={handleColumnAttrCertificationChange}
 					/>
@@ -1581,7 +1613,7 @@ export const TermsView = () => {
 										}}
 										iconPosition="left"
 									>
-										<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+										<Icon name={IconName.Pencil} className="h-6 w-6" />
 										Edit
 									</Button>
 								)}
@@ -1594,7 +1626,7 @@ export const TermsView = () => {
 										iconPosition="left"
 										shadow
 									>
-										<Icon name={IconName.Plus} className="h-4 w-4" />
+										<Icon name={IconName.Plus} className="h-6 w-6" />
 										Create New SQL Attribute
 									</Button>
 								) : null}
@@ -1604,9 +1636,11 @@ export const TermsView = () => {
 						onPatchEdits={handleTermEditSave}
 						onSave={() => {
 							setTermEditing(false);
+							celebrate.celebrate();
 						}}
 						onCancel={() => {
 							setTermEditing(false);
+							celebrate.reset();
 						}}
 						onDataTableRowClick={handleDataTableRowClick}
 						onCertificationChange={handleTermCertificationChange}
@@ -1623,6 +1657,7 @@ export const TermsView = () => {
 				<ModalCreateNewItem
 					open={createSqlAttrModalOpen}
 					onClose={handleCreateSqlAttrClose}
+					error={sqlAttrSubmitError}
 					title="Create New SQL Attribute"
 					submitLabel={sqlAttrSubmitting ? 'Creating…' : 'Create'}
 					onSubmit={handleCreateSqlAttr}
@@ -1635,23 +1670,21 @@ export const TermsView = () => {
 				>
 					<div>
 						<label className={FIELD_LABEL_CLASSNAME}>Attribute Name</label>
-						<input
+						<TextInput
 							type="text"
 							value={sqlAttrName}
 							onChange={(e) => setSqlAttrName(e.target.value)}
 							placeholder="Attribute Name"
-							className={FIELD_INPUT_CLASSNAME}
 						/>
 					</div>
 
 					<div>
 						<label className={FIELD_LABEL_CLASSNAME}>Description (Optional)</label>
-						<textarea
+						<Textarea
 							value={sqlAttrDescription}
 							onChange={(e) => setSqlAttrDescription(e.target.value)}
 							placeholder="Add Description"
 							rows={3}
-							className={`resize-y ${FIELD_INPUT_CLASSNAME}`}
 						/>
 					</div>
 
@@ -1662,12 +1695,6 @@ export const TermsView = () => {
 					{sqlAttrValidationMessage != null && (
 						<p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-body dark:border-zinc-700 dark:bg-zinc-900/60">
 							{sqlAttrValidationMessage}
-						</p>
-					)}
-
-					{sqlAttrSubmitError != null && (
-						<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-							{sqlAttrSubmitError}
 						</p>
 					)}
 				</ModalCreateNewItem>
@@ -1686,7 +1713,7 @@ export const TermsView = () => {
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-[#0b0b0d]">
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
-				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-6 pt-6 dark:border-[#2e2e33] dark:bg-[#0b0b0d]">
+				<div className="sticky top-0 z-10 shrink-0 border-b border-[#e9eaea] bg-[#f5f7f9] px-10 pt-6 dark:border-[#2e2e33] dark:bg-[#0b0b0d]">
 					<TermsToolbar
 						searchQuery={searchQuery}
 						onSearchChange={setSearchQuery}
@@ -1725,130 +1752,136 @@ export const TermsView = () => {
 				</div>
 			)}
 
-			<InfiniteScroll
-				className={`min-h-0 flex-1 bg-[#f5f7f9] px-6 py-6 dark:bg-[#0b0b0d] ${
-					showNoResults ? 'flex flex-col' : ''
-				}`}
-				onLoadMore={loadMoreTerms}
-				isLoading={loadingMoreTerms}
-				hasMore={hasMoreTerms && viewMode !== TermsViewMode.Table}
-				// Only a failed *first* page is shown below — a failed later page
-				// keeps the cards already loaded and gets its own retry control
-				// instead (see `error` on `InfiniteScroll`).
-				error={terms.length > 0 ? error : null}
-			>
-				{loading && <TermsLoadingSkeleton />}
+			<div ref={setBodyEl} className="flex min-h-0 flex-1 flex-col">
+				<InfiniteScroll
+					className={`min-h-0 flex-1 bg-[#f5f7f9] dark:bg-[#0b0b0d] ${
+						// The table view has the Settings pages' 40px all round.
+						viewMode === TermsViewMode.Table ? 'p-10' : 'px-10 py-6'
+					} ${showNoResults ? 'flex flex-col' : ''}`}
+					onLoadMore={loadMoreTerms}
+					isLoading={loadingMoreTerms}
+					hasMore={hasMoreTerms && viewMode !== TermsViewMode.Table}
+					// Only a failed *first* page is shown below — a failed later page
+					// keeps the cards already loaded and gets its own retry control
+					// instead (see `error` on `InfiniteScroll`).
+					error={terms.length > 0 ? error : null}
+				>
+					{loading && <TermsLoadingSkeleton />}
 
-				{!loading && error != null && terms.length === 0 && (
-					<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
-						<h2 className="text-xl font-semibold text-error-text">
-							Couldn&apos;t load terms
-						</h2>
-						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
-							{error}
-						</pre>
-						{/* `reload`, not `loadMore`: a failed first page leaves
+					{!loading && error != null && terms.length === 0 && (
+						<div className="mx-auto max-w-lg rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 text-center shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
+							<h2 className="text-xl font-semibold text-error-text">
+								Couldn&apos;t load terms
+							</h2>
+							<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-error-bg bg-error-bg p-3 text-left text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
+								{error}
+							</pre>
+							{/* `reload`, not `loadMore`: a failed first page leaves
 						    nothing fetched, so `loadMore` sees the list as ended
 						    and returns without asking for anything. */}
-						<div className="mt-4 flex justify-center">
-							<Button
-								theme={ButtonTheme.Secondary}
-								size={Size.SMALL}
-								type="button"
-								onClick={reloadTerms}
-							>
-								Retry
-							</Button>
+							<div className="mt-4 flex justify-center">
+								<Button
+									theme={ButtonTheme.Secondary}
+									size={Size.SMALL}
+									type="button"
+									onClick={reloadTerms}
+								>
+									Retry
+								</Button>
+							</div>
 						</div>
-					</div>
-				)}
+					)}
 
-				{showNoResults && (
-					<NoResults
-						className="flex-1"
-						message={
-							debouncedSearchQuery
-								? `'${debouncedSearchQuery}' Term Not Found`
-								: 'No Terms Match The Filters'
-						}
-					/>
-				)}
-
-				{!loading &&
-					error == null &&
-					terms.length === 0 &&
-					!debouncedSearchQuery &&
-					!filtering && (
-						<EmptyState
-							illustration={<Placeholders.NoTerms />}
-							title="No Terms Created Yet"
+					{showNoResults && (
+						<NoResults
+							className="flex-1"
+							message={
+								debouncedSearchQuery
+									? `'${debouncedSearchQuery}' Term Not Found`
+									: 'No Terms Match The Filters'
+							}
 						/>
 					)}
 
-				{!loading && terms.length > 0 && viewMode === TermsViewMode.Card && (
-					<ul className="flex flex-col gap-4">
-						{terms.map((term) => {
-							const stats = {
-								columnAttributes: badgeCounts.columnAttributes.get(term.id) ?? 0,
-								sqlAttributes: badgeCounts.sqlAttributes.get(term.id) ?? 0,
-								relatedTerms: badgeCounts.related.get(term.id) ?? 0,
-							};
-							return listEditing && canEditTerm(term) ? (
-								<TermEditCard
-									key={term.id}
-									term={term}
-									owners={owners}
-									stats={stats}
-									draft={drafts[term.id] ?? {}}
-									onChange={(patch) => changeDraft(term, patch)}
-									disabled={savingDrafts}
-								/>
-							) : (
-								<TermCard
-									key={term.id}
-									term={term}
-									owners={owners}
-									stats={stats}
-									onClick={handleCardClick}
-								/>
-							);
-						})}
-					</ul>
-				)}
+					{!loading &&
+						error == null &&
+						terms.length === 0 &&
+						!debouncedSearchQuery &&
+						!filtering && (
+							<EmptyState
+								illustration={<Placeholders.NoTerms />}
+								title="No Terms Created Yet"
+							/>
+						)}
 
-				{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
-					<TermsTable
-						terms={terms}
-						owners={owners}
-						counts={badgeCounts}
-						edit={listEditing ? listEdit : undefined}
-					/>
-				)}
+					{!loading && terms.length > 0 && viewMode === TermsViewMode.Card && (
+						<ul className="flex flex-col gap-4">
+							{terms.map((term) => {
+								const stats = {
+									columnAttributes:
+										badgeCounts.columnAttributes.get(term.id) ?? 0,
+									sqlAttributes: badgeCounts.sqlAttributes.get(term.id) ?? 0,
+									relatedTerms: badgeCounts.related.get(term.id) ?? 0,
+								};
+								return listEditing && canEditTerm(term) ? (
+									<TermEditCard
+										key={term.id}
+										term={term}
+										owners={owners}
+										stats={stats}
+										draft={drafts[term.id] ?? {}}
+										onChange={(patch) => changeDraft(term, patch)}
+										disabled={savingDrafts}
+									/>
+								) : (
+									<TermCard
+										key={term.id}
+										term={term}
+										owners={owners}
+										stats={stats}
+										onClick={handleCardClick}
+									/>
+								);
+							})}
+						</ul>
+					)}
 
-				{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
-					<PaginationRoot
-						totalItems={totalTerms}
-						pageSize={TABLE_PAGE_SIZE}
-						page={tablePage}
-						// A page change would drop the unsaved edits of the page being left.
-						onPageChange={(page) => {
-							if (!listEditing) setTablePageState({ key: listingKey, page });
-						}}
-						className={`mt-4 ${listEditing ? 'pointer-events-none opacity-50' : ''}`}
-					>
-						<PaginationNavigationGroup withTabs>
-							<PaginationArrowButton direction="previous" />
-							<PaginationPageList />
-							<PaginationArrowButton direction="next" />
-						</PaginationNavigationGroup>
-						<PaginationItemRangeText
-							rangeTextFormatFn={({ firstItemIndex, lastItemIndex, totalItems }) =>
-								`${firstItemIndex}-${lastItemIndex} out of ${totalItems}`
-							}
+					{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
+						<TermsTable
+							terms={terms}
+							owners={owners}
+							counts={badgeCounts}
+							edit={listEditing ? listEdit : undefined}
 						/>
-					</PaginationRoot>
-				)}
-			</InfiniteScroll>
+					)}
+
+					{!loading && terms.length > 0 && viewMode === TermsViewMode.Table && (
+						<PaginationRoot
+							totalItems={totalTerms}
+							pageSize={tablePageSize}
+							page={tablePage}
+							// A page change would drop the unsaved edits of the page being left.
+							onPageChange={(page) => {
+								if (!listEditing) setTablePageState({ key: listingKey, page });
+							}}
+							className={`mt-4 ${listEditing ? 'pointer-events-none opacity-50' : ''}`}
+						>
+							<PaginationNavigationGroup withTabs>
+								<PaginationArrowButton direction="previous" />
+								<PaginationPageList />
+								<PaginationArrowButton direction="next" />
+							</PaginationNavigationGroup>
+							<PaginationItemRangeText
+								rangeTextFormatFn={({
+									firstItemIndex,
+									lastItemIndex,
+									totalItems,
+								}) => `${firstItemIndex}-${lastItemIndex} out of ${totalItems}`}
+							/>
+						</PaginationRoot>
+					)}
+				</InfiniteScroll>
+			</div>
 		</div>
 	);
 };

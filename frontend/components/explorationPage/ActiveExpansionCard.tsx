@@ -24,7 +24,7 @@ const TYPE_ICON: Record<ExpansionEntityKind, IconName> = {
 	column: IconName.Column,
 	term: IconName.Terms,
 	table: IconName.Table,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 	sqlAttribute: IconName.ChartLine,
 	sql: IconName.CodeBracket,
 	customAnalysis: IconName.ChartBar,
@@ -46,13 +46,13 @@ const TYPE_LABEL: Record<ExpansionEntityKind, string> = {
 const TYPE_ICON_COLOR: Record<ExpansionEntityKind, string> = {
 	schema: 'text-obj-schema',
 	column: 'text-obj-column',
-	term: 'text-action',
+	term: 'text-action-text',
 	table: 'text-obj-table',
 	columnAttribute: 'text-obj-visualization',
 	sqlAttribute: 'text-obj-metric',
 	sql: 'text-obj-project',
 	customAnalysis: 'text-obj-analysis',
-	connection: 'text-action',
+	connection: 'text-action-text',
 };
 
 // The graph id `ExplorationView.tsx` gives most expansion node kinds is
@@ -98,11 +98,11 @@ const PATH_NODE_ICON: Record<string, IconName> = {
 	term: IconName.Terms,
 	table: IconName.Table,
 	column: IconName.Column,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 };
 
 const PATH_NODE_ICON_COLOR: Record<string, string> = {
-	term: 'text-action',
+	term: 'text-action-text',
 	table: 'text-obj-table',
 	column: 'text-obj-column',
 	columnAttribute: 'text-obj-visualization',
@@ -122,7 +122,7 @@ const PathChain = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
 					<div className="flex items-center gap-2">
 						<Icon
 							name={PATH_NODE_ICON[node.type] ?? IconName.Connection}
-							className={`h-4 w-4 shrink-0 ${PATH_NODE_ICON_COLOR[node.type] ?? 'text-secondary'}`}
+							className={`h-6 w-6 shrink-0 ${PATH_NODE_ICON_COLOR[node.type] ?? 'text-secondary'}`}
 						/>
 						<Text as="p" text={node.name ?? node.id} variant={TextVariant.Label} />
 					</div>
@@ -212,14 +212,14 @@ export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCa
 				onClick={onClose}
 				aria-label={`Close ${TYPE_LABEL[node.kind].toLowerCase()} details`}
 			>
-				<Icon name={IconName.Close} className="h-4 w-4" />
+				<Icon name={IconName.Close} className="h-6 w-6" />
 			</Button>
 		</header>
 		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
 			<div className="flex items-start gap-2">
 				<Icon
 					name={TYPE_ICON[node.kind]}
-					className={`mt-0.5 h-5 w-5 shrink-0 ${TYPE_ICON_COLOR[node.kind]}`}
+					className={`mt-0.5 h-6 w-6 shrink-0 ${TYPE_ICON_COLOR[node.kind]}`}
 				/>
 				<div className="min-w-0 flex-1 space-y-1">
 					<Text as="h2" text={node.name} variant={TextVariant.Heading} />

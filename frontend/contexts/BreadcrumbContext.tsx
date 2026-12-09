@@ -48,7 +48,22 @@ const SETTINGS_SECTION_LABELS: Record<string, string> = {
 	users: 'Users',
 	sso: 'Single Sign-On',
 	'import-export': 'Import / Export',
-	management: 'Management',
+	management: 'Configuration',
+	themes: 'Themes',
+};
+
+// Each settings page's icon, the same ones its side panel row wears.
+const SETTINGS_SECTION_ICONS: Record<string, CrumbIconName> = {
+	connections: 'connection',
+	zones: 'zone',
+	tags: 'tag',
+	rules: 'rules',
+	'semantic-input': 'semantic-input',
+	users: 'users',
+	sso: 'sso',
+	'import-export': 'import-export',
+	management: 'settings',
+	themes: 'theme',
 };
 
 const EMPTY_TRAIL: BreadcrumbItem[] = [];
@@ -68,7 +83,9 @@ const crumbsForPath = (path: string): BreadcrumbItem[] => {
 
 	const slug = path.split('/')[2];
 	const label = slug == null ? undefined : SETTINGS_SECTION_LABELS[slug];
-	return label == null ? [section] : [section, { label, href: `/settings/${slug}` }];
+	return label == null
+		? [section]
+		: [section, { label, href: `/settings/${slug}`, icon: SETTINGS_SECTION_ICONS[slug ?? ''] }];
 };
 
 const trailKey = (items: BreadcrumbItem[]): string =>

@@ -12,15 +12,18 @@ the matched attributes are allowed to contribute between them.
 from __future__ import annotations
 
 import contextlib
+from datetime import date
 from typing import Any, Iterator
 from unittest.mock import patch
 
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import TurnHit
 from auto_ontology.retrieval.conversation.semantic_search import (
     _by_relevance,
     _matched_ids,
     _matched_path_endpoints,
     _node_turns,
+    _within_cutoff,
 )
 
 
@@ -263,3 +266,191 @@ def test_a_turn_both_routes_found_is_ranked_once() -> None:
     turns = {("1", 3): _turn(3, 0.2)}
 
     assert _by_relevance([("1", 3)], turns) == [("1", 3)]
+
+
+#: Turns 3, 18 and 20 on March 15, 30 on April 5, 80 on April 25, 90 undated.
+_ANCHORS = {
+    ("1", 3): "March-15-2024",
+    ("1", 18): "March-15-2024",
+    ("1", 20): "March-15-2024",
+    ("1", 30): "April-05-2024",
+    ("1", 80): "April-25-2024",
+    ("1", 90): None,
+}
+_BOUNDS = recorded_by(_ANCHORS)
+_APRIL_1 = RecordedCutoff(date(2024, 4, 1), inclusive=True)
+
+
+def _graph_node(row_id: str, turns: list[int]) -> dict[str, Any]:
+    return {"id": row_id, "conversation_id": "1", "turn_indexes": turns}
+
+
+def _edge(
+    source: str, target: str, role: str = "supersedes", turns: list[int] | None = None
+) -> dict[str, Any]:
+    return {
+        "source_id": source,
+        "target_id": target,
+        "role": role,
+        "turn_indexes": turns or [],
+        "source_turns": [],
+        "target_turns": [],
+    }
+
+
+def test_a_node_said_only_by_the_cutoff_is_kept_whole() -> None:
+    nodes, _ = _within_cutoff([_graph_node("python", [3, 20])], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == [_graph_node("python", [3, 20])]
+
+
+def test_a_node_also_cited_after_the_cutoff_is_dropped() -> None:
+    # Its description was written from turn 80 as well, and nothing says which
+    # words came from which turn.
+    node = {
+        **_graph_node("hashing", [3, 80]),
+        "description": "bcrypt, then Argon2 from April 25",
+    }
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == []
+
+
+def test_a_dropped_node_still_leads_the_search_to_its_early_turns() -> None:
+    # The node leaves the note, but turn 3 is raw text from before the cutoff
+    # and the node is what matched; the vector route finds nothing here.
+    from auto_ontology.retrieval.conversation.semantic_search import search_semantic
+
+    node = {
+        **_graph_node("hashing", [3, 80]),
+        "name": "password hashing",
+        "description": "bcrypt, then Argon2 from April 25",
+    }
+
+    def turns_in(database_name: str, *, spans: list) -> list[dict[str, Any]]:
+        return [
+            {
+                "conversation_id": conversation_id,
+                "turn_index": index,
+                "session_index": None,
+                "time_anchor": _ANCHORS.get((conversation_id, index)),
+                "question": f"q{index}",
+                "answer": f"a{index}",
+            }
+            for conversation_id, first, last in spans
+            for index in range(first, last + 1)
+        ]
+
+    module = "auto_ontology.retrieval.conversation.semantic_search"
+    store = f"{module}.semantic_store"
+    with (
+        _stub([_hit("hashing", "concept", 0.1)]),
+        patch(f"{store}.fetch_nodes", return_value=[node]),
+        patch(f"{store}.fetch_edges", return_value=[]),
+        patch(f"{store}.fetch_half_edges", return_value=[]),
+        patch(f"{module}.turn_anchors", return_value=_ANCHORS),
+        patch(f"{module}.fetch_turns", side_effect=turns_in),
+        patch(f"{module}.search_turns", return_value=[]),
+    ):
+        hits = search_semantic("hashing", database_name="mem", cutoff=_APRIL_1)
+
+    assert "Argon2" not in hits.note
+    assert hits.nodes == []
+    assert [hit.turn_index for hit in hits.turns] == [3]
+    assert hits.withheld_turns == [("1", 80)]
+    assert hits.withheld_entries == 1
+
+
+def test_a_node_said_only_after_the_cutoff_is_dropped() -> None:
+    nodes, _ = _within_cutoff([_graph_node("late", [30, 80])], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == []
+
+
+def test_an_undated_turn_followed_by_one_in_time_counts() -> None:
+    anchors = {**_ANCHORS, ("1", 2): None}
+
+    nodes, _ = _within_cutoff(
+        [_graph_node("early", [2])], [], recorded_by(anchors), _APRIL_1
+    )
+
+    assert nodes == [_graph_node("early", [2])]
+
+
+def test_a_node_resting_only_on_undated_turns_is_dropped() -> None:
+    nodes, _ = _within_cutoff([_graph_node("undated", [90])], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == []
+
+
+def test_a_revision_made_after_the_cutoff_is_dropped_and_the_old_value_stays() -> None:
+    nodes, edges = _within_cutoff(
+        [_graph_node("cap 4800", [80]), _graph_node("cap 3000", [3])],
+        [_edge("cap 4800", "cap 3000")],
+        _BOUNDS,
+        _APRIL_1,
+    )
+
+    assert [node["id"] for node in nodes] == ["cap 3000"]
+    assert edges == []
+
+
+def test_an_edge_to_a_node_also_cited_later_is_dropped_with_it() -> None:
+    nodes, edges = _within_cutoff(
+        [_graph_node("python", [3, 80]), _graph_node("python 3.11.2", [18])],
+        [_edge("python", "python 3.11.2")],
+        _BOUNDS,
+        _APRIL_1,
+    )
+
+    assert [node["id"] for node in nodes] == ["python 3.11.2"]
+    assert edges == []
+
+
+def test_an_edge_citing_a_late_turn_among_early_ones_is_dropped() -> None:
+    _, edges = _within_cutoff(
+        [_graph_node("api", [3]), _graph_node("jest", [18])],
+        [_edge("api", "jest", role="tested_with", turns=[20, 80])],
+        _BOUNDS,
+        _APRIL_1,
+    )
+
+    assert edges == []
+
+
+def test_an_edge_stated_only_after_the_cutoff_is_dropped() -> None:
+    _, edges = _within_cutoff(
+        [_graph_node("api", [3]), _graph_node("jest", [18])],
+        [_edge("api", "jest", role="tested_with", turns=[80])],
+        _BOUNDS,
+        _APRIL_1,
+    )
+
+    assert edges == []
+
+
+def test_an_edge_citing_no_turns_is_dropped_even_when_both_ends_stay() -> None:
+    # Extraction leaves an edge uncited when its quote is not found; nothing
+    # then says when the relationship was stated.
+    nodes, edges = _within_cutoff(
+        [_graph_node("auth service", [3]), _graph_node("bcrypt", [18])],
+        [_edge("auth service", "bcrypt", role="migrated_from")],
+        _BOUNDS,
+        _APRIL_1,
+    )
+
+    assert len(nodes) == 2
+    assert edges == []
+
+
+def test_an_edge_carrying_its_ends_turns_stays_when_both_ends_do() -> None:
+    # As relate and derive write them.
+    _, edges = _within_cutoff(
+        [_graph_node("a", [3]), _graph_node("b", [18])],
+        [_edge("a", "b", role="precedes", turns=[3, 18])],
+        _BOUNDS,
+        _APRIL_1,
+    )
+
+    assert len(edges) == 1

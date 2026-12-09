@@ -9,6 +9,10 @@ export type Zone = {
 	description: string | null;
 	color: string | null;
 	enabled: boolean;
+	/** Who owns the zone: an account or group id, or null for nobody. */
+	owner_id: string | null;
+	/** Account and group ids assigned to the zone. */
+	members: string[];
 };
 
 export type ZoneItem = {
@@ -31,6 +35,9 @@ export type ZoneCreateInput = {
 	description?: string;
 	color: string;
 	items: string[];
+	members: string[];
+	/** Who owns the zone; null for nobody. */
+	owner_id: string | null;
 	created_by: string;
 };
 
@@ -39,4 +46,6 @@ export type ZoneUpdateInput = {
 	description?: string | null;
 	color?: string | null;
 	items?: string[];
+	members?: string[];
+	owner_id?: string | null;
 };

@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, any_, func, literal, select, tuple_, update
+from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -395,6 +395,11 @@ def _export_semantic_fks(database_ids: list[str]) -> list[dict[str, Any]]:
                 s.column__semantic_fk.c.column_id,
                 s.column__semantic_fk.c.attribute_id.label("column_attribute_id"),
                 s.column__semantic_fk.c.use_in_join_paths,
+                s.column__semantic_fk.c.method,
+                s.column__semantic_fk.c.containment,
+                s.column__semantic_fk.c.vector_distance,
+                s.column__semantic_fk.c.join_verified,
+                s.column__semantic_fk.c.rationale,
             )
             .select_from(
                 _catalog_join().join(
@@ -581,6 +586,11 @@ def assemble_export_document(
             column_attribute_id=str(row["column_attribute_id"]),
             column_id=str(row["column_id"]),
             use_in_join_paths=bool(row.get("use_in_join_paths", True)),
+            method=row.get("method"),
+            containment=row.get("containment"),
+            vector_distance=row.get("vector_distance"),
+            join_verified=row.get("join_verified"),
+            rationale=row.get("rationale"),
         )
         for row in rows["semantic_fks"]
         if str(row.get("column_attribute_id") or "") in _attribute_ids
@@ -2597,6 +2607,15 @@ def _import_column_attributes(
     _link(s.column_attribute__term, property_of_rows)
 
 
+_SEMANTIC_FK_EVIDENCE = (
+    "method",
+    "containment",
+    "vector_distance",
+    "join_verified",
+    "rationale",
+)
+
+
 def _import_semantic_fks(
     document: AutoOntologyModelDocument,
     id_map: dict[str, str],
@@ -2662,6 +2681,11 @@ def _import_semantic_fks(
                 "column_id": column_id,
                 "attribute_id": attribute_id,
                 "use_in_join_paths": fk.use_in_join_paths,
+                "method": fk.method,
+                "containment": fk.containment,
+                "vector_distance": fk.vector_distance,
+                "join_verified": fk.join_verified,
+                "rationale": fk.rationale,
             }
         )
     if replace:
@@ -2698,6 +2722,19 @@ def _import_semantic_fks(
                 ],
                 set_={
                     "use_in_join_paths": statement.excluded.use_in_join_paths,
+                    # Evidence moves as one record: a document that carries
+                    # none (an export from before it existed) keeps what the
+                    # edge already has rather than erasing it.
+                    **{
+                        name: case(
+                            (
+                                statement.excluded.method.is_(None),
+                                s.column__semantic_fk.c[name],
+                            ),
+                            else_=statement.excluded[name],
+                        )
+                        for name in _SEMANTIC_FK_EVIDENCE
+                    },
                 },
             )
         )

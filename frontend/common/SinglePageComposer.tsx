@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput, Textarea } from '@/common/Input';
 import {
 	forwardRef,
 	useEffect,
@@ -60,7 +61,7 @@ import {
 import { Toast } from '@/common/Toast';
 import { SortMenu } from '@/common/SortMenu';
 import type { SortDirection } from '@/types/sortMenu';
-import { Label } from '@/common/Label';
+import { Tag } from '@/common/Tag';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
@@ -71,12 +72,12 @@ export type ComposerEditValue = string | string[];
 
 export const LabelList = ({ values }: { values: string[] }) => {
 	const nonEmptyValues = values.filter((v) => v.trim() !== '');
-	if (nonEmptyValues.length === 0) return <span>—</span>;
+	if (nonEmptyValues.length === 0) return <span className="text-disabled">None</span>;
 	return (
 		<ul className="flex flex-wrap gap-1">
 			{nonEmptyValues.map((v, i) => (
 				<li key={`${v}-${i}`}>
-					<Label label={v} />
+					<Tag label={v} />
 				</li>
 			))}
 		</ul>
@@ -88,7 +89,7 @@ export const ZonesRow = ({ zones }: { zones: TermZone[] }) => (
 		<span className="text-xs text-secondary">Zones:</span>
 		{zones.length > 0 ? (
 			zones.map((zone) => (
-				<Label key={zone.id} label={zone.name} color={zone.color} muted={!zone.enabled} />
+				<Tag key={zone.id} label={zone.name} color={zone.color} muted={!zone.enabled} />
 			))
 		) : (
 			<span className="text-xs text-secondary">-</span>
@@ -180,10 +181,6 @@ export type SinglePageComposerProps = {
 	catalogStyle?: boolean;
 };
 
-/** The design's filled green button, as the catalog toolbar draws Edit and Save. */
-const CATALOG_PRIMARY_BUTTON =
-	'inline-flex h-9 items-center gap-1 rounded-lg bg-[#4f8a00] text-sm text-white transition-colors enabled:hover:bg-[var(--color-action-fill-hover)] disabled:bg-[#f4f4f5] disabled:text-[#8d9096] dark:bg-[#8ad21a] dark:text-[#202026] dark:enabled:hover:bg-[var(--color-action-fill-hover)] dark:disabled:bg-[#27272e] dark:disabled:text-[#8a8a94]';
-
 /** The design's catalog card: a 32px title row over a 1px rule, then the body. */
 const CatalogCard = ({
 	id,
@@ -219,7 +216,7 @@ const CatalogCard = ({
 					<button
 						type="button"
 						aria-label={`About ${title}`}
-						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
+						className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
 					>
 						<Icon name={IconName.Info} className="h-6 w-6" />
 					</button>
@@ -412,17 +409,17 @@ const DescriptionSuggestion = ({
 									type="button"
 									aria-label="Copy suggestion"
 									onClick={() => void navigator.clipboard?.writeText(suggestion)}
-									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a]"
+									className="inline-flex h-6 w-6 items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
 								>
 									<Icon name={IconName.Copy} className="h-6 w-6" />
 								</button>
-								<button
-									type="button"
+								<Button
+									theme={ButtonTheme.Outline}
+									size={Size.SMALL}
 									onClick={() => onApply(suggestion)}
-									className="inline-flex items-center rounded-lg border border-[#76b900] px-2 py-1 text-xs text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026]"
 								>
 									Apply as Description
-								</button>
+								</Button>
 							</>
 						) : null}
 					</div>
@@ -446,7 +443,7 @@ const DescriptionSuggestion = ({
 	return (
 		<div className="mt-3 rounded-lg border border-action/40 bg-action/[0.06] p-4 dark:border-action/30 dark:bg-action-light-hover">
 			<div className="flex items-center justify-between gap-3">
-				<h3 className="text-xs font-semibold uppercase text-action-fill dark:text-action">
+				<h3 className="text-xs font-semibold uppercase text-action-fill dark:text-action-text">
 					Description Suggestion
 				</h3>
 				{suggestion != null && (
@@ -462,14 +459,16 @@ const DescriptionSuggestion = ({
 			</div>
 			<div className="mt-2 text-sm text-body">
 				{loading ? (
-					<span className="flex items-center gap-2 italic text-action-fill/70 dark:text-action/70">
+					<span className="flex items-center gap-2 italic text-action-fill/70 dark:text-action-text/70">
 						<Spinner aria-label="Generating suggestion" className="h-3.5 w-3.5" />
 						Generating suggestion…
 					</span>
 				) : suggestion != null ? (
 					suggestion
 				) : (
-					<span className="italic text-action-fill/70 dark:text-action/70">{error}</span>
+					<span className="italic text-action-fill/70 dark:text-action-text/70">
+						{error}
+					</span>
 				)}
 			</div>
 		</div>
@@ -521,14 +520,13 @@ const EditableTextCard = ({
 			>
 				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design. */}
 				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
-					<textarea
+					<Textarea
 						ref={textareaRef}
 						value={value}
 						onChange={handleChange}
 						rows={Math.max(3, value.split('\n').length)}
 						placeholder="Enter Description Text"
 						aria-label={section.title}
-						className="block min-h-[60px] w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 					/>
 				</div>
 				{section.suggestable === true && onSuggest != null && (
@@ -548,13 +546,7 @@ const EditableTextCard = ({
 				<h2 className="text-sm font-semibold text-heading">{section.title}</h2>
 				{certificationSlot}
 			</div>
-			<textarea
-				ref={textareaRef}
-				value={value}
-				onChange={handleChange}
-				rows={4}
-				className="mt-3 w-full resize-y rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
-			/>
+			<Textarea ref={textareaRef} value={value} onChange={handleChange} rows={4} />
 			{section.suggestable === true && onSuggest != null && (
 				<DescriptionSuggestion onSuggest={onSuggest} onApply={handleApplySuggestion} />
 			)}
@@ -574,7 +566,10 @@ const EditableTextCard = ({
 								Saving…
 							</>
 						) : (
-							'Save'
+							<>
+								<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+								Save
+							</>
 						)}
 					</Button>
 				</div>
@@ -662,12 +657,12 @@ const ReadOnlyTagList = ({
 		>
 			<h2 className="text-sm font-semibold text-heading">{title}</h2>
 			{nonEmptyValues.length === 0 ? (
-				<p className="mt-3 text-sm italic text-secondary">—</p>
+				<p className="mt-3 flex h-6 items-center text-sm italic text-disabled">None</p>
 			) : (
 				<ul className="mt-3 flex flex-wrap gap-1.5">
 					{nonEmptyValues.map((v, i) => (
 						<li key={`${v}-${i}`}>
-							<Label label={v} />
+							<Tag label={v} />
 						</li>
 					))}
 				</ul>
@@ -740,7 +735,7 @@ const EditableEntityTagsCard = ({
 							onClick={toggle}
 							iconPosition="left"
 						>
-							<Icon name={IconName.Plus} className="h-3.5 w-3.5" />
+							<Icon name={IconName.Plus} className="h-6 w-6" />
 							Add Tag
 						</Button>
 					)}
@@ -752,7 +747,7 @@ const EditableEntityTagsCard = ({
 				<ul className="mt-3 flex flex-wrap gap-2">
 					{tags.map((tag) => (
 						<li key={tag.id}>
-							<Label
+							<Tag
 								label={tag.name}
 								onRemove={() => apply(tags.filter((t) => t.id !== tag.id))}
 							/>
@@ -834,7 +829,7 @@ const EntityTagsSection = ({ section }: { section: ComposerEntityTagsSection }) 
 			<ul className="mt-3 flex flex-wrap gap-2">
 				{section.tags.map((tag) => (
 					<li key={tag.id}>
-						<Label label={tag.name} />
+						<Tag label={tag.name} />
 					</li>
 				))}
 			</ul>
@@ -856,7 +851,7 @@ const ZonesSection = ({ section }: { section: ComposerZonesSection }) => {
 				<ul className="mt-3 flex flex-wrap gap-2">
 					{displayedZones.map((zone) => (
 						<li key={zone.id}>
-							<Label label={zone.name} color={zone.color} muted={!zone.enabled} />
+							<Tag label={zone.name} color={zone.color} muted={!zone.enabled} />
 						</li>
 					))}
 				</ul>
@@ -969,13 +964,13 @@ function renderComposerSection(
 					>
 						<div className="px-2 py-1.5 text-sm text-[#2b3036] dark:text-[#f0f0f3]">
 							{values.length === 0 ? (
-								'—'
+								<span className="flex h-6 items-center text-disabled">None</span>
 							) : (
 								<ul className="flex flex-wrap gap-1">
 									{values.map((v, i) => (
 										<li
 											key={`${v}-${i}`}
-											className="max-w-full min-w-0 rounded-lg bg-[#f1f8e5] px-2 py-0.5 text-[#76b900] dark:bg-[#8ad21a]/12 dark:text-[#8ad21a]"
+											className="max-w-full min-w-0 rounded-lg bg-action-light-hover px-2 py-0.5 text-action-text"
 										>
 											<Text text={v} />
 										</li>
@@ -1065,7 +1060,7 @@ function renderComposerSection(
 					}
 					rowClassName={
 						catalog
-							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-[#f1f8e5] hover:text-[#76b900] dark:border-[#2e2e33] dark:hover:bg-[#27272e] dark:hover:text-[#8ad21a]'
+							? 'border-b border-[#e9eaea] transition-colors last:border-b-0 hover:bg-action-light-hover hover:text-action-text dark:border-[#2e2e33] dark:hover:bg-[#27272e]'
 							: 'border-b border-zinc-100 transition-colors hover:bg-zinc-50/80 dark:border-zinc-800 dark:hover:bg-zinc-900/50'
 					}
 					columns={section.columns.map((col) => {
@@ -1266,7 +1261,7 @@ function renderComposerSection(
 						<ul className="mt-3 flex flex-wrap gap-2">
 							{section.terms.map((term) => (
 								<li key={term.id}>
-									<Label
+									<Tag
 										label={term.name}
 										onClick={
 											onTermClick ? () => onTermClick(term.id) : undefined
@@ -1290,7 +1285,7 @@ function renderComposerSection(
 						<ul className="mt-3 flex flex-wrap gap-2">
 							{section.entities.map((entity) => (
 								<li key={entity.id}>
-									<Label
+									<Tag
 										label={entity.name}
 										onClick={
 											onEntityClick
@@ -1325,7 +1320,7 @@ function renderComposerSection(
 									aria-label={`Edit ${section.title}`}
 									title="Edit"
 								>
-									<Icon name={IconName.Pencil} className="h-4 w-4" />
+									<Icon name={IconName.Pencil} className="h-6 w-6" />
 								</Button>
 							</div>
 						</div>
@@ -1603,18 +1598,18 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			((hasEditableSections && entityId && !isEditingActive) || isEditingActive) ? (
 				<>
 					{catalogStyle && hasEditableSections && entityId && !isEditingActive && (
-						<button
-							type="button"
+						<Button
+							theme={ButtonTheme.Primary}
+							iconPosition="left"
 							onClick={() => {
 								pendingEditsRef.current = {};
 								setSaveError(null);
 								setLocalEditingMode(true);
 							}}
-							className={CATALOG_PRIMARY_BUTTON + ' pr-4 pl-2'}
 						>
 							<Icon name={IconName.Edit} className="h-6 w-6" />
 							Edit
-						</button>
+						</Button>
 					)}
 					{!catalogStyle && hasEditableSections && entityId && !isEditingActive && (
 						<Button
@@ -1628,15 +1623,15 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 							}}
 							iconPosition="left"
 						>
-							<Icon name={IconName.Pencil} className="h-3.5 w-3.5" />
+							<Icon name={IconName.Pencil} className="h-6 w-6" />
 							Edit
 						</Button>
 					)}
 					{catalogStyle && isEditingActive && (
 						<div className="flex items-center gap-2">
 							{/* "Discard" and "Save" from the design's edit mode. */}
-							<button
-								type="button"
+							<Button
+								theme={ButtonTheme.DangerOutline}
 								disabled={saving}
 								onClick={() => {
 									if (saving) return;
@@ -1644,26 +1639,34 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 									setSaveError(null);
 									onCancel?.();
 								}}
-								className="inline-flex h-9 items-center rounded-lg border border-[#ea0027] px-4 text-sm text-[#d92b48] transition-colors enabled:hover:bg-[#ea0027] enabled:hover:text-white disabled:border-[#e9eaea] disabled:text-[#8d9096] dark:border-[#f12c2c] dark:text-[#fb6262] dark:enabled:hover:bg-[#f12c2c] dark:enabled:hover:text-[#1b1b1d] dark:disabled:border-[#3a3a43] dark:disabled:text-[#8a8a94]"
 							>
 								Discard
-							</button>
+							</Button>
 							{inlineSaveSectionId == null && (
-								<button
-									type="button"
+								<Button
+									theme={ButtonTheme.Primary}
+									iconPosition="left"
 									disabled={saving || holdSave}
 									onClick={() => {
 										void handleSave();
 									}}
-									className={
-										CATALOG_PRIMARY_BUTTON + (saving ? ' pr-4 pl-2' : ' px-4')
-									}
 								>
 									{saving ? (
 										<Spinner aria-label="Saving" className="h-6 w-6" />
 									) : null}
-									{saving ? 'Saving…' : 'Save'}
-								</button>
+									{saving ? (
+										'Saving…'
+									) : (
+										<>
+											<Icon
+												name={IconName.Save}
+												className="h-6 w-6"
+												aria-hidden
+											/>
+											Save
+										</>
+									)}
+								</Button>
 							)}
 						</div>
 					)}
@@ -1700,7 +1703,14 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 											Saving…
 										</>
 									) : (
-										'Save'
+										<>
+											<Icon
+												name={IconName.Save}
+												className="h-6 w-6"
+												aria-hidden
+											/>
+											Save
+										</>
 									)}
 								</Button>
 							)}
@@ -1728,7 +1738,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					<Icon name={headerIcon} className="h-6 w-6 shrink-0 text-body" />
 				) : null}
 				{isEditingActive && titleEditable ? (
-					<input
+					<TextInput
 						ref={titleInputRef}
 						key={title}
 						type="text"
@@ -1737,7 +1747,6 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 						onChange={(e) => {
 							pendingEditsRef.current.name = e.target.value;
 						}}
-						className="min-w-0 flex-1 rounded-md border border-zinc-200 bg-surface-default px-3 py-2 text-xl font-semibold text-heading outline-none transition-colors focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 						aria-label="Name"
 					/>
 				) : (

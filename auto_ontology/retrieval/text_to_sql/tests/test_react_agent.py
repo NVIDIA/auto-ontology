@@ -70,6 +70,75 @@ def test_an_answer_is_handed_to_formatting(monkeypatch: pytest.MonkeyPatch) -> N
     assert pipeline.route_react(result) == "format_and_respond"
 
 
+def test_the_database_the_sql_ran_on_becomes_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a requested database the agent picks a connector itself, and
+    that is the database the answer came from."""
+
+    db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
+    submission = Submission("SELECT 1", "160.", "", db_response)
+
+    def episode(_llm: object, ctx: object, *a: object, **k: object) -> EpisodeResult:
+        ctx.submitted_database = "warehouse"
+        return _episode(submission, "submitted")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+    state = _state()
+    state["connectors"].append(
+        SimpleNamespace(database_name="warehouse", dialect="sqlite")
+    )
+    del state["path_state"]["target_db"]
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert result["path_state"]["target_db"] == "warehouse"
+
+
+@pytest.mark.parametrize("synthesis", ["true", "false"])
+def test_a_snapshot_answer_says_it_does_not_recompute(
+    monkeypatch: pytest.MonkeyPatch, synthesis: str
+) -> None:
+    db_response = QueryResponse(result=['[{"total": null}]'], sliced=False)
+    submission = Submission(
+        "SELECT NULL AS total", "No matching orders.", "", db_response, snapshot=True
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", synthesis)
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+    # A synthesized answer that leaves the note out.
+    monkeypatch.setattr(
+        agent_module, "synthesize_answer", lambda *a, **k: "No orders matched."
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    path_state = result["path_state"]
+    assert path_state["sql_is_snapshot"] is True
+    assert "does not recompute" in path_state["sql_generation_result"].response
+    assert "does not recompute" in path_state["sql_generation_result"].thought
+
+
+def test_a_replayable_answer_clears_an_earlier_snapshot_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
+    submission = Submission("SELECT SUM(amount) FROM orders", "160.", "", db_response)
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+    state = _state()
+    state["path_state"]["sql_is_snapshot"] = True
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert result["path_state"]["sql_is_snapshot"] is False
+    assert "does not recompute" not in (
+        result["path_state"]["sql_generation_result"].response
+    )
+
+
 def test_synthesis_is_given_the_tables_and_analyses_of_the_episode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
