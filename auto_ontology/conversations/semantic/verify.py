@@ -745,7 +745,10 @@ def build_denials(
     adjudication pass, which already emits ``contradicts``. No new machinery
     downstream.
     """
-    from auto_ontology.conversations.semantic.extract import NodeDraft
+    from auto_ontology.conversations.semantic.extract import (
+        DescriptionSource,
+        NodeDraft,
+    )
     from auto_ontology.utils.llm_invoke import (
         get_llm_client,
         invoke_with_structured_output,
@@ -864,6 +867,7 @@ def build_denials(
             )
             continue
 
+        description = result.description.strip()
         built.append(
             NodeDraft(
                 name=result.name.strip(),
@@ -872,7 +876,12 @@ def build_denials(
                 # a reading and not an event: it has no value to track over time
                 # and nothing happened on a date.
                 kinds=["fact"],
-                description=result.description.strip(),
+                description=description,
+                description_sources=(
+                    [DescriptionSource(description, (item.turn_index,))]
+                    if description
+                    else []
+                ),
                 key=claim.key,
                 value=result.value.strip() if claim.key else "",
                 turn_indexes={item.turn_index},

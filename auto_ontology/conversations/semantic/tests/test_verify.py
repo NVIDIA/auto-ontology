@@ -12,7 +12,11 @@ from typing import Any, Literal
 
 import pytest
 
-from auto_ontology.conversations.semantic.extract import EdgeDraft, NodeDraft
+from auto_ontology.conversations.semantic.extract import (
+    DescriptionSource,
+    EdgeDraft,
+    NodeDraft,
+)
 from auto_ontology.conversations.semantic.verify import (
     BATCH_EDGES,
     CitationReport,
@@ -505,6 +509,9 @@ class TestBuildDenials:
         assert built[0].turn_indexes == {35}
         assert built[0].verified_turn_indexes == {35}
         assert built[0].kinds == ["fact"]
+        assert built[0].description_sources == [
+            DescriptionSource(built[0].description, (35,))
+        ]
 
     def test_a_denial_is_dated_by_the_turn_that_made_it(self, answer: Answer) -> None:
         answer([])

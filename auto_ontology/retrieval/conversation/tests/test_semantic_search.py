@@ -304,9 +304,10 @@ def test_a_node_said_only_by_the_cutoff_is_kept_whole() -> None:
     assert nodes == [_graph_node("python", [3, 20])]
 
 
-def test_a_node_also_cited_after_the_cutoff_is_dropped() -> None:
-    # Its description was written from turn 80 as well, and nothing says which
-    # words came from which turn.
+def test_a_node_also_cited_after_the_cutoff_is_dropped_without_sources() -> None:
+    # Built before descriptions recorded their sources: the description was
+    # written from turn 80 as well, and nothing says which words came from
+    # which turn.
     node = {
         **_graph_node("hashing", [3, 80]),
         "description": "bcrypt, then Argon2 from April 25",
@@ -454,3 +455,149 @@ def test_an_edge_carrying_its_ends_turns_stays_when_both_ends_do() -> None:
     )
 
     assert len(edges) == 1
+
+
+def _sourced_node(
+    row_id: str, kinds: list[str], *pieces: tuple[str, list[int]]
+) -> dict[str, Any]:
+    """A node whose description is *pieces* joined, each with its turns."""
+    turns = sorted({index for _text, indexes in pieces for index in indexes})
+    return {
+        **_graph_node(row_id, turns),
+        "name": row_id,
+        "kinds": kinds,
+        "description": " ".join(text for text, _indexes in pieces) or None,
+        "description_sources": [
+            {"text": text, "turn_indexes": indexes} for text, indexes in pieces
+        ],
+        "evidence": "we hash the passwords",
+        "occurred_on": date(2024, 4, 25),
+    }
+
+
+def test_a_node_cited_on_both_sides_keeps_what_was_said_by_the_cutoff() -> None:
+    node = _sourced_node(
+        "hashing",
+        ["object"],
+        ("Passwords are hashed with bcrypt.", [3]),
+        ("Switched to Argon2 on April 25.", [80]),
+    )
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == [
+        {
+            **node,
+            "turn_indexes": [3],
+            "description": "Passwords are hashed with bcrypt.",
+            "description_sources": [
+                {"text": "Passwords are hashed with bcrypt.", "turn_indexes": [3]}
+            ],
+            # Neither records its turn, and either could be April's.
+            "evidence": None,
+            "occurred_on": None,
+        }
+    ]
+
+
+def test_a_piece_written_from_both_sides_of_the_cutoff_is_left_out() -> None:
+    node = _sourced_node(
+        "hashing", ["object"], ("bcrypt, then Argon2 from April 25.", [3, 80])
+    )
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert [(n["id"], n["turn_indexes"], n["description"]) for n in nodes] == [
+        ("hashing", [3], None)
+    ]
+    assert nodes[0]["description_sources"] == []
+
+
+def test_a_node_with_no_description_is_kept_by_name_across_the_cutoff() -> None:
+    node = {**_sourced_node("hashing", ["object"]), "turn_indexes": [3, 80]}
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert [(n["id"], n["turn_indexes"], n["description"]) for n in nodes] == [
+        ("hashing", [3], None)
+    ]
+
+
+def test_a_statement_cited_on_both_sides_is_dropped_even_with_sources() -> None:
+    # Its value is its identity, and no source says which turn the value is
+    # from.
+    node = _sourced_node(
+        "cap", ["fact"], ("The cap is 3000.", [3]), ("Confirmed again.", [80])
+    )
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == []
+
+
+def test_a_sourced_node_said_only_after_the_cutoff_is_dropped() -> None:
+    node = _sourced_node("late", ["object"], ("Said in April.", [30, 80]))
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == []
+
+
+def test_an_edge_to_a_trimmed_node_stays_and_shows_it_trimmed() -> None:
+    hashing = _sourced_node(
+        "hashing",
+        ["object"],
+        ("Passwords are hashed with bcrypt.", [3]),
+        ("Switched to Argon2 on April 25.", [80]),
+    )
+    edge = {
+        **_edge("auth service", "hashing", role="built_with", turns=[3]),
+        "target_description": hashing["description"],
+        "target_turns": [3, 80],
+        "target_occurred_on": date(2024, 4, 25),
+    }
+
+    nodes, edges = _within_cutoff(
+        [_graph_node("auth service", [3]), hashing], [edge], _BOUNDS, _APRIL_1
+    )
+
+    assert [node["id"] for node in nodes] == ["auth service", "hashing"]
+    assert edges == [
+        {
+            **edge,
+            "target_description": "Passwords are hashed with bcrypt.",
+            "target_turns": [3],
+            "target_occurred_on": None,
+        }
+    ]
+
+
+def test_a_trimmed_node_reaches_the_note_without_its_late_text() -> None:
+    from auto_ontology.retrieval.conversation.semantic_search import search_semantic
+
+    node = _sourced_node(
+        "hashing",
+        ["object"],
+        ("Passwords are hashed with bcrypt.", [3]),
+        ("Switched to Argon2 on April 25.", [80]),
+    )
+
+    module = "auto_ontology.retrieval.conversation.semantic_search"
+    store = f"{module}.semantic_store"
+    with (
+        _stub([_hit("hashing", "concept", 0.1)]),
+        patch(f"{store}.fetch_nodes", return_value=[node]),
+        patch(f"{store}.fetch_edges", return_value=[]),
+        patch(f"{store}.fetch_half_edges", return_value=[]),
+        patch(f"{store}.session_index_by_turn", return_value={}),
+        patch(f"{module}.turn_anchors", return_value=_ANCHORS),
+        patch(f"{module}.fetch_turns", return_value=[]),
+        patch(f"{module}.search_turns", return_value=[]),
+    ):
+        hits = search_semantic("hashing", database_name="mem", cutoff=_APRIL_1)
+
+    assert "bcrypt" in hits.note
+    assert "Argon2" not in hits.note
+    assert [n["turn_indexes"] for n in hits.nodes] == [[3]]
+    assert hits.withheld_turns == [("1", 80)]
+    assert hits.withheld_entries == 0

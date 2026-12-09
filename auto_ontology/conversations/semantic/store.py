@@ -33,6 +33,7 @@ _COLUMNS = (
     s.conversation_node.c.type,
     s.conversation_node.c.kinds,
     s.conversation_node.c.description,
+    s.conversation_node.c.description_sources,
     s.conversation_node.c.attribute_key,
     s.conversation_node.c.value,
     s.conversation_node.c.turn_indexes,
@@ -407,6 +408,9 @@ def replace_graph(
                     type=node["type"],
                     kinds=list(node["kinds"]),
                     description=node.get("description") or None,
+                    # [] and NULL differ: [] is a node with no description,
+                    # NULL one whose description's sources are unknown.
+                    description_sources=node.get("description_sources"),
                     attribute_key=node.get("attribute_key") or None,
                     value=node.get("value") or None,
                     turn_indexes=sorted(node.get("turn_indexes") or []),

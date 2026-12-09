@@ -230,6 +230,7 @@ def _absorb(canonical: NodeDraft, duplicate: NodeDraft) -> None:
         canonical.description = (
             f"{canonical.description} {duplicate.description}".strip()
         )
+        canonical.description_sources += duplicate.description_sources
     if not canonical.evidence:
         canonical.evidence = duplicate.evidence
     if canonical.time_anchor is None:

@@ -43,6 +43,7 @@ from itertools import zip_longest
 from typing import Any
 
 from auto_ontology.conversations.semantic import store as semantic_store
+from auto_ontology.conversations.semantic.extract import STATEMENT_KINDS
 from auto_ontology.conversations.semantic.note import note_text
 from auto_ontology.conversations.semantic.paths import graph_text
 from auto_ontology.conversations.store import fetch_turns, turn_anchors
@@ -470,8 +471,8 @@ def _admitted_turns(
     """*nodes* citing only their turns *cutoff* admits, in the same order.
 
     For picking turns to read, not for the note. A node :func:`_within_cutoff`
-    drops for its description still matched the question, and its early turns
-    are raw text from before the cutoff.
+    drops or trims for its description still matched the question, and its
+    early turns are raw text from before the cutoff.
     """
     trimmed = []
     for node in nodes:
@@ -517,18 +518,27 @@ def _within_cutoff(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The subgraph whose every source was recorded by *cutoff*.
 
-    A node is kept only when every turn it cites is admitted. Its description
-    is one text written from all of them -- merging two nodes joins their
-    descriptions -- so a node cited from March 15 and April 25 can carry the
-    April detail under a March citation, and no turn list says which words
-    came from which turn. The March turn is still read (see
-    :func:`_admitted_turns`); the note just no longer summarises it.
+    A node every turn of which is admitted is kept whole. One cited from both
+    sides of the cutoff -- March 15 and April 25 -- is kept as it stood on
+    the cutoff when its description records which turns each piece was
+    written from: the March turns, and only the pieces written from turns all
+    of which are admitted, or just its name when none are. Its event date and
+    quote are dropped, because neither records the turn it came from and
+    either could be April's.
+
+    Otherwise a node citing any excluded turn is dropped. A statement is one
+    claim whose value is its identity, not a summary that can be cut short,
+    and a node built before descriptions recorded their sources is one text
+    written from all its turns, so the April detail can sit under a March
+    citation. The March turn is still read (see :func:`_admitted_turns`); the
+    note just no longer summarises it.
 
     An edge needs both ends and at least one cited turn, every one admitted. A
     revision whose newer side was said after the cutoff had not happened by
     it, so the edge goes and the older side stays as a plain statement. Relate
     and derive cite their ends' turns; an edge citing none is one extraction
-    could not attribute, and nothing then says when it was stated.
+    could not attribute, and nothing then says when it was stated. An edge to
+    a trimmed node renders that node as trimmed.
 
     *bounds* is the latest day each turn can have been said on (see
     :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`), so a
@@ -537,23 +547,51 @@ def _within_cutoff(
     one.
     """
 
+    def admitted(conversation_id: str, index: Any) -> bool:
+        return cutoff.admits(bounds.get((conversation_id, int(index))))
+
     def all_admitted(conversation_id: str, indexes: Any) -> bool:
-        return all(
-            cutoff.admits(bounds.get((conversation_id, int(index))))
-            for index in indexes or []
-        )
+        return all(admitted(conversation_id, index) for index in indexes or [])
 
     kept: list[dict[str, Any]] = []
     conversation_of: dict[str, str] = {}
+    trimmed: dict[str, dict[str, Any]] = {}
     for node in nodes:
         conversation_id = str(node.get("conversation_id") or "")
         turns = node.get("turn_indexes") or []
-        if turns and all_admitted(conversation_id, turns):
+        if not turns:
+            continue
+        if all_admitted(conversation_id, turns):
             kept.append(node)
-            conversation_of[str(node["id"])] = conversation_id
+        else:
+            sources = node.get("description_sources")
+            early = [index for index in turns if admitted(conversation_id, index)]
+            if (
+                sources is None
+                or not early
+                or any(kind in STATEMENT_KINDS for kind in node.get("kinds") or [])
+            ):
+                continue
+            pieces = [
+                source
+                for source in sources
+                if source.get("turn_indexes")
+                and all_admitted(conversation_id, source["turn_indexes"])
+            ]
+            node = {
+                **node,
+                "turn_indexes": early,
+                "description": " ".join(piece["text"] for piece in pieces) or None,
+                "description_sources": pieces,
+                "evidence": None,
+                "occurred_on": None,
+            }
+            kept.append(node)
+            trimmed[str(node["id"])] = node
+        conversation_of[str(node["id"])] = conversation_id
 
     kept_edges = [
-        edge
+        _with_trimmed_ends(edge, trimmed)
         for edge in edges
         if (source := str(edge.get("source_id"))) in conversation_of
         and str(edge.get("target_id")) in conversation_of
@@ -561,6 +599,26 @@ def _within_cutoff(
         and all_admitted(conversation_of[source], edge.get("turn_indexes"))
     ]
     return kept, kept_edges
+
+
+def _with_trimmed_ends(
+    edge: dict[str, Any], trimmed: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """*edge* with each end :func:`_within_cutoff` trimmed rendered as trimmed.
+
+    The edge row carries copies of its ends' description, turns and date for
+    the note's pair lines, and those copies are the untrimmed ones.
+    """
+    for side in ("source", "target"):
+        node = trimmed.get(str(edge.get(f"{side}_id")))
+        if node is not None:
+            edge = {
+                **edge,
+                f"{side}_description": node["description"],
+                f"{side}_turns": node["turn_indexes"],
+                f"{side}_occurred_on": node["occurred_on"],
+            }
+    return edge
 
 
 def _node_turns(

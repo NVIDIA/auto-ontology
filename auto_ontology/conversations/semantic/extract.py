@@ -234,6 +234,19 @@ class GraphExtractionResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class DescriptionSource:
+    """One piece of a node's description and the turns it was written from.
+
+    The turns are the ones the writing window cited for the node, not the
+    node's whole turn list: a description is written once and merged ones are
+    joined, so this is the only record of which words rest on which turns.
+    """
+
+    text: str
+    turn_indexes: tuple[int, ...]
+
+
 @dataclass
 class NodeDraft:
     """A node accumulated across the windows that mention it."""
@@ -242,6 +255,9 @@ class NodeDraft:
     type: str
     kinds: list[str] = field(default_factory=list)
     description: str = ""
+    #: ``description`` in the pieces it was joined from, in order. Empty when
+    #: there is no description.
+    description_sources: list[DescriptionSource] = field(default_factory=list)
     key: str = ""
     value: str = ""
     occurred_on: date | None = None
@@ -880,6 +896,11 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
             description = (item.description or "").strip() if turns else ""
             if not description and (item.description or "").strip():
                 dropped_descriptions += 1
+            sources = (
+                [DescriptionSource(description, tuple(sorted(turns)))]
+                if description
+                else []
+            )
             draft = nodes.get(identity)
             if draft is None:
                 draft = NodeDraft(
@@ -887,6 +908,7 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
                     type=(item.type or "Thing").strip(),
                     kinds=kinds,
                     description=description,
+                    description_sources=sources,
                     key=normalise_name(item.key).replace(" ", "_"),
                     value=item.value.strip(),
                     occurred_on=parse_date(item.occurred_on),
@@ -900,6 +922,7 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
                 draft.kinds = _clean_kinds(draft.kinds + kinds)
                 if not draft.description and description:
                     draft.description = description
+                    draft.description_sources = sources
                 if draft.occurred_on is None:
                     draft.occurred_on = parse_date(item.occurred_on)
             by_name.setdefault(name, identity)

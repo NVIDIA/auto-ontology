@@ -23,6 +23,7 @@ import pytest
 from auto_ontology.conversations.semantic import extract
 from auto_ontology.conversations.semantic.consolidate import consolidate_graph
 from auto_ontology.conversations.semantic.extract import (
+    DescriptionSource,
     GraphExtractionResult,
     NodeDraft,
     NodeItem,
@@ -88,6 +89,7 @@ def test_a_fill_in_description_from_a_window_that_cited_nothing_is_not_carried(
     assert len(graph.nodes) == 1
     assert graph.nodes[0].turn_indexes == {3}
     assert graph.nodes[0].description == ""
+    assert graph.nodes[0].description_sources == []
 
 
 def test_descriptions_the_gate_drops_are_counted_in_the_log(
@@ -145,12 +147,9 @@ def test_a_fill_in_description_from_a_citing_window_is_kept(
     """The fill-in itself is wanted: a later window that both describes and
     cites the node still supplies the description the first window lacked.
 
-    What this does not fix: the filled text is attributed to the node's
-    full turn list, earlier turn 3 included, so April's words can still be
-    shown as what a March turn said. Attributing each fragment of the text
-    to the window that wrote it -- per-fragment provenance, the issue's
-    Full option -- is what would close that; this gate only requires the
-    writing window to have cited the node at all."""
+    The node cites turns 3 and 80, but the text is recorded as written from
+    turn 80 alone, so a cutoff between them does not show April's words as
+    what the March turn said."""
     graph = _run(
         monkeypatch,
         GraphExtractionResult(nodes=[_node("", [3])]),
@@ -161,6 +160,9 @@ def test_a_fill_in_description_from_a_citing_window_is_kept(
 
     assert graph.nodes[0].description == "Password hashing: switched to Argon2"
     assert graph.nodes[0].turn_indexes == {3, 80}
+    assert graph.nodes[0].description_sources == [
+        DescriptionSource("Password hashing: switched to Argon2", (80,))
+    ]
 
 
 def test_the_first_description_wins_between_citing_windows(
@@ -178,6 +180,9 @@ def test_the_first_description_wins_between_citing_windows(
 
     assert graph.nodes[0].description == "Password hashing with bcrypt"
     assert graph.nodes[0].turn_indexes == {3, 80}
+    assert graph.nodes[0].description_sources == [
+        DescriptionSource("Password hashing with bcrypt", (3,))
+    ]
 
 
 def test_a_quote_verified_citation_counts_as_provenance(
@@ -201,6 +206,9 @@ def test_a_quote_verified_citation_counts_as_provenance(
     assert graph.nodes[0].description == "Password hashing for the stored credentials"
     assert graph.nodes[0].turn_indexes == {3}
     assert graph.nodes[0].verified_turn_indexes == {3}
+    assert graph.nodes[0].description_sources == [
+        DescriptionSource("Password hashing for the stored credentials", (3,))
+    ]
 
 
 def test_a_merged_node_carries_only_text_its_turns_support() -> None:
@@ -212,6 +220,7 @@ def test_a_merged_node_carries_only_text_its_turns_support() -> None:
         type="Feature",
         kinds=["object"],
         description="Talks to the billing API.",
+        description_sources=[DescriptionSource("Talks to the billing API.", (3,))],
         turn_indexes={3},
     )
     duplicate = NodeDraft(
@@ -219,6 +228,7 @@ def test_a_merged_node_carries_only_text_its_turns_support() -> None:
         type="Feature",
         kinds=["object"],
         description="Retries failed calls.",
+        description_sources=[DescriptionSource("Retries failed calls.", (80,))],
         turn_indexes={80},
     )
     graph = extract.GraphDraft(nodes=[canonical, duplicate], edges=[])
@@ -235,3 +245,9 @@ def test_a_merged_node_carries_only_text_its_turns_support() -> None:
     assert merged.turn_indexes == {3, 80}
     assert "Talks to the billing API." in merged.description
     assert "Retries failed calls." in merged.description
+    # Each piece keeps the turn it was written from, not the merged node's
+    # whole list.
+    assert merged.description_sources == [
+        DescriptionSource("Talks to the billing API.", (3,)),
+        DescriptionSource("Retries failed calls.", (80,)),
+    ]
