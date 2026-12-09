@@ -2697,8 +2697,13 @@ def _import_semantic_fks(
                 "vector_distance": fk.vector_distance,
                 "join_verified": fk.join_verified,
                 "rationale": fk.rationale,
-                "reviewed_by": fk.reviewed_by,
-                "reviewed_at": fk.reviewed_at,
+                # Review attribution belongs to a reviewed edge only: a
+                # document may carry it beside any other method, and
+                # storing it would attribute a review nobody made. The
+                # conflict rule below still keeps the stored evidence when
+                # the incoming method is absent.
+                "reviewed_by": (fk.reviewed_by if fk.method == "reviewed" else None),
+                "reviewed_at": (fk.reviewed_at if fk.method == "reviewed" else None),
             }
         )
     if replace:

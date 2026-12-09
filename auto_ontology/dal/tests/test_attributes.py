@@ -13,6 +13,7 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from typing import Any
 import uuid
 
@@ -138,7 +139,7 @@ class World:
 
 
 @pytest.fixture
-def world():
+def world() -> Iterator[World]:
     w = World(f"a-{uuid.uuid4().hex[:8]}")
     yield w
     for database_id in w.databases.values():
@@ -1906,7 +1907,7 @@ def _semantic_fk_review(attr: str) -> list[dict]:
     )
 
 
-def test_confirm_semantic_fk_adds_an_edge_with_the_review(world) -> None:
+def test_confirm_semantic_fk_adds_an_edge_with_the_review(world: World) -> None:
     world.table("customers")
     world.column("customers", "id")
     world.table("orders")
@@ -1926,7 +1927,7 @@ def test_confirm_semantic_fk_adds_an_edge_with_the_review(world) -> None:
 
 
 def test_confirm_semantic_fk_marks_an_existing_edge_and_keeps_its_evidence(
-    world,
+    world: World,
 ) -> None:
     world.table("customers")
     world.column("customers", "id")
@@ -1954,7 +1955,7 @@ def test_confirm_semantic_fk_marks_an_existing_edge_and_keeps_its_evidence(
     assert rows[0]["reviewed_at"] is not None
 
 
-def test_confirm_semantic_fk_replaces_an_earlier_review(world) -> None:
+def test_confirm_semantic_fk_replaces_an_earlier_review(world: World) -> None:
     world.table("customers")
     world.column("customers", "id")
     world.table("orders")
@@ -1970,7 +1971,9 @@ def test_confirm_semantic_fk_replaces_an_earlier_review(world) -> None:
     assert rows[0]["reviewed_by"] == "user-2"
 
 
-def test_a_confirmed_edge_keeps_its_review_when_compile_writes_again(world) -> None:
+def test_a_confirmed_edge_keeps_its_review_when_compile_writes_again(
+    world: World,
+) -> None:
     """Compilation writes through merge_semantic_fk, which never rewrites an
     existing edge's evidence — the mechanism a review survives recompile by."""
     world.table("customers")
@@ -1990,7 +1993,7 @@ def test_a_confirmed_edge_keeps_its_review_when_compile_writes_again(world) -> N
 
 
 def test_compile_does_not_delete_an_attribute_a_reviewed_edge_references(
-    world,
+    world: World,
 ) -> None:
     """Deleting the attribute would cascade the confirmed link away, so a
     reviewed edge protects its target the way a certification does."""
@@ -2010,7 +2013,7 @@ def test_compile_does_not_delete_an_attribute_a_reviewed_edge_references(
     assert rows[0]["method"] == "reviewed"
 
 
-def test_confirm_semantic_fk_refuses_a_cross_database_edge(world) -> None:
+def test_confirm_semantic_fk_refuses_a_cross_database_edge(world: World) -> None:
     world.database("otherdb")
     world.table("customers")
     world.column("customers", "id")

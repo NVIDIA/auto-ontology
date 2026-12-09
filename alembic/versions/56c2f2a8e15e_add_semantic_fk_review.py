@@ -57,6 +57,11 @@ def downgrade() -> None:
         "column__semantic_fk",
         type_="check",
     )
+    # A reviewed edge has no legacy method: convert it before the old
+    # constraint returns, or the constraint rejects the row. The edge and
+    # its measured evidence survive; only the review itself goes away with
+    # the review columns below.
+    op.execute("UPDATE column__semantic_fk SET method = NULL WHERE method = 'reviewed'")
     op.create_check_constraint(
         op.f("ck_column__semantic_fk_method_value"),
         "column__semantic_fk",
