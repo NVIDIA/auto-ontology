@@ -92,7 +92,16 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     pattern to prevent.
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
-    return schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    if connection.get("type") == "fabric":
+        # Enabling history on a saved connection must start collection, too.
+        history = str(connection.get("include_query_history")).strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        scope.append(f"include_query_history={history}")
+    return scope
 
 
 def _refresh_connection_caches() -> None:

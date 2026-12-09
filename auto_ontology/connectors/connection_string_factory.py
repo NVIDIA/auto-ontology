@@ -281,12 +281,19 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         tenant_id = str(connection.get("tenant_id") or "").strip()
         # A real bool from the form; string forms from a hand-edited connection.
         token_auth = connection.get("token_auth")
+        if token_auth is None:
+            token_auth = True
         if not isinstance(token_auth, bool):
             token_auth = str(token_auth or "").strip().lower() in ("1", "true", "yes")
         if token_auth:
             if not tenant_id:
                 raise ValueError("Connection is missing required field: 'tenant_id'")
             params.append("auth=token")
+        else:
+            params.append("auth=service_principal")
+        include_query_history = connection.get("include_query_history")
+        if str(include_query_history).strip().lower() in ("1", "true", "yes"):
+            params.append("include_query_history=true")
         if tenant_id:
             params.append(f"tenant_id={_enc(tenant_id)}")
 

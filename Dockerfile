@@ -17,9 +17,8 @@
 #
 #   docker build --build-arg WITH_FABRIC=true -t auto-ontology:latest .
 #
-# installs the `fabric` Python extra and Microsoft's msodbcsql18 driver from
-# packages.microsoft.com, accepting its EULA (ACCEPT_EULA=Y). msodbcsql18 is
-# not open source; see CONTAINER_THIRD_PARTY_NOTICES.md.
+# installs only the `fabric` Python extra. Install the required system
+# driver separately on top of the image; see docs/connections.md.
 #
 # ---------------------------------------------------------------------------
 
@@ -100,21 +99,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 1000 auto_ontology \
  && useradd  --system --uid 1000 --gid auto_ontology --home /app --shell /usr/sbin/nologin auto_ontology
-
-ARG WITH_FABRIC
-RUN if [ "$WITH_FABRIC" = "true" ]; then \
-        apt-get update \
-     && apt-get install -y --no-install-recommends curl \
-     && . /etc/os-release \
-     && curl -fsSL -o /tmp/packages-microsoft-prod.deb \
-            "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" \
-     && dpkg -i /tmp/packages-microsoft-prod.deb \
-     && rm /tmp/packages-microsoft-prod.deb \
-     && apt-get update \
-     && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 \
-     && apt-get purge -y --auto-remove curl \
-     && rm -rf /var/lib/apt/lists/*; \
-    fi
 
 WORKDIR /app
 

@@ -16,11 +16,13 @@ that never configures a Fabric connection needs neither.
 
 Properties of the engine that shape this connector:
 
-* **Entra ID only.** Fabric accepts no SQL logins. By default the ODBC driver
-  signs in as a service principal itself
-  (``Authentication=ActiveDirectoryServicePrincipal``). With ``auth=token`` the
-  connector instead fetches the token through azure-identity and hands it to
-  the driver as a pre-connect attribute, which needs ``tenant_id``.
+* **Entra ID only.** Fabric accepts no SQL logins. By default (``auth=token``)
+  the connector fetches a service-principal token through azure-identity and
+  hands it to the driver as a pre-connect attribute; ``tenant_id`` is required.
+  Explicit ``auth=service_principal`` lets the ODBC driver sign in itself
+  (``Authentication=ActiveDirectoryServicePrincipal``).
+* **Query history is opt-in.** ``include_query_history=true`` enables Query
+  Insights ingestion, which can expose other users' SQL and literal values.
 * **Constraints are metadata only.** A Warehouse accepts primary and foreign
   keys solely as ``NOT ENFORCED``; they are still recorded in
   ``sys.key_constraints`` and ``sys.foreign_keys``, so they are read from
@@ -166,8 +168,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
 
         fabric://CLIENT_ID:SECRET@HOST[:1433]/DATABASE[?tenant_id=...&auth=...]
 
-    ``auth`` is ``service_principal`` (the default; the ODBC driver signs in)
-    or ``token`` (the connector fetches the token; needs ``tenant_id``).
+    ``auth`` is ``token`` (the default; needs ``tenant_id``) or
+    ``service_principal`` (the ODBC driver signs in). Query history is disabled
+    unless ``include_query_history=true`` is supplied.
     ``driver`` and ``login_timeout`` override the ODBC driver name and the
     seconds allowed to establish a connection.
     """
@@ -194,7 +197,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         )
 
     query = parse_qs(parsed.query)
-    auth = (_first(query, "auth") or AUTH_SERVICE_PRINCIPAL).lower()
+    auth = (_first(query, "auth") or AUTH_TOKEN).lower()
     if auth not in _AUTH_MODES:
         raise ValueError(
             f"Unsupported Fabric auth {auth!r} (use service_principal or token)"
@@ -212,6 +215,8 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "secret": secret,
         "tenant_id": tenant_id,
         "auth": auth,
+        "include_query_history": (_first(query, "include_query_history") or "").lower()
+        in ("1", "true", "yes"),
         "driver": _first(query, "driver") or DEFAULT_DRIVER,
         "login_timeout": int(login_timeout) if login_timeout else None,
     }
@@ -466,6 +471,7 @@ def _sort_reference(
         # binds the same column on case-sensitive and -insensitive endpoints.
         for fold in (str, str.lower):
             name, table = fold(key.name), fold(key.table)
+            db, catalog = fold(key.db), fold(key.catalog)
             for i, projection in enumerate(projections):
                 if isinstance(projection, exp.Alias):
                     bound = not table and fold(projection.alias) == name
@@ -474,6 +480,8 @@ def _sort_reference(
                         isinstance(projection, exp.Column)
                         and fold(projection.name) == name
                         and (not table or fold(projection.table) == table)
+                        and (not db or fold(projection.db) == db)
+                        and (not catalog or fold(projection.catalog) == catalog)
                     )
                 if bound:
                     return exp.column(names[i].copy())
@@ -660,7 +668,7 @@ class FabricDatabase(SQLDatabase):
     Parameters
     ----------
     connection_string:
-        ``fabric://client_id:secret@<workspace>.datawarehouse.fabric.microsoft.com/<database>``
+        ``fabric://client_id:secret@<workspace>.datawarehouse.fabric.microsoft.com/<database>?tenant_id=<tenant>``
     schemas:
         Optional ingestion allowlist. Empty or ``None`` means every schema
         except the system ones. See :func:`_resolve_schema_allowlist` for how
@@ -1049,13 +1057,18 @@ class FabricDatabase(SQLDatabase):
         )
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
-        """Return recent successful statements from Query Insights.
+        """Return recent successful statements only when query history is enabled.
+
+        Opt in with ``include_query_history=true``. Statements may contain
+        other users' SQL and sensitive literals that ingestion stores and embeds.
 
         ``queryinsights.exec_requests_history`` is populated asynchronously, is
         missing on items or capacities without Query Insights, and needs
         Contributor or higher to read, which a Viewer principal lacks; in each
         case the result is simply empty.
         """
+        if not self._settings["include_query_history"]:
+            return pd.DataFrame(columns=_QUERY_SCHEMA)
         return self._optional_read(
             "queryinsights.exec_requests_history",
             f"""

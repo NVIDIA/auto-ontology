@@ -92,9 +92,7 @@ bundles Mermaid (MIT); its license text ships in the wheel as
 The optional `fabric` extra (`uv sync --extra fabric`, or the backend image
 built with `--build-arg WITH_FABRIC=true`) installs `pyodbc` and
 `azure-identity`; the latter pulls in `azure-core`, `msal` and
-`msal-extensions`, all MIT. The extra is not installed by default. The ODBC
-driver it loads, Microsoft's `msodbcsql18`, is a system package, not a Python
-dependency — see `CONTAINER_THIRD_PARTY_NOTICES.md`.
+`msal-extensions`, all MIT. The extra is not installed by default.
 
 ### Backend development dependencies (not redistributed)
 

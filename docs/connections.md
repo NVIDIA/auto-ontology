@@ -111,21 +111,17 @@ connection. It only runs `SELECT` / `WITH` queries.
 
 #### Install
 
-The connector is optional and needs two things the default install does not
-include:
+The connector is optional. Install the `fabric` Python extra with
+`uv sync --extra fabric`. For container builds, `WITH_FABRIC=true` installs
+only the Python dependencies (`pyodbc`, `azure-identity`):
+`docker build --build-arg WITH_FABRIC=true .`. With Compose, set
+`WITH_FABRIC=true` in `.env` before `docker compose up -d --build`.
 
-- the `fabric` Python extra (`pyodbc`, `azure-identity`): `uv sync --extra fabric`;
-- Microsoft's **ODBC Driver 18 for SQL Server**, a system package
-  (`msodbcsql18`, from Microsoft's apt/yum repository, installed with
-  `ACCEPT_EULA=Y`). The driver is proprietary; see Microsoft's
-  [install guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
-
-The backend image installs both only when built with the `WITH_FABRIC=true`
-build arg; by default it contains neither. With a plain `docker build`, pass
-it directly: `docker build --build-arg WITH_FABRIC=true .`. With Docker
-Compose, set `WITH_FABRIC=true` in `.env` before `docker compose up -d
---build` — `docker-compose.yml` forwards it as a build arg to every service
-that builds the backend image.
+Microsoft's **ODBC Driver 18 for SQL Server** (`msodbcsql18`) must be installed
+separately on top of the existing installation, including in both the backend
+and ingestion container images. It is not bundled or installed by this
+repository. Follow Microsoft's
+[driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
 
 #### Connection string
 
@@ -133,7 +129,7 @@ Use the host from the warehouse's or lakehouse's *SQL connection string*
 setting:
 
 ```text
-fabric://<client_id>:<client_secret>@<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>[?tenant_id=<tenant_id>&auth=token]
+fabric://<client_id>:<client_secret>@<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>?tenant_id=<tenant_id>
 ```
 
 URL-encode the client secret. The connection always uses TLS
@@ -147,23 +143,22 @@ and fill in the same fields; a schema can be named or picked from a list.
 Fabric accepts Microsoft Entra ID identities only, never SQL logins. Both
 modes use a service principal (client ID and secret):
 
-- **Driver sign-in** (default, `auth=service_principal`): the ODBC driver signs
-  in itself with `Authentication=ActiveDirectoryServicePrincipal`. `tenant_id`
-  is not needed.
-- **In-process token** (`auth=token`; the *Fetch Entra Token in Process* box in
-  the UI): the connector obtains the access token through `azure-identity` and
-  hands it to the driver. Requires `tenant_id`.
+- **In-process token** (default, `auth=token`; the *Fetch Entra Token in
+  Process* box is checked by default in the UI): the connector obtains the
+  access token through `azure-identity` and hands it to the driver. Requires
+  `tenant_id`.
+- **Driver sign-in** (explicit `auth=service_principal`, or uncheck the box in
+  the UI): the ODBC driver signs in itself with
+  `Authentication=ActiveDirectoryServicePrincipal`. `tenant_id` is not needed.
 
-**Use `auth=token` for service principals.** It is the more robust of the two,
-although driver sign-in stays the default. With driver sign-in, the ODBC
-driver runs the Entra sign-in itself, inside the connect call. That depends
-on how the driver was built and what it can reach from the container. In one
-container image it hung past its login timeout. With the same credentials,
-`auth=token` connected in under a second. The token path gets its token over
-plain HTTPS through `azure-identity`, which also caches and renews it. The
-driver then only receives a ready token
-(`SQL_COPT_SS_ACCESS_TOKEN`), so a sign-in failure surfaces as a clear
-`azure-identity` error rather than a stalled connection.
+Token authentication avoids driver-managed Entra login, which has timed out
+in reported container deployments even when the same service principal works
+with `auth=token`. Token acquisition and errors are handled by `azure-identity`.
+
+For connections created with an earlier version of this branch, supply
+`tenant_id` or explicitly select driver sign-in. For a structured API
+connection, `token_auth` now defaults to `true`; set it to `false` to retain
+driver sign-in.
 
 #### Permissions
 
@@ -178,10 +173,24 @@ The service principal needs:
 A Fabric administrator must also allow service principals to use Fabric APIs
 in the tenant settings. Write access is never needed.
 
-Query history comes from Query Insights, which needs **Contributor** or
-higher. Under Viewer, ingestion logs one warning and continues without query
-history. A login, authentication, or connection failure still fails the
-ingest.
+#### Query history (opt-in)
+
+Query-history ingestion is **disabled by default**, even if the service
+principal can read Query Insights. Enable it only after reviewing the data
+scope: check **Ingest Query History** in the UI, set
+`"include_query_history": true` in the structured API connection, or append
+`&include_query_history=true` to the connection URL.
+
+When enabled, recent successful statements are read from
+`queryinsights.exec_requests_history`. They can include **other users' SQL
+and sensitive literal values** and are stored in the catalog and used in
+embeddings. Schema and table ingestion filters do not restrict this history.
+Turning the option off prevents future collection; it does not purge history
+or embeddings already ingested.
+
+Query Insights needs **Contributor** or higher. With the option enabled under
+Viewer, ingestion logs one warning and continues without history. A login,
+authentication, or connection failure still fails the ingest.
 
 A schema allowlist entry that exactly matches a schema name selects only that
 schema. Fabric's default collation is case-sensitive, so `Sales` and `sales`

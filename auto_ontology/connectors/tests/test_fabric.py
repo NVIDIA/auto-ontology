@@ -41,7 +41,10 @@ from auto_ontology.connectors.fabric import (
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 
 HOST = "workspace.datawarehouse.fabric.microsoft.com"
-URL = f"fabric://client-id:s3cret@{HOST}/sales_wh?tenant_id=tenant-id"
+URL = (
+    f"fabric://client-id:s3cret@{HOST}/sales_wh"
+    "?tenant_id=tenant-id&auth=service_principal"
+)
 
 
 # ----------------------------------------------------------------------
@@ -146,7 +149,8 @@ def test_parse_connection_string() -> None:
         "client_id": "client@id",
         "secret": "se/cr;et",
         "tenant_id": "tenant-id",
-        "auth": "service_principal",
+        "auth": "token",
+        "include_query_history": False,
         "driver": "ODBC Driver 18 for SQL Server",
         "login_timeout": None,
     }
@@ -174,6 +178,7 @@ def test_parse_connection_string_overrides() -> None:
         (f"fabric://c:s@{HOST}/", "warehouse or lakehouse name"),
         (f"fabric://c:s@{HOST}/db?auth=password", "Unsupported Fabric auth"),
         (f"fabric://c:s@{HOST}/db?auth=token", "requires tenant_id"),
+        (f"fabric://c:s@{HOST}/db", "requires tenant_id"),
     ],
 )
 def test_parse_connection_string_rejects(url: str, message: str) -> None:
@@ -183,7 +188,9 @@ def test_parse_connection_string_rejects(url: str, message: str) -> None:
 
 def test_odbc_string_for_service_principal() -> None:
     odbc = _odbc_connection_string(
-        _parse_connection_string(f"fabric://client:se%7Dcr%3Bet@{HOST}/db")
+        _parse_connection_string(
+            f"fabric://client:se%7Dcr%3Bet@{HOST}/db?auth=service_principal"
+        )
     )
 
     assert odbc == (
@@ -226,11 +233,11 @@ def test_build_connection_string() -> None:
     )
 
     assert url == (
-        f"fabric://client%40id:se%2Fcret@{HOST}:1433/sales%20wh?tenant_id=tenant-id"
+        f"fabric://client%40id:se%2Fcret@{HOST}:1433/sales%20wh?auth=token&tenant_id=tenant-id"
     )
     settings = _parse_connection_string(url)
     assert (settings["client_id"], settings["secret"]) == ("client@id", "se/cret")
-    assert settings["auth"] == "service_principal"
+    assert settings["auth"] == "token"
 
 
 @pytest.mark.parametrize(
@@ -251,12 +258,13 @@ def test_build_connection_string_keeps_a_pasted_comma_port(
         "user": "c",
         "password": "s",
         "database": "db",
+        "token_auth": False,
     }
     if port:
         connection["port"] = port
 
     assert build_connection_string(connection) == (
-        f"fabric://c:s@{HOST}:{expected_port}/db"
+        f"fabric://c:s@{HOST}:{expected_port}/db?auth=service_principal"
     )
 
 
@@ -268,10 +276,11 @@ def test_build_connection_string_strips_a_pasted_url() -> None:
             "user": "c",
             "password": "s",
             "database": "db",
+            "token_auth": False,
         }
     )
 
-    assert url == f"fabric://c:s@{HOST}:1433/db"
+    assert url == f"fabric://c:s@{HOST}:1433/db?auth=service_principal"
 
 
 def test_build_connection_string_strips_a_pasted_url_with_port() -> None:
@@ -288,10 +297,11 @@ def test_build_connection_string_strips_a_pasted_url_with_port() -> None:
             "user": "c",
             "password": "s",
             "database": "db",
+            "token_auth": False,
         }
     )
 
-    assert url == f"fabric://c:s@{HOST}:1433/db"
+    assert url == f"fabric://c:s@{HOST}:1433/db?auth=service_principal"
     settings = _parse_connection_string(url)
     assert settings["host"] == HOST
     assert settings["port"] == 1433
@@ -306,10 +316,11 @@ def test_build_connection_string_strips_a_pasted_url_with_port_and_path() -> Non
             "user": "c",
             "password": "s",
             "database": "db",
+            "token_auth": False,
         }
     )
 
-    assert url == f"fabric://c:s@{HOST}:1444/db"
+    assert url == f"fabric://c:s@{HOST}:1444/db?auth=service_principal"
 
 
 @pytest.mark.parametrize("flag", [True, "true"])
@@ -329,7 +340,10 @@ def test_build_connection_string_token_auth(flag: object) -> None:
     assert parse_qs(urlparse(url).query) == {"auth": ["token"], "tenant_id": ["t"]}
 
 
-def test_build_connection_string_token_auth_needs_a_tenant() -> None:
+@pytest.mark.parametrize("flags", [{}, {"token_auth": True}])
+def test_build_connection_string_token_auth_needs_a_tenant(
+    flags: dict[str, Any],
+) -> None:
     with pytest.raises(ValueError, match="tenant_id"):
         build_connection_string(
             {
@@ -338,7 +352,7 @@ def test_build_connection_string_token_auth_needs_a_tenant() -> None:
                 "user": "c",
                 "password": "s",
                 "database": "db",
-                "token_auth": True,
+                **flags,
             }
         )
 
@@ -745,6 +759,28 @@ def test_set_operation_cap_refuses_an_unresolvable_sort_key() -> None:
 
 
 @pytest.mark.parametrize(
+    ("first", "second", "sort"),
+    [
+        ("s1.t.a", "s2.t.a", "s2.t.a"),
+        ("s1.t.a", "s2.t.a", "S2.T.A"),
+        ("db1.s.t.a", "db2.s.t.a", "db2.s.t.a"),
+    ],
+)
+def test_set_operation_cap_preserves_all_sort_qualifiers(
+    first: str, second: str, sort: str
+) -> None:
+    sql = f"SELECT {first}, {second} UNION ALL SELECT 1, 2 ORDER BY {sort} LIMIT 1"
+    assert prepare_read_only(sql).endswith("AS _ao_set1([a], [a_2]) ORDER BY [a_2]")
+
+
+def test_set_operation_cap_refuses_an_unknown_sort_schema() -> None:
+    with pytest.raises(ReadOnlyViolation, match="ORDER BY s3.t.a"):
+        prepare_read_only(
+            "SELECT s1.t.a, s2.t.a UNION ALL SELECT 1, 2 ORDER BY s3.t.a LIMIT 1"
+        )
+
+
+@pytest.mark.parametrize(
     ("sql", "expected"),
     [
         (
@@ -1107,6 +1143,39 @@ def test_pks_raises_when_the_reconnect_retry_still_fails(driver: FakeDriver) -> 
     assert len(driver.connects) == 2
 
 
+@pytest.mark.parametrize(
+    "option", ["", "&include_query_history=false", "&include_query_history=0"]
+)
+def test_get_queries_does_not_connect_without_opt_in(
+    driver: FakeDriver, option: str
+) -> None:
+    frame = FabricDatabase(URL + option).get_queries()
+
+    assert frame.empty and list(frame.columns) == ["end_time", "query_text"]
+    assert driver.connects == []
+    assert driver.executed == []
+
+
+@pytest.mark.parametrize("flag", [True, "true", "1", "yes", False, "false", "0", None])
+def test_query_history_setting_round_trips_from_structured_connection(
+    flag: object,
+) -> None:
+    url = build_connection_string(
+        {
+            "type": "fabric",
+            "host": HOST,
+            "user": "c",
+            "password": "s",
+            "database": "db",
+            "tenant_id": "t",
+            "include_query_history": flag,
+        }
+    )
+    assert _parse_connection_string(url)["include_query_history"] is (
+        flag in (True, "true", "1", "yes")
+    )
+
+
 def test_get_queries_reads_query_insights(driver: FakeDriver) -> None:
     driver.respond = _answer(
         {
@@ -1117,9 +1186,10 @@ def test_get_queries_reads_query_insights(driver: FakeDriver) -> None:
         }
     )
 
-    frame = FabricDatabase(URL).get_queries(hours=6)
+    frame = FabricDatabase(URL + "&include_query_history=true").get_queries(hours=6)
 
     assert list(frame.columns) == ["end_time", "query_text"]
+    assert frame.iloc[0]["query_text"] == "SELECT 1"
     assert "DATEADD(hour, -6," in driver.executed[0][0]
 
 
@@ -1131,7 +1201,7 @@ def test_get_queries_is_empty_without_query_insights(
     )
 
     with caplog.at_level(logging.INFO, logger="auto_ontology.connectors.fabric"):
-        frame = FabricDatabase(URL).get_queries()
+        frame = FabricDatabase(URL + "&include_query_history=true").get_queries()
 
     assert frame.empty and list(frame.columns) == ["end_time", "query_text"]
     assert "queryinsights.exec_requests_history" in caplog.text
@@ -1163,7 +1233,7 @@ def test_get_queries_skips_an_unreadable_query_insights(
 ) -> None:
     """A Viewer cannot read Query Insights; that must not fail the whole ingest."""
     driver.respond = _answer({"queryinsights": error})
-    database = FabricDatabase(URL)
+    database = FabricDatabase(URL + "&include_query_history=true")
 
     with caplog.at_level(logging.DEBUG, logger="auto_ontology.connectors.fabric"):
         first = database.get_queries()
@@ -1192,7 +1262,7 @@ def test_get_queries_still_raises_auth_and_transport_failures(
     driver.respond = _answer({"queryinsights": error})
 
     with pytest.raises(FakeError):
-        FabricDatabase(URL).get_queries()
+        FabricDatabase(URL + "&include_query_history=true").get_queries()
 
 
 def test_permission_denied_on_keys_is_not_swallowed(driver: FakeDriver) -> None:
@@ -1236,8 +1306,9 @@ def test_token_struct_layout() -> None:
     assert packed[4:].decode("utf-16-le") == "abc"
 
 
+@pytest.mark.parametrize("auth", ["", "&auth=token"])
 def test_token_auth_passes_the_token_before_connecting(
-    driver: FakeDriver, monkeypatch: MonkeyPatch
+    driver: FakeDriver, monkeypatch: MonkeyPatch, auth: str
 ) -> None:
     credentials: list[dict[str, str]] = []
     scopes: list[str] = []
@@ -1254,9 +1325,9 @@ def test_token_auth_passes_the_token_before_connecting(
     monkeypatch.setitem(sys.modules, "azure", SimpleNamespace(identity=identity))
     monkeypatch.setitem(sys.modules, "azure.identity", identity)
 
-    FabricDatabase(
-        f"fabric://client:secret@{HOST}/db?auth=token&tenant_id=tenant"
-    ).execute("SELECT 1 AS value")
+    FabricDatabase(f"fabric://client:secret@{HOST}/db?tenant_id=tenant{auth}").execute(
+        "SELECT 1 AS value"
+    )
 
     odbc, kwargs = driver.connects[0]
     assert "UID" not in odbc and "secret" not in odbc

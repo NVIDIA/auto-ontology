@@ -25,6 +25,7 @@ def _fabric_connection() -> dict[str, object]:
     return {
         "type": "fabric",
         "host": "abc.datawarehouse.fabric.microsoft.com",
+        "tenant_id": "tenant-id",
         "user": "client-id",
         "password": "secret",
         "database": "database",
@@ -424,7 +425,7 @@ def test_update_connection_refuses_a_fabric_record_missing_a_required_field() ->
         try:
             service.update_connection(
                 database_name="database",
-                connection={**_fabric_connection(), "token_auth": True},
+                connection={**_fabric_connection(), "tenant_id": ""},
             )
         except ValueError as exc:
             assert "'tenant_id'" in str(exc)
@@ -451,3 +452,34 @@ def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> N
 
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["password"] == "secret"
+
+
+def test_update_fabric_query_history_reingests_only_when_the_flag_changes() -> None:
+    for previous, enabled, expected_calls in [
+        (None, True, 1),
+        (True, False, 1),
+        (None, False, 0),
+        (True, "true", 0),
+    ]:
+        with (
+            patch.object(
+                service,
+                "_stored_connection",
+                return_value={
+                    **_fabric_connection(),
+                    "include_query_history": previous,
+                },
+            ),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "insert_connection"),
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(service, "trigger_ingest") as trigger_ingest,
+        ):
+            service.update_connection(
+                database_name="database",
+                connection={
+                    **_fabric_connection(),
+                    "include_query_history": enabled,
+                },
+            )
+        assert trigger_ingest.call_count == expected_calls

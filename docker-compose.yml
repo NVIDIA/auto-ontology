@@ -40,8 +40,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # Off by default; set WITH_FABRIC=true in .env to install pyodbc,
-      # azure-identity, and the msodbcsql18 driver for the Fabric connector.
+      # Off by default; set WITH_FABRIC=true in .env to install pyodbc and
+      # azure-identity. The system driver must be installed separately.
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest

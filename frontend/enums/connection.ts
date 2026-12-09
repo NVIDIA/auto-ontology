@@ -58,6 +58,7 @@ export type ConnectionFieldKey =
 	| 'location'
 	| 'tenant_id'
 	| 'token_auth'
+	| 'include_query_history'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -353,15 +354,23 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{
 			key: 'tenant_id',
 			label: 'Tenant ID',
-			optional: true,
+			visibleWhen: { key: 'token_auth', value: 'true' },
 			hint: 'The Entra ID directory (tenant) ID. Required only when fetching the token in process.',
 		},
 		{
 			key: 'token_auth',
 			label: 'Fetch Entra Token in Process',
+			defaultValue: 'true',
 			optional: true,
 			boolean: true,
 			hint: 'Acquire the access token with azure-identity and pass it to the driver, instead of letting the ODBC driver sign in as the service principal.',
+		},
+		{
+			key: 'include_query_history',
+			label: 'Ingest Query History',
+			optional: true,
+			boolean: true,
+			hint: 'Off by default. Query Insights can include other users’ SQL and sensitive literal values, which are stored in the catalog and used in embeddings. Schema and table filters do not restrict this history.',
 		},
 		{
 			key: 'schema',
