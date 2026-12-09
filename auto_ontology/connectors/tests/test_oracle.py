@@ -19,7 +19,7 @@ from auto_ontology.catalog.normalize import normalize_columns
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.oracle import OracleDatabase, _parse_connection_string
-from auto_ontology.connectors.registry import create_connector
+from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.semantic.visit_enter import probe_ascending_distinct_values
 
@@ -915,3 +915,23 @@ def test_oracle_dialect_rules_replace_limit() -> None:
     assert "There is no BOOLEAN column type" not in rules
     for dialect in ("sqlite", "postgres", "snowflake", "mysql", None):
         assert "Oracle-specific" not in format_dialect_rules(dialect)
+
+
+@pytest.mark.parametrize(
+    ("user", "schemas", "expected"),
+    [
+        ("hr", [], ["user=HR"]),
+        ('"hr"', [], ['user="hr"']),
+        ("hr", ["SALES"], []),
+    ],
+)
+def test_the_session_user_is_ingest_scope_only_without_an_allowlist(
+    user: str, schemas: list[str], expected: list[str]
+) -> None:
+    assert OracleDatabase.ingest_scope_terms({"user": user}, schemas) == expected
+
+
+def test_no_other_connector_adds_ingest_scope_terms() -> None:
+    for connector_class in set(CONNECTOR_REGISTRY.values()) - {OracleDatabase}:
+        terms = connector_class.ingest_scope_terms({"user": "someone"}, [])
+        assert terms == [], connector_class.__name__

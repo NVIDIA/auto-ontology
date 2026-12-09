@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from typing import Any, Mapping
 from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -125,7 +126,7 @@ def redact_connection_string(connection_string: str) -> str:
     return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
 
 
-def _schema_filter(connection: dict) -> list[str] | None:
+def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
     """Clean optional ``schemas`` ingestion allowlist off a connection dict.
 
     Returns a list of non-empty schema names, or ``None`` when absent (meaning
@@ -277,7 +278,7 @@ def get_connectors_for_subject_token(
         )
         connector = create_connector(
             connection_string,
-            schemas=_schema_filter(conn),
+            schemas=schema_filter(conn),
             table_filter=_table_filter(conn),
         )
         federated_names.add(connector.database_name)
@@ -316,7 +317,7 @@ def get_connectors() -> list[SQLDatabase]:
             specs: list[tuple[str, list[str] | None, TableFilter]] = [
                 (
                     build_connection_string(conn),
-                    _schema_filter(conn),
+                    schema_filter(conn),
                     _table_filter(conn),
                 )
                 for conn in list_connections()

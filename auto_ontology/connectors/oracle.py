@@ -22,7 +22,7 @@ import logging
 import math
 import ssl
 import time
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import oracledb
@@ -255,6 +255,23 @@ class OracleDatabase(SQLDatabase):
     unsampled_column_types = frozenset(
         {"CLOB", "NCLOB", "BLOB", "BFILE", "LONG", "LONG RAW"}
     )
+
+    @classmethod
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
+        """The connecting user, when there is no allowlist.
+
+        With no allowlist the connection ingests the user's own schema, so a
+        new login is a new scope. Oracle reads an unquoted user name as upper
+        case, so ``hr`` and ``HR`` are the same scope.
+        """
+        if schemas:
+            return []
+        user = str(connection.get("user") or "").strip()
+        if not user.startswith('"'):
+            user = user.upper()
+        return [f"user={user}"]
 
     def __init__(
         self,

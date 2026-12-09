@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 import pandas as pd
 
@@ -149,6 +149,26 @@ class SQLDatabase(ABC):
 
     @abstractmethod
     def __init__(self, connection_string: str) -> None: ...
+
+    @classmethod
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
+        """Connection inputs beyond the allowlist that decide what is ingested.
+
+        The schema allowlist and the table filter are compared for every
+        connector when a connection is edited; a change to either re-ingests.
+        A connector whose scope also depends on another field returns that
+        field here as ``key=value`` terms, and a change to them re-ingests too.
+
+        Args:
+            connection: The stored connection, as the API saves it.
+            schemas: The cleaned allowlist, empty when there is none.
+
+        Returns:
+            Extra scope terms; none by default.
+        """
+        return []
 
     # ------------------------------------------------------------------
     # Execution

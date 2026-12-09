@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
-    _schema_filter,
+    CONNECTOR_REGISTRY,
+    schema_filter,
     configured_connection_strings,
     create_connector,
     invalidate_connectors_cache,
@@ -120,23 +121,22 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     retrieval keeps offering it, which is exactly what the operator used the
     pattern to prevent.
 
-    An Oracle connection with no allowlist ingests the connecting user's own
-    schema, so there the user is part of the scope too. Oracle reads an
-    unquoted user name as upper case, so ``hr`` and ``HR`` are the same scope.
+    A connector can add other fields through
+    :meth:`~auto_ontology.connectors.base.SQLDatabase.ingest_scope_terms`;
+    Oracle adds the connecting user when there is no allowlist.
 
     The allowlist is read the way the connector receives it, blank names
     dropped, so ``[" "]`` is no allowlist here either.
     """
-    schemas = sorted(_schema_filter(connection) or [])
+    schemas = sorted(schema_filter(connection) or [])
     scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
     # Read the type the way ``build_connection_string`` does: the create path
     # stores it as sent, so ``"Oracle"`` is a valid Oracle connection too.
-    connection_type = str(connection.get("type") or "").strip().lower()
-    if connection_type == "oracle" and not schemas:
-        user = str(connection.get("user") or "").strip()
-        if not user.startswith('"'):
-            user = user.upper()
-        scope.append(f"user={user}")
+    connector_class = CONNECTOR_REGISTRY.get(
+        str(connection.get("type") or "").strip().lower()
+    )
+    if connector_class is not None:
+        scope += connector_class.ingest_scope_terms(connection, schemas)
     return scope
 
 
