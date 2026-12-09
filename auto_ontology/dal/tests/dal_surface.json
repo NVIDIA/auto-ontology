@@ -37,6 +37,21 @@
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "verify_connectivity": "() -> 'None'"
   },
+  "conversation_uploads": {
+    "DeletedUpload": "class(object)",
+    "StartedUpload": "class(object)",
+    "UploadConflictError": "class(Exception)",
+    "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
+    "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
+    "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
+    "find_database_name": "(name: 'str') -> 'str | None'",
+    "finish_ingest": "(upload: 'Mapping[str, Any]', *, turns: 'int') -> 'dict[str, Any] | None'",
+    "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "hold_for_delete": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
+    "list_uploads": "() -> 'list[dict[str, Any]]'",
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
+  },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",
     "CustomAnalysisSqlConflict": "class(Exception)",
@@ -176,6 +191,7 @@
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {
+    "ConversationUploadStatus": "class(StrEnum)",
     "GroupRole": "class(StrEnum)"
   },
   "schema_version": {
@@ -185,6 +201,11 @@
     "head_revision": "() -> 'str | None'",
     "require_current_schema": "() -> 'None'",
     "schema_state": "() -> 'SchemaState'"
+  },
+  "scope_lock": {
+    "hold_scope": "(database_name: 'str | None') -> 'Iterator[None]'",
+    "share_scope": "(database_name: 'str') -> 'Iterator[None]'",
+    "wait_for_reset": "(database_name: 'str') -> 'None'"
   },
   "search": {
     "count_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None) -> 'dict[str, int]'",
