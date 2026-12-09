@@ -5,6 +5,7 @@
 """VDB initialization — data layer, semantic layer and conversation collections."""
 
 import functools
+import os
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.vdb.postgres import PostgresVDB
@@ -71,6 +72,12 @@ def get_vdb(
         "collection_name": collection_name,
         "schema_name": VDB_SCHEMA,
     }
+    # The pgvector column dimension must match what the embedding endpoint
+    # emits. NVIDIA NIM models emit 2048; OpenAI-compatible endpoints vary
+    # (e.g. DashScope text-embedding-v3 emits 1024), so allow an override.
+    vector_size = os.environ.get("VDB_VECTOR_SIZE")
+    if vector_size:
+        kwargs["vector_size"] = int(vector_size)
     return PostgresVDB(**kwargs)
 
 
