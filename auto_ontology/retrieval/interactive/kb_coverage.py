@@ -384,7 +384,9 @@ def _compact_column_meanings(column_meanings: str) -> str:
 def expand_kb_with_children(
     formatted_kb: str, children_map: dict[str, list[str]]
 ) -> str:
-    """Return formatted_kb with child entries appended for every parent already present.
+    """Return formatted_kb with child entries appended for every parent already
+    present, expanding grandchildren and deeper levels the same way, same as
+    the coverage-matching path handles a KB hierarchy such as PAR -> CGPI -> SPR.
 
     Used by the debug/grounding path where the coverage LLM sees the full KB and
     children need to be visible inline. Deduplicates by normalized entry name.
@@ -393,14 +395,24 @@ def expand_kb_with_children(
         return formatted_kb
     existing = set(_parse_kb_entries(formatted_kb).keys())
     extra: list[str] = []
-    for parent_name, child_texts in children_map.items():
-        if _norm_key(parent_name) not in existing:
-            continue
-        for child_text in child_texts[:_MAX_CHILDREN_PER_PARENT]:
-            child_name = _norm_key(child_text.split("\n")[0].lstrip("- ").strip())
-            if child_name and child_name not in existing:
-                existing.add(child_name)
-                extra.append(child_text)
+    # A single pass over children_map.items() only reaches a grandchild when
+    # the dict happens to list its parent key before the grandchild's own key;
+    # children_map comes from the caller in whatever order it was built, so
+    # that can't be relied on. Expanding level by level until nothing new is
+    # added finds every descendant regardless of key order.
+    frontier = set(existing)
+    while frontier:
+        next_frontier: set[str] = set()
+        for parent_name, child_texts in children_map.items():
+            if _norm_key(parent_name) not in frontier:
+                continue
+            for child_text in child_texts[:_MAX_CHILDREN_PER_PARENT]:
+                child_name = _norm_key(child_text.split("\n")[0].lstrip("- ").strip())
+                if child_name and child_name not in existing:
+                    existing.add(child_name)
+                    extra.append(child_text)
+                    next_frontier.add(child_name)
+        frontier = next_frontier
     if not extra:
         return formatted_kb
     return formatted_kb + "\n" + "\n".join(extra)
