@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import quote
@@ -12,7 +13,11 @@ import pytest
 from pytest import MonkeyPatch
 
 from auto_ontology.catalog.constants import TableTypes
-
+from auto_ontology.catalog.extract import (
+    IncompleteCatalogExtractionError,
+    data_for_populate_tabular,
+)
+from auto_ontology.catalog.table_filter import from_connection
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.databricks import (
     AUTH_SSO_FEDERATION,
@@ -434,6 +439,68 @@ def test_show_columns_skips_a_table_it_cannot_read() -> None:
 
     assert list(columns["table_name"]) == ["ok"]
     assert list(tables["table_name"]) == ["ok"]
+
+
+@pytest.mark.parametrize(
+    ("table_names", "allow", "describe_raises", "confirmed_empty"),
+    [
+        (["unreadable"], None, True, False),
+        (["unreadable"], None, False, False),
+        (["unreadable", "readable"], "^unreadable$", False, False),
+        (["unreadable"], "^another_table$", False, True),
+        ([], None, False, True),
+    ],
+    ids=[
+        "describe-error",
+        "empty-describe",
+        "only-readable-table-out-of-scope",
+        "all-listed-tables-excluded",
+        "empty-listing",
+    ],
+)
+def test_catalog_empty_requires_no_listed_relations_in_scope(
+    monkeypatch: MonkeyPatch,
+    table_names: list[str],
+    allow: str | None,
+    describe_raises: bool,
+    confirmed_empty: bool,
+) -> None:
+    from databricks.sql.exc import Error as DatabricksError
+
+    db = DatabricksDatabase(_connection_string(), schemas=["s"])
+    db.table_filter = from_connection({"table_allow_regex": allow})
+
+    def execute(sql_text: str) -> pd.DataFrame:
+        if sql_text.startswith("SHOW TABLES"):
+            return pd.DataFrame(
+                {"database": ["s"] * len(table_names), "tablename": table_names}
+            )
+        assert sql_text.startswith("SHOW VIEWS")
+        return pd.DataFrame(columns=["namespace", "viewname"])
+
+    @contextmanager
+    def connect() -> Iterator[object]:
+        yield object()
+
+    def describe(_connection: object, sql_text: str) -> pd.DataFrame:
+        assert sql_text.startswith("DESCRIBE TABLE EXTENDED")
+        if sql_text.endswith(".`readable`"):
+            return pd.DataFrame({"col_name": ["id"], "data_type": ["bigint"]})
+        if describe_raises:
+            raise DatabricksError("permission denied")
+        return pd.DataFrame()
+
+    monkeypatch.setattr(db, "execute", execute)
+    monkeypatch.setattr(db, "_connect", connect)
+    monkeypatch.setattr(db, "_run", describe)
+
+    if confirmed_empty:
+        assert data_for_populate_tabular(db)["confirmed_empty"]
+    else:
+        with pytest.raises(
+            IncompleteCatalogExtractionError, match="could not describe"
+        ):
+            data_for_populate_tabular(db)
 
 
 def test_described_columns_use_the_schema_name_the_warehouse_reports() -> None:
