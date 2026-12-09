@@ -22,7 +22,18 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
+from sqlalchemy import (
+    Table,
+    Text,
+    any_,
+    case,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -197,6 +208,22 @@ def validate_database_ids(database_ids: list[str]) -> None:
 
 
 def _export_catalog(database_ids: list[str]) -> list[dict[str, Any]]:
+    # Stored samples are not a fresh read of the warehouse. A refresh can
+    # observe a newer snapshot even when no schema changed and no table is
+    # recompiled. An in-flight refresh also invalidates a freshness claim.
+    last_refresh = (
+        select(func.max(s.catalog_refresh.c.finished_at))
+        .where(s.catalog_refresh.c.database_name == s.catalog_database.c.name)
+        .scalar_subquery()
+    )
+    checkpoint = (
+        select(s.catalog_refresh_checkpoint.c.started_at)
+        .where(
+            s.catalog_refresh_checkpoint.c.database_name == s.catalog_database.c.name
+        )
+        .scalar_subquery()
+    )
+    observed_at = s.catalog_column.c.sample_values_observed_at
     return [
         dict(r)
         for r in store().query_read(
@@ -221,6 +248,16 @@ def _export_catalog(database_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.description.label("column_description"),
                 s.catalog_column.c.data_type.label("column_type"),
                 s.catalog_column.c.sample_values,
+                case(
+                    (
+                        or_(
+                            observed_at.is_(None),
+                            observed_at < func.greatest(last_refresh, checkpoint),
+                        ),
+                        "historical",
+                    ),
+                    else_="observed",
+                ).label("sample_values_provenance"),
                 s.catalog_column.c.is_unique,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.ordinal_position,
@@ -337,10 +374,12 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
     if not term_ids:
         return []
 
+    # A whole source can have more terms than the bind-parameter limit.
+    selected = any_(literal(term_ids, ARRAY(Text)))
     represents: dict[str, list[str]] = {}
     for row in store().query_read(
         select(s.table__term.c.term_id, s.table__term.c.table_id)
-        .where(s.table__term.c.term_id.in_(term_ids))
+        .where(s.table__term.c.term_id == selected)
         .order_by(s.table__term.c.table_id)
     ):
         represents.setdefault(row["term_id"], []).append(row["table_id"])
@@ -363,7 +402,7 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
                 s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
             )
         )
-        .where(s.column_attribute__term.c.term_id.in_(term_ids))
+        .where(s.column_attribute__term.c.term_id == selected)
         .distinct()
         .order_by(s.column_attribute.c.id)
     ):
@@ -499,6 +538,91 @@ def fetch_export_rows(database_ids: list[str]) -> dict[str, Any]:
         "semantic_fks": _export_semantic_fks(database_ids),
         "sql_attributes": _export_sql_attributes(database_ids),
         "custom_analyses": _export_custom_analyses(database_ids),
+    }
+
+
+def fetch_semantic_inventory(
+    database_name: str, *, catalog_columns: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Source-bound semantic readback, excluding unrelated owners of shared SQL.
+
+    A refresh already has a snapshot of the source's columns and can reuse it.
+    """
+    databases = store().query_read(
+        select(s.catalog_database.c.id).where(
+            s.catalog_database.c.name == database_name
+        )
+    )
+    if not databases:
+        return {}
+    database_ids = [databases[0]["id"]]
+    if catalog_columns is None:
+        catalog_columns = store().query_read(
+            select(
+                s.catalog_column.c.id,
+                s.catalog_column.c.table_id,
+                s.catalog_column.c.data_type,
+            )
+            .select_from(_catalog_join())
+            .where(_database_scope(database_ids), s.catalog_column.c.id.is_not(None))
+        )
+    column_rows = {row["id"]: row for row in catalog_columns}
+    columns = {column_id: row["table_id"] for column_id, row in column_rows.items()}
+    terms = {}
+    attributes = {}
+    for term in _export_terms(database_ids):
+        term_id = term["id"]
+        terms[term_id] = {
+            **{
+                key: value for key, value in term.items() if key != "columns_attributes"
+            },
+            "table_ids": term["represents"],
+        }
+        for attr in term["columns_attributes"]:
+            table_id = columns.get(attr["column_id"])
+            if table_id is None:
+                continue
+            entry = attributes.setdefault(
+                attr["id"],
+                {
+                    "id": attr["id"],
+                    "name": attr["name"],
+                    "description": attr["description"],
+                    "term_id": term_id,
+                    "column_ids": [],
+                    "table_ids": [],
+                },
+            )
+            entry["column_ids"].append(attr["column_id"])
+            entry["table_ids"].append(table_id)
+    for attr in attributes.values():
+        for key in ("column_ids", "table_ids"):
+            attr[key] = sorted(set(attr[key]))
+        attr["bound_types"] = [
+            column_rows[column_id]["data_type"] for column_id in attr["column_ids"]
+        ]
+    sql = {
+        row["id"]: {**row, "table_ids": terms[row["term_id"]]["table_ids"]}
+        for row in _export_sql_attributes(database_ids)
+        if row["term_id"] in terms
+    }
+    relationships = {}
+    for row in _export_semantic_fks(database_ids):
+        column_id, attribute_id = row["column_id"], row["column_attribute_id"]
+        if column_id not in columns or attribute_id not in attributes:
+            continue
+        relationships[f"{column_id}/{attribute_id}"] = {
+            **row,
+            "table_ids": sorted(
+                {columns[column_id], *attributes[attribute_id]["table_ids"]}
+            ),
+        }
+    return {
+        "terms": terms,
+        "column_attributes": attributes,
+        "sql_attributes": sql,
+        "relationships": relationships,
+        "columns": columns,
     }
 
 
@@ -708,6 +832,7 @@ def _assemble_databases(
             },
         )
         if row.get("column_id"):
+            samples = parse_sample_values(row.get("sample_values")) or []
             table_entry["columns"].append(
                 ModelColumn(
                     id=str(row["column_id"]),
@@ -717,7 +842,12 @@ def _assemble_databases(
                     # Decoded, not rendered: the exported document is
                     # re-importable, so an integer column has to leave as
                     # numbers to come back as numbers.
-                    sample_values=parse_sample_values(row.get("sample_values")) or [],
+                    sample_values=samples,
+                    sample_values_provenance=(
+                        row.get("sample_values_provenance", "historical")
+                        if samples
+                        else None
+                    ),
                     is_nullable=_nullable_or_default(row.get("is_nullable")),
                     is_unique=bool(row.get("is_unique") or False),
                 ),

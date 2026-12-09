@@ -212,7 +212,9 @@ def resolve_semantic_fks(database_name: str) -> int:
 
 def _resolve_semantic_fks(database_name: str) -> int:
     """Create missing semantic FK edges before default selection."""
-    candidates = find_unlinked_fk_columns(database_name)
+    candidates = find_unlinked_fk_columns(
+        database_name, include_declared_with_attributes=True
+    )
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
@@ -291,9 +293,9 @@ def _resolve_semantic_fks(database_name: str) -> int:
                         col.get("name"),
                         attr_id,
                     )
-                else:
+                elif not col.get("has_attribute"):
                     llm_queue.append((index, col))
-            else:
+            elif not col.get("has_attribute"):
                 logger.debug(
                     "resolve_semantic_fks [declared]: target column %s has no ColumnAttribute — queuing for LLM",
                     fk_target_col_id,

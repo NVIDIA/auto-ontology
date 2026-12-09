@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -61,6 +63,9 @@ def require_store():
 @pytest.fixture
 def source_db():
     """A throwaway source database this test may freely mutate."""
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store, write_transaction
+
     name = f"difftest_{uuid.uuid4().hex[:12]}"
     admin = psycopg.connect(_pg_dsn("postgres"), autocommit=True, connect_timeout=5)
     try:
@@ -87,7 +92,14 @@ def source_db():
 
     yield name
 
-    catalog.wipe(name)
+    with write_transaction():
+        catalog.wipe(name)
+        for table in (
+            s.catalog_refresh,
+            s.catalog_refresh_checkpoint,
+            s.semantic_table_refresh,
+        ):
+            store().query_write(table.delete().where(table.c.database_name == name))
     admin = psycopg.connect(_pg_dsn("postgres"), autocommit=True, connect_timeout=5)
     try:
         admin.execute(
@@ -171,6 +183,245 @@ def test_dropped_table_is_removed(source_db: str) -> None:
     assert catalog.tables(source_db) == {"customer"}
 
 
+def test_refresh_lock_is_held_before_reading_the_source(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.catalog import ingest
+    from auto_ontology.connectors.base import SQLDatabase
+
+    _ingest(source_db)
+    extracted, release = Event(), Event()
+    read_source = ingest.extract_tabular_db_data
+
+    def pause_after_read(connector: SQLDatabase) -> dict:
+        result = read_source(connector)
+        if not extracted.is_set():
+            extracted.set()
+            assert release.wait(10), "timed out waiting for the overlapping refresh"
+        return result
+
+    monkeypatch.setattr(ingest, "extract_tabular_db_data", pause_after_read)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        earlier = pool.submit(_ingest, source_db)
+        try:
+            assert extracted.wait(10), "first refresh did not extract the catalog"
+            _mutate(source_db, "CREATE TABLE shop.later (id integer)")
+            with pytest.raises(RuntimeError, match="Catalog refresh already running"):
+                _ingest(source_db)
+        finally:
+            release.set()
+        earlier.result(timeout=10)
+
+    _ingest(source_db)
+    assert catalog.tables(source_db) == {"customer", "orders", "later"}
+
+
+def test_first_publication_recovers_its_queue_after_an_interrupted_write(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.catalog import ingest
+    from auto_ontology.dal.catalog_refreshes import key_checkpoint, list_refreshes
+    from auto_ontology.dal.semantic_reconciliation import pending_semantic_refreshes
+
+    write_catalog = ingest.populate_tabular_data
+
+    def interrupt_after_write(*args: object, **kwargs: object) -> None:
+        write_catalog(*args, **kwargs)
+        raise RuntimeError("interrupted after catalog commit")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(ingest, "populate_tabular_data", interrupt_after_write)
+        with pytest.raises(RuntimeError, match="interrupted after catalog commit"):
+            _ingest(source_db)
+
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    assert key_checkpoint(source_db) is not None
+    assert pending_semantic_refreshes(source_db) == []
+
+    _ingest(source_db)
+
+    assert key_checkpoint(source_db) is None
+    pending = pending_semantic_refreshes(source_db)
+    assert {job["name"] for job in pending} == {"customer", "orders"}
+    [latest] = list_refreshes(source_db, 1)
+    assert latest["report"]["semantic_reconciliation"] == {
+        "status": "pending",
+        "table_ids": sorted(job["table_id"] for job in pending),
+    }
+
+
+def test_first_compilation_retries_a_new_table_that_only_persisted_its_term(
+    source_db: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.attributes import merge_column_attribute
+    from auto_ontology.dal.datasources import fetch_all_tables_without_term
+    from auto_ontology.dal.semantic_reconciliation import pending_semantic_refreshes
+    from auto_ontology.dal.session import store, write_transaction
+    from auto_ontology.dal.terms import upsert_table_term
+    from auto_ontology.semantic import compile as compiler
+    from auto_ontology.semantic import pipeline
+    from auto_ontology.semantic.models import ProcessTableResult
+
+    term_name = f"{source_db} customer"
+
+    def cleanup() -> None:
+        with write_transaction():
+            store().query_write(
+                s.column_attribute.delete().where(
+                    s.column_attribute.c.term_name == term_name
+                )
+            )
+            store().query_write(s.term.delete().where(s.term.c.name == term_name))
+
+    request.addfinalizer(cleanup)
+    _ingest(source_db)
+    attempts = 0
+
+    def visit(table: dict, _context: dict, **_kwargs: object) -> ProcessTableResult:
+        nonlocal attempts
+        if table["name"] == "customer":
+            attempts += 1
+            assert upsert_table_term(term_name, "Customer", table["id"]) is not None
+            if attempts == 1:
+                raise RuntimeError("interrupted after Term commit")
+            assert merge_column_attribute(
+                term_name=term_name,
+                table_id=table["id"],
+                source_column="customer_id",
+                attr_name="Customer ID",
+                datatype="integer",
+            )
+        return ProcessTableResult()
+
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(pipeline, "is_flag_enabled", lambda _flag: False)
+    monkeypatch.setattr(pipeline, "process_table", visit)
+    monkeypatch.setattr(
+        compiler, "_run_semantic_compilation", pipeline.compile_semantic_layer
+    )
+    with pytest.raises(pipeline.TableCompilationError, match="customer"):
+        compiler.run_semantic_compilation(source_db)
+    assert "customer" not in {
+        row["name"] for row in fetch_all_tables_without_term(source_db)
+    }
+    assert {"customer", "orders"} == {
+        row["name"] for row in pending_semantic_refreshes(source_db)
+    }
+
+    _ingest(source_db)
+    assert compiler.run_semantic_compilation(source_db) == 2
+    assert attempts == 2
+    assert pending_semantic_refreshes(source_db) == []
+
+
+@pytest.mark.parametrize("exclude_all", [False, True])
+def test_a_confirmed_empty_source_removes_all_tables_and_records_the_refresh(
+    source_db: str, exclude_all: bool
+) -> None:
+    from auto_ontology.dal.catalog_refreshes import (
+        confirmed_empty_catalog,
+        key_checkpoint,
+        list_refreshes,
+    )
+
+    _ingest(source_db)
+    assert not confirmed_empty_catalog(source_db)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+
+    if not exclude_all:
+        _mutate(source_db, "DROP TABLE shop.orders", "DROP TABLE shop.customer")
+    _ingest(source_db, deny=".*" if exclude_all else None)
+
+    assert catalog.tables(source_db) == set()
+    assert confirmed_empty_catalog(source_db)
+    assert key_checkpoint(source_db) is None
+    [latest] = list_refreshes(source_db, 1)
+    assert latest["report"]["catalog_empty"] is True
+    assert latest["report"]["tables"]["removed"] == [
+        {"schema": "shop", "table": "customer"},
+        {"schema": "shop", "table": "orders"},
+    ]
+
+    # Emptiness remains confirmed on an unchanged refresh and is superseded
+    # when the source scope has a table to ingest again.
+    _ingest(source_db, deny=".*" if exclude_all else None)
+    assert confirmed_empty_catalog(source_db)
+    if not exclude_all:
+        _mutate(source_db, "CREATE TABLE shop.customer (id integer)")
+    _ingest(source_db)
+    assert "customer" in catalog.tables(source_db)
+    assert not confirmed_empty_catalog(source_db)
+
+
+def test_empty_refresh_retires_catalog_vectors_only_for_its_source(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.catalog.constants import Labels
+    from auto_ontology.dal.catalog_refreshes import catalog_snapshot
+    from auto_ontology.infra.postgres import get_postgres_connection_string
+    from auto_ontology.utils import catalog_embed_sync
+    from auto_ontology.utils.embedding import EmbedParams
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    _ingest(source_db)
+    snapshot = catalog_snapshot(source_db)
+    table_id, column_id = snapshot["tables"][0]["id"], snapshot["columns"][0]["id"]
+    control_id = uuid.uuid4().hex
+    control = source_db + "_other"
+    dsn = get_postgres_connection_string()
+    vdb = PostgresVDB(
+        connection_string=dsn,
+        schema_name="vdb",
+        collection_name=source_db,
+        vector_size=3,
+    )
+    monkeypatch.setattr(catalog_embed_sync, "get_data_vdb", lambda: vdb)
+    labels = [Labels.TABLE, Labels.COLUMN]
+    try:
+        assert (
+            vdb.run(
+                [
+                    {
+                        "text": node_id,
+                        "metadata": {
+                            "id": node_id,
+                            "label": label,
+                            "database_name": database,
+                            "embedding": [1.0, 0.0, 0.0],
+                        },
+                    }
+                    for node_id, label, database in (
+                        (table_id, Labels.TABLE, source_db),
+                        (column_id, Labels.COLUMN, source_db),
+                        (control_id, Labels.TABLE, control),
+                    )
+                ],
+                upsert=True,
+            )
+            == 3
+        )
+        _mutate(source_db, "DROP TABLE shop.orders", "DROP TABLE shop.customer")
+        _ingest(source_db)
+
+        assert (
+            catalog_embed_sync.sync_catalog_embeddings(
+                source_db, EmbedParams("fixture", "unused")
+            )
+            == 0
+        )
+        assert vdb.fetch_rows_for_diff(source_db, labels) == {}
+        assert set(vdb.fetch_rows_for_diff(control, labels)) == {control_id}
+    finally:
+        vdb.close()
+        with psycopg.connect(dsn) as pg:
+            pg.execute(
+                psycopg.sql.SQL("DROP TABLE IF EXISTS {}").format(
+                    psycopg.sql.Identifier(vdb.schema_name, vdb.collection_name)
+                )
+            )
+
+
 def test_newly_denied_table_is_removed_from_the_catalog(source_db: str) -> None:
     """Adding a denylist must evict what it excludes, not just stop adding it.
 
@@ -243,6 +494,109 @@ def test_changed_column_type_is_updated_in_place(source_db: str) -> None:
         "the column was recreated rather than updated; anything referencing its "
         "id would now dangle"
     )
+
+
+@pytest.mark.parametrize("tag_during_refresh", [False, True])
+def test_refresh_preserves_manual_tags_on_generated_metrics(
+    source_db: str, monkeypatch: pytest.MonkeyPatch, tag_during_refresh: bool
+) -> None:
+    from sqlalchemy import select
+
+    from auto_ontology.catalog import ingest
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.catalog_refreshes import catalog_snapshot, list_refreshes
+    from auto_ontology.dal.session import store
+    from auto_ontology.dal.tags import TARGET_SQL_ATTRIBUTE, attach_tag, create_tag
+    from auto_ontology.dal.terms import upsert_table_term
+    from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
+
+    _ingest(source_db)
+    snapshot = catalog_snapshot(source_db)
+    table_id = next(
+        row["id"] for row in snapshot["tables"] if row["table"] == "customer"
+    )
+    column_id = next(
+        row["id"]
+        for row in snapshot["columns"]
+        if row["table_id"] == table_id and row["column"] == "name"
+    )
+    term_id, _ = upsert_table_term(f"Customer {source_db}", "", table_id)
+    expression = f"SELECT length(name) FROM shop.customer /* {source_db} */"
+    [query] = store().query_write(
+        s.sql_query.insert()
+        .values(sql_full_query=expression)
+        .returning(s.sql_query.c.id)
+    )
+    store().query_write(
+        s.sql_query__column.insert().values(
+            sql_query_id=query["id"], column_id=column_id
+        )
+    )
+    tag = create_tag(name=f"Important {source_db}")
+    attributes = []
+    try:
+        for metric in ("curated", "disposable"):
+            [row] = store().query_write(
+                s.sql_attribute.insert()
+                .values(
+                    name=f"{metric} {source_db}",
+                    expression=expression,
+                    source=SQL_ATTR_SOURCE_TABLE,
+                )
+                .returning(s.sql_attribute.c.id)
+            )
+            attr_id = row["id"]
+            attributes.append(attr_id)
+            store().query_write(
+                s.sql_attribute__term.insert().values(
+                    attribute_id=attr_id, term_id=term_id
+                )
+            )
+            store().query_write(
+                s.sql_attribute__sql.insert().values(
+                    attribute_id=attr_id, sql_query_id=query["id"]
+                )
+            )
+
+        def apply_manual_tag() -> None:
+            assert attach_tag(
+                tag_id=tag["id"],
+                kind=TARGET_SQL_ATTRIBUTE,
+                item_id=attributes[0],
+                tagged_by="reviewer",
+            )
+
+        if tag_during_refresh:
+            retire = ingest.retire_generated_sql
+
+            def tag_then_retire(candidates: list[dict]) -> list[str]:
+                assert {c["id"] for c in candidates} == set(attributes)
+                apply_manual_tag()
+                return retire(candidates)
+
+            monkeypatch.setattr(ingest, "retire_generated_sql", tag_then_retire)
+        else:
+            apply_manual_tag()
+        _mutate(source_db, "ALTER TABLE shop.customer ALTER COLUMN name TYPE text")
+        _ingest(source_db)
+
+        [latest] = list_refreshes(source_db, 1)
+        assert latest["report"]["retired_generated"]["sql_attributes"] == [
+            attributes[1]
+        ]
+        [target] = store().query_read(
+            select(s.tag_target.c.sql_attribute_id, s.tag_target.c.tagged_by).where(
+                s.tag_target.c.tag_id == tag["id"]
+            )
+        )
+        assert target == {"sql_attribute_id": attributes[0], "tagged_by": "reviewer"}
+    finally:
+        store().query_write(s.tag.delete().where(s.tag.c.id == tag["id"]))
+        store().query_write(
+            s.sql_attribute.delete().where(s.sql_attribute.c.id.in_(attributes))
+        )
+        store().query_write(s.term.delete().where(s.term.c.id == term_id))
+        store().query_write(s.sql_query.delete().where(s.sql_query.c.id == query["id"]))
 
 
 def test_added_then_dropped_table_leaves_no_trace(source_db: str) -> None:

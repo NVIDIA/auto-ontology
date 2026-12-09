@@ -12,6 +12,7 @@ scheduler records it as a success.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -48,6 +49,10 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         compile_mod, "fetch_fallback_term_names_for_database", lambda *_a, **_k: []
     )
     monkeypatch.setattr(compile_mod, "is_cancelled", lambda: False)
+    monkeypatch.setattr(compile_mod, "lock_refresh", lambda _db: nullcontext())
+    monkeypatch.setattr(compile_mod, "key_checkpoint", lambda _db: None)
+    monkeypatch.setattr(compile_mod, "pending_semantic_refreshes", lambda _db: [])
+    monkeypatch.setattr(compile_mod, "pending_semantic_report", lambda _db: None)
     return mocks
 
 
@@ -118,3 +123,21 @@ def test_a_cancelled_pass_with_failures_still_raises(
         compile_mod.run_semantic_compilation("wwi")
 
     assert stages["resolve_semantic_fks"].call_count == 0
+
+
+def test_a_cancelled_pass_does_not_consume_the_reconciliation_receipt(
+    monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
+) -> None:
+    receipt = {"id": 7}
+    monkeypatch.setattr(compile_mod, "pending_semantic_report", lambda _db: receipt)
+    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *a, **k: 1)
+    monkeypatch.setattr(compile_mod, "is_cancelled", lambda: True)
+    report = MagicMock()
+    complete = MagicMock()
+    monkeypatch.setattr(compile_mod, "write_semantic_report", report)
+    monkeypatch.setattr(compile_mod, "complete_semantic_refreshes", complete)
+
+    assert compile_mod.run_semantic_compilation("wwi") == 1
+
+    report.assert_called_once_with(receipt, {"status": "cancelled"})
+    complete.assert_not_called()

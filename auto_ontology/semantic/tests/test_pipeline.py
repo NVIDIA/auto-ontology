@@ -57,6 +57,34 @@ def test_compile_processes_all_tables(
     assert mock_process.call_count == 2
 
 
+@pytest.mark.parametrize("already_has_term", [False, True])
+def test_queued_new_table_gets_retryable_processing(
+    already_has_term: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.semantic import pipeline
+
+    table = {"id": "t1", "name": "orders", "description": ""}
+    job = {**table, "previous_term_ids": []}
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(pipeline, "is_flag_enabled", lambda _flag: False)
+    monkeypatch.setattr(pipeline, "is_cancelled", lambda: False)
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_all_tables_without_term",
+        lambda _db: [] if already_has_term else [table],
+    )
+    monkeypatch.setattr(pipeline, "prepare_semantic_refresh", lambda _job: [])
+    monkeypatch.setattr(
+        pipeline, "fetch_table_context", lambda _id: {"columns": [{"name": "id"}]}
+    )
+    process = MagicMock(return_value=ProcessTableResult())
+    monkeypatch.setattr(pipeline, "process_table", process)
+
+    assert compile_semantic_layer("dbx", refreshes=[job]) == 1
+    assert process.call_args.kwargs["reconciling"] is True
+    assert process.call_args.kwargs["allow_fallback"] is True
+
+
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")
 @patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
 @patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")

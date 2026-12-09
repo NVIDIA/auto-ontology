@@ -8017,6 +8017,7 @@
       [
         {
           "description": "A motion picture available for rental.",
+          "generation_status": "generated",
           "id": "<term:Film>",
           "name": "Film",
           "schema_names": [

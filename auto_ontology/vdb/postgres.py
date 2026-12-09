@@ -526,7 +526,12 @@ class PostgresVDB:
         return deleted
 
     def fetch_rows_for_diff(
-        self, database_name: str, labels: list[str]
+        self,
+        database_name: str,
+        labels: list[str],
+        *,
+        node_ids: list[str] | None = None,
+        attribute_table_id: str | None = None,
     ) -> dict[str, list[tuple[str, str | None, str]]]:
         """``{metadata id: [(content, embed_model, row id), ...]}`` for a database.
 
@@ -536,10 +541,18 @@ class PostgresVDB:
         marker existed. The row id names exactly the version that was read, which
         is what :meth:`delete_superseded` removes. Empty when the collection table
         does not exist yet.
+
+        If replacing attributes for one table, keep vectors for other tables
+        that also carry the same attribute. Term vectors are still source-wide.
         """
         if not self._table_exists():
             return {}
 
+        parameters: list[Any] = [database_name, list(labels)]
+        if node_ids is not None:
+            parameters.append(node_ids)
+        if attribute_table_id is not None:
+            parameters.append(attribute_table_id)
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -551,14 +564,29 @@ class PostgresVDB:
                                langchain_id::text
                         FROM {table}
                         WHERE {database} = %s AND {label} = ANY(%s)
+                        {node_filter} {attribute_filter}
                         """
                     ).format(
                         table=sql.Identifier(self.schema_name, self.collection_name),
                         content=sql.Identifier(_CONTENT_COLUMN),
                         database=sql.Identifier(_DATABASE_METADATA_COLUMN),
                         label=sql.Identifier(_LABEL_METADATA_COLUMN),
+                        node_filter=(
+                            sql.SQL("AND langchain_metadata ->> 'id' = ANY(%s)")
+                            if node_ids is not None
+                            else sql.SQL("")
+                        ),
+                        attribute_filter=(
+                            sql.SQL(
+                                "AND ({} <> 'ColumnAttribute' OR "
+                                "langchain_metadata ->> 'table_id' IS NULL OR "
+                                "langchain_metadata ->> 'table_id' = %s)"
+                            ).format(sql.Identifier(_LABEL_METADATA_COLUMN))
+                            if attribute_table_id is not None
+                            else sql.SQL("")
+                        ),
                     ),
-                    (database_name, list(labels)),
+                    parameters,
                 )
                 rows: dict[str, list[tuple[str, str | None, str]]] = {}
                 for node_id, content, embed_model, row_id in cur.fetchall():
@@ -602,7 +630,11 @@ class PostgresVDB:
         return deleted
 
     def delete_superseded(
-        self, old_rows: dict[str, list[str]], batch_size: int = 1000
+        self,
+        old_rows: dict[str, list[str]],
+        batch_size: int = 1000,
+        *,
+        preserve_upserted: bool = True,
     ) -> int:
         """Delete the given old rows of each node, sparing the row an upsert wrote.
 
@@ -628,7 +660,11 @@ class PostgresVDB:
                 for start in range(0, len(pairs), batch_size):
                     batch = pairs[start : start + batch_size]
                     old = [row_id for _, row_id in batch]
-                    keep = [str(_row_id({"id": node_id})) for node_id, _ in batch]
+                    keep = (
+                        [str(_row_id({"id": node_id})) for node_id, _ in batch]
+                        if preserve_upserted
+                        else []
+                    )
                     cur.execute(
                         sql.SQL(
                             """

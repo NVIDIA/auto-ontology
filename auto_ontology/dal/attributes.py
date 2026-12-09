@@ -528,6 +528,8 @@ def column_participates_in_semantic_fk(col_id: str) -> bool:
 
 def find_unlinked_fk_columns(
     database_name: str | None = None,
+    *,
+    include_declared_with_attributes: bool = False,
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
@@ -546,7 +548,19 @@ def find_unlinked_fk_columns(
     ``fk_target_col_id`` comes from an outer join, so a column with no declared
     foreign key still appears with ``None`` — those are exactly the ones the
     semantic resolver is for.
+
+    A retained plain attribute (e.g. certified before a declared FK was
+    added) must not block the declared edge. Only the FK resolver opts in;
+    unmatched-FK attachment still ignores columns with an attribute.
     """
+    has_attribute = (
+        select(s.column__has_attribute.c.attribute_id)
+        .where(s.column__has_attribute.c.column_id == s.catalog_column.c.id)
+        .exists()
+    )
+    can_resolve = ~has_attribute
+    if include_declared_with_attributes:
+        can_resolve |= s.column__foreign_key.c.target_column_id.is_not(None)
     statement = (
         select(
             s.catalog_column.c.id,
@@ -579,11 +593,11 @@ def find_unlinked_fk_columns(
             ~select(s.column__semantic_fk.c.attribute_id)
             .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
             .exists(),
-            ~select(s.column__has_attribute.c.attribute_id)
-            .where(s.column__has_attribute.c.column_id == s.catalog_column.c.id)
-            .exists(),
+            can_resolve,
         )
     )
+    if include_declared_with_attributes:
+        statement = statement.add_columns(has_attribute.label("has_attribute"))
     if database_name is not None:
         statement = statement.where(
             s.catalog_schema.c.database_id.in_(

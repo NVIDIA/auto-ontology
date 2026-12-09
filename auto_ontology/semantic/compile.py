@@ -9,7 +9,22 @@ from __future__ import annotations
 import logging
 import os
 import time
+from typing import Any
 
+from auto_ontology.catalog.semantic_report import build_semantic_report
+from auto_ontology.dal.catalog_refreshes import (
+    key_checkpoint,
+    lock_refresh,
+    pending_semantic_report,
+    unresolved_refresh_reviews,
+    write_semantic_report,
+)
+from auto_ontology.dal.model_interchange import fetch_semantic_inventory
+from auto_ontology.dal.semantic_reconciliation import (
+    complete_semantic_refreshes,
+    pending_semantic_refreshes,
+)
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.terms import fetch_fallback_term_names_for_database
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.attribute_descriptions import describe_column_attributes
@@ -71,14 +86,56 @@ def run_semantic_compilation(
     table failed, after the later stages have run over the tables that did
     compile.
     """
-    with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+    with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT), lock_refresh(database_name):
+        if key_checkpoint(database_name) is not None:
+            raise RuntimeError(f"Catalog refresh has not completed for {database_name}")
+        refreshes = pending_semantic_refreshes(database_name)
+        receipt = pending_semantic_report(database_name)
+        try:
+            count = _run_semantic_compilation(
+                database_name, domain_summary=domain_summary, refreshes=refreshes
+            )
+            if is_cancelled():
+                if receipt is not None:
+                    write_semantic_report(receipt, {"status": "cancelled"})
+            elif receipt is not None or refreshes:
+                with write_transaction():
+                    if receipt is not None:
+                        baseline = receipt["semantic_baseline"]
+                        result = build_semantic_report(
+                            {
+                                **baseline,
+                                "incompatible": unresolved_refresh_reviews(
+                                    baseline["incompatible"]
+                                ),
+                            },
+                            fetch_semantic_inventory(database_name),
+                        )
+                        write_semantic_report(receipt, result, final=True)
+                    complete_semantic_refreshes(refreshes)
+            return count
+        except Exception as exc:
+            if receipt is not None:
+                failure: dict[str, Any] = {
+                    "status": "failed",
+                    "error": type(exc).__name__,
+                }
+                if isinstance(exc, TableCompilationError):
+                    failure["failed_tables"] = exc.failed_tables
+                try:
+                    write_semantic_report(receipt, failure)
+                except Exception:
+                    logger.exception(
+                        "Could not record reconciliation failure for %s", database_name
+                    )
+            raise
 
 
 def _run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
+    refreshes: list[dict[str, Any]] | None = None,
 ) -> int:
     """Body of :func:`run_semantic_compilation`, run under the concurrency bound."""
     summary = domain_summary or load_domain_summary(database_name)
@@ -96,13 +153,14 @@ def _run_semantic_compilation(
     # A failed table must fail the pass, but the stages below still run: they
     # build on the tables that did compile. The error is re-raised once those
     # stages are done (or skipped by a cancellation). A failed table is retried
-    # on the next pass only if it has no Term; see TableCompilationError.
+    # on the next pass if it has no Term or an unfinished catalog refresh.
     table_failure: TableCompilationError | None = None
     try:
         count = compile_semantic_layer(
             database_name,
             domain_summary=summary,
             embedder=embedder,
+            refreshes=refreshes,
         )
     except TableCompilationError as exc:
         table_failure = exc

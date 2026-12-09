@@ -1,0 +1,174 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""A first visit can fail after a Term exists, so a retry needs its queue row."""
+
+import os
+import sqlite3
+from pathlib import Path
+from uuid import uuid4
+
+import pandas as pd
+import psycopg
+import pytest
+from psycopg import sql
+
+from auto_ontology.catalog import ingest_catalog
+from auto_ontology.catalog.tests import catalog_inspector as catalog
+from auto_ontology.connectors.sqlite import SQLiteDatabase
+from auto_ontology.dal import catalog_refreshes, schema as s
+from auto_ontology.dal.datasources import fetch_all_tables_without_term
+from auto_ontology.dal.semantic_reconciliation import pending_semantic_refreshes
+from auto_ontology.dal.session import store
+from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+from auto_ontology.infra.postgres import get_postgres_connection_string
+from auto_ontology.semantic import compile as compiler
+from auto_ontology.semantic import embed, pipeline, unmatched_fks, visit_enter
+from auto_ontology.semantic.models import (
+    ColumnAttributeSpec,
+    PotentialFkResult,
+    TableTermsResult,
+    TermAttributeAssignment,
+    TermProposal,
+)
+from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.vdb.postgres import PostgresVDB
+
+
+@pytest.mark.parametrize(
+    ("initial", "fallback"),
+    [(True, False), (False, False), (True, True)],
+    ids=["initial-catalog", "added-table", "initial-placeholder"],
+)
+def test_new_table_retries_after_term_persistence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initial: bool,
+    fallback: bool,
+) -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    prefix = f"newretry_{uuid4().hex[:10]}"
+    path = tmp_path / f"{prefix}.sqlite"
+    first_table = "new_table" if initial else "already_compiled"
+    with sqlite3.connect(path) as connection:
+        connection.execute(f"CREATE TABLE {first_table} (id INTEGER PRIMARY KEY)")
+    source = SQLiteDatabase(str(path))
+    database = source.database_name
+    dsn = get_postgres_connection_string()
+    vdb = PostgresVDB(connection_string=dsn, collection_name=prefix, vector_size=3)
+    visits: list[str] = []
+
+    def extract(
+        table: dict, _ctx: dict, specs: list[ColumnAttributeSpec], **_kwargs: object
+    ) -> TableTermsResult:
+        visits.append(table["name"])
+        return TableTermsResult(
+            terms=[
+                TermProposal(
+                    name=f"{prefix} {table['name']}",
+                    description="One row",
+                    attributes=[
+                        TermAttributeAssignment(
+                            source_column=spec.source_column, display_name=spec.name
+                        )
+                        for spec in specs
+                    ],
+                )
+            ],
+            fallback_reason="model unavailable" if fallback else None,
+        )
+
+    def deterministic(rows: list[dict], _params: EmbedParams) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {**row, "metadata": {**row["metadata"], "embedding": [1.0, 0.0, 0.0]}}
+                for row in rows
+            ]
+        )
+
+    monkeypatch.setattr(visit_enter, "extract_term", extract)
+    monkeypatch.setattr(
+        visit_enter, "suggest_potential_foreign_keys", lambda *_: PotentialFkResult()
+    )
+    monkeypatch.setattr(visit_enter, "get_connectors", lambda: [source])
+    monkeypatch.setattr(embed, "batch_embed", deterministic)
+    monkeypatch.setattr(
+        compiler,
+        "build_semantic_embedder",
+        lambda db: embed.SemanticEmbedder(db, EmbedParams(None, None, None), vdb),
+    )
+    for module in (compiler, pipeline):
+        monkeypatch.setattr(module, "is_flag_enabled", lambda _flag: False)
+        monkeypatch.setattr(module, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _flag: False)
+
+    try:
+        ingest_catalog(source)
+        if not initial:
+            assert compiler.run_semantic_compilation(database) == 1
+            visits.clear()
+            with sqlite3.connect(path) as connection:
+                connection.execute("CREATE TABLE new_table (id INTEGER PRIMARY KEY)")
+            ingest_catalog(source)
+
+        [job] = pending_semantic_refreshes(database)
+        assert job["name"] == "new_table"
+        assert job["fingerprint"] and not job["previous_term_ids"]
+        [pending] = catalog_refreshes.list_refreshes(database, 1)
+
+        failed_after_commit = False
+
+        def fail_vector(
+            _self: embed.SemanticEmbedder, term: dict, _attrs: list[dict]
+        ) -> None:
+            nonlocal failed_after_commit
+            assert term["name"] == f"{prefix} new_table"
+            [written], [attribute] = fetch_terms_and_attributes_for_table(job["id"])
+            assert written["id"] == term["id"] and attribute["source_column"] == "id"
+            failed_after_commit = True
+            raise RuntimeError("failed after Term and bindings committed")
+
+        with monkeypatch.context() as fail:
+            fail.setattr(embed.SemanticEmbedder, "replace_term", fail_vector)
+            with pytest.raises(pipeline.TableCompilationError, match="main.new_table"):
+                compiler.run_semantic_compilation(database)
+        assert failed_after_commit
+        assert not fetch_all_tables_without_term(database)
+        assert [row["id"] for row in pending_semantic_refreshes(database)] == [
+            job["id"]
+        ]
+        [failed] = catalog_refreshes.list_refreshes(database, 1)
+        assert failed["id"] == pending["id"]
+        assert failed["report"]["semantic_reconciliation"]["status"] == "failed"
+        [term_before], [attr_before] = fetch_terms_and_attributes_for_table(job["id"])
+
+        assert compiler.run_semantic_compilation(database) == 1
+        assert visits == ["new_table", "new_table"]
+        [term], [attr] = fetch_terms_and_attributes_for_table(job["id"])
+        assert term["id"] == term_before["id"] and attr["id"] == attr_before["id"]
+        assert term["generation_status"] == ("fallback" if fallback else "generated")
+        vectors = vdb.fetch_rows_for_diff(database, ["Term", "ColumnAttribute"])
+        assert len(vectors[term["id"]]) == len(vectors[attr["id"]]) == 1
+        assert not pending_semantic_refreshes(database)
+        [completed] = catalog_refreshes.list_refreshes(database, 1)
+        assert completed["id"] == pending["id"]
+        assert completed["report"]["semantic_reconciliation"]["status"] == "completed"
+        assert compiler.run_semantic_compilation(database) == 0
+    finally:
+        catalog.wipe(database)
+        for table in (s.catalog_refresh, s.semantic_table_refresh):
+            store().query_write(table.delete().where(table.c.database_name == database))
+        store().query_write(
+            s.column_attribute.delete().where(
+                s.column_attribute.c.term_name.startswith(prefix)
+            )
+        )
+        store().query_write(s.term.delete().where(s.term.c.name.startswith(prefix)))
+        source.close()
+        vdb.close()
+        with psycopg.connect(dsn) as connection:
+            connection.execute(
+                sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(prefix))
+            )

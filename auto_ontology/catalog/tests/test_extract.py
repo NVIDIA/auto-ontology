@@ -15,11 +15,13 @@ from auto_ontology.catalog.extract import (
     IncompleteCatalogExtractionError,
     _relation_keys,
     create_dataframe,
+    data_for_populate_tabular,
 )
 
 
 def _connector(tables: list[dict], columns: list[dict]) -> SimpleNamespace:
     return SimpleNamespace(
+        database_name="source",
         get_tables=lambda: pd.DataFrame(tables),
         get_columns=lambda: pd.DataFrame(columns),
         get_views=lambda: pd.DataFrame(),
@@ -34,6 +36,15 @@ def test_empty_catalog_is_valid() -> None:
 
     assert tables.empty
     assert columns.empty
+
+
+@pytest.mark.parametrize("missing", [None, "get_tables", "get_columns", "get_views"])
+def test_empty_catalog_requires_complete_relation_frames(missing: str | None) -> None:
+    connector = _connector([], [])
+    if missing is not None:
+        setattr(connector, missing, lambda: None)
+
+    assert data_for_populate_tabular(connector)["confirmed_empty"] is (missing is None)
 
 
 def test_nullable_relation_identifiers_are_normalized_without_boolean_coercion() -> (

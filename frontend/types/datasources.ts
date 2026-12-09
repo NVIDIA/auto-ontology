@@ -69,3 +69,76 @@ export type Database = {
 	/** ISO timestamp of the last catalog pull. Null when never pulled. */
 	pulled?: string | null;
 };
+
+type RefreshChange<T> = { before: T; after: T };
+
+type RefreshTableRef = { schema: string; table: string };
+
+type RefreshColumnRef = RefreshTableRef & { column: string };
+
+type RefreshForeignKey = { source: string; target: string };
+
+type SemanticObjectResults<T> = Record<'created' | 'updated' | 'retained' | 'removed', T[]>;
+
+type SemanticId = { id: string };
+type SemanticRelationshipRef = { column_id: string; attribute_id: string };
+
+type SemanticReconciliation =
+	| { status: 'pending'; table_ids: string[] }
+	| { status: 'failed'; error: string; failed_tables?: string[] }
+	| { status: 'cancelled' }
+	| { status: 'superseded'; superseded_by: number }
+	| {
+			status: 'completed';
+			table_ids: string[];
+			objects: {
+				terms: SemanticObjectResults<SemanticId>;
+				column_attributes: SemanticObjectResults<SemanticId>;
+				sql_attributes: SemanticObjectResults<SemanticId>;
+				relationships: SemanticObjectResults<SemanticRelationshipRef>;
+			};
+			unresolved: { kind: string; id?: string; column_id?: string; reason: string }[];
+			summary: Record<string, Record<string, number> | number>;
+	  };
+
+/** What one catalog refresh of a source changed. A rename is a column removed and one added. */
+export type CatalogRefresh = {
+	id: number;
+	database_name: string;
+	started_at: string;
+	finished_at: string;
+	report: {
+		tables: {
+			added: RefreshTableRef[];
+			removed: RefreshTableRef[];
+			changed: (RefreshTableRef & {
+				changes: Partial<{
+					table_type: RefreshChange<string | null>;
+					pk: RefreshChange<string[] | null>;
+				}>;
+			})[];
+		};
+		columns: {
+			added: (RefreshColumnRef & { data_type: string | null })[];
+			removed: (RefreshColumnRef & { data_type: string | null })[];
+			changed: (RefreshColumnRef & {
+				/** False when the column was dropped and re-added under the same name. */
+				id_kept: boolean;
+				changes: Partial<{
+					data_type: RefreshChange<string | null>;
+					is_nullable: RefreshChange<boolean | null>;
+				}>;
+			})[];
+		};
+		foreign_keys: { added: RefreshForeignKey[]; removed: RefreshForeignKey[] };
+		summary: Record<string, Record<string, number>>;
+		/** Ids of reviewed definitions this refresh made incompatible. */
+		incompatible: { sql_attributes: string[]; column_attributes: string[] };
+		/** True if the refresh verified that the source has no relations in scope. */
+		catalog_empty?: true;
+		/** True if the PK/FK review check did not finish during this refresh. */
+		key_check_pending?: true;
+		/** Semantic readback is published only after a complete rebuild. */
+		semantic_reconciliation?: SemanticReconciliation;
+	};
+};

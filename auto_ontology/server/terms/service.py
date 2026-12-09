@@ -12,7 +12,10 @@ from typing import Any
 from auto_ontology.dal import attributes as attributes_dal
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal import terms as terms_dal
-from auto_ontology.dal.column_attribute_reviews import record_column_review
+from auto_ontology.dal.column_attribute_reviews import (
+    lock_column_review_sources,
+    record_column_review,
+)
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.embed import build_semantic_embedder
@@ -139,6 +142,9 @@ def update_column_attribute(
                 raise ValueError(error)
 
     with write_transaction():
+        locked_sources = (
+            lock_column_review_sources(attr_id) if certified is True else None
+        )
         row = attributes_dal.update_column_attribute(
             attr_id,
             term_id,
@@ -150,8 +156,8 @@ def update_column_attribute(
         )
         if row is None:
             return None
-        if certified is True:
-            record_column_review(attr_id)
+        if locked_sources is not None:
+            record_column_review(attr_id, locked_sources=locked_sources)
             row = {**row, "review_status": "current", "certified": True}
 
     if name is None and sample_values is None:

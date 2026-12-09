@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -89,7 +90,9 @@ class _Vdb:
         self.deleted.append(list(ids))
         return len(ids)
 
-    def delete_superseded(self, old_rows: dict[str, list[str]]) -> int:
+    def delete_superseded(
+        self, old_rows: dict[str, list[str]], *, preserve_upserted: bool = True
+    ) -> int:
         self.order.append("delete")
         self.superseded.append(old_rows)
         return len(old_rows)
@@ -393,6 +396,27 @@ def test_a_strict_sync_of_a_database_with_no_stored_tables_fails(
         mod.sync_catalog_embeddings("typo", _params(), strict=True)
     # Running it again cannot help; the command must not suggest it will.
     assert e.value.retryable is False
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_empty_sync_only_removes_vectors_for_a_confirmed_empty_source(
+    monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (pd.DataFrame(), pd.DataFrame()),
+    )
+    monkeypatch.setattr(mod, "lock_refresh", lambda db: nullcontext())
+    monkeypatch.setattr(
+        mod, "confirmed_empty_catalog", lambda db: db == "db" and confirmed
+    )
+    vdb = _Vdb({"removed-table": [("old table", MODEL, "row-1")]})
+    _use(monkeypatch, vdb)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+    assert vdb.superseded == ([{"removed-table": ["row-1"]}] if confirmed else [])
+    assert not vdb.written
 
 
 def test_a_strict_sync_of_tables_without_columns_fails(

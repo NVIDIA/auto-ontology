@@ -449,14 +449,11 @@ def update_sql_attribute(
                 f"(id={conflict['id']!r})"
             )
 
-    review = (
-        validate_for_review(attr_id, existing.get("expression"))
-        if certified is True
-        else None
-    )
     with write_transaction():
-        if review is not None:
-            reviewed_sql, query = review
+        if certified is True:
+            reviewed_sql, database_name, query = validate_for_review(
+                attr_id, existing.get("expression")
+            )
             locked = lock_review_target(attr_id)
             if locked is None:
                 return None
@@ -466,7 +463,11 @@ def update_sql_attribute(
                 )
             _relink_reviewed_sql(attr_id, next_name, reviewed_sql, query)
             record_review(
-                attr_id, reviewed_sql, query.get_tables_ids(), query.get_column_ids()
+                attr_id,
+                reviewed_sql,
+                query.get_tables_ids(),
+                query.get_column_ids(),
+                locked_source=database_name,
             )
         if name_changed:
             clear_sql_attribute_description_suggestion(attr_id)

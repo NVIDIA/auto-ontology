@@ -96,6 +96,29 @@ class SemanticEmbedder:
             )
         return with_embeddings
 
+    def replace_term(self, term: dict[str, Any], attrs: list[dict[str, Any]]) -> None:
+        """Publish current term vectors, then retire the prior rows for this source."""
+        expected = _build_rows(self.database_name, term, attrs)
+        embedded = self.embed_term_rows(term, attrs)
+        if len(embedded) != len(expected):
+            raise RuntimeError(f"Incomplete semantic vectors for {term['name']}")
+        ids = [row["metadata"]["id"] for row in expected]
+        old = self.vdb.fetch_rows_for_diff(
+            self.database_name,
+            ["Term", "ColumnAttribute"],
+            node_ids=ids,
+            attribute_table_id=attrs[0].get("table_id") if attrs else None,
+        )
+        if write_embedded_rows(self.vdb, embedded) != len(expected):
+            raise RuntimeError(f"Incomplete semantic vector write for {term['name']}")
+        self.vdb.delete_superseded(
+            {
+                node_id: [row_id for _, _, row_id in rows]
+                for node_id, rows in old.items()
+            },
+            preserve_upserted=False,
+        )
+
     def embed_column_attributes(self, attrs: list[dict[str, Any]]) -> int:
         """Embed only ColumnAttribute rows, without rewriting the parent Term row."""
         return self.embed_term({}, attrs)

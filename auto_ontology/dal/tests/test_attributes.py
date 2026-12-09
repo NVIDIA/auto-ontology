@@ -1153,6 +1153,31 @@ def test_unlinked_reports_a_declared_fk_target_when_there_is_one(world) -> None:
     assert rows["id"]["fk_target_col_id"] is None
 
 
+def test_unlinked_can_include_declared_fks_with_an_existing_plain_attribute(
+    world,
+) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "buyer_id")
+    world.attribute("buyer-id", owner="orders.buyer_id")
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["orders.buyer_id"],
+        target_column_id=world.columns["customers.id"],
+    )
+    database = f"{world.prefix}-shopdb"
+    assert "buyer_id" not in {r["name"] for r in a.find_unlinked_fk_columns(database)}
+    rows = {
+        r["name"]: r
+        for r in a.find_unlinked_fk_columns(
+            database, include_declared_with_attributes=True
+        )
+    }
+    assert rows["buyer_id"]["has_attribute"] is True
+    assert rows["buyer_id"]["fk_target_col_id"] == world.columns["customers.id"]
+
+
 def test_unlinked_scopes_to_one_database(world) -> None:
     world.database("otherdb")
     world.table("here")

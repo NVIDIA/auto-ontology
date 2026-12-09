@@ -8,6 +8,9 @@ The small fixtures run without benchmark downloads. Set AO_D1_FIXTURES to a
 directory with Mini-Dev's ``california_schools.sqlite``, ``superhero.sqlite``
 and ``mini_dev_sqlite.json``, plus ``Sales.Orders.csv`` from Eval
 5dac6d7ec63a0e679e87459bb66087a36182b610, to run the official data too.
+For the full WWI schema, set AO_D1_WWI_TEMPLATE to the database seeded by
+Eval's ``seed_wwi.py`` on the same disposable Postgres instance. The official
+case clones that database instead of reading the CSV; the seed is not modified.
 """
 
 from __future__ import annotations
@@ -24,10 +27,12 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from psycopg import sql as pgsql
 from sqlalchemy import select
 
-from auto_ontology.catalog import ingest_catalog
+from auto_ontology.catalog import ingest, ingest_catalog
 from auto_ontology.catalog.tests import catalog_inspector as catalog
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.registry import create_connector
@@ -35,7 +40,7 @@ from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_all_tables_without_term
 from auto_ontology.dal.model_interchange import fetch_export_rows
-from auto_ontology.dal import reset, sql_attribute_baselines
+from auto_ontology.dal import catalog_refreshes, reset, sql_attribute_baselines
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
 from auto_ontology.dal.sql_attributes import get_full_sql_attribute_by_id
@@ -45,6 +50,7 @@ from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.loop import submit
 from auto_ontology.server import sql_utils
 from auto_ontology.server.sql_attributes import service
+from auto_ontology.server.sql_attributes.router import router as sql_attributes_router
 from auto_ontology.utils import embedding
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.vdb.postgres import PostgresVDB
@@ -89,6 +95,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[ReviewWorld]:
         )
         store().query_write(s.term.delete().where(s.term.c.name == name))
     for source in w.sources:
+        store().query_write(
+            s.catalog_refresh.delete().where(
+                s.catalog_refresh.c.database_name == source.database_name
+            )
+        )
+        store().query_write(
+            s.catalog_refresh_checkpoint.delete().where(
+                s.catalog_refresh_checkpoint.c.database_name == source.database_name
+            )
+        )
         catalog.wipe(source.database_name)
         source.close()
     w.vdb.close()
@@ -182,6 +198,14 @@ class ReviewWorld:
             ).fetchall()
         return export, vectors
 
+    def assert_repaired_readback(
+        self, source: SQLDatabase, attr_id: str, repair: str, stale: str
+    ) -> None:
+        export, vectors = self.readback(source)
+        assert [row["expression"] for row in export if row["id"] == attr_id] == [repair]
+        assert any(repair in content for _, content, _ in vectors)
+        assert all(stale not in content for _, content, _ in vectors)
+
 
 def _last_review(attr_id: str) -> dict:
     return store().query_read(
@@ -271,10 +295,14 @@ def test_sqlite_retype_blocks_a_silent_wrong_answer(
     assert len(writing_before) == (58 if datasets else 4)
     writing_ctx, _ = world.retrieve(schools, "Writing")
     _answer(writing_ctx, q17, writing_before)
-    assert schools.execute(q5).iloc[0, 0] == 4
-    original = q5 + " AND T2.StatusType = 'Active'"
-    target = world.create(schools, "satscores", "Math", original)
+    initial = schools.execute(q5)
+    assert initial.iloc[0, 0] == 4
+    target = world.create(schools, "satscores", "Math", q5)
     world.approve(target)
+    math_ctx, _ = world.retrieve(schools, "Math")
+    _answer(math_ctx, q5, initial.to_dict("records"))
+    original = q5 + " AND T2.StatusType = 'Active'"
+    world.repair(schools, target, original)
     approved = _last_review(target)
     assert {
         b["column_name"].lower() for b in approved["bindings"] if "column_name" in b
@@ -374,7 +402,14 @@ def test_sqlite_retype_blocks_a_silent_wrong_answer(
     assert _status(control) == _status(other) == "current"
     writing_ctx, _ = world.retrieve(schools, "Writing")
     _answer(writing_ctx, q17, writing_before)
+    other_ctx, _ = world.retrieve(hero, "Strength")
+    other_after = hero.execute(q719)
+    _answer(other_ctx, q719, other_after.to_dict("records"))
+    assert other_after.iloc[0, 0] == other_rows
+    if datasets:
+        assert hero.execute(official[733]).iloc[0, 0] == 2
     assert world.readback(hero) == other_before
+    world.assert_repaired_readback(schools, target, repair, stale)
     assert {row["id"] for row in world.readback(schools)[0]} == {target, control}
 
 
@@ -575,6 +610,139 @@ def test_a_stale_baseline_candidate_keeps_a_review_written_meanwhile(
     assert _status(attr_id) == "incompatible"
 
 
+@pytest.mark.parametrize("fail_first_check", [False, True])
+def test_a_primary_key_change_flags_sql_that_reads_the_table(
+    world: ReviewWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_first_check: bool,
+) -> None:
+    path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None,
+        path,
+        "shop",
+        """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, line INTEGER, status TEXT);
+        CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+    """,
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    regrained = world.create(shop, "orders", "Orders", "SELECT COUNT(*) FROM orders")
+    elsewhere = world.create(shop, "notes", "Notes", "SELECT COUNT(*) FROM notes")
+    world.approve(regrained)
+    world.approve(elsewhere)
+    reviewed_again = None
+    if fail_first_check:
+        reviewed_again = world.create(
+            shop, "orders", "Review again", "SELECT COUNT(id) FROM orders"
+        )
+        world.approve(reviewed_again)
+    with sqlite3.connect(path) as db:
+        db.executescript(
+            """
+            CREATE TABLE new_orders (
+                id INTEGER, line INTEGER, status TEXT, PRIMARY KEY (id, line)
+            );
+            DROP TABLE orders;
+            ALTER TABLE new_orders RENAME TO orders;
+        """
+        )
+
+    if fail_first_check:
+
+        def unavailable(*args: object, **kwargs: object) -> list[str]:
+            raise RuntimeError("Transient failure after the SQL review update")
+
+        with monkeypatch.context() as active:
+            active.setattr(ingest, "mark_column_reviews_reading_keys", unavailable)
+            ingest_catalog(shop)
+        # SQL review updates and checkpoint completion must roll back together.
+        assert _status(regrained) == "current"
+        [failed] = catalog_refreshes.list_refreshes(shop.database_name, 1)
+        assert failed["report"]["key_check_pending"] is True
+        checkpoint = catalog_refreshes.key_checkpoint(shop.database_name)
+        assert checkpoint is not None
+        assert reviewed_again is not None
+        world.approve(reviewed_again)
+        # Review eligibility is determined by publication, not by clock ordering.
+        store().query_write(
+            s.sql_attribute_review.update()
+            .where(s.sql_attribute_review.c.attribute_id == reviewed_again)
+            .values(reviewed_at=checkpoint["started_at"])
+        )
+
+    ingest_catalog(shop)
+
+    assert _status(regrained) == "incompatible"
+    assert _status(elsewhere) == "current"
+    if reviewed_again is not None:
+        assert _status(reviewed_again) == "current"
+        assert catalog_refreshes.key_checkpoint(shop.database_name) is None
+    reports = [
+        r["report"]
+        for r in catalog_refreshes.list_refreshes(
+            shop.database_name, 2 if fail_first_check else 1
+        )
+    ]
+    assert reports[-1]["tables"]["changed"] == [
+        {
+            "schema": "main",
+            "table": "orders",
+            "changes": {"pk": {"before": ["id"], "after": ["id", "line"]}},
+        }
+    ]
+    assert reports[0]["incompatible"]["sql_attributes"] == [regrained]
+
+
+def test_sql_certification_cannot_read_the_catalog_mid_publication(
+    world: ReviewWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None, path, "shop", "CREATE TABLE orders (id INTEGER PRIMARY KEY);"
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    order_count = world.create(shop, "orders", "Orders", "SELECT COUNT(id) FROM orders")
+    world.approve(order_count)
+    previous_review = _last_review(order_count)
+    pending = world.create(shop, "orders", "Order IDs", "SELECT id FROM orders")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE returns (order_id INTEGER REFERENCES orders(id))")
+
+    write_catalog = ingest.populate_tabular_data
+
+    app = FastAPI()
+    app.include_router(sql_attributes_router, prefix="/api")
+    with TestClient(app) as client:
+
+        def attempt_certification(*args: object, **kwargs: object) -> dict:
+            assert catalog_refreshes.key_checkpoint(shop.database_name) is not None
+            for attr_id in (pending, order_count):
+                response = client.patch(
+                    f"/api/sql-attributes/{attr_id}", json={"certified": True}
+                )
+                assert response.status_code == 409
+                assert "Retry certification" in response.json()["detail"]
+            assert _status(pending) == "pending"
+            assert _last_review(order_count) == previous_review
+            return write_catalog(*args, **kwargs)
+
+        with monkeypatch.context() as overlap:
+            overlap.setattr(ingest, "populate_tabular_data", attempt_certification)
+            ingest_catalog(shop)
+        assert _status(pending) == "pending"
+        assert _status(order_count) == "incompatible"
+        for attr_id in (pending, order_count):
+            response = client.patch(
+                f"/api/sql-attributes/{attr_id}", json={"certified": True}
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["data"]["review_status"] == "current"
+
+
 def test_a_refresh_that_drops_the_table_of_deferred_sql_still_flags_it(
     world: ReviewWorld, tmp_path: Path
 ) -> None:
@@ -735,17 +903,22 @@ def test_postgres_retype_reports_conflict_before_warehouse_error(
     world: ReviewWorld, datasets: Path | None
 ) -> None:
     name = f"{world.prefix}_wwi"
+    template = os.getenv("AO_D1_WWI_TEMPLATE") if datasets else None
     url = psycopg.conninfo.conninfo_to_dict(world.dsn)
     with psycopg.connect(**{**url, "dbname": "postgres"}, autocommit=True) as admin:
-        admin.execute(pgsql.SQL("CREATE DATABASE {}").format(pgsql.Identifier(name)))
+        create = pgsql.SQL("CREATE DATABASE {}").format(pgsql.Identifier(name))
+        if template:
+            create += pgsql.SQL(" TEMPLATE {}").format(pgsql.Identifier(template))
+        admin.execute(create)
         source_dsn = world.dsn.rsplit("/", 1)[0] + "/" + name
         try:
             with psycopg.connect(source_dsn, autocommit=True) as db:
-                db.execute("CREATE SCHEMA sales")
-                db.execute(
-                    "CREATE TABLE sales.orders (orderid INTEGER PRIMARY KEY, customerid INTEGER, orderdate DATE, isundersupplybackordered BOOLEAN)"
-                )
-                if datasets:
+                if not template:
+                    db.execute("CREATE SCHEMA sales")
+                    db.execute(
+                        "CREATE TABLE sales.orders (orderid INTEGER PRIMARY KEY, customerid INTEGER, orderdate DATE, isundersupplybackordered BOOLEAN)"
+                    )
+                if datasets and not template:
                     with (
                         (datasets / "Sales.Orders.csv").open(newline="") as file,
                         db.cursor().copy("COPY sales.orders FROM STDIN") as copy,
@@ -762,7 +935,7 @@ def test_postgres_retype_reports_conflict_before_warehouse_error(
                                     )
                                 ]
                             )
-                else:
+                elif not template:
                     db.execute(
                         "INSERT INTO sales.orders VALUES (1, 10, '2013-01-02', TRUE), (2, 20, '2014-01-02', TRUE), (3, 30, '2014-01-02', FALSE)"
                     )
@@ -776,6 +949,9 @@ def test_postgres_retype_reports_conflict_before_warehouse_error(
                 )
                 target = world.create(source, "orders", "Backorders", original)
                 world.approve(target)
+                ctx, view = world.retrieve(source, "Backorders")
+                assert "[certified]" in view and original in view
+                _answer(ctx, original, expected)
                 db.execute(
                     "ALTER TABLE sales.orders RENAME COLUMN isundersupplybackordered TO backorder_pending"
                 )
@@ -818,6 +994,7 @@ def test_postgres_retype_reports_conflict_before_warehouse_error(
                 """).to_dict("records")
                 assert oracle == expected
                 _answer(ctx, repair, oracle)
+                world.assert_repaired_readback(source, target, repair, stale)
         finally:
             for source in world.sources:
                 source.close()

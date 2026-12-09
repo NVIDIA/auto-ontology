@@ -43,7 +43,7 @@ it removes the catalog and the user-authored semantic layer too.) Every writer o
 :func:`~auto_ontology.utils.embedding.stamp_embed_model`, or it hides the next
 model change the same way.
 
-Nothing serialises two syncs of one database. Their writes are upserts under a
+Ordinary nonempty syncs do not lock against each other. Their writes are upserts under a
 deterministic row id, so overlapping runs cannot duplicate a row, but one that read
 the catalog before the other added a node, then read the vectors after, takes
 the new node's vector for a removed one and deletes it. That is a narrow window
@@ -62,6 +62,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.dal.catalog_refreshes import confirmed_empty_catalog, lock_refresh
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
 from auto_ontology.utils.embedding import (
     EmbedParams,
@@ -210,8 +211,27 @@ def sync_catalog_embeddings(
     """
     tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
     if tables_df.empty:
-        # An empty catalog is a failed or empty extract far more often than a
-        # database with no tables, and acting on it would delete every row.
+        if not strict:
+            with lock_refresh(database_name):
+                # Read the receipt and recheck the catalog under the lock. An
+                # empty read by itself is not permission to delete vectors.
+                if confirmed_empty_catalog(database_name):
+                    vdb = get_data_vdb()
+                    stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+                    if stored:
+                        deleted = vdb.delete_superseded(
+                            {
+                                node_id: [row_id for _, _, row_id in rows]
+                                for node_id, rows in stored.items()
+                            },
+                            preserve_upserted=False,
+                        )
+                        logger.info(
+                            "Removed %d catalog vectors for empty source %s",
+                            deleted,
+                            database_name,
+                        )
+                    return 0
         return _nothing_to_sync(
             f"No tables are stored for database {database_name}", strict
         )

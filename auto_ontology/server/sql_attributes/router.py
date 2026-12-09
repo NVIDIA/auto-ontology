@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from auto_ontology.dal import terms as terms_dal
+from auto_ontology.dal.catalog_review_lock import CatalogReviewConflict
 from auto_ontology.dal.owners import CATALOG_EDIT, edit_subject
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.owners import enforce_edit, owner_from_body
@@ -197,7 +198,13 @@ def update_sql_attribute(
     return {"data": row}
 
 
-@router.patch("/sql-attributes/{attr_id}", response_model=SqlAttributePatchResponse)
+@router.patch(
+    "/sql-attributes/{attr_id}",
+    response_model=SqlAttributePatchResponse,
+    responses={
+        409: {"description": "Duplicate name or catalog changed during certification."}
+    },
+)
 def patch_sql_attribute(
     request: Request, attr_id: str, body: SqlAttributeMetadataPatch
 ) -> dict:
@@ -231,7 +238,7 @@ def patch_sql_attribute(
             modified_by=resolve_internal_user(request, required=False),
             touch=True,
         )
-    except dal.SqlAttributeNameConflict as exc:
+    except (dal.SqlAttributeNameConflict, CatalogReviewConflict) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, dal.SqlAttributeSqlError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
