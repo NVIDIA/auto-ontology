@@ -428,3 +428,72 @@ def test_read_only_reads_and_does_not_leak_onto_the_pool(
     rows = pagila.execute("SELECT count(*) AS n FROM actor", read_only=True)
     assert int(rows.n.iloc[0]) > 0
     assert pagila.execute("SHOW transaction_read_only").iloc[0, 0] == "off"
+
+
+# ----------------------------------------------------------------------------
+# Redshift speaks the Postgres wire protocol and keeps pg_constraint, but its
+# parser predates LATERAL. The key queries must stay inside what both accept.
+# ----------------------------------------------------------------------------
+
+
+def _key_query_sql(method: str) -> str:
+    """The SQL a key-introspection method sends, captured without a database."""
+    sent: list[str] = []
+    connector = PostgresDatabase.__new__(PostgresDatabase)
+    connector.execute = lambda sql, *a, **k: sent.append(sql)  # type: ignore[method-assign]
+    getattr(connector, method)()
+    assert len(sent) == 1
+    return " ".join(sent[0].split()).upper()
+
+
+@pytest.mark.parametrize("method", ["get_pks", "get_fks"])
+def test_key_queries_avoid_lateral_for_redshift(method: str) -> None:
+    sql = _key_query_sql(method)
+    assert "LATERAL" not in sql
+    assert "WITH ORDINALITY" not in sql
+    assert "GENERATE_SERIES(1, 32)" in sql
+
+
+_WIDE_KEY_DDL = """
+CREATE TABLE wide (
+    c1 int, c2 int, c3 int, c4 int, c5 int,
+    PRIMARY KEY (c5, c3, c1, c4, c2)
+);
+CREATE TABLE wide_ref (
+    r1 int, r2 int, r3 int, r4 int, r5 int,
+    FOREIGN KEY (r1, r2, r3, r4, r5) REFERENCES wide (c5, c3, c1, c4, c2)
+);
+"""
+
+
+def test_wide_composite_key_keeps_declared_order(fk_shapes_db: str) -> None:
+    """Every key position survives the subscript join, in declared order, and
+    each referencing column pairs with the referenced column at its position."""
+    with psycopg.connect(_admin_dsn(fk_shapes_db), autocommit=True) as conn:
+        conn.execute("CREATE SCHEMA wk")
+        conn.execute("SET search_path TO wk")
+        conn.execute(_WIDE_KEY_DDL)
+    connector = create_connector(_admin_dsn(fk_shapes_db))
+    try:
+        pks = connector.get_pks()
+        wide = pks[(pks.table_schema == "wk") & (pks.table_name == "wide")]
+        assert wide[["column_name", "ordinal_position"]].values.tolist() == [
+            ["c5", 1],
+            ["c3", 2],
+            ["c1", 3],
+            ["c4", 4],
+            ["c2", 5],
+        ]
+        fks = connector.get_fks()
+        ref = fks[(fks.table_schema == "wk") & (fks.table_name == "wide_ref")]
+        assert sorted(ref[["column_name", "referenced_column"]].values.tolist()) == [
+            ["r1", "c5"],
+            ["r2", "c3"],
+            ["r3", "c1"],
+            ["r4", "c4"],
+            ["r5", "c2"],
+        ]
+    finally:
+        connector.close()
+        with psycopg.connect(_admin_dsn(fk_shapes_db), autocommit=True) as conn:
+            conn.execute("DROP SCHEMA wk CASCADE")
