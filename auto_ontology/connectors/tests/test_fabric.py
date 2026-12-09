@@ -340,6 +340,78 @@ def test_build_connection_string_token_auth(flag: object) -> None:
     assert parse_qs(urlparse(url).query) == {"auth": ["token"], "tenant_id": ["t"]}
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        {"port": "1433/db?include_query_history=true&tenant_id=t#"},
+        {"port": "1433?include_query_history=true"},
+        {"port": "1433#ignored"},
+        {"port": "1433;Encrypt=no"},
+        {"port": "1433%2fdb"},
+        {"port": "not-a-port"},
+        {"port": "١٤٣٣"},
+        {"port": 0},
+        {"port": -1},
+        {"port": 65536},
+        {"port": True},
+        {"host": f"{HOST}?include_query_history=true"},
+        {"host": f"{HOST}#ignored"},
+        {"host": f"{HOST}@other.example"},
+        {"host": f"{HOST};Encrypt=no"},
+        {"host": f"https://{HOST}/db?include_query_history=true"},
+        {"host": f"tcp:{HOST},invalid"},
+        {"host": f"tcp:{HOST},65536", "port": 1433},
+        {"host": f"{HOST}:invalid"},
+        {"host": "bad host.example"},
+        {"host": "bad\nhost.example"},
+        {"host": "-bad.example"},
+        {"host": "bad..example"},
+        {"host": "https:///missing-host"},
+    ],
+)
+def test_fabric_endpoint_rejects_invalid_hosts_ports_and_option_injection(
+    endpoint: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="Fabric (host|port)"):
+        build_connection_string(
+            {
+                "type": "fabric",
+                "host": HOST,
+                "user": "c",
+                "password": "s",
+                "database": "db",
+                "tenant_id": "t",
+                "include_query_history": False,
+                **endpoint,
+            }
+        )
+
+
+@pytest.mark.parametrize("port", [1, 65535, "01433", " 1433 ", None, ""])
+@pytest.mark.parametrize("history", [False, True])
+def test_fabric_endpoint_preserves_explicit_options(
+    port: object, history: bool
+) -> None:
+    settings = _parse_connection_string(
+        build_connection_string(
+            {
+                "type": "fabric",
+                "host": HOST,
+                "port": port,
+                "user": "c",
+                "password": "s",
+                "database": "db?include_query_history=true",
+                "tenant_id": "t",
+                "include_query_history": history,
+            }
+        )
+    )
+    assert settings["host"] == HOST
+    assert settings["port"] == int(port or 1433)
+    assert settings["database"] == "db?include_query_history=true"
+    assert settings["include_query_history"] is history
+
+
 @pytest.mark.parametrize("flags", [{}, {"token_auth": True}])
 def test_build_connection_string_token_auth_needs_a_tenant(
     flags: dict[str, Any],

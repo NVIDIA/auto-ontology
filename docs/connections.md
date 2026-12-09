@@ -185,8 +185,25 @@ When enabled, recent successful statements are read from
 `queryinsights.exec_requests_history`. They can include **other users' SQL
 and sensitive literal values** and are stored in the catalog and used in
 embeddings. Schema and table ingestion filters do not restrict this history.
-Turning the option off prevents future collection; it does not purge history
-or embeddings already ingested.
+Turning the option off applies to newly created connector instances. It does
+**not cancel an ingestion pass already holding the old settings**: that pass
+may still start collecting history after Off is saved. Saving Off and its
+automatic re-ingest are not acknowledgments that older work has stopped.
+
+To establish a cutoff with no further collection under the old settings:
+
+1. Stop all ingestion service replicas and any standalone ingestion jobs;
+   prevent supervisors or scheduled jobs from restarting them. Wait until all
+   those processes have exited, including background and in-flight work.
+2. Save **Ingest Query History = Off** (or remove the option from environment
+   connection URLs) while ingestion remains stopped. Verify the saved setting.
+   The API's best-effort ingestion trigger can log an unavailable-service error
+   during this step; that is not evidence that the setting failed to save.
+3. Start the ingestion workers again with the updated configuration. Fresh
+   connectors now have history disabled. Apply the change to every deployment
+   using this connection.
+
+This procedure does not purge SQL or embeddings already ingested.
 
 Query Insights needs **Contributor** or higher. With the option enabled under
 Viewer, ingestion logs one warning and continues without history. A login,

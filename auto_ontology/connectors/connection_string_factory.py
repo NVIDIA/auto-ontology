@@ -12,6 +12,7 @@ so this module converts the structured form into the URL the connectors expect.
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any, Mapping
 from urllib.parse import quote
 
@@ -35,6 +36,45 @@ def _require(connection: Mapping[str, Any], key: str) -> str:
 def _enc(value: str) -> str:
     """Percent-encode a URL component, escaping reserved chars like ``/`` and ``@``."""
     return quote(value, safe="")
+
+
+def _fabric_port(value: str) -> str:
+    """Return a numeric TCP port, never URL or ODBC connection syntax."""
+    value = value.strip()
+    if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+        raise ValueError("Fabric port must be an integer between 1 and 65535")
+    return str(int(value))
+
+
+def _fabric_endpoint(connection: Mapping[str, Any]) -> tuple[str, str]:
+    """Normalize pasted endpoints without letting them supply connector options."""
+    host = _require(connection, "host").rstrip("/")
+    if any(char in host for char in "?#@\\") or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in host
+    ):
+        raise ValueError("Fabric host must not contain credentials or URL options")
+    if host.startswith(("https://", "http://")):
+        # Preserve the documented convenience of pasting a URL with a path.
+        host = host.split("://", 1)[1].split("/", 1)[0]
+    host = host.removeprefix("tcp:")
+    pasted_port = ""
+    if "," in host:
+        host, _, candidate = host.partition(",")
+        pasted_port = _fabric_port(candidate)
+    elif ":" in host:
+        host, _, candidate = host.partition(":")
+        pasted_port = _fabric_port(candidate)
+    # Fabric uses DNS endpoints. Validate every label, allowing a trailing DNS
+    # root dot, so neither URL delimiters nor ODBC attributes can enter the URL.
+    dns_name = host.removesuffix(".")
+    if len(dns_name) > 253 or not all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+        for label in dns_name.split(".")
+    ):
+        raise ValueError("Fabric host must be a valid DNS hostname")
+    explicit = connection.get("port")
+    port = "" if explicit is None else str(explicit).strip()
+    return host, _fabric_port(port) if port else pasted_port or DEFAULT_FABRIC_PORT
 
 
 def _encode_private_key(pem: str) -> str:
@@ -248,35 +288,10 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # The portal's "SQL connection string" is a bare host, but a pasted
         # ``tcp:host,1433`` or a full URL -- scheme, path, and port all
         # included -- is common enough to accept.
-        host = _require(connection, "host").rstrip("/")
-        if host.startswith(("https://", "http://")):
-            host = host.split("://", 1)[1]
-        # ``tcp:host,1444`` carries its port after the comma; keep it.
-        host, _, comma_port = host.removeprefix("tcp:").partition(",")
-        port_from_host = comma_port.strip() if comma_port.strip().isdigit() else ""
-        # Drop a pasted URL's path before looking for a colon-form port, so a
-        # path never gets mistaken for one (and a colon inside it never gets
-        # mistaken for a host).
-        host = host.split("/", 1)[0]
-        # A colon-form port (``host:1433``, from a pasted URL) has to be pulled
-        # out rather than left in place: appending the port below would
-        # otherwise double it up as ``host:1433:1433``, which does not parse.
-        if host.count(":") == 1:
-            host, _, candidate = host.partition(":")
-            if candidate.isdigit():
-                port_from_host = candidate
-            else:
-                # Not a port after all; put it back rather than losing it.
-                host = f"{host}:{candidate}"
+        host, port = _fabric_endpoint(connection)
         client_id = _require(connection, "user")
         secret = _require(connection, "password")
         database = _require(connection, "database")
-        port = (
-            str(connection.get("port") or "").strip()
-            or port_from_host
-            or DEFAULT_FABRIC_PORT
-        )
-
         params = []
         tenant_id = str(connection.get("tenant_id") or "").strip()
         # A real bool from the form; string forms from a hand-edited connection.

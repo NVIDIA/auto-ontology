@@ -5,6 +5,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
@@ -483,3 +485,40 @@ def test_update_fabric_query_history_reingests_only_when_the_flag_changes() -> N
                 },
             )
         assert trigger_ingest.call_count == expected_calls
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("vault", [False, True])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        {"port": "1433/db?include_query_history=true&tenant_id=t#"},
+        {"host": "abc.example?include_query_history=true"},
+    ],
+)
+def test_fabric_endpoint_injection_is_rejected_before_any_write(
+    editing: bool,
+    vault: bool,
+    endpoint: dict[str, str],
+) -> None:
+    connection = {**_fabric_connection(), "include_query_history": False, **endpoint}
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="Fabric (host|port)"):
+            if editing:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+            else:
+                service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
