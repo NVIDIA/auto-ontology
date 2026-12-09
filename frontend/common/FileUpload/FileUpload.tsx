@@ -99,13 +99,13 @@ export const FileUpload = ({
 			onDrop={handleDrop}
 			aria-disabled={disabled || undefined}
 			aria-busy={uploading || undefined}
-			className={`flex min-h-[200px] flex-col items-center justify-center gap-2.5 rounded-lg border border-dashed px-3 py-5 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+			className={`flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 				disabled
-					? `cursor-default border-text-edit bg-surface-text-edit ${uploading ? '' : 'opacity-60'}`
+					? `cursor-default border-link bg-surface-upload ${uploading ? '' : 'opacity-60'}`
 					: `${
 							isDragOver
 								? 'border-action bg-action-light-hover'
-								: 'border-text-edit bg-surface-text-edit hover:border-link'
+								: 'border-link bg-surface-upload hover:[&_button:enabled]:text-link-hover'
 						}`
 			} ${className}`}
 		>
@@ -130,7 +130,7 @@ export const FileUpload = ({
 				</div>
 			) : (
 				<>
-					<div className="text-sm text-body">
+					<div className="flex flex-col items-center gap-2 text-sm text-body">
 						<Text as="p" variant={TextVariant.Strong} text="Drag and drop" />
 						<Text as="p" variant={TextVariant.Body} text="-or-" />
 					</div>

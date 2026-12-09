@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import { Button } from '@/common/Button';
@@ -59,6 +59,9 @@ const defaultTitle: Record<ToastVariant, string | undefined> = {
 const capitalizeFirst = (value: string): string =>
 	value.length === 0 ? value : value.charAt(0).toUpperCase() + value.slice(1);
 
+/** A toast closes itself after this long. A loading toast stays until the work is done. */
+const AUTO_DISMISS_MS = 4000;
+
 // Track hydration via useSyncExternalStore so the snapshot differs between
 // server (false) and client (true) without a setState-in-effect.
 const subscribeHydration = () => () => {};
@@ -78,6 +81,19 @@ export const Toast = ({
 		getHydratedSnapshot,
 		getHydratedServerSnapshot,
 	);
+
+	// The latest `onClose`, so a parent re-rendering with a new callback does not restart the timer.
+	const onCloseRef = useRef(onClose);
+	useEffect(() => {
+		onCloseRef.current = onClose;
+	}, [onClose]);
+
+	// Restarts when a new message replaces the one shown.
+	useEffect(() => {
+		if (!open || variant === ToastVariant.Loading) return;
+		const timer = window.setTimeout(() => onCloseRef.current(), AUTO_DISMISS_MS);
+		return () => window.clearTimeout(timer);
+	}, [open, message, variant]);
 
 	if (!mounted || !open) return null;
 

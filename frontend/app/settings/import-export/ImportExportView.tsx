@@ -227,14 +227,12 @@ export const ImportExportView = () => {
 					hint="Download the catalog and semantic layer for the selected databases as a YAML file, or as a .zip when the Ossie ontology is included."
 				>
 					<fieldset>
-						<legend className="text-sm font-semibold text-heading">
-							Select Format
-						</legend>
-						<div className="mt-2 flex flex-col gap-3">
+						<legend className="text-sm font-semibold text-body">Select Format</legend>
+						<div className="mt-2 flex flex-col gap-2">
 							{FORMAT_OPTIONS.map(({ value, description }) => (
 								<label
 									key={value}
-									className="flex cursor-pointer items-start gap-3 rounded-lg border border-divider bg-surface-default   px-4 py-3"
+									className="flex cursor-pointer items-center gap-3 rounded-lg border border-divider bg-surface-default px-4 py-3"
 								>
 									<Radio
 										name="export-format"
@@ -242,11 +240,11 @@ export const ImportExportView = () => {
 										checked={exportFormat === value}
 										onChange={() => setExportFormat(value)}
 									/>
-									<span>
-										<span className="block text-sm font-semibold text-heading">
+									<span className="flex flex-col gap-0.5">
+										<span className="block text-sm font-semibold text-body">
 											{FORMAT_LABEL[value]}
 										</span>
-										<span className="block text-xs text-secondary">
+										<span className="block text-xs/[18px] text-secondary">
 											{description}
 										</span>
 									</span>
@@ -256,12 +254,12 @@ export const ImportExportView = () => {
 					</fieldset>
 
 					{exportFormat === ModelFormat.OSSIE ? (
-						<div className="mt-3 flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
-							<div className="flex flex-col">
-								<span className="text-sm font-semibold text-heading">
+						<div className="flex items-center justify-between gap-4 rounded-lg border border-divider bg-surface-default px-4 py-3">
+							<div className="flex flex-col gap-0.5">
+								<span className="text-sm font-semibold text-body">
 									Include Ontology and Mapping
 								</span>
-								<span className="text-xs text-secondary">
+								<span className="text-xs/[18px] text-secondary">
 									Also exports the terms as an Ossie ontology, with a mapping onto
 									the semantic model, as a .zip of three files.
 								</span>
@@ -275,12 +273,12 @@ export const ImportExportView = () => {
 					) : null}
 
 					<div className="mt-4 flex items-center gap-3">
-						<p className="text-sm font-semibold text-heading">Select Data</p>
+						<p className="text-sm font-semibold text-body">Select Data</p>
 						{databases.length > 0 ? (
 							<button
 								type="button"
 								onClick={toggleSelectAll}
-								className="cursor-pointer text-sm text-link transition-colors hover:text-link-hover"
+								className="cursor-pointer p-2 text-sm text-link transition-colors hover:text-link-hover"
 							>
 								{allSelected ? 'Deselect All' : 'Select All'}
 							</button>
@@ -292,26 +290,26 @@ export const ImportExportView = () => {
 							<SkeletonRows rows={3} />
 						</div>
 					) : databasesError ? (
-						<p className="mt-4 text-sm text-error-text">{databasesError}</p>
+						<p className="text-sm text-error-text">{databasesError}</p>
 					) : databases.length === 0 ? (
-						<p className="mt-4 text-sm text-secondary">No Databases Found.</p>
+						<p className="text-sm text-secondary">No Databases Found.</p>
 					) : (
-						<div className="mt-2 flex max-h-72 flex-col gap-3 overflow-y-auto">
+						<div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
 							{databases.map((db) => (
 								<label
 									key={db.id}
-									className="flex cursor-pointer items-start gap-3 rounded-lg border border-divider bg-surface-default px-4 py-3  "
+									className="flex cursor-pointer items-center gap-3 rounded-lg border border-divider bg-surface-default px-4 py-3"
 								>
 									<Checkbox
 										checked={selectedDbIds.has(db.id)}
 										onChange={() => toggleDatabase(db.id)}
 										aria-label={db.name}
 									/>
-									<span>
-										<span className="block text-sm font-semibold text-heading">
+									<span className="flex flex-col gap-0.5">
+										<span className="block text-sm font-semibold text-body">
 											{db.name}
 										</span>
-										<span className="block text-xs text-secondary">
+										<span className="block text-xs/[18px] text-secondary">
 											{db.description ||
 												`${db.num_of_schemas} ${db.num_of_schemas === 1 ? 'schema' : 'schemas'}`}
 										</span>
@@ -321,11 +319,9 @@ export const ImportExportView = () => {
 						</div>
 					)}
 
-					{exportError ? (
-						<p className="mt-3 text-sm text-error-text">{exportError}</p>
-					) : null}
+					{exportError ? <p className="text-sm text-error-text">{exportError}</p> : null}
 
-					<div className="mt-4 flex items-center justify-end gap-3">
+					<div className="flex items-center justify-end gap-3">
 						{exporting ? (
 							<span
 								role="status"
@@ -368,19 +364,18 @@ export const ImportExportView = () => {
 						accept=".yaml,.yml"
 						description="YAML files (.yaml, .yml)"
 						aria-label="Upload a Auto Ontology or Apache Ossie model YAML file"
-						className="mt-4"
 					/>
 
 					{importError && !confirmImportOpen ? (
-						<p className="mt-2 text-sm text-error-text">{importError}</p>
+						<p className="text-sm text-error-text">{importError}</p>
 					) : null}
 
-					<div className="mt-3 flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
-						<div className="flex flex-col">
-							<span className="text-sm font-semibold text-heading">
+					<div className="flex items-center justify-between gap-4 rounded-lg border border-divider bg-surface-default px-4 py-3">
+						<div className="flex flex-col gap-0.5">
+							<span className="text-sm font-semibold text-body">
 								Replace Existing Data
 							</span>
-							<span className="text-xs text-secondary">
+							<span className="text-xs/[18px] text-secondary">
 								Deletes semantic-layer data for the imported databases that
 								isn&apos;t in this file.
 							</span>
@@ -392,12 +387,12 @@ export const ImportExportView = () => {
 						/>
 					</div>
 
-					<div className="mt-3 flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
-						<div className="flex flex-col">
-							<span className="text-sm font-semibold text-heading">
+					<div className="flex items-center justify-between gap-4 rounded-lg border border-divider bg-surface-default px-4 py-3">
+						<div className="flex flex-col gap-0.5">
+							<span className="text-sm font-semibold text-body">
 								Regenerate Embeddings
 							</span>
-							<span className="text-xs text-secondary">
+							<span className="text-xs/[18px] text-secondary">
 								Embeds newly created nodes and pushes them into the vector
 								databases.
 							</span>
@@ -410,7 +405,7 @@ export const ImportExportView = () => {
 					</div>
 
 					{importSummary ? (
-						<div className="mt-3 rounded-lg border border-action/30 bg-action-light-hover p-3 text-xs text-body">
+						<div className="rounded-lg border border-action/30 bg-action-light-hover p-3 text-xs text-body">
 							<p className="font-semibold text-heading">Import Summary</p>
 							<ul className="mt-1.5 space-y-0.5">
 								<li>Read as {FORMAT_LABEL[importSummary.format]}</li>
@@ -430,7 +425,7 @@ export const ImportExportView = () => {
 						</div>
 					) : null}
 
-					<div className="mt-4 flex justify-end">
+					<div className="flex justify-end">
 						<Button
 							theme={ButtonTheme.Primary}
 							size={Size.REGULAR}

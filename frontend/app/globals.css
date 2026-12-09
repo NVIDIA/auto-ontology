@@ -54,6 +54,8 @@
 	--color-surface-default: #ffffff;
 	--color-surface-code: #252a30;
 	--color-surface-text-edit: #f1f8ff;
+	/* Upload areas: #78AAEB at 12% (Figma). */
+	--color-surface-upload: rgb(120 170 235 / 0.12);
 	--color-surface-popup: rgb(76 80 84 / 0.75);
 	/* "Background/Popup": the backdrop behind pop-ups and modals. */
 	--color-overlay-popup: rgb(76 80 84 / 0.75);
@@ -211,6 +213,7 @@
 	--color-surface-default: #202026;
 	--color-surface-code: #0d0d0f;
 	--color-surface-text-edit: rgb(155 189 190 / 0.12);
+	--color-surface-upload: #252c3a;
 	--color-surface-popup: #2a2a31;
 	--color-overlay-popup: rgb(42 42 49 / 0.5);
 
