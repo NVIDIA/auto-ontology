@@ -273,7 +273,7 @@ export const ImportExportView = () => {
 						</div>
 					) : null}
 
-					<div className="flex items-center gap-3">
+					<div className="-mb-2 flex items-center">
 						<p className="text-sm font-semibold text-body">Select Data</p>
 						{databases.length > 0 ? (
 							<button
