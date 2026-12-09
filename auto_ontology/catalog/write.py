@@ -84,7 +84,7 @@ def populate_db(tables_df, columns_df, database, num_workers):
 
     before_adding_schema = time.time()
     existing_schemas = get_schemas_ids_and_names(existing_db_id)
-    existing_schema_names = [s["schema_name"].lower() for s in existing_schemas]
+    existing_schema_names = [s["schema_name"] for s in existing_schemas]
     new_schemas = schemas.keys()
     schemas_to_add = [
         schema[1]
@@ -119,19 +119,19 @@ def populate_db(tables_df, columns_df, database, num_workers):
 
     # delete existing - new
     schemas_to_delete = [
-        schema_name.lower()
+        schema_name
         for schema_name in existing_schema_names
-        if schema_name.lower() in (set(existing_schema_names) - set(new_schemas))
+        if schema_name in (set(existing_schema_names) - set(new_schemas))
     ]
     schemas_ids_to_delete = [
         s["schema_id"]
         for s in existing_schemas
-        if s["schema_name"].lower() in schemas_to_delete
+        if s["schema_name"] in schemas_to_delete
     ]
     schemas_props_to_delete = [
         {"id": s["schema_id"], "name": s["schema_name"]}
         for s in existing_schemas
-        if s["schema_name"].lower() in schemas_to_delete
+        if s["schema_name"] in schemas_to_delete
     ]
     logger.info(f"Deleting schemas: {[s['name'] for s in schemas_props_to_delete]}")
     for schema_id in schemas_ids_to_delete:
