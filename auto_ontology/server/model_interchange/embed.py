@@ -41,6 +41,7 @@ class ImportEmbedBuffer:
     # committed. The flush writes only those whose (id, database) has no vector,
     # so a retry repairs an import whose embed failed after it committed (#970).
     backfill_rows: list[dict[str, Any]] = field(default_factory=list)
+    backfill_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -291,6 +292,8 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
 
     result["semantic_rows"] = 0
     result["backfilled"] = 0
+    if buffer.backfill_failed:
+        result["backfill_failed"] = True
     if buffer.semantic_rows:
         semantic_vdb = get_semantic_vdb()
         # Embed first: if the endpoint fails, the replaced rows keep their old

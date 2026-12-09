@@ -1351,6 +1351,26 @@ def test_an_additive_import_queues_nothing_for_backfill(world) -> None:
     assert buffer.backfill_rows == []
 
 
+def test_a_failed_backfill_build_keeps_the_import_s_own_rows(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    def fail(*_args: object) -> None:
+        raise RuntimeError("store read failed")
+
+    monkeypatch.setattr(mi, "_queue_backfill_rows", fail)
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(
+        _edited(world, description="re-embed me"), replace=True, embed_buffer=buffer
+    )
+
+    assert buffer.backfill_failed is True
+    assert buffer.backfill_rows == []
+    assert world.term in {row["metadata"]["id"] for row in buffer.semantic_rows}
+
+
 def test_replaced_rows_are_not_also_queued_for_backfill(world) -> None:
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 

@@ -1536,8 +1536,19 @@ def apply_import_model(
         _queue_replacement_rows(embed_buffer)
         if replace:
             # Only a replacing import, which already needs catalog-wide edit
-            # rights, republishes vectors for rows it matched.
-            _queue_backfill_rows(embed_buffer, document, id_map)
+            # rights, republishes vectors for rows it matched. The import has
+            # committed, so a failure here must not keep its own rows from the
+            # flush.
+            try:
+                _queue_backfill_rows(embed_buffer, document, id_map)
+            except Exception:  # noqa: BLE001
+                embed_buffer.backfill_rows.clear()
+                embed_buffer.backfill_failed = True
+                logger.warning(
+                    "Building rows for matched entities with no vector failed; "
+                    "a later import retries them",
+                    exc_info=True,
+                )
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
