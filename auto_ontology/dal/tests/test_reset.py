@@ -33,9 +33,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from threading import Event
 
 import pytest
 
@@ -439,92 +437,3 @@ def test_resetting_a_database_that_does_not_exist_is_harmless(world) -> None:
     r.delete_all_data(f"{shop.prefix}-no-such-database")
 
     assert _exists(s.catalog_database, shop.id)
-
-
-@pytest.mark.parametrize("fail_vectors", [False, True])
-def test_fabric_delete_holds_registration_until_cleanup_finishes(
-    monkeypatch, fail_vectors: bool
-) -> None:
-    """A second session cannot reuse a retired name during vector cleanup."""
-    import json
-
-    from auto_ontology.dal.connections import insert_connection
-    from auto_ontology.server.connections import service
-
-    name = f"fabric-delete-{uuid.uuid4().hex}"
-    connection = {
-        "type": "fabric",
-        "database": name,
-        "host": "workspace.example.com",
-        "user": "client",
-        "password": "test-secret",
-        "tenant_id": "tenant",
-    }
-    original = insert_connection(connection=json.dumps(connection), database_name=name)
-    cleaning, release, replacing = Event(), Event(), Event()
-    calls: list[str] = []
-    cleanup_vectors = r._delete_data_vectors
-
-    def delayed_vectors(database_name: str | None) -> int:
-        cleaning.set()
-        assert release.wait(10), "test did not release vector cleanup"
-        if fail_vectors:
-            raise RuntimeError("vector cleanup failed")
-        return cleanup_vectors(database_name)
-
-    def replace_registration() -> dict:
-        replacing.set()
-        return insert_connection(
-            connection=json.dumps({**connection, "host": "successor.example.com"}),
-            database_name=name,
-        )
-
-    monkeypatch.setattr(r, "_delete_data_vectors", delayed_vectors)
-    monkeypatch.setattr(service, "is_vault_configured", lambda: False)
-    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
-    monkeypatch.setattr(service, "trigger_reset", lambda _: calls.append("queued"))
-    try:
-        with ThreadPoolExecutor(max_workers=3) as workers:
-            deletion = workers.submit(service.delete_connection, name)
-            try:
-                assert cleaning.wait(10), "deletion did not reach vector cleanup"
-                # Other sessions still see the old registration. Create refuses
-                # it rather than treating the not-yet-committed delete as free.
-                assert service._database_already_connected(name)
-                with pytest.raises(ValueError, match="already exists"):
-                    service.create_connection(connection=connection)
-                if not fail_vectors:
-                    duplicate = workers.submit(service.delete_connection, name)
-                    successor = workers.submit(replace_registration)
-                    assert replacing.wait(10)
-                    # Even an upsert whose earlier connected-name check raced
-                    # deletion must wait for the row lock and cleanup commit.
-                    from concurrent.futures import TimeoutError
-
-                    with pytest.raises(TimeoutError):
-                        successor.result(timeout=0.2)
-                    with pytest.raises(TimeoutError):
-                        duplicate.result(timeout=0.2)
-            finally:
-                release.set()
-            if fail_vectors:
-                with pytest.raises(RuntimeError, match="vector cleanup failed"):
-                    deletion.result(timeout=10)
-                row = store().query_read(
-                    select(s.catalog_database).where(s.catalog_database.c.name == name)
-                )[0]
-                assert row["id"] == original["id"]
-                assert row["connection"] == connection
-            else:
-                assert deletion.result(timeout=10) == {"database_name": name}
-                assert duplicate.result(timeout=10) is None
-                row = successor.result(timeout=10)
-                assert row["id"] != original["id"]
-                assert row["connection"]["host"] == "successor.example.com"
-                assert _exists(s.catalog_database, row["id"])
-            assert calls == []
-    finally:
-        release.set()
-        store().query_write(
-            s.catalog_database.delete().where(s.catalog_database.c.name == name)
-        )

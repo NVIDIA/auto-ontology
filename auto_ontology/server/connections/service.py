@@ -10,10 +10,7 @@ import json
 import logging
 from typing import Any
 
-from auto_ontology.connectors.connection_string_factory import (
-    _fabric_endpoint,
-    build_connection_string,
-)
+from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     create_connector,
@@ -30,10 +27,7 @@ from auto_ontology.dal.connections import (
     clear_connection,
     insert_connection,
     list_connections,
-    lock_connection_database,
 )
-from auto_ontology.dal.reset import delete_all_data
-from auto_ontology.dal.session import write_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -88,28 +82,6 @@ def _with_stored_secrets(
     return merged
 
 
-def _validate_fabric_destination(
-    connection: dict[str, Any], stored: dict[str, Any]
-) -> None:
-    """Keep a saved Fabric catalog and its credentials bound to its endpoint."""
-    stored_type = str(stored.get("type") or "").strip().lower()
-    incoming_type = str(connection.get("type") or "").strip().lower()
-    if "fabric" not in (stored_type, incoming_type):
-        return
-    if incoming_type != stored_type:
-        raise ValueError("A connection's type cannot be changed")
-    previous_host, previous_port = _fabric_endpoint(stored)
-    incoming_host, incoming_port = _fabric_endpoint(connection)
-    if (previous_host.lower(), previous_port) != (
-        incoming_host.lower(),
-        incoming_port,
-    ):
-        raise ValueError(
-            "A Fabric connection's host or port cannot be changed; "
-            "remove the old connection and its catalog before adding a new destination"
-        )
-
-
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     """Everything that decides *what* ingestion pulls in.
 
@@ -121,14 +93,6 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
     scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
-    if str(connection.get("type") or "").strip().lower() == "fabric":
-        # Enabling history on a saved connection must start collection, too.
-        history = str(connection.get("include_query_history")).strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-        scope.append(f"include_query_history={history}")
     return scope
 
 
@@ -194,7 +158,6 @@ def test_connection(
             raise LookupError(f"No connection found for database {replacing!r}")
         if database_name != replacing:
             raise ValueError("A connection's database name cannot be changed")
-        _validate_fabric_destination(connection, stored)
         connection = _with_stored_secrets(connection, stored)
 
     requested_schema = str(connection.get("schema") or "").strip()
@@ -289,10 +252,11 @@ def update_connection(
     ``database`` and ``type`` are the connection's identity — the catalog row is
     keyed by the name, and its ingested graph was built by that connector — so
     pointing the record at a different database or driver is a new connection,
-    not an edit. Credentials and ingestion options can change.
+    not an edit. Everything else, credentials included, can change.
 
-    Re-ingest when the ingestion scope changes. Fabric also keeps its endpoint
-    fixed: another workspace can expose a different database under the same name.
+    Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
+    hostname leaves the ingested graph correct, and re-ingesting it would be a
+    long, surprising side effect of saving a form.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
@@ -320,7 +284,6 @@ def update_connection(
         stored,
     )
     _validate_required_fields(updated)
-    _validate_fabric_destination(updated, stored)
 
     if is_vault_configured():
         write_secret(database_name, updated)
@@ -386,30 +349,9 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     Deleting the ingested graph stays the service's job and stays best-effort.
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
-
-    Fabric instead finishes cleanup synchronously while holding its catalog
-    registration lock, so a delayed reset cannot remove a replacement.
     """
-    stored = _stored_connection(database_name)
-    if stored is None:
+    if _stored_connection(database_name) is None:
         return None
-
-    if str(stored.get("type") or "").strip().lower() == "fabric":
-        # Keep the registration visible to other sessions until both the row
-        # and vector cleanup finish. The row lock also blocks an upsert that
-        # raced the connected-name check. Never enqueue a name-only reset that
-        # could later delete a successor. A failure rolls back the catalog;
-        # vectors are non-transactional, so retry cleanup before reusing it.
-        with write_transaction():
-            if not lock_connection_database(database_name):
-                return None
-            if _stored_connection(database_name) != stored:
-                raise ValueError("Connection changed during deletion; reload and retry")
-            delete_all_data(database_name=database_name)
-            if is_vault_configured():
-                delete_secrets(database_name)
-        _refresh_connection_caches()
-        return {"database_name": database_name}
 
     # Vault first: `list_connections` prefers a secret over the row, so failing
     # after the row is cleared would resurrect the connection, while failing

@@ -6752,7 +6752,7 @@
     },
     "/api/connections/{database_name}": {
       "delete": {
-        "description": "Remove a connection, echoing the database name it tore down.\n\n404 when no connection carries that ``database_name``. For Fabric, cleanup\ncompletes synchronously before the registration lock is released; no\nbackground reset is queued. Stop ingestion writers before deleting it.\nOther connectors detach synchronously and hand data cleanup to the ingestion\nservice as best-effort work: their 200 confirms detachment, not cleanup.",
+        "description": "Remove a connection, echoing the database name it tore down.\n\n404 when no connection carries that ``database_name``. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone, not that its graph is.",
         "operationId": "delete_connection_api_connections__database_name__delete",
         "parameters": [
           {

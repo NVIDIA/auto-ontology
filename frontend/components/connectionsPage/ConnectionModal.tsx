@@ -158,15 +158,8 @@ export const ConnectionModal = ({
 	}, [connection]);
 
 	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(
-		() =>
-			editing
-				? new Set<ConnectionFieldKey>(
-						connectionType === ConnectionType.FABRIC
-							? ['database', 'host', 'port']
-							: ['database'],
-					)
-				: new Set(),
-		[editing, connectionType],
+		() => (editing ? new Set<ConnectionFieldKey>(['database']) : new Set()),
+		[editing],
 	);
 
 	const supportsSchemaSelection = SCHEMA_SELECTION_TYPES.has(connectionType);

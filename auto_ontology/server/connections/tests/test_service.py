@@ -456,13 +456,10 @@ def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> N
     assert updated["password"] == "secret"
 
 
-@pytest.mark.parametrize("connection_type", ["fabric", "FABRIC", " Fabric "])
-def test_update_fabric_query_history_reingests_only_when_the_flag_changes(
-    connection_type: str,
-) -> None:
+def test_update_fabric_query_history_does_not_trigger_ingestion() -> None:
     for previous, enabled, expected_calls in [
-        (None, True, 1),
-        (True, False, 1),
+        (None, True, 0),
+        (True, False, 0),
         (None, False, 0),
         (True, "true", 0),
     ]:
@@ -472,7 +469,6 @@ def test_update_fabric_query_history_reingests_only_when_the_flag_changes(
                 "_stored_connection",
                 return_value={
                     **_fabric_connection(),
-                    "type": connection_type,
                     "include_query_history": previous,
                 },
             ),
@@ -485,7 +481,6 @@ def test_update_fabric_query_history_reingests_only_when_the_flag_changes(
                 database_name="database",
                 connection={
                     **_fabric_connection(),
-                    "type": connection_type,
                     "include_query_history": enabled,
                 },
             )
@@ -527,80 +522,3 @@ def test_fabric_endpoint_injection_is_rejected_before_any_write(
     write_secret.assert_not_called()
     refresh.assert_not_called()
     trigger_ingest.assert_not_called()
-
-
-@pytest.mark.parametrize("operation", ["update", "test"])
-@pytest.mark.parametrize("password", ["", "new-secret"])
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"host": "other.datawarehouse.fabric.microsoft.com"},
-        {"port": "1444"},
-        {"type": "postgres"},
-    ],
-)
-def test_saved_fabric_destination_cannot_change(
-    operation: str, password: str, change: dict[str, str]
-) -> None:
-    connection = {**_fabric_connection(), "password": password, **change}
-    with (
-        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
-        patch.object(service, "insert_connection") as insert,
-        patch.object(service, "write_secret") as secret,
-        patch.object(service, "create_connector") as connector,
-        patch.object(
-            service, "_with_stored_secrets", wraps=service._with_stored_secrets
-        ) as reuse,
-        patch.object(service, "_refresh_connection_caches") as refresh,
-        patch.object(service, "trigger_ingest") as ingest,
-    ):
-        with pytest.raises(ValueError, match="cannot be changed"):
-            if operation == "update":
-                service.update_connection(
-                    database_name="database", connection=connection
-                )
-            else:
-                service.test_connection(connection, replacing="database")
-
-    insert.assert_not_called()
-    secret.assert_not_called()
-    connector.assert_not_called()
-    refresh.assert_not_called()
-    ingest.assert_not_called()
-    if operation == "test":
-        reuse.assert_not_called()
-
-
-@pytest.mark.parametrize("operation", ["update", "test"])
-@pytest.mark.parametrize(
-    "host,port",
-    [
-        ("ABC.datawarehouse.fabric.microsoft.com", "1433"),
-        ("tcp:abc.datawarehouse.fabric.microsoft.com,1433", ""),
-        ("https://abc.datawarehouse.fabric.microsoft.com:1433/path", ""),
-    ],
-)
-def test_saved_fabric_destination_allows_equivalent_endpoints(
-    operation: str, host: str, port: str
-) -> None:
-    connection = {**_fabric_connection(), "host": host, "port": port, "password": ""}
-    with (
-        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
-        patch.object(service, "is_vault_configured", return_value=False),
-        patch.object(service, "insert_connection") as insert,
-        patch.object(service, "create_connector") as connector,
-        patch.object(service, "_refresh_connection_caches"),
-        patch.object(service, "trigger_ingest") as ingest,
-    ):
-        if operation == "update":
-            service.update_connection(database_name="database", connection=connection)
-            assert (
-                json.loads(insert.call_args.kwargs["connection"])["password"]
-                == "secret"
-            )
-            ingest.assert_not_called()
-        else:
-            service.test_connection(connection, replacing="database")
-            assert "secret@" in connector.call_args.args[0]
-            connector.return_value.get_schemas.assert_called_once()
-            connector.return_value.close.assert_called_once()

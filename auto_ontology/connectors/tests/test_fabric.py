@@ -1462,3 +1462,156 @@ def test_live_fabric_connector_end_to_end() -> None:
             database.execute("CREATE TABLE dbo.auto_ontology_probe (a INT)")
     finally:
         database.close()
+
+
+@pytest.mark.parametrize("operator", ["UNION ALL", "INTERSECT", "EXCEPT"])
+def test_limit_on_set_node_moves_order_and_offset_together(operator: str) -> None:
+    sql = f"SELECT 1 AS a {operator} (SELECT 2) ORDER BY a LIMIT 1 OFFSET 1"
+    rewritten = prepare_read_only(sql)
+    assert rewritten.endswith("ORDER BY [a] OFFSET 1 ROWS FETCH FIRST 1 ROWS ONLY")
+    assert rewritten.count("OFFSET") == 1
+    assert rewritten.index("OFFSET") > rewritten.index("AS _ao_set1")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ? AS a FROM t LIMIT 0 OFFSET ?",
+        "SELECT ? AS a UNION ALL SELECT 2 ORDER BY a LIMIT 0 OFFSET ?",
+        "SELECT ? AS a UNION ALL (SELECT 2) ORDER BY a LIMIT 0 OFFSET ?",
+    ],
+)
+def test_zero_limit_with_offset_returns_top_zero_and_keeps_projection_binding(
+    sql: str,
+) -> None:
+    rewritten, values = prepare_statement(sql, [42, 2])
+    assert "TOP 0" in rewritten
+    assert "OFFSET" not in rewritten
+    assert "FETCH" not in rewritten
+    assert values == [42]
+    assert rewritten.count("?") == 1
+
+
+def test_double_disconnect_discards_both_connections_without_a_third_attempt(
+    driver: FakeDriver,
+) -> None:
+    driver.respond = _answer({"SELECT": FakeError("08S01", "link lost")})
+    database = FabricDatabase(URL)
+    with pytest.raises(FakeError, match="link lost"):
+        database.execute("SELECT 1")
+    assert len(driver.connections) == 2
+    assert all(connection.closed for connection in driver.connections)
+    assert database._connection is None
+    driver.respond = lambda _: (["value"], [(1,)])
+    database.execute("SELECT 1")
+    assert len(driver.connections) == 3
+    assert not driver.connections[-1].closed
+
+
+@pytest.mark.parametrize("login_fails", [False, True])
+def test_close_releases_token_credential_even_after_login_failure(
+    driver: FakeDriver, monkeypatch: MonkeyPatch, login_fails: bool
+) -> None:
+    closed: list[bool] = []
+
+    class Credential:
+        def __init__(self, **_kwargs: str) -> None:
+            pass
+
+        def get_token(self, _scope: str) -> SimpleNamespace:
+            return SimpleNamespace(token="tok")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    identity = SimpleNamespace(ClientSecretCredential=Credential)
+    monkeypatch.setitem(sys.modules, "azure", SimpleNamespace(identity=identity))
+    monkeypatch.setitem(sys.modules, "azure.identity", identity)
+    if login_fails:
+
+        def fail(*_args: Any, **_kwargs: Any) -> None:
+            raise FakeError("28000", "login failed")
+
+        monkeypatch.setattr(driver.module, "connect", fail)
+    database = FabricDatabase(f"fabric://client:secret@{HOST}/db?tenant_id=tenant")
+    try:
+        if login_fails:
+            with pytest.raises(FakeError, match="login failed"):
+                database.ping()
+        else:
+            database.ping()
+    finally:
+        database.close()
+    database.close()
+    assert closed == [True]
+    assert database._credential is None
+
+
+@pytest.mark.parametrize("disconnect_after,reconnect_after", [(2, 1), (5, 0), (2, 4)])
+def test_retry_uses_remaining_timeout_budget(
+    driver: FakeDriver,
+    monkeypatch: MonkeyPatch,
+    disconnect_after: int,
+    reconnect_after: int,
+) -> None:
+    now = [0.0]
+    monkeypatch.setattr(
+        "auto_ontology.connectors.fabric.time.monotonic", lambda: now[0]
+    )
+    connect = driver.connect
+
+    def delayed_connect(connection_string: str, **kwargs: Any) -> FakeConnection:
+        if driver.connections:
+            now[0] += reconnect_after
+        return connect(connection_string, **kwargs)
+
+    def respond(_sql: str) -> Result:
+        if len(driver.executed) == 1:
+            now[0] += disconnect_after
+            raise FakeError("08S01", "Connection lost")
+        return (["value"], [(1,)])
+
+    driver.module.connect = delayed_connect
+    driver.respond = respond
+    database = FabricDatabase(URL)
+    if disconnect_after + reconnect_after >= 5:
+        with pytest.raises(StatementTimeout) as caught:
+            database.execute("SELECT 1 AS value", timeout_s=5)
+        assert caught.value.timeout_s == 5
+        assert caught.value.elapsed_s == disconnect_after + reconnect_after
+        assert len(driver.executed) == 1
+        assert len(driver.connections) == (1 if disconnect_after >= 5 else 2)
+    else:
+        assert database.execute("SELECT 1 AS value", timeout_s=5).iloc[0, 0] == 1
+        assert [cap for _, _, cap in driver.executed] == [5, 2]
+
+
+@pytest.mark.parametrize("reset", ["close", "disconnect"])
+def test_schema_allowlist_is_cached_until_connection_reset(
+    driver: FakeDriver,
+    reset: str,
+) -> None:
+    driver.respond = _tables_in("Sales", "sales")
+    database = FabricDatabase(URL, schemas=["Sales"])
+    for _ in range(2):
+        assert database.get_tables()["table_schema"].tolist() == ["Sales"]
+    assert sum(SCHEMA_LIST in sql for sql, _, _ in driver.executed) == 1
+
+    if reset == "close":
+        database.close()
+    else:
+        answer = _tables_in("sales")
+        dropped = False
+
+        def respond(sql: str) -> Result:
+            nonlocal dropped
+            if not dropped:
+                dropped = True
+                raise FakeError("08S01", "Connection lost")
+            return answer(sql)
+
+        driver.respond = respond
+    if reset == "close":
+        driver.respond = _tables_in("sales")
+    assert database.get_tables()["table_schema"].tolist() == ["sales"]
+    assert sum(SCHEMA_LIST in sql for sql, _, _ in driver.executed) == 2

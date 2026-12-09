@@ -514,16 +514,19 @@ def _cap_set_operations(tree: exp.Expression) -> exp.Expression:
     wrapped = 0
     for node in reversed(list(tree.find_all(exp.SetOperation))):
         arm = node.expression
-        if not isinstance(arm, exp.Select) or not _from_limit(arm.args.get("limit")):
+        owner = node if _from_limit(node.args.get("limit")) else arm
+        if not isinstance(owner, (exp.Select, exp.SetOperation)) or not _from_limit(
+            owner.args.get("limit")
+        ):
             continue
         names = _set_output_names(node)
-        limit = arm.args["limit"].pop()
+        limit = owner.args["limit"].pop()
         # The parser puts ORDER BY on the last arm but OFFSET on the set
         # operation; both belong to the whole result, as the LIMIT does.
-        offset = node.args.get("offset") or arm.args.get("offset")
+        offset = node.args.get("offset") or owner.args.get("offset")
         if offset is not None:
             offset.pop()
-        order = arm.args.get("order")
+        order = owner.args.get("order")
         if order is not None:
             order.pop()
             # The outer query sees only the derived table's columns.
@@ -614,6 +617,23 @@ def prepare_statement(
     rewritten = _cap_set_operations(
         sqlglot.parse_one(_tag_limits(text, dialect), read=dialect)
     )
+    unused_offsets: set[int] = set()
+    for query in rewritten.find_all(exp.Query):
+        limit = query.args.get("limit")
+        offset = query.args.get("offset")
+        if (
+            _from_limit(limit)
+            and isinstance(limit.expression, exp.Literal)
+            and not limit.expression.is_string
+            and limit.expression.this == "0"
+            and offset is not None
+        ):
+            # FETCH 0 is invalid in T-SQL. TOP 0 preserves the projection and
+            # returns no rows, so an offset (and its bindings) is unnecessary.
+            if has_placeholders:
+                _, removed = _unmark_placeholders(offset.sql(dialect=dialect), dialect)
+                unused_offsets.update(removed)
+            query.set("offset", None)
     _untag_limits(rewritten)
     rendered = rewritten.sql(dialect=dialect)
     if not has_placeholders:
@@ -621,7 +641,7 @@ def prepare_statement(
     statement, order = _unmark_placeholders(rendered, dialect)
     if parameters is None:
         return statement, None
-    if sorted(set(order)) != list(range(len(parameters))):
+    if sorted(set(order) | unused_offsets) != list(range(len(parameters))):
         raise ReadOnlyViolation(
             f"Fabric connector got {len(parameters)} parameters for a query with "
             f"{len(set(order))} '?' placeholders"
@@ -695,6 +715,7 @@ class FabricDatabase(SQLDatabase):
         self._lock = threading.RLock()
         self._connection: Any = None
         self._credential: Any = None
+        self._resolved_schemas: frozenset[str] | None = None
         self._denied_reads: set[str] = set()
 
     # ------------------------------------------------------------------
@@ -736,6 +757,7 @@ class FabricDatabase(SQLDatabase):
         return connection
 
     def _reset_connection(self) -> None:
+        self._resolved_schemas = None
         if self._connection is not None:
             try:
                 self._connection.close()
@@ -813,11 +835,14 @@ class FabricDatabase(SQLDatabase):
                 nothing was sent.
             StatementTimeout: the statement outlived *timeout_s*.
         """
+        started = time.monotonic()
         statement, parameters = prepare_statement(sql, parameters, self.dialect)
         pyodbc = _import_pyodbc()
         with self._lock:
             try:
-                return self._run_capped(pyodbc, statement, parameters, timeout_s)
+                return self._run_capped(
+                    pyodbc, statement, parameters, timeout_s, started
+                )
             except pyodbc.Error as exc:
                 if _sqlstate(exc) not in _CONNECTION_LOST_SQLSTATES:
                     raise
@@ -827,7 +852,14 @@ class FabricDatabase(SQLDatabase):
                     _sqlstate(exc),
                 )
                 self._reset_connection()
-            return self._run_capped(pyodbc, statement, parameters, timeout_s)
+            try:
+                return self._run_capped(
+                    pyodbc, statement, parameters, timeout_s, started
+                )
+            except pyodbc.Error as exc:
+                if _sqlstate(exc) in _CONNECTION_LOST_SQLSTATES:
+                    self._reset_connection()
+                raise
 
     def _run_capped(
         self,
@@ -835,17 +867,23 @@ class FabricDatabase(SQLDatabase):
         sql: str,
         parameters: Optional[list],
         timeout_s: float | None,
+        started: float,
     ) -> pd.DataFrame:
         """:meth:`_run`, with the driver's query timeout raised as StatementTimeout.
 
         The connection is opened first and outside that mapping: a login that
         times out reports the same HYT00, and it is not the statement's cap.
         """
+        deadline = None if timeout_s is None else started + timeout_s
+        if deadline is not None and time.monotonic() >= deadline:
+            raise StatementTimeout.since(timeout_s, started)
         if self._connection is None:
             self._connection = self._open()
-        started = time.monotonic()
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise StatementTimeout.since(timeout_s, started)
         try:
-            return self._run(sql, parameters, timeout_s)
+            return self._run(sql, parameters, remaining)
         except pyodbc.Error as exc:
             if timeout_s is not None and _sqlstate(exc) in _TIMEOUT_SQLSTATES:
                 raise StatementTimeout.since(timeout_s, started) from exc
@@ -866,9 +904,12 @@ class FabricDatabase(SQLDatabase):
         if frame.empty:
             return pd.DataFrame(columns=columns)
         if self._schema_allowlist:
-            allowed = _resolve_schema_allowlist(
-                self._schema_allowlist, self.get_schemas()
-            )
+            with self._lock:
+                if self._resolved_schemas is None:
+                    self._resolved_schemas = _resolve_schema_allowlist(
+                        self._schema_allowlist, self.get_schemas()
+                    )
+                allowed = self._resolved_schemas
             keep = frame["table_schema"].astype(str).isin(allowed)
             frame = frame.loc[keep].reset_index(drop=True)
         return frame[columns]
@@ -1097,3 +1138,9 @@ class FabricDatabase(SQLDatabase):
     def close(self) -> None:
         with self._lock:
             self._reset_connection()
+            credential, self._credential = self._credential, None
+            if credential is not None:
+                try:
+                    credential.close()
+                except Exception:
+                    logger.debug("Failed to close Fabric credential", exc_info=True)
