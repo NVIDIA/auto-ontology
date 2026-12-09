@@ -126,7 +126,7 @@ export const FileUpload = ({
 							}}
 							aria-label="Remove selected file"
 						>
-							<Icon name={IconName.CloseX} className="h-6 w-6" />
+							<Icon name={IconName.Trash} className="h-6 w-6" />
 						</Button>
 					</div>
 				) : (
