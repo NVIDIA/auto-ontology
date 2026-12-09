@@ -89,11 +89,18 @@ def record_column_review(attr_id: str) -> None:
             set_={"incompatible": False, "reviewed_at": func.now()},
         )
     )
+    # Lock the columns as their types are read and until certification commits.
+    # Otherwise a refresh can retype a column and scan for drift while this
+    # binding is still invisible. Lock only the owning columns, in id order.
+    owning_columns = (
+        _owning_columns()
+        .where(_owner.c.attribute_id == attr_id)
+        .order_by(_column.c.id)
+        .with_for_update(read=True, of=_column)
+    )
     rows = store().query_write(
         insert(_binding)
-        .from_select(
-            list(_BINDING), _owning_columns().where(_owner.c.attribute_id == attr_id)
-        )
+        .from_select(list(_BINDING), owning_columns)
         .returning(_binding.c.attribute_id)
     )
     if not rows:

@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import Queue
 from uuid import uuid4
 
 import pytest
@@ -24,6 +27,7 @@ from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.column_attribute_reviews import (
     effective_certified,
     mark_column_reviews_of_attributes,
+    mark_incompatible_column_reviews,
     review_status,
     with_review,
 )
@@ -207,6 +211,52 @@ def test_a_retype_flags_the_review_until_recertified(world: ColumnWorld) -> None
     assert row["review_status"] == "current"
     assert _review(attr_id)["incompatible"] is False
     assert _status(attr_id) == "current"
+
+
+def test_a_concurrent_retype_waits_for_certification_and_flags_it(
+    world: ColumnWorld,
+) -> None:
+    attr_id = world.attribute("amount")
+    database_name = world.source.database_name
+    column_id = catalog.column_property(database_name, "orders", "amount", "id")
+    refresh_pid: Queue[int] = Queue()
+
+    def retype_and_scan() -> list[str]:
+        with write_transaction():
+            store().query_write("SET LOCAL statement_timeout = '10s'")
+            refresh_pid.put(
+                store().query_read("SELECT pg_backend_pid() AS pid")[0]["pid"]
+            )
+            store().query_write(
+                s.catalog_column.update()
+                .where(s.catalog_column.c.id == column_id)
+                .values(data_type="TEXT")
+            )
+        return mark_incompatible_column_reviews(database_name)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with write_transaction():
+            world.certify(attr_id)
+            cert_pid = store().query_read("SELECT pg_backend_pid() AS pid")[0]["pid"]
+            refresh = pool.submit(retype_and_scan)
+            pid = refresh_pid.get(timeout=5)
+            deadline = time.monotonic() + 5
+            # Keep certification uncommitted until the refresh either blocks on
+            # it or finishes its scan without seeing the review.
+            while not refresh.done():
+                if store().query_read(
+                    "SELECT :cert_pid = ANY(pg_blocking_pids(:pid)) AS blocked",
+                    {"cert_pid": cert_pid, "pid": pid},
+                )[0]["blocked"]:
+                    break
+                if time.monotonic() >= deadline:
+                    pytest.fail(
+                        "the refresh neither finished nor waited for certification"
+                    )
+                time.sleep(0.02)
+
+        assert refresh.result(timeout=5) == [attr_id]
+    assert _status(attr_id) == "incompatible"
 
 
 def test_a_rename_flags_the_review_and_refuses_recertifying(
