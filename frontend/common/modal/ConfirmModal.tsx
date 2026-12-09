@@ -39,7 +39,7 @@ export const ConfirmModal = ({
 	confirming = false,
 	error = null,
 	tone = 'danger',
-	icon = IconName.Trash,
+	icon: iconProp,
 	className = 'w-[413px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!',
 }: ConfirmModalProps) => {
 	const cancelRef = useRef<HTMLButtonElement>(null);
@@ -48,7 +48,9 @@ export const ConfirmModal = ({
 		if (open) cancelRef.current?.focus();
 	}, [open]);
 
-	const showTrash = tone === 'danger';
+	// A delete shows the trash; any other confirmation shows an icon only when it is given one.
+	const icon = iconProp ?? IconName.Trash;
+	const showTrash = tone === 'danger' || iconProp !== undefined;
 
 	return (
 		<Modal open={open} onClose={onCancel} className={className}>

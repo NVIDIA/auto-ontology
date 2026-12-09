@@ -458,7 +458,7 @@ export const ImportExportView = () => {
 					</>
 				}
 				confirmLabel="Import"
-				tone="danger"
+				tone="default"
 				icon={IconName.Upload}
 				onConfirm={handleConfirmImport}
 				onCancel={handleCancelImport}
