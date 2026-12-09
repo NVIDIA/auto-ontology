@@ -84,7 +84,9 @@ def test_detached_file_does_not_join_operator_databricks_fallback(
     ):
         removed.catalog_connection_name = removed.database_name
         removed.file_revision = "detached"
-        monkeypatch.setattr(registry, "get_connectors", lambda: [removed, configured])
+        monkeypatch.setattr(
+            registry, "get_connectors", lambda **kwargs: [removed, configured]
+        )
         result = registry.get_connectors_for_subject_token("fixture")
         assert [c.database_name for c in result] == ["orders", "operator"]
         assert (

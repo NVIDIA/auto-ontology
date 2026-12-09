@@ -419,21 +419,24 @@ def test_vault_save_during_last_transcript_deletion_preserves_its_connection(
     from auto_ontology.dal import connections
 
     upload = _ingested(scope)
+    changed = []
 
     def stale_lookup(name: str) -> bool:
         # A Vault-only writer can update the row while leaving its settings
         # SQL NULL. Only the changed row version distinguishes the new owner.
-        changed = store().query_write(
-            s.catalog_database.update()
-            .where(s.catalog_database.c.name == name)
-            .values(connection=null())
-            .returning(s.catalog_database.c.connection.is_(None).label("sql_null"))
+        changed.extend(
+            store().query_write(
+                s.catalog_database.update()
+                .where(s.catalog_database.c.name == name)
+                .values(connection=null())
+                .returning(s.catalog_database.c.connection.is_(None).label("sql_null"))
+            )
         )
-        assert changed == [{"sql_null": True}]
         return False
 
     monkeypatch.setattr(dal, "has_secret", stale_lookup)
     assert not _delete(upload["id"]).scope_removed
+    assert changed == [{"sql_null": True}]
     assert connections.connection_removal_state(scope) == "present"
 
 

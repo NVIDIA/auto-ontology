@@ -336,7 +336,7 @@ def test_chat_resolves_databricks_credentials_from_current_settings(
         "password": "test-credential",
     }
     warmed = registry.create_connector(build_connection_string(settings))
-    monkeypatch.setattr(registry, "get_connectors", lambda: [warmed])
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: [warmed])
     current = [dict(settings, sso_federation=True)]
     monkeypatch.setattr(connections, "list_connections", lambda: current)
     monkeypatch.setattr(
@@ -386,7 +386,13 @@ def test_unavailable_settings_preserve_caller_specific_query_authority(
 
     monkeypatch.setattr(connections, "list_connections", unavailable)
     cached = [warmed]
-    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+
+    def select_cached(*, target_db: str, include_managed_files: bool):
+        return [
+            c for c in cached if not target_db or c.database_name.lower() == target_db
+        ]
+
+    monkeypatch.setattr(registry, "get_connectors", select_cached)
     try:
         for name in ("ORDERS", "inventory"):
             path = tmp_path / f"{name}.sqlite"

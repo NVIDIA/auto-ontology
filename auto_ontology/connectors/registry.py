@@ -91,9 +91,16 @@ class _CachedSource:
     retry_at: float = 0.0
     delay: float = 1.0
 
-    def open(self, *, include_managed_files: bool) -> SQLDatabase | None:
-        if not include_managed_files and _managed_file_url(self.spec.url):
-            return None
+    def selected(self, include_managed_files: bool, target: str) -> bool:
+        if not _managed_file_url(self.spec.url):
+            return True
+        # Operator aliases have no catalog name until the driver resolves them.
+        name = self.spec.catalog_name
+        return include_managed_files and (
+            not target or not name or name.lower() == target
+        )
+
+    def open(self) -> SQLDatabase | None:
         if self.connector is None and monotonic() >= self.retry_at:
             url, schemas, table_filter, revision, catalog_name = self.spec
             try:
@@ -293,18 +300,14 @@ def get_connectors_for_subject_token(
     )
     from auto_ontology.dal.connections import list_connections
 
-    target = target_db.strip().casefold() if target_db else ""
-    cached = (
-        get_connectors()
-        if include_managed_files
-        else get_connectors(include_managed_files=False, target_db=target)
+    target = target_db.strip().lower() if target_db else ""
+    cached = get_connectors(
+        include_managed_files=include_managed_files, target_db=target
     )
     databricks_names = {
-        c.database_name.casefold() for c in cached if isinstance(c, DatabricksDatabase)
+        c.database_name.lower() for c in cached if isinstance(c, DatabricksDatabase)
     }
-    if target:
-        cached = [c for c in cached if c.database_name.casefold() == target]
-    elif subject_token is None and not databricks_names:
+    if not target and subject_token is None and not databricks_names:
         return cached
 
     # Bind the Databricks authority and credentials to one settings read after
@@ -341,7 +344,7 @@ def get_connectors_for_subject_token(
             # caller's bearer in a deployment using Databricks federation.
             token = exchange_subject_token(str(conn.get("host") or ""), subject_token)
             conn = {**conn, "access_token_override": token}
-        if target and str(conn.get("database") or "").strip().casefold() != target:
+        if target and str(conn.get("database") or "").strip().lower() != target:
             continue
         if federated and subject_token is None:
             raise DatabricksOAuthError(
@@ -362,13 +365,13 @@ def get_connectors_for_subject_token(
         for url in configured_connection_strings():
             if url.partition(":")[0].lower().split("+", 1)[0] != "databricks":
                 continue
-            if target and unquote(urlparse(url).path.lstrip("/")).casefold() != target:
+            if target and unquote(urlparse(url).path.lstrip("/")).lower() != target:
                 continue
             loaded.append(create_connector(url))
     saved_files = {
         (conn.get("database"), conn.get("_file_revision"))
         for conn in connections
-        if is_file_database(conn.get("type"))
+        if is_file_database(conn.get("type")) and not conn.get("file_ingest_pending")
     }
     loaded.extend(
         c
@@ -403,6 +406,8 @@ def _published_source(
     if not isinstance(revision, str):
         # The catalog owns this name even when loading its settings failed and
         # the connection cache contains an operator-configured fallback.
+        if connector.catalog_connection_name is not None:
+            return connector.catalog_connection_name not in revisions
         return connector.database_name.casefold() not in saved_names
     if revisions.get(connector.database_name) != (revision, revision):
         return False
@@ -439,9 +444,11 @@ def get_connectors(
     """
     from auto_ontology.dal.connections import file_ingestion_revisions
 
-    target = target_db.strip().casefold() if target_db else ""
+    target = target_db.strip().lower() if target_db else ""
     with _cache_lock:
-        connectors = _load_connectors(include_managed_files=include_managed_files)
+        connectors = _load_connectors(
+            include_managed_files=include_managed_files, target=target
+        )
         # Revisions are generated UUIDs. Compare the complete set of cached
         # sources, including files which could not yet be opened and the empty
         # cache on a replica where the first file has just been added.
@@ -459,7 +466,7 @@ def get_connectors(
                 for c in connectors
                 if not isinstance(getattr(c, "file_revision", None), str)
                 and not isinstance(getattr(c, "shared_file", None), SharedFile)
-                and (not target or c.database_name.casefold() == target)
+                and (not target or c.database_name.lower() == target)
             ]
         if cached != {saved for saved, _ in revisions.values()} or any(
             _shared_source_changed(c) for c in connectors
@@ -467,13 +474,13 @@ def get_connectors(
             # Release this lookup's references before opening replacements.
             del connectors
             connectors = _load_connectors(
-                refresh=True, include_managed_files=include_managed_files
+                refresh=True, include_managed_files=include_managed_files, target=target
             )
         saved_names = {name.casefold() for name in revisions}
         published = [
             c
             for c in connectors
-            if (not target or c.database_name.casefold() == target)
+            if (not target or c.database_name.lower() == target)
             and _published_source(c, revisions, saved_names)
         ]
         if not include_managed_files:
@@ -490,7 +497,7 @@ def get_connectors(
                 # independent connector can be selected without resolving them.
                 if (
                     not target
-                    or (spec.catalog_name or "").casefold() == target
+                    or (spec.catalog_name or "").lower() == target
                     or (not spec.catalog_name and not published)
                 ):
                     raise PermissionError(
@@ -611,14 +618,14 @@ def _reusable_source(entry: _CachedSource) -> bool:
 
 
 def _load_connectors(
-    *, refresh: bool = False, include_managed_files: bool = True
+    *, refresh: bool = False, include_managed_files: bool = True, target: str = ""
 ) -> list[SQLDatabase]:
     global _connectors
     if _connectors is None or refresh:
         previous = {
             entry.spec: entry
             for entry in (_connectors or ())
-            if (not include_managed_files and _managed_file_url(entry.spec.url))
+            if not entry.selected(include_managed_files, target)
             or _reusable_source(entry)
         }
         # If a refreshed configuration fails to open, retry it on the next
@@ -635,12 +642,17 @@ def _load_connectors(
                 "or create a connection in Settings → Connections."
             )
             return []
-        loaded = [
-            connector
-            for entry in entries
-            if (connector := entry.open(include_managed_files=include_managed_files))
-            is not None
-        ]
+        del previous
+    else:
+        entries = _connectors
+
+    loaded = [
+        connector
+        for entry in entries
+        if entry.selected(include_managed_files, target)
+        and (connector := entry.open()) is not None
+    ]
+    if _connectors is None:
         _connectors = entries
         seen_names: set[str] = set()
         for connector in loaded:
@@ -653,10 +665,4 @@ def _load_connectors(
                     name,
                 )
             seen_names.add(name)
-        return loaded
-    return [
-        connector
-        for entry in _connectors
-        if (connector := entry.open(include_managed_files=include_managed_files))
-        is not None
-    ]
+    return loaded

@@ -4,6 +4,7 @@
 
 """Tests for the prewarmed chat worker's request loop."""
 
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -37,8 +38,10 @@ def _run_loop(
     evidence: str | None = None,
     target_db: str | None = None,
     file_access: bool = False,
+    stream: Callable[[dict], Iterator[dict]] | None = None,
+    asks: int = 1,
 ) -> dict:
-    """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
+    """Drive ASK messages through ``_worker_loop`` and return the agent payload it built.
 
     ``connector_batches`` is what successive ``get_connectors()`` calls return, so a
     worker that booted before the store was reachable can be simulated with ``[[], [...]]``.
@@ -88,7 +91,8 @@ def _run_loop(
         "auto_ontology.server.chat.settings_dal.fetch_custom_prompts", lambda: ""
     )
     monkeypatch.setattr(
-        "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
+        "auto_ontology.retrieval.text_to_sql.main.stream_agent_response",
+        stream or fake_stream,
     )
 
     in_q = _FakeQueue(
@@ -97,6 +101,7 @@ def _run_loop(
                 worker_module._MSG_ASK,
                 ("q", None, target_db, None, [], evidence, file_access),
             )
+            for _ in range(asks)
         ]
     )
     worker_module._worker_loop(in_q, _FakeQueue())
@@ -379,16 +384,94 @@ def test_snapshot_requires_a_chat_grant_at_worker_selection(
         database.execute("CREATE TABLE inventory (quantity INTEGER)")
         database.commit()
     with create_connector(f"{kind}+file:///{filename}") as snapshot:
+        from unittest.mock import Mock
+
+        resolve = Mock(return_value=[snapshot])
         monkeypatch.setattr(
             "auto_ontology.connectors.registry.get_connectors_for_subject_token",
-            lambda *args, **kwargs: [snapshot],
+            resolve,
         )
         for target in ("inventory", None):
             caplog.clear()
             assert _run_loop(monkeypatch, [[]], target_db=target) == {}
+            resolve.assert_called_once_with(
+                None, target_db=target, include_managed_files=False
+            )
+            resolve.reset_mock()
             assert (
                 "Query managed database files through the authenticated chat API"
                 in caplog.text
             )
             payload = _run_loop(monkeypatch, [[]], target_db=target, file_access=True)
             assert payload["connectors"] == [snapshot]
+            resolve.assert_called_once_with(
+                None, target_db=target, include_managed_files=True
+            )
+            resolve.reset_mock()
+
+
+def test_next_ask_opens_replacement_after_a_duckdb_stream(
+    monkeypatch: MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from contextlib import closing
+    import hashlib
+    import duckdb
+    from auto_ontology.connectors import registry
+    from auto_ontology.dal import connections
+
+    current, replacement = tmp_path / "orders.duckdb", tmp_path / "replacement.duckdb"
+    for path, value in ((current, 1), (replacement, 2)):
+        with closing(duckdb.connect(str(path))) as db:
+            db.execute("CREATE TABLE orders AS SELECT ? AS quantity", [value])
+    first = "first:" + hashlib.sha256(current.read_bytes()).hexdigest()
+    second = "second:" + hashlib.sha256(replacement.read_bytes()).hexdigest()
+    revision = first
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(
+        connections,
+        "list_connections",
+        lambda: [
+            {
+                "type": "duckdb",
+                "database": "orders",
+                "file_path": current.name,
+                "_file_revision": revision,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        connections,
+        "file_ingestion_revisions",
+        lambda: {"orders": (revision, revision)},
+    )
+    select = registry.get_connectors
+    monkeypatch.setattr(
+        registry,
+        "get_connectors_for_subject_token",
+        lambda _token, **kwargs: select(**kwargs),
+    )
+    quantities = []
+
+    def stream(payload: dict) -> Iterator[dict]:
+        nonlocal revision
+        (source,) = payload["connectors"]
+        quantities.append(int(source.execute("SELECT quantity FROM orders").iloc[0, 0]))
+        if revision == first:
+            replacement.replace(current)
+            revision = second
+        yield {"type": "answer"}
+
+    try:
+        _run_loop(
+            monkeypatch,
+            [[]],
+            file_access=True,
+            target_db="orders",
+            stream=stream,
+            asks=2,
+        )
+        assert quantities == [1, 2]
+    finally:
+        registry.invalidate_connectors_cache()

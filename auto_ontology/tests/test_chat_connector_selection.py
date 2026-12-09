@@ -161,21 +161,23 @@ def test_network_chat_and_worker_warmup_leave_snapshots_unopened(
     create = Mock(wraps=registry.create_connector)
     monkeypatch.setattr(registry, "create_connector", create)
 
-    def network_selection(target: str | None) -> list[str]:
+    def network_selection(target: str | None, *, granted: bool = False) -> list[str]:
         return [
             c.database_name
             for c in registry.get_connectors_for_subject_token(
                 None,
                 target_db=target,
-                include_managed_files=False,
+                include_managed_files=granted,
             )
         ]
 
     try:
         registry.warm_chat_connectors()
         assert network_selection(None) == ["sales"]  # The file is still pending.
+        assert network_selection("sales", granted=True) == ["sales"]
         revisions["inventory"] = (first, first)
         assert network_selection("sales") == ["sales"]
+        assert network_selection("sales", granted=True) == ["sales"]
         for target in ("inventory", None):
             with pytest.raises(PermissionError, match="authenticated chat API"):
                 network_selection(target)
@@ -187,6 +189,15 @@ def test_network_chat_and_worker_warmup_leave_snapshots_unopened(
             None, target_db="inventory"
         )
         assert published.file_revision == first
+        # A second Settings read can see the same revision return to pending.
+        snapshot["file_ingest_pending"] = True
+        assert (
+            registry.get_connectors_for_subject_token(None, target_db="inventory") == []
+        )
+        snapshot["file_ingest_pending"] = False
+        assert registry.get_connectors_for_subject_token(
+            None, target_db="inventory"
+        ) == [published]
         assert any(
             call.args[0].startswith(f"{kind}+file:") for call in create.call_args_list
         )
@@ -198,6 +209,62 @@ def test_network_chat_and_worker_warmup_leave_snapshots_unopened(
         revisions["inventory"] = (second, second)
         snapshot["_file_revision"] = second
         assert network_selection("sales") == ["sales"]
+        assert network_selection("sales", granted=True) == ["sales"]
         assert all(call.args[0] is not published for call in check.call_args_list)
+    finally:
+        registry.invalidate_connectors_cache()
+
+
+def test_target_keeps_saved_network_and_file_with_distinct_catalog_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "Straße.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE items (quantity INTEGER)")
+    revision = "published:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    network = {
+        "type": "databricks",
+        "database": "Strasse",
+        "host": "example.invalid",
+        "http_path": "/sql/warehouse",
+        "password": "fixture",
+    }
+    snapshot = {
+        "type": "sqlite",
+        "database": path.stem,
+        "file_path": path.name,
+        "_file_revision": revision,
+        "file_ingest_pending": False,
+    }
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(connections, "list_connections", lambda: [snapshot, network])
+    monkeypatch.setattr(
+        connections,
+        "file_ingestion_revisions",
+        lambda: {path.stem: (revision, revision)},
+    )
+    try:
+        sources = registry.get_connectors()
+        assert {source.database_name for source in sources} == {"Strasse", "Straße"}
+        assert [
+            source.database_name
+            for source in registry.get_connectors(
+                target_db="Strasse", include_managed_files=False
+            )
+        ] == ["Strasse"]
+        assert [
+            source.database_name
+            for source in registry.get_connectors_for_subject_token(
+                None, target_db="Straße"
+            )
+        ] == ["Straße"]
+        assert [
+            source.database_name
+            for source in registry.get_connectors_for_subject_token(
+                None, target_db="Strasse"
+            )
+        ] == ["Strasse"]
     finally:
         registry.invalidate_connectors_cache()

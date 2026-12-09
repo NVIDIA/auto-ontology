@@ -184,13 +184,19 @@ def _resolve_chat_target_db(target_db: str | None) -> str | None:
 
     requested = target_db.strip()
     databases = datasources_dal.fetch_databases(zone_ids=None)
+    folded_matches = []
     for database in databases:
         database_id = str(database.get("id") or "").strip()
         database_name = str(database.get("name") or "").strip()
         if database_name and (
-            requested == database_id or requested.casefold() == database_name.casefold()
+            requested == database_id or requested.lower() == database_name.lower()
         ):
             return database_name
+        if database_name and requested.casefold() == database_name.casefold():
+            folded_matches.append(database_name)
+    # Accept the broader Unicode spelling only when it identifies one source.
+    if len(folded_matches) == 1:
+        return folded_matches[0]
 
     raise HTTPException(
         status_code=422,

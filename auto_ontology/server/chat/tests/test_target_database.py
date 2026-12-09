@@ -17,7 +17,10 @@ def catalog_databases(monkeypatch: pytest.MonkeyPatch) -> None:
             {
                 "id": "42d62c22-b1c4-4ed7-8173-6aec9e2bd432",
                 "name": "wideworldimporters",
-            }
+            },
+            {"id": "file-id", "name": "Straße"},
+            {"id": "network-id", "name": "Strasse"},
+            {"id": "single-id", "name": "Fußball"},
         ],
     )
 
@@ -33,6 +36,13 @@ def test_resolves_database_name_case_insensitively(
     catalog_databases: None,
 ) -> None:
     assert router._resolve_chat_target_db("WIDEWORLDIMPORTERS") == "wideworldimporters"
+
+
+def test_distinct_catalog_names_remain_selectable(catalog_databases: None) -> None:
+    assert router._resolve_chat_target_db("STRASSE") == "Strasse"
+    assert router._resolve_chat_target_db("Straße") == "Straße"
+    assert router._resolve_chat_target_db("network-id") == "Strasse"
+    assert router._resolve_chat_target_db("FUSSBALL") == "Fußball"
 
 
 def test_rejects_unknown_target_database(catalog_databases: None) -> None:

@@ -196,6 +196,10 @@ def _worker_loop(
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # The registry owns idle handles. Drop this ask's references before
+            # signalling completion so the next ask can open a replaced DuckDB file.
+            ask_connectors = None
+            agent_payload = None
             try:
                 out_q.put((_TAG_DONE, None))
             except Exception:  # noqa: BLE001
