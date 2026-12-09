@@ -18,6 +18,14 @@ from psycopg_pool import ConnectionPool
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
+# Upper bound on the columns in one key: Postgres caps keys at INDEX_MAX_KEYS
+# (32 unless rebuilt). Key positions are produced with
+# ``generate_series(1, _KEY_POSITIONS)`` and an array subscript, because
+# ``CROSS JOIN LATERAL unnest(...)`` does not parse on Redshift, which reaches
+# this connector through the same wire protocol and catalog tables. A subscript
+# past the end of ``conkey`` is NULL, so the join drops it.
+_KEY_POSITIONS = 32
+
 
 def _fetch_frame(
     conn: psycopg.Connection, sql: str, parameters: Optional[list]
@@ -277,22 +285,24 @@ class PostgresDatabase(SQLDatabase):
         at all, and since a refresh resets every table's key before writing the
         ones it read, each refresh cleared them without an error.
 
-        ``conkey`` lists the key's columns in declared order, so its ordinality
-        is the column's position within the key.
+        ``conkey`` lists the key's columns in declared order, so the array
+        subscript is the column's position within the key. The subscript comes
+        from ``generate_series`` rather than ``unnest ... WITH ORDINALITY``
+        because ``CROSS JOIN LATERAL`` is a syntax error on Redshift, which this
+        connector also serves; see :data:`_KEY_POSITIONS`.
         """
-        return self.execute("""
+        return self.execute(f"""
             SELECT
                 ns.nspname          AS table_schema,
                 rel.relname         AS table_name,
                 col.attname         AS column_name,
-                key.ordinal_position AS ordinal_position
+                key.i               AS ordinal_position
             FROM pg_constraint con
-            CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY
-                AS key(attnum, ordinal_position)
+            CROSS JOIN generate_series(1, {_KEY_POSITIONS}) AS key(i)
             JOIN pg_class rel     ON rel.oid = con.conrelid
             JOIN pg_namespace ns  ON ns.oid = rel.relnamespace
             JOIN pg_attribute col ON col.attrelid = con.conrelid
-                                 AND col.attnum = key.attnum
+                                 AND col.attnum = con.conkey[key.i]
             WHERE con.contype = 'p'
               AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
             ORDER BY table_schema, table_name, ordinal_position
@@ -315,10 +325,12 @@ class PostgresDatabase(SQLDatabase):
           keys at all.
 
         ``conkey`` and ``confkey`` list the referencing and referenced columns
-        in declared order; ``unnest`` over both zips them by position. Foreign
+        in declared order; indexing both with the same subscript zips them by
+        position (``generate_series`` instead of ``LATERAL unnest`` for
+        Redshift, as in :meth:`get_pks`). Foreign
         keys whose tables are not catalogued are dropped later, in ``add_fks``.
         """
-        return self.execute("""
+        return self.execute(f"""
             SELECT
                 src_ns.nspname   AS table_schema,
                 src.relname      AS table_name,
@@ -327,16 +339,15 @@ class PostgresDatabase(SQLDatabase):
                 ref.relname      AS referenced_table,
                 ref_col.attname  AS referenced_column
             FROM pg_constraint con
-            CROSS JOIN LATERAL unnest(con.conkey, con.confkey)
-                AS key(src_attnum, ref_attnum)
+            CROSS JOIN generate_series(1, {_KEY_POSITIONS}) AS key(i)
             JOIN pg_class src         ON src.oid = con.conrelid
             JOIN pg_namespace src_ns  ON src_ns.oid = src.relnamespace
             JOIN pg_attribute src_col ON src_col.attrelid = con.conrelid
-                                     AND src_col.attnum = key.src_attnum
+                                     AND src_col.attnum = con.conkey[key.i]
             JOIN pg_class ref         ON ref.oid = con.confrelid
             JOIN pg_namespace ref_ns  ON ref_ns.oid = ref.relnamespace
             JOIN pg_attribute ref_col ON ref_col.attrelid = con.confrelid
-                                     AND ref_col.attnum = key.ref_attnum
+                                     AND ref_col.attnum = con.confkey[key.i]
             WHERE con.contype = 'f'
               AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
             ORDER BY table_schema, table_name, column_name,
