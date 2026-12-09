@@ -67,3 +67,22 @@ def test_each_named_id_with_every_database_it_has_a_vector_in(
 
 def test_no_ids_asks_nothing(vdb: PostgresVDB) -> None:
     assert vdb.stored_placements([]) == set()
+
+
+def test_lookups_are_chunked(vdb: PostgresVDB) -> None:
+    assert vdb.stored_placements(["t-shared", "t-only-b"], batch_size=1) == {
+        ("t-shared", "a"),
+        ("t-only-b", "b"),
+    }
+
+
+def test_a_placement_delete_leaves_the_id_s_other_databases(vdb: PostgresVDB) -> None:
+    """A NULL database is the ``""`` placement."""
+    deleted = vdb.delete_placements(
+        [("t-shared", "a"), ("t-none", ""), ("t-only-b", "a")]
+    )
+
+    assert deleted == 3
+    assert vdb.stored_placements(["t-shared", "t-only-b", "t-none"]) == {
+        ("t-only-b", "b")
+    }

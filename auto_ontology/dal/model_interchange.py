@@ -56,6 +56,7 @@ from auto_ontology.server.model_interchange.embed import (
     build_sql_attribute_semantic_row,
     build_table_data_row,
     build_term_semantic_rows,
+    embeddings_configured,
 )
 from auto_ontology.server.model_interchange.schemas import (
     AutoOntologyModelDocument,
@@ -1534,11 +1535,11 @@ def apply_import_model(
 
     if embed_buffer is not None:
         _queue_replacement_rows(embed_buffer)
-        if replace:
-            # Only a replacing import, which already needs catalog-wide edit
-            # rights, republishes vectors for rows it matched. The import has
-            # committed, so a failure here must not keep its own rows from the
-            # flush.
+        # Only a replacing import, which already needs catalog-wide edit rights,
+        # republishes vectors for rows it matched, and only when the flush will
+        # embed them. The import has committed, so a failure here must not keep
+        # its own rows from the flush.
+        if replace and embeddings_configured():
             try:
                 _queue_backfill_rows(embed_buffer, document, id_map)
             except Exception:  # noqa: BLE001
@@ -2253,6 +2254,15 @@ def _queue_backfill_rows(
     stored without vectors, and a retry matches them and would embed nothing
     (#970). The flush writes only the rows whose ``(id, database)`` has no
     vector, so healthy vectors are left as they are.
+
+    Scope, on purpose:
+
+    - Only replacing imports get here, so a failed embed from an additive
+      import is repaired by the next replacing one.
+    - The check is presence, not freshness: a vector built by an older
+      embedding model, or from older text, counts as present.
+    - Rows come from committed state, so a document scoped to database A also
+      repairs the same entity's missing placement in database B.
     """
     yaml_ids = [
         *(term.id for term in document.semantic_layer.terms),

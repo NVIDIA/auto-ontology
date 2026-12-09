@@ -683,7 +683,9 @@ class PostgresVDB:
         )
         return deleted
 
-    def stored_placements(self, node_ids: list[str]) -> set[tuple[str, str]]:
+    def stored_placements(
+        self, node_ids: list[str], batch_size: int = 5000
+    ) -> set[tuple[str, str]]:
         """The ``(metadata id, database_name)`` pairs stored for *node_ids*.
 
         A ``NULL`` database reads as ``""``, the value rows without one are
@@ -694,24 +696,65 @@ class PostgresVDB:
         if not node_ids or not self._table_exists():
             return set()
 
+        found: set[tuple[str, str]] = set()
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
-                # Identifiers are internal config, composed as in delete_by_id.
-                cur.execute(
-                    sql.SQL(
-                        """
-                        SELECT DISTINCT langchain_metadata ->> 'id',
-                                        COALESCE({database}, '')
-                        FROM {table}
-                        WHERE langchain_metadata ->> 'id' = ANY(%s)
-                        """
-                    ).format(
-                        table=sql.Identifier(self.schema_name, self.collection_name),
-                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
-                    ),
-                    (list(node_ids),),
-                )
-                return {(node_id, database) for node_id, database in cur.fetchall()}
+                for start in range(0, len(node_ids), batch_size):
+                    # Identifiers are internal config, composed as in delete_by_id.
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            SELECT DISTINCT langchain_metadata ->> 'id',
+                                            COALESCE({database}, '')
+                            FROM {table}
+                            WHERE langchain_metadata ->> 'id' = ANY(%s)
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        ),
+                        (list(node_ids[start : start + batch_size]),),
+                    )
+                    found.update(cur.fetchall())
+        return found
+
+    def delete_placements(
+        self, placements: list[tuple[str, str]], batch_size: int = 5000
+    ) -> int:
+        """Delete the rows of each ``(metadata id, database_name)`` in *placements*.
+
+        Narrower than :meth:`delete_by_id`, which takes the id's rows in every
+        database. A ``NULL`` database matches ``""``, as in
+        :meth:`stored_placements`. Returns the rows deleted.
+        """
+        if not placements or not self._table_exists():
+            return 0
+
+        deleted = 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(placements), batch_size):
+                    batch = placements[start : start + batch_size]
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            DELETE FROM {table} t
+                            USING unnest(%s::text[], %s::text[]) AS p(id, db)
+                            WHERE t.langchain_metadata ->> 'id' = p.id
+                              AND COALESCE(t.{database}, '') = p.db
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        ),
+                        ([i for i, _ in batch], [d for _, d in batch]),
+                    )
+                    deleted += cur.rowcount
+        return deleted
 
     def ids_with_content_containing(
         self, node_ids: list[str], fragment: str

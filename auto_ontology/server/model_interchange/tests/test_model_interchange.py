@@ -973,6 +973,10 @@ def _backfill_flush(
         def stored_placements(self, node_ids: list[str]) -> set[tuple[str, str]]:
             return {pair for pair in stored if pair[0] in node_ids}
 
+        def delete_placements(self, placements: list[tuple[str, str]]) -> int:
+            calls.append(("clear", placements))
+            return 0
+
         def delete_by_id(self, node_id: str) -> int:
             calls.append(("delete", node_id))
             return 1
@@ -1011,9 +1015,10 @@ def test_a_retry_embeds_only_the_placements_with_no_vector(
     calls, result = _backfill_flush(monkeypatch, stored={("t1", "a")})
 
     missing = [("t1", "b"), ("s1", "")]
-    assert calls == [("embed", missing), ("write", missing)]
+    assert calls == [("embed", missing), ("clear", sorted(missing)), ("write", missing)]
     assert result["backfilled"] == 2
     assert result["semantic_rows"] == 2
+    assert result["backfill_failed"] is False
 
 
 def test_a_retry_with_every_vector_in_place_embeds_nothing(

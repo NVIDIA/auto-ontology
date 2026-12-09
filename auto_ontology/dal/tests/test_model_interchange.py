@@ -1322,10 +1322,14 @@ def test_replace_queues_changed_rows_for_reembedding(world) -> None:
     assert world.term in queued
 
 
-def test_an_identical_import_queues_its_matched_rows_for_backfill(world) -> None:
+def test_an_identical_import_queues_its_matched_rows_for_backfill(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """#970: a retry of an import whose embed failed must reach the rows it
     committed, which it now matches and creates nothing for."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
 
     buffer = ImportEmbedBuffer()
 
@@ -1356,6 +1360,8 @@ def test_a_failed_backfill_build_keeps_the_import_s_own_rows(
 ) -> None:
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
+
     def fail(*_args: object) -> None:
         raise RuntimeError("store read failed")
 
@@ -1371,8 +1377,26 @@ def test_a_failed_backfill_build_keeps_the_import_s_own_rows(
     assert world.term in {row["metadata"]["id"] for row in buffer.semantic_rows}
 
 
-def test_replaced_rows_are_not_also_queued_for_backfill(world) -> None:
+def test_no_backfill_is_built_without_an_embed_key(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush would skip it, so the reads are not spent."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: False)
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
+
+    assert buffer.backfill_rows == []
+
+
+def test_replaced_rows_are_not_also_queued_for_backfill(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
 
     buffer = ImportEmbedBuffer()
 
