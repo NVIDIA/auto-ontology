@@ -221,6 +221,13 @@ it fails rather than falling back to plain TCP.
 
 The `ssl_*` options need `protocol=tcps`, and an option the connector does not
 recognise is an error, so a typo cannot leave a connection unencrypted.
+
+`CONNECTION_STRINGS` splits entries at commas, so percent-encode the commas in a
+DN, and its `=` signs with them:
+
+```
+oracle://user:password@host:2484/service_name?protocol=tcps&ssl_server_cert_dn=CN%3Ddb.example.com%2CO%3DExample
+```
 Autonomous Database works over one-way TLS with no CA option once its network
 access list allows the host. Mutual TLS (a client wallet) is not supported yet.
 
@@ -228,6 +235,23 @@ Without a schema allowlist only the connecting user's own schema is ingested.
 Pick other schemas in the UI to ingest them instead; the account needs `SELECT`
 on their tables, and reads metadata from the `ALL_*` dictionary views, so no
 DBA privileges are needed. Query history is not collected.
+
+Connect with an account that has only `SELECT` grants. The agent sends only
+`SELECT` and `WITH` queries, but a query can call any function the account can
+execute, and a function declared `AUTONOMOUS_TRANSACTION` can write even from
+inside a query. Only the account's grants rule that out.
+
+#### Rolling back to a release without Oracle
+
+A release without the Oracle connector cannot load an `oracle` connection, and
+one connection it cannot load leaves it with none at all. Before downgrading:
+
+1. Delete every Oracle connection saved through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `oracle://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
 
 ## Vault
 
