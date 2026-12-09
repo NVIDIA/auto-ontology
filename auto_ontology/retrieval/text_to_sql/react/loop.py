@@ -48,6 +48,7 @@ from auto_ontology.retrieval.text_to_sql.react import (
     precision,
     prompts,
     replayable,
+    window_population,
 )
 from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
@@ -76,6 +77,7 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     join_fanouts,
     no_database_error,
     run_sql,
+    shrunk_windows,
 )
 
 logger = logging.getLogger(__name__)
@@ -194,6 +196,10 @@ def submit(
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
+        return refusal, None
+    if refusal := window_population.submit_refusal(
+        ctx, shrunk_windows(check.statement), sql, resubmit
+    ):
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
@@ -414,6 +420,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.requirements_checked.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
+    ctx.window_population_refused.clear()
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None
