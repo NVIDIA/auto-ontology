@@ -67,6 +67,14 @@ _CONNECTIVITY_MARKERS = (
 # at us: markers are multi-word English, so they reach an error message as
 # something the caller quoted, not as an identifier.
 _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)"|`([^`]*)`""")
+_ESCAPED_LITERAL = r"'(?:[^']|'')*'"
+# Runs of adjacent single-quoted literals. Identifiers and double-quoted strings
+# are matched only to be skipped, so a quote inside one never starts a run.
+_LITERAL_RUNS = re.compile(
+    rf"""`[^`]*`|"[^"]*"|({_ESCAPED_LITERAL}(?:\s*{_ESCAPED_LITERAL})*)"""
+)
+
+_ALL_MARKERS = _SESSION_LOST_MARKERS + _CONNECTIVITY_MARKERS
 
 
 def _collapse(text: str) -> str:
@@ -81,18 +89,29 @@ def _collapse(text: str) -> str:
 def _echoed_fragments(statement: str) -> list[str]:
     """Parts of *statement* that could be misread as a diagnosis, longest first.
 
-    The whole statement covers a verbatim echo. Its quoted literals cover the
+    The whole statement, with and without its quotes, covers a verbatim echo
+    and one an engine re-rendered without quoting. Its quoted literals cover the
     case that actually breaks a verbatim match: Spark reports an analysis
     failure by rendering the *parsed plan* rather than the SQL, so
     ``WHERE msg = 'connection reset'`` comes back as
     ``'Filter (msg = connection reset)`` -- no delimiter, no quotes, nothing
-    the original text matches.
+    the original text matches. Spark also joins adjacent literals into one
+    value, so ``'connection' ' reset'`` renders as ``connection reset``. Runs
+    are read both ways, since ``'it''s'`` is one literal to some engines and two
+    to others.
     """
-    fragments = [_collapse(statement)]
+    fragments = [_collapse(statement), _collapse(re.sub("[`'\"]", "", statement))]
     for match in _QUOTED_LITERAL.finditer(statement):
         value = next(group for group in match.groups() if group is not None)
         if value.strip():
             fragments.append(_collapse(value))
+    for match in _LITERAL_RUNS.finditer(statement):
+        run = match.group(1)
+        if run is None:
+            continue
+        fragments.append(_collapse("".join(re.findall(r"'([^']*)'", run))))
+        parts = re.findall(_ESCAPED_LITERAL, run)
+        fragments.append(_collapse("".join(p[1:-1].replace("''", "'") for p in parts)))
     return sorted({f for f in fragments if f}, key=len, reverse=True)
 
 
@@ -106,13 +125,20 @@ def _diagnosis(error: BaseException | str, statement: str | None = None) -> str:
     it is known -- and pass the text that was actually executed, since that is
     what the driver echoes.
 
-    Fragments are replaced with a space rather than deleted so that removing
-    one cannot splice its neighbours into a marker that was never there.
+    Fragments are replaced with a NUL rather than deleted or spaced out, since
+    no marker contains one: removing a fragment can neither splice its
+    neighbours into a marker nor put back the space that completes one.
+
+    Only fragments that contain a marker are removed. Removing any other
+    fragment cannot take away an echoed marker, only cut into the server's own:
+    a short literal such as ``'N'`` would take every "n" out of "invalid
+    sessionhandle".
     """
     text = _collapse(error if isinstance(error, str) else str(error))
     text = text.split(_SQL_ECHO_DELIMITER, 1)[0]
     for fragment in _echoed_fragments(statement) if statement else ():
-        text = text.replace(fragment, " ")
+        if any(marker in fragment for marker in _ALL_MARKERS):
+            text = text.replace(fragment, "\0")
     return text
 
 
