@@ -10,7 +10,10 @@ import json
 import logging
 from typing import Any
 
-from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.connection_string_factory import (
+    _fabric_endpoint,
+    build_connection_string,
+)
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     create_connector,
@@ -80,6 +83,28 @@ def _with_stored_secrets(
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged
+
+
+def _validate_fabric_destination(
+    connection: dict[str, Any], stored: dict[str, Any]
+) -> None:
+    """Keep a saved Fabric catalog and its credentials bound to its endpoint."""
+    stored_type = str(stored.get("type") or "").strip().lower()
+    incoming_type = str(connection.get("type") or "").strip().lower()
+    if "fabric" not in (stored_type, incoming_type):
+        return
+    if incoming_type != stored_type:
+        raise ValueError("A connection's type cannot be changed")
+    previous_host, previous_port = _fabric_endpoint(stored)
+    incoming_host, incoming_port = _fabric_endpoint(connection)
+    if (previous_host.lower(), previous_port) != (
+        incoming_host.lower(),
+        incoming_port,
+    ):
+        raise ValueError(
+            "A Fabric connection's host or port cannot be changed; "
+            "remove the old connection and its catalog before adding a new destination"
+        )
 
 
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:
@@ -166,6 +191,7 @@ def test_connection(
             raise LookupError(f"No connection found for database {replacing!r}")
         if database_name != replacing:
             raise ValueError("A connection's database name cannot be changed")
+        _validate_fabric_destination(connection, stored)
         connection = _with_stored_secrets(connection, stored)
 
     requested_schema = str(connection.get("schema") or "").strip()
@@ -260,11 +286,10 @@ def update_connection(
     ``database`` and ``type`` are the connection's identity — the catalog row is
     keyed by the name, and its ingested graph was built by that connector — so
     pointing the record at a different database or driver is a new connection,
-    not an edit. Everything else, credentials included, can change.
+    not an edit. Credentials and ingestion options can change.
 
-    Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
-    hostname leaves the ingested graph correct, and re-ingesting it would be a
-    long, surprising side effect of saving a form.
+    Re-ingest when the ingestion scope changes. Fabric also keeps its endpoint
+    fixed: another workspace can expose a different database under the same name.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
@@ -292,6 +317,7 @@ def update_connection(
         stored,
     )
     _validate_required_fields(updated)
+    _validate_fabric_destination(updated, stored)
 
     if is_vault_configured():
         write_secret(database_name, updated)

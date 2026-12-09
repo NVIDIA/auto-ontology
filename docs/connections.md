@@ -123,6 +123,14 @@ and ingestion container images. It is not bundled or installed by this
 repository. Follow Microsoft's
 [driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
 
+Provision these dependencies in **every API and ingestion runtime** before
+adding Fabric connections. Saving a connection only validates its settings;
+it does not check driver installation or ingestion readiness. The UI's
+Connection Test runs in the API runtime only. Test connectivity there, then
+run an ingestion and verify its successful completion and expected catalog
+tables before using the connection for retrieval. An API test or successful
+save alone is not evidence that the ingestion runtime can use Fabric.
+
 #### Connection string
 
 Use the host from the warehouse's or lakehouse's *SQL connection string*
@@ -137,6 +145,13 @@ URL-encode the client secret. The connection always uses TLS
 parameters: `driver` (ODBC driver name, default `ODBC Driver 18 for SQL
 Server`) and `login_timeout` (seconds). In the UI, pick **Microsoft Fabric**
 and fill in the same fields; a schema can be named or picked from a list.
+
+A saved Fabric connection's host and port cannot be changed, including in
+Connection Test while editing. Equivalent pasted endpoint forms are accepted.
+To move to another workspace endpoint, follow the removal and cleanup steps
+below before registering the new destination with its own credentials. Do not
+restore the old workspace's model onto a different source merely because its
+warehouse has the same name.
 
 #### Authentication
 
@@ -241,10 +256,13 @@ none at all. Before downgrading:
    reset deletes SQL attributes and custom analyses whose referenced tables
    belong only to the removed database, along with other scoped semantic data.
    Recreating the connection and re-ingesting does **not** restore these authored
-   objects. [Settings → Import / Export](architecture.md) supports model export;
-   verify the export includes the SQL attributes and analyses you need, and use
-   a tested store backup/restore procedure for data outside that export's scope.
-   Keep the backup/export outside the stores being reset.
+   objects. [Settings → Import / Export](architecture.md) supports native
+   Auto Ontology model export; verify it includes the SQL attributes and
+   analyses you need. Rehearse the recovery sequence below on an isolated copy
+   before proceeding, including any objects shared with retained databases.
+   Use a tested store backup/restore procedure for data outside that export's
+   scope. Keep the backup/export outside the stores being reset. **Do not
+   proceed with deletion if required data cannot be recovered in the rehearsal.**
 3. Keep the current Fabric-capable API running and delete every saved Fabric
    connection using the UI or `DELETE /api/connections/{database_name}`. Remove
    all `fabric://` entries from every deployment's `CONNECTION_STRINGS` as well.
@@ -265,10 +283,32 @@ none at all. Before downgrading:
    any old worker during cleanup. A successful reset cannot prevent a still
    running retired writer from publishing later.
 
-After upgrading again, recreate the connections and re-ingest their source
-catalogs. Restore the required user-authored semantic data explicitly from the
-verified backup/export using the supported restore/import procedure; ingestion
-alone does not recover it.
+After upgrading again, recover a native model export **before recreating the
+connection or re-ingesting**:
+
+1. Keep ingestion and semantic-compilation writers stopped and Fabric
+   registrations absent. Confirm the removed database name is still absent
+   from the catalog. If it has already been recreated, stop: importing old IDs
+   into a same-name database with new IDs fails with `natural_name_conflict`.
+   Do not delete newer data or use replace mode to try to bypass that conflict.
+2. In the Fabric-capable API, import the verified native Auto Ontology export
+   through Settings → Import / Export with **Replace Existing Data off**
+   (`replace=false`, merge mode) and **Regenerate Embeddings on**. Import creates missing
+   catalog rows and binds the exported IDs via `imported_id`, restoring their
+   semantic references together. It does not automatically bind unrelated
+   same-name rows. If any identity conflicts occur (including shared objects
+   changed during the downgrade), stop and reconcile them using the recovery
+   plan rehearsed before deletion; do not resume ingestion.
+3. Verify the imported catalog, required SQL attributes, custom analyses and
+   their references, and successful embedding publication. Restore any data
+   outside the export using the separately tested recovery procedure. Only
+   then attach the original connection settings to the imported database name;
+   connection creation updates that existing catalog row without changing its
+   identity. Keep workers stopped until registration is complete.
+4. Resume ingestion and verify that source metadata and authored semantics
+   remain correct. Ingestion alone does not restore authored objects. A store
+   backup is a separate recovery path: restore it with its tested,
+   version-compatible procedure, not by overlaying it onto a re-ingested catalog.
 
 ## Vault
 
