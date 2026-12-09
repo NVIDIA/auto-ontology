@@ -1,0 +1,562 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for the publish-time check of description literals against the source.
+
+The warehouse double is a real in-memory SQLite database, so the membership
+probe runs as SQL, not as a mock of itself. The catalog side is handed to the
+check as rows, the way the DAL fetch returns them.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from typing import Any
+
+import pandas as pd
+import pytest
+
+from auto_ontology.semantic.literal_validation import (
+    NOT_OBSERVED,
+    OBSERVED,
+    UNCHECKED,
+    extract_explicit_literals,
+    validate_description_literals,
+)
+from auto_ontology.utils.sql_identifiers import qualified_name
+
+COE_STORED = "County Office of Education (COE)"
+COE_PROSE = "County Office of Education"
+
+
+@pytest.fixture(autouse=True)
+def _reset_breaker() -> Any:
+    """The sampling breaker is keyed by database name and outlives a test."""
+    from auto_ontology.semantic.visit_enter import reset_sampling_breaker
+
+    reset_sampling_breaker("bird_mini_dev")
+    yield
+    reset_sampling_breaker("bird_mini_dev")
+
+
+@pytest.fixture(autouse=True)
+def _no_pii_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No column is PII-tagged unless a test says otherwise.
+
+    The real lookup reads the catalog store; these tests hand the check its
+    columns directly, so the tag read is the one catalog touch to stub.
+    """
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.pii_column_names",
+        lambda columns: set(),
+    )
+
+
+class _SqliteWarehouse:
+    """A connector over in-memory SQLite holding one ``schools`` table."""
+
+    dialect = "sqlite"
+    database_name = "bird_mini_dev"
+    supports_statement_timeout = False
+
+    def __init__(self, rows: list[str]) -> None:
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.execute("CREATE TABLE schools (DOCType TEXT)")
+        self.conn.executemany(
+            "INSERT INTO schools VALUES (?)", [(row,) for row in rows]
+        )
+        self.statements: list[str] = []
+        self.parameters: list[Any] = []
+
+    def qualify(self, schema: str | None, table: str) -> str:
+        return qualified_name(schema, table, dialect=self.dialect)
+
+    def execute(self, sql: str, parameters: Any = None) -> pd.DataFrame:
+        self.statements.append(sql)
+        self.parameters.append(parameters)
+        return pd.read_sql_query(sql, self.conn, params=parameters)
+
+
+def _column(
+    description: str,
+    *,
+    sample_values: str | None = None,
+    distinct_values: str | None = None,
+    name: str = "DOCType",
+    table: str = "schools",
+    data_type: str = "text",
+    attribute_name: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "column_id": f"c-{table}-{name}",
+        "column_name": name,
+        "description": description,
+        "data_type": data_type,
+        "sample_values": sample_values,
+        "distinct_values": distinct_values,
+        "table_id": f"t-{table}",
+        "table_name": table,
+        "schema_name": "main",
+        "description_source": "attribute" if attribute_name else "column",
+        "attribute_name": attribute_name,
+    }
+
+
+def _statuses(report: Any) -> dict[str, str]:
+    return {finding.literal: finding.status for finding in report.findings}
+
+
+# ---------------------------------------------------------------------------
+# Extraction
+# ---------------------------------------------------------------------------
+
+
+def test_extracts_single_quoted_literals_in_order() -> None:
+    description = "Type of district, e.g. 'Elementary', 'County Office of Education'."
+    assert extract_explicit_literals(description) == [
+        "Elementary",
+        "County Office of Education",
+    ]
+
+
+def test_extraction_ignores_prose_apostrophes_and_display_text() -> None:
+    description = "The district's own label for a school's type."
+    assert extract_explicit_literals(description) == []
+    assert extract_explicit_literals("") == []
+    assert extract_explicit_literals(None) == []
+
+
+# ---------------------------------------------------------------------------
+# The COE regression: the prose spelling is not the stored literal
+# ---------------------------------------------------------------------------
+
+
+def test_coe_prose_spelling_is_flagged_not_observed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The 50-to-46-row failure: the description presents 'County Office of
+    Education' as usable in SQL, but the column stores the (COE) spelling.
+
+    The stored spelling rides in ``distinct_values``: profiling never
+    persists a sample string longer than 30 characters, so the 32-character
+    stored value can only reach the check through the distinct-value store,
+    which caps the number of values, not their length.
+    """
+    warehouse = _SqliteWarehouse([COE_STORED, "Elementary School District"])
+    column = _column(
+        f"Type of district; use '{COE_PROSE}' in a filter to select them.",
+        distinct_values=f'["{COE_STORED}"]',
+    )
+    with caplog.at_level(logging.WARNING):
+        report = validate_description_literals(
+            "bird_mini_dev", connector=warehouse, columns=[column]
+        )
+    assert _statuses(report) == {COE_PROSE: NOT_OBSERVED}
+    assert any(
+        COE_PROSE in record.getMessage() and "not observed" in record.getMessage()
+        for record in caplog.records
+    )
+    # The stored spelling, presented instead, is accepted from the same
+    # distinct-value evidence, without a probe.
+    stored_column = _column(
+        f"Type of district; '{COE_STORED}' is one value.",
+        distinct_values=f'["{COE_STORED}"]',
+    )
+    statements_before = len(warehouse.statements)
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[stored_column]
+    )
+    assert _statuses(report) == {COE_STORED: OBSERVED}
+    assert len(warehouse.statements) == statements_before
+
+
+# ---------------------------------------------------------------------------
+# Evidence first, then the live probe
+# ---------------------------------------------------------------------------
+
+
+def test_literal_in_profile_evidence_is_observed_without_a_probe() -> None:
+    warehouse = _SqliteWarehouse([])
+    column = _column(
+        "Status of the record, e.g. 'Banned'.",
+        distinct_values='["Banned", "Active"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Banned": OBSERVED}
+    assert warehouse.statements == []
+
+
+def test_literal_beyond_the_profile_sample_is_found_by_the_live_probe() -> None:
+    """The stored value sits past row 1000, so no profile sample holds it; the
+    live membership probe still finds it."""
+    rows = ["Elementary School District"] * 1500 + [COE_STORED]
+    warehouse = _SqliteWarehouse(rows)
+    column = _column(
+        f"Type of district; '{COE_STORED}' is one value.",
+        sample_values='["Elementary School District"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {COE_STORED: OBSERVED}
+    assert len(warehouse.statements) == 1
+    assert "IN (?)" in warehouse.statements[0]
+    assert warehouse.parameters == [[COE_STORED]]
+
+
+def test_unresolved_literals_are_batched_into_one_probe_per_column() -> None:
+    warehouse = _SqliteWarehouse(["Active"])
+    column = _column("Status, one of 'Active', 'Banned', 'Restricted'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {
+        "Active": OBSERVED,
+        "Banned": NOT_OBSERVED,
+        "Restricted": NOT_OBSERVED,
+    }
+    assert len(warehouse.statements) == 1
+    assert warehouse.parameters == [["Active", "Banned", "Restricted"]]
+
+
+# ---------------------------------------------------------------------------
+# Unchecked: the probe could not run, and publishing still proceeds
+# ---------------------------------------------------------------------------
+
+
+class _FailingWarehouse(_SqliteWarehouse):
+    def execute(self, sql: str, parameters: Any = None) -> pd.DataFrame:
+        raise TimeoutError("warehouse did not answer")
+
+
+def test_probe_failure_reports_unchecked_and_does_not_raise() -> None:
+    warehouse = _FailingWarehouse([COE_STORED])
+    column = _column(f"Type of district; '{COE_PROSE}' is one value.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {COE_PROSE: UNCHECKED}
+
+
+def test_no_connector_reports_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation._resolve_connector",
+        lambda _database_name: None,
+    )
+    column = _column(f"Type of district; '{COE_PROSE}' is one value.")
+    report = validate_description_literals("bird_mini_dev", columns=[column])
+    assert _statuses(report) == {COE_PROSE: UNCHECKED}
+
+
+class _ManyTablesWarehouse(_SqliteWarehouse):
+    """Sixty one-column tables, each holding the value 'Active'."""
+
+    def __init__(self, tables: int = 60) -> None:
+        super().__init__(["Active"])
+        for i in range(tables):
+            self.conn.execute(f"CREATE TABLE t{i} (status TEXT)")
+            self.conn.execute(f"INSERT INTO t{i} VALUES ('Active')")
+
+
+def test_compile_hook_warns_and_never_fails_the_compilation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The publish-time hook runs the check and swallows its failures."""
+    from auto_ontology.semantic import compile as semantic_compile
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        semantic_compile,
+        "validate_description_literals",
+        lambda database_name: calls.append(database_name),
+    )
+    semantic_compile._report_unverified_literals("bird_mini_dev")
+    assert calls == ["bird_mini_dev"]
+
+    def _boom(_database_name: str) -> None:
+        raise RuntimeError("store unreachable")
+
+    monkeypatch.setattr(semantic_compile, "validate_description_literals", _boom)
+    semantic_compile._report_unverified_literals("bird_mini_dev")
+
+
+def test_probe_budget_marks_the_rest_unchecked() -> None:
+    warehouse = _ManyTablesWarehouse()
+    columns = [
+        _column("Status, e.g. 'Active'.", name="status", table=f"t{i}")
+        for i in range(60)
+    ]
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=columns
+    )
+    statuses = [finding.status for finding in report.findings]
+    assert statuses.count(OBSERVED) == 50
+    assert statuses.count(UNCHECKED) == 10
+    assert len(warehouse.statements) == 50
+
+
+# ---------------------------------------------------------------------------
+# Attribute descriptions: checked against the column that owns the attribute
+# ---------------------------------------------------------------------------
+
+
+def test_attribute_description_is_checked_against_its_column() -> None:
+    """The attribute stage writes the ontology-level descriptions; one that
+    presents the prose spelling is flagged against its physical column."""
+    warehouse = _SqliteWarehouse([COE_STORED])
+    column = _column(
+        f"District type; use '{COE_PROSE}' in a filter.",
+        attribute_name="District Type",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {COE_PROSE: NOT_OBSERVED}
+    assert report.findings[0].attribute_name == "District Type"
+    assert len(warehouse.statements) == 1
+
+
+# ---------------------------------------------------------------------------
+# Non-text columns: never probed, so never falsely "not observed"
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("data_type", "literal"),
+    [
+        ("timestamp", "2020-01-01"),
+        ("double precision", "1"),
+        ("boolean", "true"),
+    ],
+)
+def test_non_text_column_literals_are_unchecked_not_probed(
+    data_type: str, literal: str
+) -> None:
+    """The warehouse holds the value, but the driver would return it
+    rendered with a time part / as 1.0 / as True, so the probe's comparison
+    would call it missing. Non-text columns are not probed at all."""
+    warehouse = _SqliteWarehouse(["2020-01-01 00:00:00"])
+    column = _column(
+        f"Recorded value, e.g. '{literal}'.", name="recorded", data_type=data_type
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {literal: UNCHECKED}
+    assert warehouse.statements == []
+
+
+# ---------------------------------------------------------------------------
+# Stored evidence compares exactly, except on fixed-width CHAR columns
+# ---------------------------------------------------------------------------
+
+
+def test_padded_stored_value_does_not_settle_a_literal() -> None:
+    """A stored 'COE  ' is not the literal 'COE': a filter on 'COE' would
+    not match the padded value on a variable-width column either."""
+    warehouse = _SqliteWarehouse(["COE  "])
+    column = _column(
+        "District kind, e.g. 'COE'.",
+        distinct_values='["COE  "]',
+        data_type="varchar(10)",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"COE": NOT_OBSERVED}
+
+
+def test_padded_stored_value_settles_a_literal_on_a_char_column() -> None:
+    """On a fixed-width CHAR column the padding is the type's own, and
+    comparisons ignore it — the stored 'COE  ' settles 'COE'."""
+    warehouse = _SqliteWarehouse([])
+    column = _column(
+        "District kind, e.g. 'COE'.",
+        distinct_values='["COE  "]',
+        data_type="char(10)",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"COE": OBSERVED}
+    assert warehouse.statements == []
+
+
+# ---------------------------------------------------------------------------
+# PII: skipped columns are counted, and a failed tag read skips the table
+# ---------------------------------------------------------------------------
+
+
+def test_pii_tagged_column_is_skipped_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.pii_column_names",
+        lambda columns: {"DOCType"},
+    )
+    warehouse = _SqliteWarehouse([COE_STORED])
+    column = _column(f"Type of district; '{COE_PROSE}' is one value.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert report.findings == []
+    assert report.skipped_columns == 1
+    assert warehouse.statements == []
+
+
+def test_pii_tag_lookup_failure_skips_the_table_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_lookup = validate_description_literals.__globals__["pii_column_names"]
+
+    def _flaky(columns: list[dict[str, Any]]) -> set[str]:
+        if any(col["name"] == "DOCType" for col in columns):
+            raise RuntimeError("tag store unreachable")
+        return real_lookup(columns)
+
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.pii_column_names", _flaky
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    skipped = _column(f"Type of district; '{COE_PROSE}' is one value.")
+    checked = _column(
+        "Status, e.g. 'Active'.",
+        name="status",
+        table="other",
+        distinct_values='["Active"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[skipped, checked]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert report.skipped_columns == 1
+
+
+# ---------------------------------------------------------------------------
+# Unknown dialect and an open breaker: unchecked without a query
+# ---------------------------------------------------------------------------
+
+
+class _UnknownDialectWarehouse(_SqliteWarehouse):
+    dialect = "oracle"
+
+
+def test_unknown_dialect_reports_unchecked() -> None:
+    warehouse = _UnknownDialectWarehouse([COE_STORED])
+    column = _column(f"Type of district; '{COE_PROSE}' is one value.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {COE_PROSE: UNCHECKED}
+    assert warehouse.statements == []
+
+
+def test_open_breaker_reports_unchecked() -> None:
+    from auto_ontology.semantic.visit_enter import _sampling_breaker
+
+    warehouse = _SqliteWarehouse([COE_STORED])
+    for _ in range(3):
+        _sampling_breaker.record_failure(warehouse, TimeoutError("stalled"))
+    assert _sampling_breaker.is_open(warehouse)
+    column = _column(f"Type of district; '{COE_PROSE}' is one value.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {COE_PROSE: UNCHECKED}
+    assert warehouse.statements == []
+
+
+# ---------------------------------------------------------------------------
+# Chunking, cancellation and the total time budget
+# ---------------------------------------------------------------------------
+
+
+def test_more_than_a_chunk_of_literals_is_probed_in_chunks() -> None:
+    literals = [f"V{i:03d}" for i in range(105)]
+    warehouse = _SqliteWarehouse(literals)
+    description = "Codes: " + ", ".join(f"'{literal}'" for literal in literals) + "."
+    column = _column(description)
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert {finding.status for finding in report.findings} == {OBSERVED}
+    assert len(warehouse.statements) == 2
+    assert [len(params) for params in warehouse.parameters] == [100, 5]
+
+
+class _BreakerTrippingWarehouse(_SqliteWarehouse):
+    """Answers the first probe, then trips the sampling breaker."""
+
+    def execute(self, sql: str, parameters: Any = None) -> pd.DataFrame:
+        frame = super().execute(sql, parameters)
+        from auto_ontology.semantic.visit_enter import _sampling_breaker
+
+        for _ in range(3):
+            _sampling_breaker.record_failure(self, TimeoutError("stalled"))
+        return frame
+
+
+def test_breaker_opening_between_chunks_marks_the_column_unchecked() -> None:
+    literals = [f"V{i:03d}" for i in range(150)]
+    warehouse = _BreakerTrippingWarehouse(literals)
+    description = "Codes: " + ", ".join(f"'{literal}'" for literal in literals) + "."
+    column = _column(description)
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert {finding.status for finding in report.findings} == {UNCHECKED}
+    assert len(warehouse.statements) == 1
+
+
+class _TwoStatusTablesWarehouse(_SqliteWarehouse):
+    """Tables ``t1`` and ``t2``, each with a ``status`` column holding 'Active'."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        for table in ("t1", "t2"):
+            self.conn.execute(f"CREATE TABLE {table} (status TEXT)")
+            self.conn.execute(f"INSERT INTO {table} VALUES ('Active')")
+
+
+def test_cancellation_mid_pass_leaves_the_rest_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"count": 0}
+
+    def _cancelled_after_first() -> bool:
+        calls["count"] += 1
+        return calls["count"] > 1
+
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.is_cancelled",
+        _cancelled_after_first,
+    )
+    warehouse = _TwoStatusTablesWarehouse()
+    first = _column("Status, e.g. 'Active'.", name="status", table="t1")
+    second = _column("Status, e.g. 'Active'.", name="status", table="t2")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[first, second]
+    )
+    assert [finding.status for finding in report.findings] == [OBSERVED, UNCHECKED]
+    assert len(warehouse.statements) == 1
+
+
+def test_total_time_budget_leaves_everything_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.MAX_VALIDATION_SECONDS", 0.0
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    column = _column("Status, e.g. 'Active'.", name="status")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert warehouse.statements == []

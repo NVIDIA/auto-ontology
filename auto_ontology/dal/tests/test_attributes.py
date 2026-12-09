@@ -2110,3 +2110,43 @@ def test_not_useful_column_ids_returns_only_flagged_columns(world) -> None:
         [world.columns["orders.a"], world.columns["orders.b"], ""]
     )
     assert ids == {world.columns["orders.b"]}
+
+
+def test_fetch_columns_for_literal_validation_covers_attributes(world) -> None:
+    """The literal check reads column descriptions and attribute descriptions.
+
+    The attribute row must arrive mapped to the physical column that owns
+    the attribute — that column's evidence and live values are what the
+    attribute's literals are checked against.
+    """
+    world.table("schools")
+    world.column(
+        "schools",
+        "DOCType",
+        description="Type of district, e.g. 'County Office of Education'.",
+        data_type="text",
+        distinct_values='["County Office of Education (COE)"]',
+    )
+    world.column("schools", "Name", 2)  # undescribed: not returned
+    attribute_id = world.attribute("district-type", owner="schools.DOCType")
+    assert (
+        a.store_attribute_descriptions(
+            {attribute_id: "District type, e.g. 'Elementary'."}
+        )
+        == 1
+    )
+
+    rows = a.fetch_columns_for_literal_validation(f"{world.prefix}-shopdb")
+    by_source = {row["description_source"]: row for row in rows}
+    assert set(by_source) == {"column", "attribute"}
+
+    column_row = by_source["column"]
+    assert column_row["column_name"] == "DOCType"
+    assert column_row["attribute_name"] is None
+
+    attribute_row = by_source["attribute"]
+    assert attribute_row["attribute_name"] == f"{world.prefix}-district-type"
+    assert attribute_row["description"] == "District type, e.g. 'Elementary'."
+    assert attribute_row["column_id"] == column_row["column_id"]
+    assert attribute_row["column_name"] == "DOCType"
+    assert attribute_row["distinct_values"] == '["County Office of Education (COE)"]'

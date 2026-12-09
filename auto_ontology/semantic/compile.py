@@ -18,6 +18,7 @@ from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import build_semantic_embedder
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
+from auto_ontology.semantic.literal_validation import validate_description_literals
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
@@ -57,6 +58,24 @@ def _report_fallback_terms(database_name: str) -> None:
             displayed_terms,
             f" and {remaining} more" if remaining else "",
         )
+
+
+def _report_unverified_literals(database_name: str) -> None:
+    """Warn about description literals the source does not store.
+
+    Called once, after the ColumnAttribute description stage — the last
+    stage that writes a description — so what it reads is what the
+    compilation publishes. A run cancelled early returns before this is
+    called, so its descriptions go unchecked; a cancellation during the
+    later stages still reaches the check, which then stops probing and
+    reports the remaining literals unchecked. The check only ever
+    warns — a literal it cannot observe does not fail the compilation it
+    describes.
+    """
+    try:
+        validate_description_literals(database_name)
+    except Exception:
+        logger.warning("Could not validate description literals", exc_info=True)
 
 
 def run_semantic_compilation(
@@ -227,6 +246,11 @@ def _run_semantic_compilation(
         # unmatched-FK can create a fallback Term after the table-by-table pass.
         # Read the database at the end of the complete Term-producing sequence.
         _report_fallback_terms(database_name)
+
+    # Publish-time check of the descriptions the stages above wrote: a
+    # literal a description presents as a source value that the source does
+    # not store is warned about here, never failed on.
+    _report_unverified_literals(database_name)
 
     # One line carrying every stage's result. Until now the last thing a
     # completed compilation logged was the bridge-table count, which is a stage
