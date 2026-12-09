@@ -6734,6 +6734,7 @@
         {
           "column_attribute_id": "<attr:Film/film id/film_id>",
           "containment": null,
+          "data_backed": false,
           "join_verified": null,
           "method": null,
           "rationale": null,
@@ -6748,8 +6749,7 @@
           "target_table_id": "<table:pagila.public.film>",
           "target_table_name": "film",
           "use_in_join_paths": true,
-          "vector_distance": null,
-          "verified": false
+          "vector_distance": null
         }
       ],
       "terms": [

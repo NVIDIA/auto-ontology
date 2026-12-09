@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from auto_ontology.dal.attributes import semantic_fk_is_verified, semantic_fk_rank
+from auto_ontology.dal.attributes import semantic_fk_is_data_backed, semantic_fk_rank
 
 
 def test_methods_rank_from_declared_to_unknown() -> None:
@@ -43,7 +43,7 @@ def test_an_unknown_method_ranks_with_no_method() -> None:
 
 
 @pytest.mark.parametrize(
-    ("method", "verified"),
+    ("method", "data_backed"),
     [
         ("declared", True),
         ("extension_key", True),
@@ -55,5 +55,5 @@ def test_an_unknown_method_ranks_with_no_method() -> None:
         ("something_new", False),
     ],
 )
-def test_only_edges_the_data_backs_are_verified(method, verified) -> None:
-    assert semantic_fk_is_verified(method) is verified
+def test_only_edges_found_by_a_data_backed_method_count(method, data_backed) -> None:
+    assert semantic_fk_is_data_backed(method) is data_backed

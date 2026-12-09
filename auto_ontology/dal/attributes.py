@@ -1038,12 +1038,14 @@ _DATA_BACKED_SEMANTIC_FK_METHODS = frozenset(
 )
 
 
-def semantic_fk_is_verified(method: str | None) -> bool:
+def semantic_fk_is_data_backed(method: str | None) -> bool:
     """Whether the data backs a SEMANTIC_FK edge found by *method*.
 
     A declared key, a shared primary key, or values the referenced key holds
     do. A meaning judgement over values that proved nothing does not, nor a
-    pick by name alone, nor an edge stored before methods were recorded.
+    model's pick whose values were never compared, even when its join
+    returned a row (``join_verified``): one shared value is not a key
+    relationship. Nor does an edge stored before methods were recorded.
     """
     return method in _DATA_BACKED_SEMANTIC_FK_METHODS
 

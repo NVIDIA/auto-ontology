@@ -59,7 +59,7 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     find_join_path,
-    semantic_fk_is_verified,
+    semantic_fk_is_data_backed,
 )
 from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
@@ -722,7 +722,7 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         dialect=dialect,
     )
     method = hop.get("method")
-    if method is not None and not semantic_fk_is_verified(method):
+    if method is not None and not semantic_fk_is_data_backed(method):
         return f"{source} = {target} /* unverified */"
     return f"{source} = {target}"
 
