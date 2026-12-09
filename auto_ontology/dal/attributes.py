@@ -33,7 +33,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_col_table_contexts
@@ -523,6 +523,8 @@ def column_participates_in_semantic_fk(col_id: str) -> bool:
 
 def find_unlinked_fk_columns(
     database_name: str | None = None,
+    *,
+    excluded_table_ids: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
@@ -537,6 +539,9 @@ def find_unlinked_fk_columns(
     are returned. Multiple databases can be co-resident in the same store, so
     scoping keeps each compile pass' FK-resolution isolated to a single
     database. When omitted, every unlinked FK column is returned.
+
+    Defer columns on excluded tables and columns with any declared FK into
+    an excluded table until those tables have had another chance to compile.
 
     ``fk_target_col_id`` comes from an outer join, so a column with no declared
     foreign key still appears with ``None`` — those are exactly the ones the
@@ -586,6 +591,25 @@ def find_unlinked_fk_columns(
                     s.catalog_database.c.name == database_name
                 )
             )
+        )
+
+    if excluded_table_ids:
+        excluded = any_(
+            literal(sorted(excluded_table_ids), ARRAY(s.catalog_column.c.table_id.type))
+        )
+        declared_fk = s.column__foreign_key.alias("declared_fk_to_excluded_table")
+        target = s.catalog_column.alias("excluded_fk_target")
+        statement = statement.where(
+            ~(s.catalog_column.c.table_id == excluded),
+            ~select(literal(1))
+            .select_from(
+                declared_fk.join(target, declared_fk.c.target_column_id == target.c.id)
+            )
+            .where(
+                declared_fk.c.source_column_id == s.catalog_column.c.id,
+                target.c.table_id == excluded,
+            )
+            .exists(),
         )
 
     return [dict(r) for r in store().query_read(statement)]
