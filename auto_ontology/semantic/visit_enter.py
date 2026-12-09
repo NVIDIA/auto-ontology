@@ -693,6 +693,32 @@ def _catalog_names_by_label(
     }
 
 
+def _declares_unsampled_types(connector: "SQLDatabase") -> bool:
+    """Whether *connector* keeps any column type out of the row sample."""
+    types = getattr(connector, "unsampled_column_types", None)
+    return isinstance(types, (set, frozenset)) and bool(types)
+
+
+def _unsampled_column_names(
+    columns: list[dict[str, Any]], connector: "SQLDatabase"
+) -> set[str]:
+    """Columns whose declared type the connector keeps out of the row sample.
+
+    See :attr:`SQLDatabase.unsampled_column_types`. The type is compared in
+    upper case without its length, so ``LONG RAW`` and ``TIMESTAMP(6)`` read
+    as the catalog stores them.
+    """
+    if not _declares_unsampled_types(connector):
+        return set()
+    types = connector.unsampled_column_types
+    return {
+        name
+        for col in columns
+        if (name := col.get("name"))
+        and str(col.get("data_type") or "").split("(", 1)[0].strip().upper() in types
+    }
+
+
 def calculate_columns_profiling(
     table: dict[str, Any],
     columns: list[dict[str, Any]],
@@ -790,16 +816,21 @@ def calculate_columns_profiling(
 
     if pii_columns is None:
         pii_columns = pii_column_names(columns)
-    if pii_columns:
+    skipped = set(pii_columns) | _unsampled_column_names(columns, connector)
+    # A connector that keeps some types out of the sample never gets ``*``: a
+    # large-object column added since the catalog was read would come back with
+    # it, and be read in full before profiling could ignore it.
+    if skipped or _declares_unsampled_types(connector):
         dialect = getattr(connector, "dialect", None)
         selected = [
             quoted_identifier(name, dialect)
             for col in columns
-            if (name := col.get("name")) and name not in pii_columns
+            if (name := col.get("name")) and name not in skipped
         ]
         if not selected:
             logger.info(
-                "[%s] every column is tagged PII — skipping value sampling",
+                "[%s] every column is tagged PII or too large to sample — "
+                "skipping value sampling",
                 table_name,
             )
             return {}
