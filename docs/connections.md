@@ -105,108 +105,90 @@ After upgrading again, recreate the connections and re-ingest them.
 
 ### Microsoft Fabric
 
-The `fabric` connector reads a Fabric **Warehouse** or the read-only **SQL
-analytics endpoint** of a **Lakehouse**, one warehouse or lakehouse per
-connection. It only runs `SELECT` / `WITH` queries.
+The `fabric` connector reads a Fabric Warehouse or a Lakehouse SQL analytics
+endpoint. Each connection names one warehouse or lakehouse. The connector runs
+read-only `SELECT` and `WITH` queries.
 
-#### Install
+#### Driver prerequisite
 
-The connector is optional. Install the `fabric` Python extra with
-`uv sync --extra fabric`. For container builds, `WITH_FABRIC=true` installs
-only the Python dependencies (`pyodbc`, `azure-identity`):
-`docker build --build-arg WITH_FABRIC=true .`. With Compose, set
-`WITH_FABRIC=true` in `.env` before `docker compose up -d --build`.
+Install the optional Python dependencies with `uv sync --extra fabric`.
+For containers, build with `docker build --build-arg WITH_FABRIC=true .`.
+For Compose, set `WITH_FABRIC=true` in `.env` before running
+`docker compose up -d --build`.
 
-Microsoft's **ODBC Driver 18 for SQL Server** (`msodbcsql18`) must be installed
-separately on top of the existing installation, including in both the backend
-and ingestion container images. It is not bundled or installed by this
-repository. Follow Microsoft's
+These commands install `pyodbc` and `azure-identity`. Install Microsoft's
+ODBC Driver 18 for SQL Server separately in every API and ingestion runtime.
+The repository does not bundle or install the driver. Follow Microsoft's
 [driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
 
-Provision these dependencies in **every API and ingestion runtime** before
-adding Fabric connections. Saving a connection validates its settings. The UI's
-Connection Test runs in the API runtime only. Test connectivity there, then
-run an ingestion and verify its successful completion and expected catalog
-tables before using the connection for retrieval. An API test or successful
-save alone is not evidence that the ingestion runtime can use Fabric.
+Connection Test checks the API runtime. Run an ingestion to verify the driver
+and credentials in the ingestion runtime too.
 
-#### Connection string
+#### Connection fields
 
-Use the host from the warehouse's or lakehouse's *SQL connection string*
-setting:
+In the UI, choose Microsoft Fabric. Enter the SQL endpoint host, warehouse or
+lakehouse name, client ID, client secret, and tenant ID. Copy the host from the
+item's SQL connection string setting. The port defaults to 1433. You can enter
+a schema or select schemas after testing the connection.
 
 ```text
 fabric://<client_id>:<client_secret>@<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>?tenant_id=<tenant_id>
 ```
 
-URL-encode the client secret. The connection always uses TLS
-(`Encrypt=yes`) on port 1433 unless another port is given. Optional query
-parameters: `driver` (ODBC driver name, default `ODBC Driver 18 for SQL
-Server`) and `login_timeout` (seconds). In the UI, pick **Microsoft Fabric**
-and fill in the same fields; a schema can be named or picked from a list.
+URL-encode the client secret. Connections use TLS with `Encrypt=yes`.
+The optional `driver` parameter defaults to `ODBC Driver 18 for SQL Server`.
+The optional `login_timeout` parameter sets the login timeout in seconds.
+
+A schema allowlist selects exact names first. If no exact name exists, it
+matches without regard to case. Fabric can have distinct `Sales` and `sales`
+schemas. The connector preserves the names returned by Fabric.
 
 #### Authentication
 
-Fabric accepts Microsoft Entra ID identities only, never SQL logins. Both
-modes use a service principal (client ID and secret):
+Fabric accepts Microsoft Entra ID identities. Both modes use a service principal
+with a client ID and secret.
 
-- **In-process token** (default, `auth=token`; the *Fetch Entra Token in
-  Process* box is checked by default in the UI): the connector obtains the
-  access token through `azure-identity` and hands it to the driver. Requires
-  `tenant_id`.
-- **Driver sign-in** (explicit `auth=service_principal`, or uncheck the box in
-  the UI): the ODBC driver signs in itself with
-  `Authentication=ActiveDirectoryServicePrincipal`. `tenant_id` is not needed.
+- `auth=token` is the default. The connector obtains an Entra token through
+  `azure-identity` and passes it to ODBC. This mode requires `tenant_id`.
+  Leave Fetch Entra Token in Process checked in the UI.
+- `auth=service_principal` lets the ODBC driver sign in with
+  `Authentication=ActiveDirectoryServicePrincipal`. This mode does not require
+  `tenant_id`. Uncheck Fetch Entra Token in Process to select it.
 
-Token authentication avoids driver-managed Entra login, which has timed out
-in reported container deployments even when the same service principal works
-with `auth=token`. Token acquisition and errors are handled by `azure-identity`.
+For structured API connections, `token_auth` defaults to `true`. Set it to
+`false` to use driver sign-in.
 
 #### Permissions
 
-The service principal needs:
+Give the service principal the Viewer workspace role, or share the warehouse or
+lakehouse with it and grant ReadData access through the SQL endpoint. Grant
+`SELECT` on any objects restricted by T-SQL permissions. A Fabric administrator
+must enable service-principal access in the tenant settings.
 
-- the **Viewer** role (or higher) on the Fabric workspace, or the warehouse or
-  lakehouse shared with it directly; and
-- **read access through the SQL endpoint** (`ReadData`, "Read all data using
-  SQL"), which the Viewer role includes, plus `SELECT` on any objects
-  restricted by T-SQL permissions.
-
-A Fabric administrator must also allow service principals to use Fabric APIs
-in the tenant settings. Write access is never needed.
-
-To read view SQL through `get_views()`, grant `VIEW DEFINITION` on the relevant
-views (or an enclosing scope). Read access alone does not guarantee visibility
-of `sys.sql_modules.definition`; see Microsoft's
+Reading view SQL requires `VIEW DEFINITION` on the view or an enclosing scope.
+Read access alone does not expose `sys.sql_modules.definition`. See Microsoft's
 [definition permissions](https://learn.microsoft.com/sql/t-sql/functions/object-definition-transact-sql?view=fabric).
-This lets the connector read the definition, but the current catalog ingestion
-does not consume the `views` frame and therefore does not retain that SQL.
+The connector returns view definitions, but catalog ingestion does not yet
+retain that SQL.
 
-#### Query history (opt-in)
+#### Query history
 
-Query-history ingestion is **disabled by default**, even if the service
-principal can read Query Insights. Enable it only after reviewing the data
-scope: check **Ingest Query History** in the UI, set
-`"include_query_history": true` in the structured API connection, or append
-`&include_query_history=true` to the connection URL.
+Query-history ingestion is disabled by default. To enable it, check Ingest Query
+History in the UI, set `"include_query_history": true` in the structured API
+connection, or append `&include_query_history=true` to the URL.
 
-When enabled, recent successful statements are read from
-`queryinsights.exec_requests_history`. They can include **other users' SQL
-and sensitive literal values** and are stored in the catalog and used in
-embeddings. Schema and table ingestion filters do not restrict this history.
-After changing the option, start an ingestion manually to use the new setting.
-An ingestion already in progress keeps its original settings. Turning history
-off does not cancel that ingestion or remove SQL and embeddings already stored.
+The connector reads recent successful statements from
+`queryinsights.exec_requests_history`. These can include other users' SQL and
+sensitive literal values. The catalog stores this SQL and uses it in embeddings.
+Schema and table filters do not restrict query history.
 
-Query Insights needs **Contributor** or higher. With the option enabled under
-Viewer, ingestion logs one warning and continues without history. A login,
-authentication, or connection failure still fails the ingest.
+After changing this option, start an ingestion manually. An ingestion already
+in progress keeps its original settings. Turning history off does not cancel
+that ingestion or remove SQL and embeddings already stored.
 
-A schema allowlist entry that exactly matches a schema name selects only that
-schema. Fabric's default collation is case-sensitive, so `Sales` and `sales`
-can be different schemas. An entry with no exact match falls back to a
-case-insensitive match. Schema names are always returned in their original
-case.
+Query Insights requires Contributor or higher. Under Viewer, ingestion logs
+one warning and continues without history. Authentication and connection
+failures still fail ingestion.
 
 ## Vault
 

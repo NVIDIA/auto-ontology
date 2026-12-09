@@ -120,8 +120,7 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     pattern to prevent.
     """
     schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
-    scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
-    return scope
+    return schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
 
 
 def _refresh_connection_caches() -> None:
@@ -219,13 +218,7 @@ def test_connection(
 
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
-    """Refuse to save a Fabric record its connection string cannot be built from.
-
-    Saved connections are loaded as one list, and a record the factory rejects
-    fails that whole load, so the registry falls back to environment settings
-    and drops every other saved connection. Checking at save time turns that
-    into a 422 on the form instead. Raises ValueError for a missing field.
-    """
+    """Reject invalid Fabric settings before they can break the registry load."""
     if str(connection.get("type") or "").strip().lower() == "fabric":
         build_connection_string(connection)
 

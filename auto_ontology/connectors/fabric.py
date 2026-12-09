@@ -827,8 +827,8 @@ class FabricDatabase(SQLDatabase):
         """Run one read-only query and return the result as a DataFrame.
 
         Parameters use pyodbc's ``?`` placeholders. With *timeout_s*, the driver
-        cancels the statement once it has run that long. A connection that
-        dropped underneath the statement is reopened and the query retried once.
+        uses the remaining budget from the start of this call. A dropped
+        connection is reopened once, and the retry shares that budget.
 
         Raises:
             ReadOnlyViolation: *sql* is not a single ``SELECT`` / ``WITH`` query;
