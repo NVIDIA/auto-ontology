@@ -70,7 +70,9 @@ const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCard
 				</span>
 			</div>
 			{schema.description ? (
-				<p className="py-1 text-sm text-body">{schema.description}</p>
+				<p className="py-1 text-sm whitespace-pre-wrap wrap-anywhere text-body">
+					{schema.description}
+				</p>
 			) : null}
 			<SchemaStats schema={schema} />
 		</>

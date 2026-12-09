@@ -152,7 +152,11 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 				</span>
 			</div>
 		</div>
-		{table.description ? <p className="py-1 text-sm text-body">{table.description}</p> : null}
+		{table.description ? (
+			<p className="py-1 text-sm whitespace-pre-wrap wrap-anywhere text-body">
+				{table.description}
+			</p>
+		) : null}
 		<div className="flex items-center gap-2">
 			<StatBox icon={IconName.Column} label="Columns">
 				{table.columns_count ?? 0}
