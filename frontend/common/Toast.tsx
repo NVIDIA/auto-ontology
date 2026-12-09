@@ -105,21 +105,23 @@ export const Toast = ({
 			aria-live="polite"
 			className="pointer-events-none fixed inset-x-0 bottom-[3%] z-[100] flex justify-center px-4"
 		>
-			<div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-divider bg-surface-default px-3 py-2 shadow-lg">
-				<VariantIcon variant={variant} />
-				{resolvedTitle ? (
-					<span className="text-sm font-semibold text-heading">{resolvedTitle}</span>
-				) : null}
-				<span className="text-sm text-heading">{capitalizeFirst(message)}</span>
-				{action ? (
-					<Link
-						href={action.href}
-						onClick={onClose}
-						className="text-sm text-link no-underline transition-colors hover:text-link-hover"
-					>
-						{action.label}
-					</Link>
-				) : null}
+			<div className="pointer-events-auto flex w-max max-w-full items-center gap-5 rounded-lg bg-surface-default px-2 py-1.5 whitespace-nowrap shadow-[0_6px_12px_0_var(--color-shadow-key),0_8px_24px_0_var(--color-shadow-ambient)]">
+				<div className="flex items-center gap-1">
+					<VariantIcon variant={variant} />
+					{resolvedTitle ? (
+						<span className="text-sm font-semibold text-body">{resolvedTitle}</span>
+					) : null}
+					<span className="text-sm text-body">{capitalizeFirst(message)}</span>
+					{action ? (
+						<Link
+							href={action.href}
+							onClick={onClose}
+							className="text-sm text-link no-underline transition-colors hover:text-link-hover"
+						>
+							{action.label}
+						</Link>
+					) : null}
+				</div>
 				<Button
 					theme={ButtonTheme.Icon}
 					size={Size.SMALL}
