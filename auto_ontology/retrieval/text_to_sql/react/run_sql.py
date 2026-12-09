@@ -43,7 +43,12 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_connector_for_sql,
     wildcard_for,
 )
-from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
+from auto_ontology.retrieval.text_to_sql.react import (
+    config,
+    fanout,
+    replayable,
+    window_population,
+)
 from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
 
 logger = logging.getLogger(__name__)
@@ -425,6 +430,19 @@ def join_fanouts(
     return fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
 
 
+def shrunk_windows(
+    statement: exp.Expression | None,
+) -> list[window_population.ShrunkWindow]:
+    """Window aggregates in *statement* a same-SELECT filter narrows.
+
+    See :mod:`.window_population`; the check reads the statement alone, so
+    unlike :func:`join_fanouts` it needs no connector or catalog.
+    """
+    if statement is None:
+        return []
+    return window_population.safe_find_shrunk_windows(statement)
+
+
 def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | None:
     """The database the episode's SQL runs on.
 
@@ -541,6 +559,10 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),
         config.max_observation_chars() // 2,
+    )
+    hint += window_population.run_sql_hint(
+        shrunk_windows(check.statement),
+        max(0, config.max_observation_chars() // 2 - len(hint)),
     )
     text = render_rows(frame)
     if config.grep_enabled():

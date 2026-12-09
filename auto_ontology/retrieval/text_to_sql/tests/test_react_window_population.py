@@ -1,0 +1,460 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The window-population check: which window aggregates a filter narrows.
+
+The fixture is the issue's (#1009) shape at four partitions: math has a row
+exactly at its average (a strict-boundary row the output drops but the
+population keeps), physics keeps two courses above its average, chem has a
+NULL units row, and gym has no row above its average at all. Every query is
+run on SQLite too, and compared with an oracle computed from the rows in
+Python, so a query the check refuses is shown to be wrong and one it passes
+to be right.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+import sqlglot
+
+from auto_ontology.retrieval.text_to_sql.react import config, loop, window_population
+from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
+    FakeCatalog,
+    SQLiteConnector,
+)
+
+ROWS = [
+    ("math", 4),
+    ("math", 8),
+    ("math", 12),
+    ("physics", 2),
+    ("physics", 14),
+    ("physics", 14),
+    ("chem", None),
+    ("chem", 4),
+    ("chem", 12),
+    ("gym", 8),
+    ("gym", 8),
+]
+SCRIPT = "\n".join(
+    ["CREATE TABLE courses (department TEXT, units INTEGER);"]
+    + [
+        f"INSERT INTO courses VALUES ('{department}', "
+        f"{'NULL' if units is None else units});"
+        for department, units in ROWS
+    ]
+)
+
+# The department's own average, as the question's "above the cohort's
+# average" states it; the population is every course of the department.
+_ABOVE_OWN_AVERAGE = (
+    "units > (SELECT AVG(units) FROM courses c2 "
+    "WHERE c2.department = courses.department)"
+)
+
+SINGLE_SELECT = f"""
+SELECT department, units, MIN(units) OVER (PARTITION BY department) AS min_units
+FROM courses
+WHERE {_ABOVE_OWN_AVERAGE}
+"""
+
+CTE = """
+WITH measured AS (
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department) AS min_units
+    FROM courses
+)
+SELECT department, units, min_units
+FROM measured
+WHERE units > (SELECT AVG(units) FROM courses c2
+               WHERE c2.department = measured.department)
+"""
+
+DERIVED_TABLE = """
+SELECT department, units, min_units
+FROM (
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department) AS min_units
+    FROM courses
+) measured
+WHERE units > (SELECT AVG(units) FROM courses c2
+               WHERE c2.department = measured.department)
+"""
+
+
+@pytest.fixture(autouse=True)
+def enable_window_population_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_WINDOW_POPULATION_CHECK", "true")
+
+
+@pytest.fixture(scope="module")
+def db() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCRIPT)
+    return conn
+
+
+def _findings(sql: str) -> list[window_population.ShrunkWindow]:
+    statement = sqlglot.parse_one(sql, read="sqlite")
+    return window_population.find_shrunk_windows(statement)
+
+
+def _oracle() -> list[tuple]:
+    """The rows the question asks for, computed from the fixture in Python."""
+    departments: dict[str, list[int]] = {}
+    for department, units in ROWS:
+        departments.setdefault(department, [])
+        if units is not None:
+            departments[department].append(units)
+    expected = []
+    for department, units in ROWS:
+        if units is None:
+            continue
+        population = departments[department]
+        if units > sum(population) / len(population):
+            expected.append((department, units, min(population)))
+    return sorted(expected)
+
+
+def _rows(db: sqlite3.Connection, sql: str) -> list[tuple]:
+    return sorted(db.execute(sql).fetchall())
+
+
+# -- the check, against the values it protects -------------------------------
+
+
+def test_the_single_select_shape_is_flagged_and_wrong(db: sqlite3.Connection) -> None:
+    findings = _findings(SINGLE_SELECT)
+
+    assert len(findings) == 1
+    assert findings[0].window.startswith("MIN(units) OVER (PARTITION BY department)")
+    # The rows are the right ones; the minimum is not: it is read from the
+    # filtered rows, so each department reports its smallest kept row.
+    rows = _rows(db, SINGLE_SELECT)
+    assert [(department, units) for department, units, _ in rows] == [
+        (department, units) for department, units, _ in _oracle()
+    ]
+    assert rows != _oracle()
+    assert {department: minimum for department, _, minimum in rows} == {
+        "math": 12,
+        "physics": 14,
+        "chem": 12,
+    }
+
+
+def test_the_cte_and_derived_table_shapes_pass_and_are_right(
+    db: sqlite3.Connection,
+) -> None:
+    for sql in (CTE, DERIVED_TABLE):
+        assert _findings(sql) == []
+        assert _rows(db, sql) == _oracle()
+
+
+def test_the_issue_reproduction_verbatim(db: sqlite3.Connection) -> None:
+    """The issue's own fixture: one partition, the table-wide average."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE eligible (department TEXT, units INTEGER);"
+        "INSERT INTO eligible VALUES ('math', 4), ('math', 8), ('math', 12);"
+    )
+    single = """
+        SELECT units, MIN(units) OVER (PARTITION BY department) AS min_units
+        FROM eligible
+        WHERE units > (SELECT AVG(units) FROM eligible)
+    """
+    assert _rows(conn, single) == [(12, 12)]
+    assert len(_findings(single)) == 1
+
+
+# -- the shapes the check leaves alone ---------------------------------------
+
+
+def test_a_window_without_a_filter_is_left_alone() -> None:
+    sql = """
+        SELECT department, units, MIN(units) OVER (PARTITION BY department)
+        FROM courses
+    """
+    assert _findings(sql) == []
+
+
+def test_a_filter_on_the_partition_columns_only_is_left_alone() -> None:
+    for condition in ("department = 'math'", "department IN ('math', 'physics')"):
+        sql = f"""
+            SELECT department, units,
+                   MIN(units) OVER (PARTITION BY department) AS min_units
+            FROM courses
+            WHERE {condition}
+        """
+        assert _findings(sql) == [], condition
+
+
+def test_a_filter_without_a_window_is_left_alone() -> None:
+    sql = f"SELECT department, units FROM courses WHERE {_ABOVE_OWN_AVERAGE}"
+    assert _findings(sql) == []
+
+
+def test_a_non_aggregate_window_is_left_alone() -> None:
+    sql = """
+        SELECT department, units,
+               ROW_NUMBER() OVER (PARTITION BY department ORDER BY units) AS rn
+        FROM courses
+        WHERE units > 5
+    """
+    assert _findings(sql) == []
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        "RANK() OVER (PARTITION BY department ORDER BY units)",
+        "DENSE_RANK() OVER (PARTITION BY department ORDER BY units)",
+        "NTILE(4) OVER (PARTITION BY department ORDER BY units)",
+        "CUME_DIST() OVER (PARTITION BY department ORDER BY units)",
+        "PERCENT_RANK() OVER (PARTITION BY department ORDER BY units)",
+        "LAG(units) OVER (PARTITION BY department ORDER BY units)",
+        "LEAD(units) OVER (PARTITION BY department ORDER BY units)",
+        "FIRST_VALUE(units) OVER (PARTITION BY department ORDER BY units)",
+        "LAST_VALUE(units) OVER (PARTITION BY department ORDER BY units)",
+        "NTH_VALUE(units, 2) OVER (PARTITION BY department ORDER BY units)",
+    ],
+)
+def test_a_ranking_or_navigation_window_is_left_alone(window: str) -> None:
+    """Ranking and navigation functions are not aggregates, even though
+    sqlglot files them under AggFunc; a filter narrows no population they
+    measure."""
+    sql = f"""
+        SELECT department, units, {window} AS x
+        FROM courses
+        WHERE units > 5
+    """
+    assert _findings(sql) == []
+
+
+def test_a_ranking_window_does_not_hide_an_aggregate_window() -> None:
+    """The exclusion drops the RANK window and still flags the MIN in the
+    same query."""
+    sql = """
+        SELECT department, units,
+               RANK() OVER (PARTITION BY department ORDER BY units) AS r,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses
+        WHERE units > 5
+    """
+    findings = _findings(sql)
+    assert [finding.window for finding in findings] == [
+        "MIN(units) OVER (PARTITION BY department)"
+    ]
+
+
+def test_a_grouped_query_is_left_alone() -> None:
+    sql = """
+        SELECT department, SUM(units) AS total, MIN(SUM(units)) OVER () AS best
+        FROM courses
+        WHERE units > 5
+        GROUP BY department
+    """
+    assert _findings(sql) == []
+
+
+def test_each_window_is_judged_against_its_own_partition() -> None:
+    """A filter on ``units`` narrows the department window but not the units one."""
+    sql = """
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS dept_min,
+               MAX(department) OVER (PARTITION BY units) AS unit_peer
+        FROM courses
+        WHERE units > 5
+    """
+    findings = _findings(sql)
+    assert [finding.window for finding in findings] == [
+        "MIN(units) OVER (PARTITION BY department)"
+    ]
+
+
+def test_a_window_without_a_partition_is_narrowed_by_any_column_filter() -> None:
+    sql = "SELECT units, MIN(units) OVER () AS overall_min FROM courses WHERE units > 5"
+    findings = _findings(sql)
+    assert len(findings) == 1
+    assert findings[0].filters == ("units > 5",)
+
+
+def test_a_partition_computed_from_a_column_is_not_an_exemption() -> None:
+    """Bucketing by an expression of a column does not make a filter on that
+    column safe: the filter still removes rows from within one bucket."""
+    for partition, condition in (
+        ("EXTRACT(YEAR FROM d)", "d > '2024-03-01'"),
+        ("UPPER(department)", "department = 'math'"),
+    ):
+        sql = f"""
+            SELECT d, units, MIN(units) OVER (PARTITION BY {partition}) AS m
+            FROM courses
+            WHERE {condition}
+        """
+        assert len(_findings(sql)) == 1, partition
+
+
+def test_a_filter_on_a_namesake_column_of_another_table_narrows() -> None:
+    """``a.id`` partitions and ``b.id`` filters are different columns, however
+    alike their names; the same column qualified on both sides is exempt, and
+    an unqualified side still falls back to the name."""
+    narrowed = """
+        SELECT a.id, b.units, MIN(b.units) OVER (PARTITION BY a.id) AS m
+        FROM a JOIN b ON a.k = b.k
+        WHERE b.id > 5
+    """
+    assert len(_findings(narrowed)) == 1
+    for condition in ("a.id > 5", "id > 5"):
+        sql = f"""
+            SELECT a.id, b.units, MIN(b.units) OVER (PARTITION BY a.id) AS m
+            FROM a JOIN b ON a.k = b.k
+            WHERE {condition}
+        """
+        assert _findings(sql) == [], condition
+
+
+# -- submit -------------------------------------------------------------------
+
+
+@pytest.fixture
+def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    catalog = FakeCatalog({"courses": ["department", "units"]})
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    context = ToolContext(connectors=[SQLiteConnector(SCRIPT)])
+    context.show_table(None, "courses")
+    return context
+
+
+def test_submit_refuses_once_then_accepts_the_same_sql(ctx: ToolContext) -> None:
+    """The opposite control: a measure meant over the filtered rows is one
+    resubmission away, never blocked."""
+    observation, submission = loop.submit(ctx, SINGLE_SELECT, "x")
+
+    assert submission is None
+    assert observation.startswith("Not accepted. Does the question measure")
+    assert "submit this version again unchanged" in observation
+
+    observation, submission = loop.submit(ctx, SINGLE_SELECT, "x")
+
+    assert observation == "Accepted."
+    assert submission is not None
+
+
+def test_submit_asks_which_population_before_prescribing(ctx: ToolContext) -> None:
+    """A running total over the bigger courses only: the filtered population
+    is the one the question names. The refusal asks which population the
+    question measures before it suggests restructuring, and the same SQL is
+    accepted on resubmission."""
+    sql = """
+        SELECT department, units,
+               SUM(units) OVER (ORDER BY units) AS running_total
+        FROM courses
+        WHERE units >= 8
+    """
+    assert len(_findings(sql)) == 1
+
+    observation, submission = loop.submit(ctx, sql, "x")
+
+    assert submission is None
+    assert observation.startswith("Not accepted. Does the question measure")
+    assert "only the filtered ones" in observation
+
+    observation, submission = loop.submit(ctx, sql, "x")
+
+    assert observation == "Accepted."
+    assert submission is not None
+
+
+def test_submit_accepts_the_restructured_query_first_time(ctx: ToolContext) -> None:
+    assert loop.submit(ctx, SINGLE_SELECT, "x")[1] is None
+
+    observation, submission = loop.submit(ctx, CTE, "x")
+
+    assert observation == "Accepted."
+    assert submission is not None
+
+
+def test_submit_refusal_stays_within_the_observation_ceiling(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long window expression must not spend the context the retry needs:
+    each window and filter is clipped, so the finding keeps its shape, its
+    OVER clause and its restructure advice, and the refusal stays within
+    the ceiling."""
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", raising=False)
+    long_case = " ".join(f"WHEN units = {i} THEN {i}" for i in range(400))
+    sql = f"""
+        SELECT department, units,
+               MIN(CASE {long_case} ELSE units END)
+                   OVER (PARTITION BY department) AS m
+        FROM courses
+        WHERE units > (SELECT AVG(units) FROM courses c2
+                       WHERE c2.department = courses.department)
+    """
+    assert len(_findings(sql)) == 1
+
+    observation, submission = loop.submit(ctx, sql, "x")
+
+    assert submission is None
+    assert observation.startswith("Not accepted. Does the question measure")
+    assert len(observation) <= config.max_observation_chars()
+    assert "…" in observation
+    assert "OVER (PARTITION BY department)" in observation
+    assert "CTE or derived table" in observation
+    assert "submit this version again unchanged" in observation
+
+
+def test_submit_refusal_backstop_cuts_the_listing_not_the_instruction(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the listing alone exceeds the ceiling, the refusal is cut in
+    the listing: the first finding keeps its advice, later findings are
+    lost, and the resubmit instruction still ends the refusal."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "2000")
+    long_filter = "units > " + "1" * 400
+    findings = [
+        window_population.ShrunkWindow(
+            "MIN(units) OVER (PARTITION BY department)",
+            tuple(long_filter for _ in range(10)),
+        )
+        for _ in range(5)
+    ]
+    assert len(window_population._listed(findings)) > 2000
+
+    refusal = window_population.submit_refusal(ctx, findings, "SELECT 1")
+
+    assert refusal is not None
+    assert len(refusal) <= 2000
+    assert refusal.count("CTE or derived table") == 1
+    assert "…\nIf the question does want" in refusal
+    assert refusal.endswith("submit this version again unchanged.")
+
+
+def test_a_finding_with_many_filters_still_keeps_its_advice() -> None:
+    """Only the first few filters are listed, so a finding with twenty long
+    conjuncts still ends with its CTE-or-derived-table advice."""
+    finding = window_population.ShrunkWindow(
+        "MIN(units) OVER (PARTITION BY department)",
+        tuple(f"units > {'1' * 400}" for _ in range(20)),
+    )
+    described = finding.describe()
+    assert "and 17 more" in described
+    assert described.endswith(
+        "compute the window in a CTE or derived table over it first, "
+        "then apply the filter outside it."
+    )
+
+
+def test_the_check_can_be_turned_off(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_WINDOW_POPULATION_CHECK", "false")
+
+    observation, submission = loop.submit(ctx, SINGLE_SELECT, "x")
+
+    assert observation == "Accepted."
+    assert submission is not None
