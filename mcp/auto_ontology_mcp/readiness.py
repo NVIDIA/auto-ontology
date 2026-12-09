@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 STATUS_PATH = "/api/semantic-compilation/status"
 CONNECTIONS_PATH = "/api/connections"
+# True when CONNECTION_STRINGS is set. The backend runs SQL through those env
+# connections whenever no connection is saved, and /api/connections lists only
+# saved ones, so an env-configured deployment reads as having none there.
+CONNECTION_SOURCE_PATH = "/api/connections/source"
 DATABASES_PATH = "/api/datasources/dbs"
 
 
@@ -67,9 +71,11 @@ class Readiness(BaseModel):
     can_execute_sql: bool | None = Field(
         default=False,
         description=(
-            "Whether a live database connection exists to run SQL against. "
-            "Null when the caller is not permitted to see it, which is normal "
-            "for non-admins: reading connections is often admin-only."
+            "Whether a live database connection exists to run SQL against: a "
+            "connection saved in the UI, or CONNECTION_STRINGS set on the "
+            "deployment when none is saved. Null when the caller is not "
+            "permitted to see it, which is normal for non-admins: reading "
+            "connections is often admin-only."
         ),
     )
     catalog_present: bool | None = Field(
@@ -112,7 +118,7 @@ async def _probe(client: httpx.AsyncClient, path: str) -> Any:
     the credential itself: every probe would fail the same way, and reporting
     "not ready" for what is really a stale token would send the caller off
     fixing the wrong thing. A 403 is this caller against this route, and the
-    three probes do not need the same permission — a viewer may run chat and
+    probes do not all need the same permission — a viewer may run chat and
     browse the catalog while only admins read connections. Refusing to answer
     at all there would deny a caller the verdict over a fact they never needed.
     """
@@ -142,12 +148,18 @@ async def _probe(client: httpx.AsyncClient, path: str) -> Any:
         return None
 
 
-def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
-    """Fold the three probes into one verdict.
+def _summarise(
+    status: Any, connections: Any, databases: Any, connection_source: Any
+) -> Readiness:
+    """Fold the four probes into one verdict.
 
     A forbidden probe is recorded as unverified rather than as a blocker, so a
     caller who cannot read connections still gets a usable verdict instead of a
     deployment being called broken on the strength of what they cannot see.
+
+    SQL can execute when a connection is saved, or, with none saved, when
+    *connection_source* is ``True`` (CONNECTION_STRINGS is set). That is the
+    backend's own order: saved connections first, the env only as a fallback.
     """
     blockers: list[str] = []
     unverified: list[str] = []
@@ -191,13 +203,24 @@ def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
         )
         can_execute = False
     else:
-        can_execute = int(connections.get("count") or 0) > 0
+        saved = int(connections.get("count") or 0) > 0
+        # Identity, not truthiness: only the backend's literal ``true`` counts.
+        from_env = connection_source is True
+        can_execute = saved or from_env
         if not can_execute:
+            if connection_source is False:
+                env_note = "CONNECTION_STRINGS is not set either"
+            else:
+                env_note = (
+                    "whether CONNECTION_STRINGS is set could not be checked "
+                    f"({CONNECTION_SOURCE_PATH} was unreadable)"
+                )
             blockers.append(
-                "No database connection is configured, so generated SQL cannot "
-                "execute. Questions will still be accepted and will still cost "
-                "a full agent run before failing with an empty answer. Add a "
-                "connection in the Auto Ontology UI."
+                f"No database connection is saved, and {env_note}, so generated "
+                "SQL cannot be shown to execute. Questions will still be "
+                "accepted and will still cost a full agent run before failing "
+                "with an empty answer. Add a connection in the Auto Ontology UI, "
+                "or set CONNECTION_STRINGS on the deployment."
             )
 
     if databases is FORBIDDEN:
@@ -254,7 +277,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
             "layer has been compiled. All three are required.\n\n"
             "Use it before the first question against an unfamiliar "
             "deployment, and whenever ask_question returns an empty answer. It is "
-            "three cheap reads, and it separates 'this deployment is not set "
+            "four cheap reads, and it separates 'this deployment is not set "
             "up' from 'the question was not understood' — which otherwise look "
             "identical and are fixed in completely different places.\n\n"
             "Facts the signed-in account may not read come back under "
@@ -264,18 +287,20 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
     )
     async def check_readiness() -> Readiness:
         """Probe the deployment and report what it can currently do."""
-        status, connections, databases = await asyncio.gather(
+        status, connections, databases, connection_source = await asyncio.gather(
             _probe(client, STATUS_PATH),
             _probe(client, CONNECTIONS_PATH),
             _probe(client, DATABASES_PATH),
+            _probe(client, CONNECTION_SOURCE_PATH),
         )
-        readiness = _summarise(status, connections, databases)
+        readiness = _summarise(status, connections, databases, connection_source)
         if not readiness.ready:
             logger.info("Deployment not ready: %s", "; ".join(readiness.blockers))
         return readiness
 
 
 __all__ = [
+    "CONNECTION_SOURCE_PATH",
     "CONNECTIONS_PATH",
     "DATABASES_PATH",
     "FORBIDDEN",

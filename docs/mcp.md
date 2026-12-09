@@ -172,6 +172,12 @@ default, so a viewer gets a 403 there while chat and the catalog read fine — t
 is neither a broken deployment nor a bad credential, so the fact is reported
 under `unverified` and the verdict stands on what could be checked.
 
+A connection counts whether it was saved in the UI or comes from
+`CONNECTION_STRINGS`. `/api/connections` lists only saved connections, so a
+deployment configured through the environment shows none there. The backend
+uses the environment's connections when none is saved, and `check_readiness`
+asks `/api/connections/source` whether `CONNECTION_STRINGS` is set.
+
 ## Configuration
 
 | Variable | Default | Meaning |
