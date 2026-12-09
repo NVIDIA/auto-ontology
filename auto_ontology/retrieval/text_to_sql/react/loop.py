@@ -493,14 +493,22 @@ def _submit_draft(
 
     Returns the episode's result when the draft answers it, the grader's
     message when the draft started a follow-up question the episode should go
-    on to answer, and ``None`` when the episode ends without an answer.
+    on to answer, and ``None`` when the episode ends without an answer. A
+    grader that raises ends the episode with the draft and ``grader_error``;
+    it is not called again, since it may already have charged the submission.
     """
     if not draft:
         return None
     # The model gets no turn to resend a draft that is sent back.
     ctx.last_answer_attempt = True
     follow_ups = ctx.follow_ups
-    observation, submission = _graded(ctx, *submit(ctx, draft))
+    observation, submission = submit(ctx, draft)
+    try:
+        observation, submission = _graded(ctx, observation, submission)
+    except Exception as error:  # noqa: BLE001 — the episode's record must survive
+        logger.error("Grading the draft submission failed: %s", error, exc_info=True)
+        trajectory.append({"role": "error", "content": f"grader failed: {error}"})
+        return EpisodeResult(submission, "grader_error", calls, trajectory)
     trajectory.append({"role": "draft_submission", "content": observation})
     if submission is not None:
         return EpisodeResult(submission, "submitted_draft", calls, trajectory)
@@ -653,24 +661,28 @@ def run_episode(
         # Read each turn: a caller that charges for asking can stop affording
         # it mid-episode, and the tool should go with it.
         asks = can_ask and _can_ask(ctx)
+        # A graded episode charges queries alone: lookups and questions stay
+        # free of them, and after a wrong grade the next submission waits for
+        # a question, so only run_sql goes when the queries run out.
+        graded_lookups = (
+            out_of_queries
+            and not last_turn
+            and ctx.submit_sql is not None
+            and mode == EpisodeMode.SQL
+        )
+        keep_lookups = graded_lookups and config.submit_tool_enabled()
         tools = prompts.tools_for(
             mode,
-            last_turn=last_turn or out_of_queries,
+            last_turn=last_turn or (out_of_queries and not keep_lookups),
             calculation_answers=ctx.calculation_answers,
             information_answers=ctx.information_answers,
             conversation_answers=ctx.conversation_answers,
             ask_user=asks,
             lookups=_lookups(ctx),
         )
-        # A graded episode pays for questions apart from queries, and after a
-        # wrong grade refuses the next submission until the user is asked.
-        if (
-            asks
-            and out_of_queries
-            and not last_turn
-            and ctx.submit_sql is not None
-            and mode == EpisodeMode.SQL
-        ):
+        if keep_lookups:
+            return [t for t in tools if t["function"]["name"] != ToolName.RUN_SQL]
+        if asks and graded_lookups:
             tools = [*tools, prompts.ASK_USER_TOOL]
         return tools
 

@@ -297,6 +297,8 @@ def test_ask_user_stays_offered_when_the_queries_run_out(ctx: ToolContext) -> No
     result = loop.run_episode(model, ctx, "q")
 
     assert all("ask_user" in names for names in model.bound_tool_names)
+    assert all("retrieve" in names for names in model.bound_tool_names)
+    assert not any("run_sql" in names for names in model.bound_tool_names)
     assert asked == ["Gross or net?"]
     assert grader.graded == [WRONG_SQL, RIGHT_SQL]
     assert result.reason == "submitted"
@@ -342,6 +344,29 @@ def test_a_draft_the_caller_holds_back_is_not_graded(ctx: ToolContext) -> None:
     assert result.submission is None
     drafts = [t for t in result.trajectory if t["role"] == "draft_submission"]
     assert drafts[0]["content"] == "Not submitted: ask first."
+
+
+def test_a_grader_that_raises_on_the_draft_ends_the_episode_once(
+    ctx: ToolContext,
+) -> None:
+    calls: list[str] = []
+
+    def grader(submission: loop.Submission) -> SubmitOutcome:
+        calls.append(submission.sql)
+        raise ConnectionError("grader is down")
+
+    ctx.submit_sql = grader
+    model = ScriptedModel(_stuck_after_one_query(ctx, RIGHT_SQL))
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert calls == [RIGHT_SQL]
+    assert result.reason == "grader_error"
+    assert result.submission is not None and result.submission.sql == RIGHT_SQL
+    assert result.trajectory[-1] == {
+        "role": "error",
+        "content": "grader failed: grader is down",
+    }
 
 
 def test_a_draft_graded_wrong_is_not_sent_again(ctx: ToolContext) -> None:

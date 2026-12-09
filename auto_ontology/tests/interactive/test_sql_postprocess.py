@@ -46,6 +46,27 @@ def test_real_columns_come_from_schema_introspection() -> None:
     assert connector.executed == []
 
 
+def test_a_connector_that_takes_a_timeout_has_the_server_cancel_the_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sql_postprocess, "get_sql_query_timeout_seconds", lambda: 7.0)
+
+    class Cancelled(_Connector):
+        def __init__(self) -> None:
+            super().__init__(_COLUMNS)
+            self.timeouts: list[float | None] = []
+
+        def get_columns(self, timeout_s: float | None = None) -> pd.DataFrame:
+            self.timeouts.append(timeout_s)
+            raise TimeoutError("canceling statement due to statement timeout")
+
+    connector = Cancelled()
+
+    assert sql_postprocess.real_column_names(connector) == {"signal_strength"}
+    assert connector.timeouts == [7.0]
+    assert len(connector.executed) == 1
+
+
 def test_a_slow_column_lookup_falls_back_within_the_query_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
