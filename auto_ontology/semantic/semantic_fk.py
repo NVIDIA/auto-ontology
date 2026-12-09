@@ -642,9 +642,49 @@ class _KeyIndex:
             for attribute_id, row in self._rows.items()
         }
         self._lock = threading.Lock()
+        self._unique_targets: dict[tuple[str, bool, bool], bool] = {}
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
         return self._rows.get(attribute_id)
+
+    def target_key_is_unique(
+        self, attribute_id: str, *, as_text: bool, trim: bool
+    ) -> bool:
+        """Verify a proposed key on the warehouse, not the profiling sample.
+
+        Reuse completed checks within this compile. A cast or trim can collapse
+        distinct raw values, so each comparison mode is checked independently.
+        """
+        cache_key = (attribute_id, as_text, trim)
+        with self._lock:
+            if cache_key in self._unique_targets:
+                return self._unique_targets[cache_key]
+        target = self.target(attribute_id)
+        if target is None:
+            return False
+        label = f"{target['table_name']}.{target['column_name']}"
+        try:
+            duplicates = execute_capped(
+                self.connector,
+                _duplicate_target_key_sql(
+                    self.connector, target, as_text=as_text, trim=trim
+                ),
+            )
+            unique = duplicates is not None and duplicates.empty
+            if not unique:
+                logger.info(
+                    "resolve_semantic_fks [join]: target %s is not verified unique; not stored",
+                    label,
+                )
+        except Exception as exc:
+            logger.info(
+                "resolve_semantic_fks [join]: could not verify target %s uniqueness (%s); not stored",
+                label,
+                type(exc).__name__,
+            )
+            unique = False
+        with self._lock:
+            return self._unique_targets.setdefault(cache_key, unique)
 
     def values(self, attribute_id: str) -> list[Any] | None:
         row = self._rows.get(attribute_id)
@@ -1053,7 +1093,11 @@ def _match_by_values_only(
 
 
 def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) -> bool:
-    """Whether joining *col* to the attribute's column returns a row.
+    """Whether the inferred join matches a row and has a verified target key.
+
+    The sampled-unique flag nominates candidates; it is not a key constraint.
+    Check for duplicate non-null target values after the successful probe's
+    explicit cast or trim. Do not persist the edge when that check is inconclusive.
 
     Retried with both sides cast to text when the plain join fails, as it does
     when the warehouse refuses to compare the two types, but not after a
@@ -1095,7 +1139,7 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
                 break
             continue
         if df is not None and len(df) > 0:
-            return True
+            return keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
         logger.info(
             "resolve_semantic_fks [join]: %s returns no rows; not stored", label
         )
@@ -1633,6 +1677,33 @@ def _join_probe_sql(
     target_table = connector.qualify(target.get("schema_name"), target["table_name"])
     return with_row_limit(
         f"SELECT 1 AS hit FROM {source} s JOIN {target_table} t ON {rendered}",
+        1,
+        dialect,
+    )
+
+
+def _duplicate_target_key_sql(
+    connector: SQLDatabase,
+    target: dict[str, Any],
+    *,
+    as_text: bool,
+    trim: bool,
+) -> str:
+    """Return at most one witness of a duplicate in the proposed target key."""
+    dialect = getattr(connector, "dialect", None) or None
+    column = _compared(
+        exp.column(str(target["column_name"]), quoted=True),
+        as_text=as_text,
+        trim=trim,
+    )
+    try:
+        key = column.sql(dialect=dialect)
+    except ValueError:
+        key = column.sql()
+    table = connector.qualify(target.get("schema_name"), target["table_name"])
+    return with_row_limit(
+        f"SELECT 1 AS duplicate_key FROM {table} WHERE {key} IS NOT NULL "
+        f"GROUP BY {key} HAVING COUNT(*) > 1",
         1,
         dialect,
     )
