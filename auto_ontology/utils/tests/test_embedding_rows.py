@@ -78,8 +78,68 @@ def test_column_text_is_exact() -> None:
         "database_name: shop, schema_name: public, table_name: orders"
         ", column_name: total, data_type: numeric"
         ", column_description: Order total."
-        ", sample_values: 1, 2"
+        ', sample_values: ["1", "2"]'
     )
+
+
+def test_column_text_sorts_sample_values_as_whole_values() -> None:
+    """Sample values render sorted, so the sync's exact comparison is order-free.
+
+    Whole values are sorted, not the rendered pieces: "Austin, TX" stays one
+    value rather than splitting into "Austin" and "TX".
+    """
+    text = build_column_text(
+        column_name="city",
+        column_description="",
+        data_type="text",
+        sample_values=["Boston, MA", "Austin, TX"],
+        table_name="t",
+        schema_name="s",
+        database_name="d",
+    )
+    assert text.endswith(', sample_values: ["Austin, TX", "Boston, MA"]')
+
+
+def test_column_text_keeps_delimiter_joined_values_distinct() -> None:
+    """Values containing ", " must not collapse into one another when joined.
+
+    ["b", "a, b"] and ["a", "b, b"] joined with ", " both rendered as
+    "a, b, b", so the sync's exact comparison called them unchanged and
+    kept a stale vector. The JSON encoding keeps each value's boundaries.
+    """
+    first = build_column_text(
+        column_name="c",
+        column_description="",
+        data_type="text",
+        sample_values=["b", "a, b"],
+        table_name="t",
+        schema_name="s",
+        database_name="d",
+    )
+    second = build_column_text(
+        column_name="c",
+        column_description="",
+        data_type="text",
+        sample_values=["a", "b, b"],
+        table_name="t",
+        schema_name="s",
+        database_name="d",
+    )
+    assert first != second
+    assert first.endswith(', sample_values: ["a, b", "b"]')
+    assert second.endswith(', sample_values: ["a", "b, b"]')
+
+    # Quotes and backslashes are escaped, so they cannot forge a boundary.
+    quoted = build_column_text(
+        column_name="c",
+        column_description="",
+        data_type="text",
+        sample_values=['a"b', "c\\d"],
+        table_name="t",
+        schema_name="s",
+        database_name="d",
+    )
+    assert quoted.endswith(', sample_values: ["a\\"b", "c\\\\d"]')
 
 
 def test_column_text_drops_empty_optional_parts() -> None:
@@ -285,8 +345,8 @@ def test_sample_values_are_capped_at_five() -> None:
     )
     out = _op().process((tables, columns))
     column_text = out.iloc[1]["text"]
-    assert column_text.endswith("sample_values: 1, 2, 3, 4, 5")
-    assert "6" not in column_text.split("sample_values: ")[1]
+    assert column_text.endswith('sample_values: ["1", "2", "3", "4", "5"]')
+    assert '"6"' not in column_text.split("sample_values: ")[1]
 
 
 def test_nan_descriptions_do_not_leak_the_string_nan() -> None:
@@ -355,7 +415,8 @@ def test_stored_samples_in_embeddings_are_values_not_characters() -> None:
         ]
     )
     out = _op().process((tables, columns))
-    assert out.iloc[1]["text"].endswith("sample_values: paid, open")
+    # Values, not characters -- and in the builder's sorted order.
+    assert out.iloc[1]["text"].endswith('sample_values: ["open", "paid"]')
     assert "sample_values:" not in out.iloc[2]["text"]
 
 

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,7 +15,7 @@ import pytest
 
 import auto_ontology.utils.catalog_embed_sync as mod
 from auto_ontology.utils.catalog_embed_sync import diff_rows
-from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
+from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp, build_column_text
 
 MODEL = "embed-v1"
 
@@ -72,6 +73,83 @@ def test_unstamped_rows_count_as_current() -> None:
     diff = diff_rows([_row("a", "t")], {"a": [("t", None, "row-t")]}, MODEL)
 
     assert diff.unchanged == 1
+
+
+def _column_text(sample_values: list, *, column_description: str = "") -> str:
+    """A column's text as the builder renders it, samples included."""
+    return build_column_text(
+        column_name="c",
+        column_description=column_description,
+        data_type="text",
+        sample_values=sample_values,
+        table_name="t",
+        schema_name="s",
+        database_name="db",
+    )
+
+
+def test_sample_values_in_another_order_do_not_re_embed() -> None:
+    """Sample values are refreshed per ingest; their order is not a change.
+
+    The order-insensitivity lives in the builder, which renders the values
+    sorted -- so the texts compared here are built, not hand-written.
+    """
+    wanted = _column_text([3, 1, 2])
+    stored = _column_text([1, 2, 3])
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.to_embed == []
+    assert diff.unchanged == 1
+
+
+def test_sample_values_whose_boundaries_shift_still_re_embed() -> None:
+    """Values containing ", " keep their boundaries when compared.
+
+    ["Austin, TX", "Boston, MA"] and ["Austin, MA", "Boston, TX"] split on
+    ", " into the same pieces, so comparing the rendered pieces would have
+    called them unchanged and kept a stale vector.
+    """
+    wanted = _column_text(["Austin, MA", "Boston, TX"])
+    stored = _column_text(["Austin, TX", "Boston, MA"])
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
+
+
+def test_sample_values_joined_by_the_delimiter_still_re_embed() -> None:
+    """Values split by ", " must not collapse into one another when joined.
+
+    ["b", "a, b"] and ["a", "b, b"] both rendered as "a, b, b" under the
+    old ", "-join, so the sync called them unchanged and kept a stale
+    vector. The JSON encoding keeps each value's boundaries.
+    """
+    wanted = _column_text(["b", "a, b"])
+    stored = _column_text(["a", "b, b"])
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
+
+
+def test_description_containing_the_sample_marker_is_compared_exactly() -> None:
+    """A description holding ", sample_values: " is text, not the sample field."""
+    wanted = _column_text([], column_description="see, sample_values: 2, 1")
+    stored = _column_text([], column_description="see, sample_values: 1, 2")
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
+
+
+def test_different_sample_values_still_re_embed() -> None:
+    wanted = _column_text([1, 2, 4])
+    stored = _column_text([1, 2, 3])
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
 
 
 class _Vdb:
@@ -170,6 +248,41 @@ def test_nothing_is_embedded_when_the_catalog_is_unchanged(
     assert vdb.written == []
     assert vdb.superseded == []
     assert all(ids == [] for ids in vdb.deleted)
+
+
+def _frames_with_samples(order: list[int]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The catalog above, with each column holding *order* as its samples."""
+    tables, columns = _frames()
+    columns = columns.copy()
+    columns["sample_values"] = [json.dumps(order), json.dumps(order)]
+    return tables, columns
+
+
+def _stored_from(frames: tuple[pd.DataFrame, pd.DataFrame]) -> dict[str, list]:
+    rows = CatalogEmbeddingRowsOp(database_name="db").process(frames)
+    return {
+        r["metadata"]["id"]: [(r["text"], MODEL, "row-" + r["metadata"]["id"])]
+        for r in rows.to_dict("records")
+    }
+
+
+def test_sample_values_returned_in_another_order_re_embed_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unchanged catalog whose source reordered its samples is unchanged."""
+    vdb = _Vdb(_stored_from(_frames_with_samples([3, 1, 2])))
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: _frames_with_samples([2, 3, 1]),
+    )
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+
+    assert vdb.written == []
+    assert vdb.superseded == []
 
 
 def test_a_changed_column_re_embeds_it_and_its_table_only(
