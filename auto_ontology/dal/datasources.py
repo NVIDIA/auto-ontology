@@ -538,6 +538,61 @@ def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
     )
 
 
+#: What ``sample_values`` holds for a column profiling proved to have no value.
+#: An empty list reads as "this column has no values", where NULL only says it
+#: was not profiled (see ``dump_sample_values``, which never writes it).
+EMPTY_COLUMN_MARK = "[]"
+#: What an unproven column must not keep: the mark, and the list of JSON nulls
+#: older versions could store, which decodes to an empty list too.
+_READS_AS_EMPTY = (EMPTY_COLUMN_MARK, "[null]")
+
+
+def _stored_sample_values(raw: str | None) -> list[Any] | None:
+    """A column's stored ``sample_values``, with the empty list kept for the mark only.
+
+    ``parse_sample_values`` drops JSON nulls, so a stored ``[null]`` decodes to
+    ``[]`` as well, and an empty list is what a reader takes as proof that the
+    column holds no value. Only :data:`EMPTY_COLUMN_MARK` is that proof; any
+    other text that decodes to nothing says the column was not profiled.
+    """
+    values = parse_sample_values(raw)
+    if values == [] and raw != EMPTY_COLUMN_MARK:
+        return None
+    return values
+
+
+def store_empty_column_marks(
+    table_id: str, empty: Sequence[str], unproven: Sequence[str]
+) -> None:
+    """Record which of a table's columns hold no value.
+
+    Each of *empty* gets :data:`EMPTY_COLUMN_MARK` as its ``sample_values``. A
+    mark is valid only while the latest compilation proves it, so each of
+    *unproven* loses one an earlier compilation left, or a list of JSON nulls;
+    its other sample values stay as they are. A column named in neither is left
+    alone. The marks and the clearing are written in one transaction, so a
+    failure cannot leave the new marks beside the old ones.
+    """
+    names = list(unproven)
+    if not empty and not names:
+        return
+    with write_transaction():
+        _set_column_property(
+            table_id, dict.fromkeys(empty, EMPTY_COLUMN_MARK), "sample_values"
+        )
+        if not names:
+            return
+        store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name.in_(names),
+                s.catalog_column.c.sample_values.in_(_READS_AS_EMPTY),
+            )
+            .values(sample_values=None)
+        )
+
+
 #: The ``catalog_column`` fields profiling derives from a column's values.
 VALUE_PROFILE_COLUMNS = (
     "sample_values",
@@ -1330,7 +1385,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "own_description": _joined_descriptions(row["own_description"]),
                     "own_description_certified": bool(row["own_certified"]),
                     "format": row["format"],
-                    "sample_values": parse_sample_values(row["sample_values"]),
+                    "sample_values": _stored_sample_values(row["sample_values"]),
                     "is_nullable": row["is_nullable"],
                     "is_not_useful": bool(row["is_not_useful"]),
                     "semantic_fk": row["semantic_fk"],

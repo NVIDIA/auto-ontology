@@ -463,6 +463,78 @@ conversation = Table(
     ),
 )
 
+
+class ConversationUploadStatus(StrEnum):
+    """Where an uploaded transcript is on its way to being searchable.
+
+    ``ingested`` means the turns and their vectors are written and turn search
+    already answers from them; ``building`` and ``ready`` are the graph pass
+    that follows. ``failed`` keeps the row, with ``error``, so the upload can
+    be seen and retried rather than vanishing. ``deleting`` holds the row while
+    its vectors are cleared, so a replace cannot take it between the vectors
+    and the rows.
+    """
+
+    INGESTING = "ingesting"
+    INGESTED = "ingested"
+    BUILDING = "building"
+    READY = "ready"
+    FAILED = "failed"
+    DELETING = "deleting"
+
+
+#: One row per transcript uploaded through the app, beside the turns it wrote.
+#:
+#: The turns themselves live in ``conversation`` and carry no record of how
+#: they arrived, so this is what the File Management page lists: who uploaded
+#: what, when, and how far it got. A transcript ingested any other way -- the
+#: eval's CLI, a script -- has turns and no row here, and is not listed.
+#:
+#: The file itself is not stored. Its turns are, and a graph rebuild reads
+#: those, so the bytes would only be a second copy that could disagree.
+#:
+#: ``(database_id, conversation_id)`` is unique for the same reason it leads
+#: the turn constraint: the pair names one transcript, and a second upload of
+#: it replaces the first rather than sitting beside it.
+conversation_upload = Table(
+    "conversation_upload",
+    METADATA,
+    _id(),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("conversation_id", Text, nullable=False),
+    Column("file_name", Text, nullable=False),
+    Column("size_bytes", BigInteger, nullable=False),
+    Column("turns", Integer, nullable=False, server_default=text("0")),
+    Column("status", Text, nullable=False),
+    Column("error", Text, nullable=True),
+    # A Better Auth user id, not a foreign key, for the reason
+    # ``tag.created_by`` is not one: that table is outside this schema.
+    Column("uploaded_by", Text, nullable=True),
+    Column(
+        "uploaded_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("graph_built_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint(
+        "status IN ({})".format(
+            ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)
+        ),
+        name="status_value",
+    ),
+    UniqueConstraint(
+        "database_id",
+        "conversation_id",
+        name="uq_conversation_upload_database_conversation",
+    ),
+)
+
 # ---------------------------------------------------------------------------
 # Conversation semantic tier — one transcript's graph
 # ---------------------------------------------------------------------------

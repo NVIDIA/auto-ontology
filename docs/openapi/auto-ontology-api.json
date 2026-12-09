@@ -13390,7 +13390,7 @@
       },
       "TableSemanticFk": {
         "additionalProperties": true,
-        "description": "One semantic FK leaving or reaching a table, and how it was made.\n\nThe edge runs from ``source_column`` to ``target_column``, the column that\nowns the referenced attribute. ``method`` is ``declared`` (a database\nconstraint), ``llm_pick`` (the model's pick among vector-search hits, not\nchecked against values), ``value_confirmed`` (a vector-search hit whose key\nholds the FK's values), ``value_match`` (the model's pick among keys\nfound by values alone), ``meaning_judged`` (the values matched only\nbecause the key holds nearly every value in the FK's range, so the model\njudged names and descriptions alone) or ``extension_key`` (the model\njudged the source table an extension of the target's, and demoted its\nkey to reference it). ``containment`` is the share of the\nFK's compared values found in the key, ``vector_distance`` the chosen\nhit's retriever distance, ``join_verified`` whether joining the two\ncolumns returned a row, and ``rationale`` the model's stated reason. Each\nis ``None`` when it was not measured or the edge predates them.",
+        "description": "One semantic FK leaving or reaching a table, and how it was made.\n\nThe edge runs from ``source_column`` to ``target_column``, the column that\nowns the referenced attribute. ``method`` is ``declared`` (a database\nconstraint), ``llm_pick`` (the model's pick among vector-search hits, not\nchecked against values), ``value_confirmed`` (a vector-search hit whose key\nholds the FK's values), ``value_match`` (the model's pick among keys\nfound by values alone), ``meaning_judged`` (the values matched only\nbecause the key holds nearly every value in the FK's range, so the model\njudged names and descriptions alone) or ``extension_key`` (the model\njudged the source table an extension of the target's, and demoted its\nkey to reference it). ``containment`` is the share of the\nFK's compared values found in the key, ``vector_distance`` the chosen\nhit's retriever distance, ``join_verified`` whether joining the two\ncolumns returned a row, and ``rationale`` the model's stated reason. Each\nis ``None`` when it was not measured or the edge predates them.\n``data_backed`` is whether the data backs the edge: false for\n``llm_pick``, ``meaning_judged`` and an edge with no method, even when\n``join_verified`` is true, since one shared value is not a key\nrelationship. The SQL agent is shown join routes over the first two as\nunverified.",
         "properties": {
           "column_attribute_id": {
             "title": "Column Attribute Id",
@@ -13406,6 +13406,11 @@
               }
             ],
             "title": "Containment"
+          },
+          "data_backed": {
+            "default": false,
+            "title": "Data Backed",
+            "type": "boolean"
           },
           "join_verified": {
             "anyOf": [

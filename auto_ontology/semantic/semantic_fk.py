@@ -199,21 +199,27 @@ the schema context is genuinely insufficient. Never invent an ID.
 """
 
 
-def resolve_semantic_fks(database_name: str) -> int:
-    """Create SEMANTIC_FK edges for all unlinked FK columns.
+def resolve_semantic_fks(
+    database_name: str, *, excluded_table_ids: frozenset[str] = frozenset()
+) -> int:
+    """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
     Returns the total number of SEMANTIC_FK edges created.
     """
-    created = _resolve_semantic_fks(database_name)
+    created = _resolve_semantic_fks(database_name, excluded_table_ids)
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
-def _resolve_semantic_fks(database_name: str) -> int:
+def _resolve_semantic_fks(
+    database_name: str, excluded_table_ids: frozenset[str]
+) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
-        database_name, include_declared_with_attributes=True
+        database_name,
+        include_declared_with_attributes=True,
+        excluded_table_ids=excluded_table_ids,
     )
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")

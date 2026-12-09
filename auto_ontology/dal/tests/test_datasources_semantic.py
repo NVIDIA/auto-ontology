@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -270,6 +272,251 @@ def test_tables_without_term_excludes_termed_tables(world) -> None:
     assert after == before - {"orders"}
 
 
+@pytest.mark.parametrize("raises", [True, False], ids=["write-error", "missing-column"])
+def test_incomplete_table_term_write_can_be_retried(
+    world: World, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.models import (
+        ColumnAttributeSpec,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    table_id = world.tables["orders"]
+    specs = {
+        column: ColumnAttributeSpec(
+            source_column=column,
+            name=column,
+            display_name=f"{world.prefix}-{column}",
+            datatype="numeric",
+        )
+        for column in ("order_id", "total")
+    }
+    terms = [
+        TermProposal(
+            name=f"{spec.display_name}-term",
+            attributes=[
+                TermAttributeAssignment(
+                    source_column=spec.source_column, display_name=spec.display_name
+                )
+            ],
+        )
+        for spec in specs.values()
+    ]
+    assignments = [(term, term.attributes) for term in terms]
+    term_names = [term.name for term in terms]
+    result_terms: list[str] = []
+    result_attrs: list[str] = []
+    merge = visit_enter.merge_column_attribute
+
+    def fail_second_attribute(**kwargs: str) -> str | None:
+        if kwargs["source_column"] == "total":
+            if raises:
+                raise RuntimeError("injected column write error")
+            return None
+        return merge(**kwargs)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(visit_enter, "merge_column_attribute", fail_second_attribute)
+        message = "injected column write error" if raises else "Could not link column"
+        with pytest.raises(RuntimeError, match=message):
+            visit_enter.commit_terms(
+                assignments, specs, table_id, result_terms, result_attrs
+            )
+
+    assert "orders" in _by_name(d.fetch_all_tables_without_term(world.prefix))
+    persisted_terms = select(s.term.c.name).where(s.term.c.name.in_(term_names))
+    persisted_attrs = select(s.column_attribute.c.name).where(
+        s.column_attribute.c.table_id == table_id
+    )
+    assert store().query_read(persisted_terms) == []
+    assert store().query_read(persisted_attrs) == []
+    assert result_terms == result_attrs == []
+
+    visit_enter.commit_terms(assignments, specs, table_id, result_terms, result_attrs)
+
+    assert "orders" not in _by_name(d.fetch_all_tables_without_term(world.prefix))
+    assert {row["name"] for row in store().query_read(persisted_terms)} == set(
+        term_names
+    )
+    expected_attrs = [spec.display_name for spec in specs.values()]
+    assert {row["name"] for row in store().query_read(persisted_attrs)} == set(
+        expected_attrs
+    )
+    assert result_terms == term_names
+    assert result_attrs == expected_attrs
+
+
+def test_table_term_writes_retry_a_deadlock(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.models import (
+        ColumnAttributeSpec,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    first_allocated = Barrier(2, timeout=10)
+    started: set[str] = set()
+    allocate = visit_enter.upsert_table_term
+
+    def overlap_allocations(name, description, table_id, **kwargs):
+        result = allocate(name, description, table_id, **kwargs)
+        if table_id not in started:
+            started.add(table_id)
+            first_allocated.wait()
+        return result
+
+    monkeypatch.setattr(visit_enter, "upsert_table_term", overlap_allocations)
+
+    def compile_terms(
+        table_id: str, term_labels: tuple[str, str], columns: tuple[str, str]
+    ) -> None:
+        specs = {
+            column: ColumnAttributeSpec(
+                source_column=column,
+                name=column,
+                display_name=f"{world.prefix}-{column}",
+                datatype="text",
+            )
+            for column in columns
+        }
+        terms = [
+            TermProposal(
+                name=f"{world.prefix}-{label}",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column=column, display_name=specs[column].display_name
+                    )
+                ],
+            )
+            for label, column in zip(term_labels, columns, strict=True)
+        ]
+        term_names: list[str] = []
+        attr_names: list[str] = []
+        visit_enter.commit_terms(
+            [(term, term.attributes) for term in terms],
+            specs,
+            table_id,
+            term_names,
+            attr_names,
+        )
+        stored_terms, stored_attrs = fetch_terms_and_attributes_for_table(table_id)
+        assert len(term_names) == 2
+        assert set(term_names) == {term["name"] for term in stored_terms}
+        assert attr_names == [specs[column].display_name for column in columns]
+        assert set(attr_names) == {attr["name"] for attr in stored_attrs}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        orders = pool.submit(
+            compile_terms, world.tables["orders"], ("a", "b"), ("order_id", "total")
+        )
+        customers = pool.submit(
+            compile_terms,
+            world.tables["customers"],
+            ("b", "a"),
+            ("customer_id", "name"),
+        )
+        orders.result(timeout=15)
+        customers.result(timeout=15)
+
+
+@pytest.mark.parametrize(
+    "has_second_target", [False, True], ids=["single-target", "two-targets"]
+)
+def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
+    world: World, monkeypatch: pytest.MonkeyPatch, has_second_target: bool
+) -> None:
+    from auto_ontology.dal.attributes import (
+        find_column_attribute_by_column_id,
+        find_unlinked_fk_columns,
+        merge_column_attribute,
+    )
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.dal.terms import upsert_table_term
+    from auto_ontology.semantic import semantic_fk, unmatched_fks
+
+    def write_attributes(table: str, *columns: str) -> None:
+        table_id = world.tables[table]
+        term_name = f"{world.prefix}-{table}"
+        assert upsert_table_term(term_name, "", table_id) is not None
+        for column in columns:
+            assert (
+                merge_column_attribute(
+                    term_name=term_name,
+                    table_id=table_id,
+                    source_column=column,
+                    attr_name=f"{world.prefix}-{column}",
+                    datatype="text",
+                )
+                is not None
+            )
+
+    source = world.columns["orders.customer_id"]
+    backup = world.column("orders", "backup_customer_id", 4)
+    target = world.columns["customers.customer_id"]
+    _link(s.column__foreign_key, source_column_id=backup, target_column_id=target)
+    if has_second_target:
+        _link(
+            s.column__foreign_key,
+            source_column_id=source,
+            target_column_id=world.columns["tags.tag_id"],
+        )
+    write_attributes("orders", "order_id", "total")
+    write_attributes("tags", "tag_id")
+    substitute = find_column_attribute_by_column_id(world.columns["tags.tag_id"])
+    assert substitute is not None
+
+    with pytest.raises(RuntimeError, match="later write failed"), write_transaction():
+        write_attributes("customers", "customer_id")
+        raise RuntimeError("later write failed")
+    assert find_column_attribute_by_column_id(target) is None
+
+    monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: object())
+    monkeypatch.setattr(semantic_fk, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(
+        semantic_fk,
+        "_resolve_via_vdb",
+        lambda col, *_: substitute if col["id"] == source else None,
+    )
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
+    failed_ids = frozenset({world.tables["customers"]})
+    semantic_fk.resolve_semantic_fks(world.prefix, excluded_table_ids=failed_ids)
+    unmatched_fks.attach_unmatched_fk_columns(
+        world.prefix, excluded_table_ids=failed_ids
+    )
+
+    # Defer the entire source even with a healthy second target or an inferred
+    # substitute. The backup must also stay eligible through unmatched attachment.
+    assert {source, backup} <= {
+        row["id"] for row in find_unlinked_fk_columns(world.prefix)
+    }
+    healthy_fk = select(s.column__semantic_fk.c.attribute_id).where(
+        s.column__semantic_fk.c.column_id == world.columns["order_tag.tag_id"]
+    )
+    assert [row["attribute_id"] for row in store().query_read(healthy_fk)] == [
+        substitute
+    ]
+
+    with write_transaction():
+        write_attributes("customers", "customer_id", "name")
+    recovered = find_column_attribute_by_column_id(target)
+    assert recovered is not None
+    expected_edges = {(source, recovered), (backup, recovered)}
+    if has_second_target:
+        expected_edges.add((source, substitute))
+    assert semantic_fk.resolve_semantic_fks(world.prefix) == len(expected_edges)
+    edges = select(
+        s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+    ).where(s.column__semantic_fk.c.column_id.in_([source, backup]))
+    assert {
+        (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
+    } == expected_edges
+
+
 def test_tables_without_term_scopes_to_one_database(world) -> None:
     """Unscoped means every database, not the default one.
 
@@ -496,6 +743,37 @@ def test_tables_by_ids_normalises_absent_strings_to_empty(world) -> None:
     """Callers concatenate these into prompts; None would render as "None"."""
     row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
     assert row["description"] == ""
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        (None, None),
+        ("[]", []),
+        ("[null]", None),
+        ("[null, null]", None),
+        ("[ ]", None),
+        ('["open", "closed"]', ["open", "closed"]),
+        ('[null, "open"]', ["open"]),
+    ],
+)
+def test_tables_by_ids_reads_an_empty_list_only_for_the_empty_column_mark(
+    world, stored: str | None, read: list | None
+) -> None:
+    """An empty list is a claim that every row is NULL; only the mark makes it.
+
+    A stored list of JSON nulls decodes to ``[]`` too, but no count proved it.
+    """
+    store().query_write(
+        update(s.catalog_column)
+        .where(s.catalog_column.c.id == world.columns["orders.total"])
+        .values(sample_values=stored)
+    )
+
+    row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
+    columns = {column["name"]: column for column in row["columns"]}
+
+    assert columns["total"]["sample_values"] == read
 
 
 # --------------------------------------------------------------------------

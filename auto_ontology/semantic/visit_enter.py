@@ -18,6 +18,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 import pandas as pd
+from psycopg.errors import DeadlockDetected
+from sqlalchemy.exc import DBAPIError
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import is_infrastructure_error
@@ -31,6 +33,7 @@ from auto_ontology.dal.datasources import (
     store_column_distinct_values,
     store_column_sample_values,
     store_column_uniqueness,
+    store_empty_column_marks,
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.dal.semantic_reconciliation import (
@@ -38,6 +41,7 @@ from auto_ontology.dal.semantic_reconciliation import (
     sole_private_term_name,
 )
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
 from auto_ontology.dal.terms import (
@@ -86,6 +90,8 @@ _PROFILING_QUERY_TIMEOUT_SECONDS = 120
 _MAX_CONSECUTIVE_SAMPLE_FAILURES = 3
 # Most-common values kept per column.
 _PROFILING_TOP_N = 5
+# Columns checked by one statement that counts their values (``_count_empty_columns``).
+_EMPTY_COLUMN_COUNT_BATCH = 500
 # Lowest distinct values kept per suspected FK/PK column (`distinct_values`).
 KEY_DISTINCT_VALUES_LIMIT = 20
 # Share of sampled non-null values that must be distinct for a column to count
@@ -207,12 +213,21 @@ class _SamplingCircuitBreaker:
     Only timeouts and connectivity failures count. A table that raises because
     of a permission or a type the driver cannot decode says nothing about the
     warehouse, and must not disable sampling for the other 85.
+
+    The statement that counts a table's empty columns keeps a streak of its own
+    (``record_failure(..., counting=True)``) and does not touch the one above. A
+    bounded sample that succeeds resets that streak, so without a streak of its
+    own a count that times out on every table would never be stopped and would
+    cost its timeout each time. Tripping it stops the counting only: the samples
+    go on.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._failures: dict[str, int] = defaultdict(int)
         self._tripped: set[str] = set()
+        self._count_failures: dict[str, int] = defaultdict(int)
+        self._count_tripped: set[str] = set()
 
     @staticmethod
     def _key(connector: "SQLDatabase") -> str:
@@ -231,11 +246,48 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._failures.pop(self._key(connector), None)
 
-    def record_failure(self, connector: "SQLDatabase", error: BaseException) -> bool:
-        """Count *error* against the warehouse. Returns whether it counted."""
+    def count_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._count_tripped
+
+    def record_count_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._count_failures.pop(self._key(connector), None)
+
+    def record_failure(
+        self,
+        connector: "SQLDatabase",
+        error: BaseException,
+        *,
+        counting: bool = False,
+    ) -> bool:
+        """Count *error* against the warehouse. Returns whether it counted.
+
+        *counting* marks a failure of the empty-column count. It adds to the
+        streak only a successful count resets, and never to the sampling
+        streak, so a count cannot disable value sampling.
+        """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
             return False
         key = self._key(connector)
+        if counting:
+            with self._lock:
+                self._count_failures[key] += 1
+                newly_tripped = (
+                    self._count_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._count_tripped
+                )
+                if newly_tripped:
+                    self._count_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Counting empty columns disabled for %s — %d consecutive "
+                    "counts timed out or could not reach the warehouse. Sampling "
+                    "continues.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
+            return True
         with self._lock:
             self._failures[key] += 1
             if self._failures[key] < _MAX_CONSECUTIVE_SAMPLE_FAILURES:
@@ -257,6 +309,8 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._failures.pop(key, None)
             self._tripped.discard(key)
+            self._count_failures.pop(key, None)
+            self._count_tripped.discard(key)
 
 
 _sampling_breaker = _SamplingCircuitBreaker()
@@ -443,6 +497,85 @@ def _distinct_values_if_low_cardinality(
     if len(values) > cap:
         return None
     return values
+
+
+def _read_count(value: Any) -> int | None:
+    """*value* as a row count, or ``None`` when it does not read as one."""
+    value = _json_ready_sample(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value >= 0 and float(value).is_integer():
+        return int(value)
+    return None
+
+
+def _count_empty_columns(
+    connector: "SQLDatabase",
+    table_name: str,
+    qualified: str,
+    candidates: list[str],
+) -> list[str]:
+    """The *candidates* that hold no value in any row of the table.
+
+    A sample of the first rows cannot show it: a column that is NULL there may
+    hold values further down. One ``COUNT(*)`` and one ``COUNT(<column>)`` per
+    candidate, in a statement per ``_EMPTY_COLUMN_COUNT_BATCH`` columns, read by
+    position because a driver may rename the labels. A column is empty when its
+    count is zero in a statement that counted at least one row.
+
+    Anything else proves nothing: a row count of zero, a number that does not
+    read as an integer, or a statement that fails. A failure counts against the
+    count's own streak (see ``_SamplingCircuitBreaker``), never against the
+    sampling breaker, ends the counting for the table and leaves the rest of its
+    candidates unproven. The streak counts tables: it is reset only when every
+    statement of the table ran, and the result is logged only then.
+    """
+    dialect = getattr(connector, "dialect", None)
+    empty: list[str] = []
+    for start in range(0, len(candidates), _EMPTY_COLUMN_COUNT_BATCH):
+        if _sampling_breaker.is_open(connector) or _sampling_breaker.count_is_open(
+            connector
+        ):
+            break
+        # A wide table runs several full-table reads; a stop request ends them
+        # here rather than after the last one.
+        if is_cancelled():
+            break
+        batch = candidates[start : start + _EMPTY_COLUMN_COUNT_BATCH]
+        counts = ", ".join(
+            f"COUNT({quoted_identifier(name, dialect)}) AS ao_c{position}"
+            for position, name in enumerate(batch)
+        )
+        try:
+            df = execute_capped(
+                connector, f"SELECT COUNT(*) AS ao_n_rows, {counts} FROM {qualified}"
+            )
+            n_rows = _read_count(df.iat[0, 0])
+            non_null = [_read_count(df.iat[0, i + 1]) for i in range(len(batch))]
+        except Exception as exc:
+            _sampling_breaker.record_failure(connector, exc, counting=True)
+            logger.warning(
+                "[%s] counting the values of %d all-null column(s) failed (%s) — "
+                "leaving them unmarked",
+                table_name,
+                len(candidates) - start,
+                type(exc).__name__,
+            )
+            break
+        if n_rows:
+            empty += [name for name, count in zip(batch, non_null) if count == 0]
+    else:
+        # Only a table whose statements all ran resets the count's streak: a
+        # wide table whose first batch succeeds and whose second times out
+        # counts as one failure, not as a failure undone by a success.
+        _sampling_breaker.record_count_success(connector)
+        logger.info(
+            "[%s] %d of %d all-null column(s) confirmed empty",
+            table_name,
+            len(empty),
+            len(candidates),
+        )
+    return empty
 
 
 def probe_ascending_distinct_values(
@@ -643,6 +776,13 @@ def calculate_columns_profiling(
     label: the labels are mapped once, before the per-column work (see
     ``_catalog_names_by_label``), and a label that maps to no single catalog
     column is not profiled.
+
+    A column that is NULL in every sampled row is counted over the whole table
+    (see ``_count_empty_columns``). One that holds no value there is not probed
+    and is stored with ``sample_values = '[]'`` (``store_empty_column_marks``);
+    every other sampled column loses a ``'[]'`` an earlier compilation left. The
+    count is an unbounded read like the DISTINCT probe, so it runs under the
+    same switches: ``probe_distinct_values`` and ``capture_sample_values``.
     """
     schema_name = table.get("schema_name")
     table_name = table["name"]
@@ -719,6 +859,19 @@ def calculate_columns_profiling(
             len(labels),
         )
 
+    empty_columns: list[str] = []
+    if capture_sample_values and probe_distinct_values:
+        all_null = [
+            catalog_name_by_label[label]
+            for label, is_null in zip(labels, df.isna().all())
+            if is_null and label in catalog_name_by_label
+        ]
+        if all_null:
+            empty_columns = _count_empty_columns(
+                connector, table_name, qualified, all_null
+            )
+    empty_set = set(empty_columns)
+
     for column in labels:
         col_name = catalog_name_by_label.get(column)
         if col_name is None:
@@ -766,6 +919,7 @@ def calculate_columns_profiling(
             and not is_unique
             and len(top5) < _PROFILING_TOP_N
             and _is_text_sample_type(declared_type)
+            and col_name not in empty_set
         ):
             distinct_vals = _distinct_values_if_low_cardinality(
                 connector, qualified, col_name, _LOW_CARDINALITY_MAX
@@ -991,7 +1145,20 @@ def calculate_columns_profiling(
 
     table_id = table["id"]
     if capture_sample_values:
-        store_column_sample_values(table_id, sample_values)
+        # One transaction: the samples and the marks of one compilation stand
+        # or fall together, so a failed marks write cannot leave new samples
+        # beside the marks of an earlier compilation.
+        with write_transaction():
+            store_column_sample_values(table_id, sample_values)
+            store_empty_column_marks(
+                table_id,
+                empty_columns,
+                [
+                    name
+                    for name in catalog_name_by_label.values()
+                    if name not in empty_set
+                ],
+            )
     if profile_uniqueness:
         store_column_uniqueness(table_id, uniqueness)
         store_column_distinct_ratios(table_id, distinct_ratios)
@@ -1273,26 +1440,19 @@ def process_table(
                 for key, values in names.items()
                 if len(values) == 1
             }
-        with (
-            _step(table_name, f"Writing {len(persisted_terms)} term(s) to the graph"),
-            write_transaction() if reconciling else nullcontext(),
-        ):
-            if reconciling and has_exclusion_decision:
-                set_not_useful_columns(table_id, not_useful_names)
-            kept_terms, kept_attributes = commit_terms(
+        with _step(table_name, f"Writing {len(persisted_terms)} term(s) to the graph"):
+            stale = commit_terms(
                 persisted_terms,
                 spec_by_column,
                 table_id,
                 result_term_names,
                 result_attr_names,
                 fallback_reason=fallback_reason,
-                **({"aliases": aliases} if aliases else {}),
-                **({"require_complete": True} if reconciling else {}),
-            )
-            stale = (
-                retire_superseded_table_bindings(table_id, kept_terms, kept_attributes)
-                if reconciling and not fallback_reason
-                else []
+                aliases=aliases,
+                reconciling=reconciling,
+                not_useful_names=not_useful_names
+                if reconciling and has_exclusion_decision
+                else None,
             )
         _delete_stale_vectors(stale, embedder)
 
@@ -1401,59 +1561,104 @@ def commit_terms(
     fallback_reason: str | None = None,
     *,
     aliases: dict[tuple[str, str], str] | None = None,
-    require_complete: bool = False,
-) -> tuple[set[str], set[str]]:
-    """Write table-private Terms and their ColumnAttributes to the store.
+    reconciling: bool = False,
+    not_useful_names: set[str] | None = None,
+) -> list[str]:
+    """Write Terms and required bindings atomically; return stale vector IDs.
 
     *fallback_reason* stores the Terms as placeholders; see
     :func:`auto_ontology.dal.terms.upsert_table_term`.
     """
+    if not persisted_terms:
+        return []
+
+    for attempt in range(2):
+        try:
+            term_names, attr_names, stale = _write_table_terms(
+                persisted_terms,
+                spec_by_column,
+                table_id,
+                fallback_reason,
+                aliases=aliases or {},
+                reconciling=reconciling,
+                not_useful_names=not_useful_names,
+            )
+        except DBAPIError as exc:
+            if attempt == 1 or not isinstance(exc.orig, DeadlockDetected):
+                raise
+            logger.warning(
+                "Retrying Term writes after a deadlock for table %s", table_id
+            )
+        else:
+            result_term_names.extend(term_names)
+            result_attr_names.extend(attr_names)
+            return stale
+    raise AssertionError("Term write did not return or raise")
+
+
+def _write_table_terms(
+    persisted_terms: list,
+    spec_by_column: dict[str, ColumnAttributeSpec],
+    table_id: str,
+    fallback_reason: str | None,
+    *,
+    aliases: dict[tuple[str, str], str],
+    reconciling: bool,
+    not_useful_names: set[str] | None,
+) -> tuple[list[str], list[str], list[str]]:
+    term_names: list[str] = []
+    attr_names: list[str] = []
     term_ids: set[str] = set()
     attribute_ids: set[str] = set()
-    for term, assignments in persisted_terms:
-        proposed_name = term.name
-        persisted = upsert_table_term(
-            proposed_name,
-            term.description,
-            table_id,
-            synonyms=term.synonyms,
-            fallback_reason=fallback_reason,
-        )
-        if persisted is None:
-            if require_complete:
-                raise RuntimeError(f"Could not persist Term {proposed_name!r}")
-            continue
-        term_id, term.name = persisted
-        term_ids.add(term_id)
-        if term.name != proposed_name:
-            logger.info(
-                "Qualified colliding Term name %r as %r for table %s",
-                proposed_name,
+    stale: list[str] = []
+    with write_transaction():
+        if not_useful_names is not None:
+            set_not_useful_columns(table_id, not_useful_names)
+        for term, assignments in persisted_terms:
+            persisted = upsert_table_term(
                 term.name,
+                term.description,
                 table_id,
+                synonyms=term.synonyms,
+                fallback_reason=fallback_reason,
             )
-        result_term_names.append(term.name)
-        for assignment in assignments:
-            spec = spec_by_column[assignment.source_column]
-            display_name = (aliases or {}).get(
-                (term.name, spec.source_column), spec.display_name
-            )
-            attribute_id = merge_column_attribute(
-                term_name=term.name,
-                table_id=table_id,
-                source_column=spec.source_column,
-                attr_name=display_name,
-                datatype=spec.datatype,
-            )
-            if attribute_id is None:
-                if require_complete:
+            if persisted is None:
+                if reconciling:
+                    raise RuntimeError(f"Could not persist Term {term.name!r}")
+                continue
+            term_id, term_name = persisted
+            term_ids.add(term_id)
+            if term_name != term.name:
+                logger.info(
+                    "Qualified colliding Term name %r as %r for table %s",
+                    term.name,
+                    term_name,
+                    table_id,
+                )
+            term_names.append(term_name)
+            for assignment in assignments:
+                spec = spec_by_column[assignment.source_column]
+                display_name = aliases.get(
+                    (term_name, spec.source_column), spec.display_name
+                )
+                attribute_id = merge_column_attribute(
+                    term_name=term_name,
+                    table_id=table_id,
+                    source_column=spec.source_column,
+                    attr_name=display_name,
+                    datatype=spec.datatype,
+                )
+                if attribute_id is None:
                     raise RuntimeError(
-                        f"Could not persist {display_name!r} on Term {term.name!r}"
+                        f"Could not link column {spec.source_column!r} "
+                        f"to Term {term_name!r} for table {table_id}"
                     )
-            else:
                 attribute_ids.add(attribute_id)
-            result_attr_names.append(display_name)
-    return term_ids, attribute_ids
+                attr_names.append(display_name)
+        if reconciling and not fallback_reason:
+            stale = retire_superseded_table_bindings(table_id, term_ids, attribute_ids)
+
+    return term_names, attr_names, stale
 
 
 def _extract_sql_attributes_for_table(
