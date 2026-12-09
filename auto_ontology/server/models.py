@@ -36,10 +36,12 @@ __all__ = [
     "ColumnAttribute",
     "ColumnRef",
     "ColumnSummary",
+    "ConversationUpload",
     "CustomAnalysis",
     "DataExplorationGraph",
     "DataGraphNode",
     "DatabaseSummary",
+    "DeletedConversationUpload",
     "EntityCoverageCandidate",
     "EntityCoverageResult",
     "ExplorationEdge",
@@ -542,6 +544,47 @@ class Rule(ApiModel):
 
 
 # ---------------------------------------------------------------------------
+# Conversation uploads
+# ---------------------------------------------------------------------------
+
+
+class ConversationUpload(ApiModel):
+    """A transcript uploaded through the app, and how far it has got.
+
+    ``database_name`` is the memory scope the turns were written under: the
+    database chat searches them from. ``status`` is one of ``ingesting``,
+    ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
+    means turn search answers from it, and ``error`` says why a ``failed`` one
+    stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
+    null when the request carried none.
+    """
+
+    id: str
+    database_name: str
+    conversation_id: str
+    file_name: str
+    size_bytes: int
+    turns: int
+    status: str
+    error: str | None = None
+    uploaded_by: str | None = None
+    uploaded_at: datetime
+    graph_built_at: datetime | None = None
+
+
+class DeletedConversationUpload(ApiModel):
+    """What deleting an upload removed.
+
+    ``scope_removed`` is true when the transcript was the last thing in a scope
+    created for it, and the scope's database went with it.
+    """
+
+    database_name: str
+    conversation_id: str
+    scope_removed: bool
+
+
+# ---------------------------------------------------------------------------
 # Terms and attributes
 # ---------------------------------------------------------------------------
 
@@ -859,6 +902,11 @@ class TableSemanticFk(ApiModel):
     hit's retriever distance, ``join_verified`` whether joining the two
     columns returned a row, and ``rationale`` the model's stated reason. Each
     is ``None`` when it was not measured or the edge predates them.
+    ``data_backed`` is whether the data backs the edge: false for
+    ``llm_pick``, ``meaning_judged`` and an edge with no method, even when
+    ``join_verified`` is true, since one shared value is not a key
+    relationship. The SQL agent is shown join routes over the first two as
+    unverified.
     """
 
     source_table_id: str
@@ -878,6 +926,7 @@ class TableSemanticFk(ApiModel):
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    data_backed: bool = False
 
 
 class TableExplorationDetails(ApiModel):

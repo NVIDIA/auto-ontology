@@ -523,7 +523,9 @@ RETRIEVE_TOOL = {
             "attribute found comes back as the table that stores it, with its "
             "columns, stored values and references; definitions come with "
             "their SQL. Also returns how new tables join to ones already "
-            "found, and tables that are near copies of them."
+            "found, and tables that are near copies of them. A join marked "
+            "/* unverified */ was inferred without checking the data: test it "
+            "with run_sql before relying on it."
         ),
         "parameters": {
             "type": "object",

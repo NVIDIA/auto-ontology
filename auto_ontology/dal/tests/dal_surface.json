@@ -25,6 +25,8 @@
     "merge_column_attribute": "(*, term_name: 'str', table_id: 'str', source_column: 'str', attr_name: 'str', datatype: 'str', description: 'str | None' = None) -> 'str | None'",
     "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str', evidence: 'SemanticFkEvidence | None' = None) -> 'bool'",
     "not_useful_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
+    "semantic_fk_is_data_backed": "(method: 'str | None') -> 'bool'",
+    "semantic_fk_rank": "(method: 'str | None', containment: 'float | None' = None, vector_distance: 'float | None' = None, join_verified: 'bool | None' = None) -> 'SemanticFkRank'",
     "set_semantic_fk_join_defaults": "(edges: 'list[tuple[str, str]]', enabled: 'set[tuple[str, str]]') -> 'None'",
     "store_attribute_descriptions": "(descriptions: 'dict[str, str]') -> 'int'",
     "update_column_attribute": "(attr_id: 'str', term_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, certified: 'bool | None' = None, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'dict[str, Any] | None'"
@@ -37,6 +39,21 @@
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "verify_connectivity": "() -> 'None'"
+  },
+  "conversation_uploads": {
+    "DeletedUpload": "class(object)",
+    "StartedUpload": "class(object)",
+    "UploadConflictError": "class(Exception)",
+    "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
+    "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
+    "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
+    "find_database_name": "(name: 'str') -> 'str | None'",
+    "finish_ingest": "(upload: 'Mapping[str, Any]', *, turns: 'int') -> 'dict[str, Any] | None'",
+    "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "hold_for_delete": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
+    "list_uploads": "() -> 'list[dict[str, Any]]'",
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",
@@ -94,7 +111,8 @@
     "store_column_distinct_ratios": "(table_id: 'str', ratios: 'dict[str, float]') -> 'None'",
     "store_column_distinct_values": "(table_id: 'str', values: 'dict[str, list]') -> 'None'",
     "store_column_sample_values": "(table_id: 'str', samples: 'dict[str, list]') -> 'None'",
-    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'"
+    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'",
+    "store_empty_column_marks": "(table_id: 'str', empty: 'Sequence[str]', unproven: 'Sequence[str]') -> 'None'"
   },
   "exploration": {
     "fetch_column_attribute_exploration_details": "(attr_id: 'str', zone_ids: 'list[str] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'",
@@ -177,6 +195,7 @@
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {
+    "ConversationUploadStatus": "class(StrEnum)",
     "GroupRole": "class(StrEnum)"
   },
   "schema_version": {
@@ -186,6 +205,11 @@
     "head_revision": "() -> 'str | None'",
     "require_current_schema": "() -> 'None'",
     "schema_state": "() -> 'SchemaState'"
+  },
+  "scope_lock": {
+    "hold_scope": "(database_name: 'str | None') -> 'Iterator[None]'",
+    "share_scope": "(database_name: 'str') -> 'Iterator[None]'",
+    "wait_for_reset": "(database_name: 'str') -> 'None'"
   },
   "search": {
     "count_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None) -> 'dict[str, int]'",
