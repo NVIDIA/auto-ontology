@@ -9,6 +9,7 @@
     "fetch_attributes_to_describe": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_column_attribute_column": "(attr_id: 'str') -> 'dict[str, Any] | None'",
     "fetch_column_attribute_columns_map": "(attr_ids: 'list[str]') -> 'dict[str, dict[str, Any]]'",
+    "fetch_direct_join_edges": "(table_ids: 'list[str]') -> 'list[dict[str, str]]'",
     "fetch_extension_candidates": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_semantic_fk_ends": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_semantic_fk_join_groups": "(database_name: 'str') -> 'list[dict[str, Any]]'",
@@ -32,6 +33,16 @@
   },
   "candidates": {
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
+  },
+  "column_attribute_reviews": {
+    "backfill_column_reviews": "(database_name: str) -> int",
+    "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "mark_column_reviews_of_attributes": "(attribute_ids: collections.abc.Iterable[str]) -> list[str]",
+    "mark_column_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
+    "mark_incompatible_column_reviews": "(database_name: str) -> list[str]",
+    "record_column_review": "(attr_id: str) -> None",
+    "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },
   "connections": {
     "clear_connection": "(*, database_name: 'str') -> 'None'",
@@ -110,7 +121,8 @@
     "store_column_distinct_ratios": "(table_id: 'str', ratios: 'dict[str, float]') -> 'None'",
     "store_column_distinct_values": "(table_id: 'str', values: 'dict[str, list]') -> 'None'",
     "store_column_sample_values": "(table_id: 'str', samples: 'dict[str, list]') -> 'None'",
-    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'"
+    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'",
+    "store_empty_column_marks": "(table_id: 'str', empty: 'Sequence[str]', unproven: 'Sequence[str]') -> 'None'"
   },
   "exploration": {
     "fetch_column_attribute_exploration_details": "(attr_id: 'str', zone_ids: 'list[str] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'",
@@ -228,17 +240,27 @@
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"
   },
+  "sql_attribute_baselines": {
+    "backfill_reviews": "(database_name: str, *, flag_invalid: bool, retry: list[str] | None = None) -> dict[str, list[str]]",
+    "validate_for_review": "(attr_id: str, expression: str | None) -> tuple[str, typing.Any]"
+  },
   "sql_attribute_reviews": {
     "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
     "expression_hash": "(sql: str) -> str",
+    "flag_untracked_of_sources": "(database_name: str | None) -> list[str]",
     "incompatible_review": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
     "incompatible_reviewed_sql": "(database_name: str, sql: str) -> list[str]",
     "lock_review_target": "(attr_id: str) -> dict[str, typing.Any] | None",
     "mark_incompatible_reviews": "(database_name: str) -> list[str]",
     "mark_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
     "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]) -> None",
+    "record_unreviewable": "(attr_id: str, expression: str, database_id: str, database_name: str) -> bool",
+    "review_exists": "(attr_id: str) -> bool",
     "review_sources": "(attr_id: str, expression: str) -> list[tuple[str, str | None]]",
     "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "type_family": "(data_type: sqlalchemy.sql.elements.ColumnElement[str]) -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "untracked_certified": "(database_name: str) -> list[dict[str, typing.Any]]",
+    "untracked_certified_by_id": "(attribute_ids: list[str], database_name: str) -> list[dict[str, typing.Any]]",
     "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },
   "sql_attributes": {

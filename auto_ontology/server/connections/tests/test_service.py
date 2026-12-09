@@ -5,6 +5,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
@@ -18,6 +20,17 @@ def _snowflake_connection() -> dict[str, object]:
         "password": "secret",
         "database": "database",
         "schemas": ["GPU_FLEET"],
+    }
+
+
+def _fabric_connection() -> dict[str, object]:
+    return {
+        "type": "fabric",
+        "host": "abc.datawarehouse.fabric.microsoft.com",
+        "tenant_id": "tenant-id",
+        "user": "client-id",
+        "password": "secret",
+        "database": "database",
     }
 
 
@@ -383,3 +396,169 @@ def test_create_connection_drops_the_schema_shorthand() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert "schema" not in stored
     assert stored["schemas"] == ["sales"]
+
+
+def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
+    """A record the factory rejects would fail the load of every saved
+    connection, so it is refused at save time instead."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        try:
+            service.create_connection(connection={**_fabric_connection(), "host": ""})
+        except ValueError as exc:
+            assert "'host'" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the missing host")
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        try:
+            service.update_connection(
+                database_name="database",
+                connection={**_fabric_connection(), "tenant_id": ""},
+            )
+        except ValueError as exc:
+            assert "'tenant_id'" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the missing tenant_id")
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> None:
+    """A blank secret means "unchanged", so the stored one satisfies the check."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="database",
+            connection={**_fabric_connection(), "password": ""},
+        )
+
+    updated = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert updated["password"] == "secret"
+
+
+def test_update_fabric_query_history_does_not_trigger_ingestion() -> None:
+    for previous, enabled, expected_calls in [
+        (None, True, 0),
+        (True, False, 0),
+        (None, False, 0),
+        (True, "true", 0),
+    ]:
+        with (
+            patch.object(
+                service,
+                "_stored_connection",
+                return_value={
+                    **_fabric_connection(),
+                    "include_query_history": previous,
+                },
+            ),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "insert_connection") as insert_connection,
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(service, "trigger_ingest") as trigger_ingest,
+        ):
+            service.update_connection(
+                database_name="database",
+                connection={
+                    **_fabric_connection(),
+                    "include_query_history": enabled,
+                },
+            )
+        saved = json.loads(insert_connection.call_args.kwargs["connection"])
+        assert saved["include_query_history"] == enabled
+        assert trigger_ingest.call_count == expected_calls
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("vault", [False, True])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        {"port": "1433/db?include_query_history=true&tenant_id=t#"},
+        {"host": "abc.example?include_query_history=true"},
+    ],
+)
+def test_fabric_endpoint_injection_is_rejected_before_any_write(
+    editing: bool,
+    vault: bool,
+    endpoint: dict[str, str],
+) -> None:
+    connection = {**_fabric_connection(), "include_query_history": False, **endpoint}
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="Fabric (host|port)"):
+            if editing:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+            else:
+                service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("incoming_type", ["postgres", "snowflake"])
+def test_replacement_test_rejects_type_change_before_reusing_secrets(
+    incoming_type: str,
+) -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "_with_stored_secrets") as merge_secrets,
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        with pytest.raises(ValueError, match="type cannot be changed"):
+            service.test_connection(
+                {**_fabric_connection(), "type": incoming_type, "password": ""},
+                replacing="database",
+            )
+    merge_secrets.assert_not_called()
+    create_connector.assert_not_called()
+
+
+def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
+    stored = _databricks_connection()
+    incoming = {**stored, "host": "other.databricks.com", "password": ""}
+    incoming.pop("type")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "build_connection_string", return_value="unused"
+        ) as build,
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["sales"])
+        ),
+    ):
+        assert service.test_connection(incoming, replacing="main") == ["sales"]
+    tested = build.call_args.args[0]
+    assert tested["type"] == "databricks"
+    assert tested["host"] == "other.databricks.com"
+    assert tested["password"] == stored["password"]

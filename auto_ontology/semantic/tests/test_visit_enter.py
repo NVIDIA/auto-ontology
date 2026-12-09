@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -19,12 +19,16 @@ import pandas as pd
 
 import pytest
 
+from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
 from auto_ontology.semantic.visit_enter import (
+    _EMPTY_COLUMN_COUNT_BATCH,
     _MAX_CONSECUTIVE_SAMPLE_FAILURES,
     _distinct_values_if_low_cardinality,
     _PROFILING_QUERY_TIMEOUT_SECONDS,
+    _PROFILING_SAMPLE_LIMIT,
     _json_ready_sample,
     _keep_persisted_sample,
+    _read_count,
     _sample_key,
     _sampling_breaker,
     calculate_columns_profiling,
@@ -55,6 +59,22 @@ def store_key_values():
         "auto_ontology.semantic.visit_enter.store_column_distinct_values"
     ) as store:
         yield store
+
+
+@pytest.fixture(autouse=True)
+def store_empty_marks():
+    with patch("auto_ontology.semantic.visit_enter.store_empty_column_marks") as store:
+        yield store
+
+
+@pytest.fixture(autouse=True)
+def no_database_transaction():
+    """The writes are patched out, so there is no transaction to open."""
+    with patch(
+        "auto_ontology.semantic.visit_enter.write_transaction",
+        side_effect=lambda: nullcontext(),
+    ) as transaction:
+        yield transaction
 
 
 _PROFILE_ALL = {
@@ -2123,3 +2143,748 @@ def test_a_label_is_never_mapped_to_a_pii_column(
     assert len(_warnings(caplog)) == 1
     assert "1 of 1" in _warnings(caplog)[0]
     mock_store_samples.assert_called_once_with("t1", {})
+
+
+# ----------------------------------------------------------------------
+# Columns that hold no value
+# ----------------------------------------------------------------------
+
+STOCK = {"id": "t1", "name": "stock", "schema_name": "raw"}
+
+
+class _CountingConnector(_CappedConnector):
+    """A capped connector that answers the row sample and the count statement.
+
+    *non_null* gives the count of a column (0 when absent) and *n_rows* the row
+    count; *count_error* is raised by the count statements. The result labels
+    are not the aliases the statement asked for, as with a driver that renames
+    them: the counts are read by position.
+    """
+
+    def __init__(
+        self,
+        sample: pd.DataFrame,
+        *,
+        non_null: dict[str, object] | None = None,
+        n_rows: object = 5_000_000,
+        count_error: Exception | None = None,
+    ) -> None:
+        super().__init__()
+        self.sample = sample
+        self.non_null = non_null or {}
+        self.n_rows = n_rows
+        self.count_error = count_error
+
+    @property
+    def counts(self) -> list[str]:
+        return [sql for sql, _ in self.calls if sql.startswith("SELECT COUNT(*)")]
+
+    def execute(self, sql: str, parameters=None, *, timeout_s: int | None = None):
+        self.calls.append((sql, timeout_s))
+        if sql.startswith("SELECT COUNT(*)"):
+            if self.count_error is not None:
+                raise self.count_error
+            names = re.findall(r"COUNT\(`((?:[^`]|``)+)`\) AS ao_c\d+", sql)
+            row = [self.n_rows, *[self.non_null.get(name, 0) for name in names]]
+            labels = [f"_col{i}" for i in range(len(row))]
+            return pd.DataFrame([row], columns=labels, dtype=object)
+        if sql.startswith("SELECT DISTINCT"):
+            return pd.DataFrame({"value": ["x", "y"]})
+        return self.sample
+
+
+def _typed(*names: str, data_type: str = "integer") -> list[dict[str, str]]:
+    return [{"name": name, "data_type": data_type} for name in names]
+
+
+def _full_sample(**columns: object) -> pd.DataFrame:
+    """A sample of as many rows as its limit; each column repeats one value."""
+    return pd.DataFrame(
+        {name: [value] * _PROFILING_SAMPLE_LIMIT for name, value in columns.items()}
+    )
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_only_columns_that_are_null_in_the_sample_are_counted(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    sample = pd.DataFrame(
+        {
+            "filled": [1] * 20,
+            "rare": [None] * 19 + [7],
+            "blank_a": [None] * 20,
+            "empty_text": [""] * 20,
+            "blank_b": [None] * 20,
+        }
+    )
+    connector = _CountingConnector(sample, non_null={"blank_b": 3})
+    columns = _typed("filled", "rare", "blank_a", "empty_text", "blank_b")
+
+    result = _profile(STOCK, columns, connector)
+
+    # One value in the sample is enough to leave a column out, and an empty
+    # string is a value. The statement reads the table the sample read, quotes
+    # the names like the probes do and runs under the same cap.
+    assert connector.calls[1:] == [
+        (
+            "SELECT COUNT(*) AS ao_n_rows, COUNT(`blank_a`) AS ao_c0, "
+            "COUNT(`blank_b`) AS ao_c1 FROM `raw`.`stock`",
+            _PROFILING_QUERY_TIMEOUT_SECONDS,
+        )
+    ]
+    # A column with a value somewhere in the table is not marked, and it is among
+    # those that lose a mark left by an earlier compilation.
+    store_empty_marks.assert_called_once_with(
+        "t1", ["blank_a"], ["filled", "rare", "empty_text", "blank_b"]
+    )
+    # The mark is not a sample value, and the column still has its profile.
+    assert "blank_a" not in mock_store_samples.call_args.args[1]
+    assert set(result["blank_a"]) == {"sample_values", "is_unique", "format"}
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_lower_cased_labels_are_counted_and_marked_under_the_catalog_names(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    """A Databricks driver returns lower-cased labels for mixed-case columns.
+
+    The count names the catalog column, and the mark is written to, and cleared
+    from, the catalog name: a label would match no catalog row.
+    """
+    sample = pd.DataFrame(
+        {
+            "orderid": [1] * 20,
+            "shippedat": [None] * 20,
+            "returnedat": [None] * 20,
+        }
+    )
+    connector = _CountingConnector(sample, non_null={"ReturnedAt": 2})
+    connector.dialect = "databricks"
+    columns = _typed("OrderId", "ShippedAt", "ReturnedAt")
+
+    _profile(STOCK, columns, connector)
+
+    assert connector.counts == [
+        "SELECT COUNT(*) AS ao_n_rows, COUNT(`ShippedAt`) AS ao_c0, "
+        "COUNT(`ReturnedAt`) AS ao_c1 FROM `raw`.`stock`"
+    ]
+    store_empty_marks.assert_called_once_with(
+        "t1", ["ShippedAt"], ["OrderId", "ReturnedAt"]
+    )
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_samples_and_marks_are_written_in_one_transaction(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+    no_database_transaction: MagicMock,
+) -> None:
+    """A failed marks write must roll the samples of the same compilation back.
+
+    The two functions share the transaction only when both run inside one
+    ``write_transaction`` block, which is what this records: the order of
+    events, and the exception reaching the block so that it rolls back. The
+    rollback itself is covered in ``dal/tests/test_column_properties.py``.
+    """
+    events: list[str] = []
+
+    @contextmanager
+    def recording_transaction():
+        events.append("begin")
+        try:
+            yield
+        except BaseException:
+            events.append("rollback")
+            raise
+        events.append("commit")
+
+    no_database_transaction.side_effect = recording_transaction
+    mock_store_samples.side_effect = lambda *_: events.append("samples")
+
+    def failing_marks(*_: Any) -> None:
+        events.append("marks")
+        raise RuntimeError("catalog write failed")
+
+    store_empty_marks.side_effect = failing_marks
+    sample = pd.DataFrame({"filled": [1] * 20, "blank": [None] * 20})
+    connector = _CountingConnector(sample, non_null={})
+
+    with pytest.raises(RuntimeError, match="catalog write failed"):
+        _profile(STOCK, _typed("filled", "blank"), connector)
+
+    assert events == ["begin", "samples", "marks", "rollback"]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_confirmed_empty_column_is_not_probed_for_distinct_values(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    sample = pd.DataFrame(
+        {"label": ["a", "a", "b"] * 20, "blank": [None] * 60, "rare": [None] * 60}
+    )
+    connector = _CountingConnector(sample, non_null={"rare": 2})
+    columns = _typed("label", "blank", "rare", data_type="text")
+
+    result = _profile(STOCK, columns, connector)
+
+    # "blank" is settled by the count. "rare" holds values the sample missed,
+    # which is the case the probe exists to catch.
+    assert [sql for sql, _ in connector.calls[2:]] == [
+        "SELECT DISTINCT `label` FROM `raw`.`stock` WHERE `label` IS NOT NULL LIMIT 26",
+        "SELECT DISTINCT `rare` FROM `raw`.`stock` WHERE `rare` IS NOT NULL LIMIT 26",
+    ]
+    assert result["blank"]["sample_values"] == []
+    assert result["rare"]["sample_values"] == ["x", "y"]
+    store_empty_marks.assert_called_once_with("t1", ["blank"], ["label", "rare"])
+
+
+@pytest.mark.parametrize("data_type", ["integer", "date", "text"])
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_the_mark_does_not_depend_on_the_type_of_the_column(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    data_type: str,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(_full_sample(filled=1, blank=None))
+
+    _profile(STOCK, _typed("filled", "blank", data_type=data_type), connector)
+
+    store_empty_marks.assert_called_once_with("t1", ["blank"], ["filled"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_short_sample_is_counted_too(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    """A sample that ends early shows nothing: a row cap can cut it."""
+    sample = pd.DataFrame({"filled": [1, 2], "blank": [None, None], "cut": [None] * 2})
+    connector = _CountingConnector(sample, n_rows=5_000, non_null={"cut": 2_000})
+
+    _profile(STOCK, _typed("filled", "blank", "cut"), connector)
+
+    assert len(connector.counts) == 1
+    store_empty_marks.assert_called_once_with("t1", ["blank"], ["filled", "cut"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_column_of_nan_is_counted_and_the_count_decides(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    """NaN in the frame can be a value in the source, which NULL is not."""
+    sample = pd.DataFrame({"filled": [1.5] * 5, "nan_only": [float("nan")] * 5})
+    columns = _typed("filled", "nan_only", data_type="double")
+
+    connector = _CountingConnector(sample, non_null={"nan_only": 5})
+    _profile(STOCK, columns, connector)
+    store_empty_marks.assert_called_once_with("t1", [], ["filled", "nan_only"])
+
+    store_empty_marks.reset_mock()
+    _profile(STOCK, columns, _CountingConnector(sample))
+    store_empty_marks.assert_called_once_with("t1", ["nan_only"], ["filled"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_candidates_are_counted_in_batches(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    assert _EMPTY_COLUMN_COUNT_BATCH == 500
+    names = [f"blank_{i:04d}" for i in range(2 * _EMPTY_COLUMN_COUNT_BATCH + 1)]
+    sample = pd.DataFrame({"filled": [1] * 5, **dict.fromkeys(names)})
+    connector = _CountingConnector(sample)
+
+    _profile(STOCK, _typed("filled", *names), connector)
+
+    counted = [re.findall(r"COUNT\(`([^`]+)`\)", sql) for sql in connector.counts]
+    assert [len(batch) for batch in counted] == [500, 500, 1]
+    # Every batch takes the next columns in sample order.
+    assert [name for batch in counted for name in batch] == names
+    store_empty_marks.assert_called_once_with("t1", names, ["filled"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_failed_count_marks_nothing_and_keeps_the_profile(
+    _samples: MagicMock,
+    mock_store_unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sample = pd.DataFrame({"filled": [1] * 5, "blank": [None] * 5})
+    connector = _CountingConnector(sample, count_error=ValueError("no such column"))
+
+    with caplog.at_level("WARNING", logger="auto_ontology.semantic.visit_enter"):
+        result = _profile(STOCK, _typed("filled", "blank"), connector)
+
+    assert set(result) == {"filled", "blank"}
+    mock_store_unique.assert_called_once()
+    # Not proven, so a mark from an earlier compilation does not survive.
+    store_empty_marks.assert_called_once_with("t1", [], ["filled", "blank"])
+    assert "counting the values of 1 all-null column(s) failed" in caplog.text
+    # A SQL error says nothing about the warehouse.
+    assert not _sampling_breaker.is_open(connector)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_failed_batch_ends_the_counting_for_the_table(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    names = [f"blank_{i:04d}" for i in range(_EMPTY_COLUMN_COUNT_BATCH + 1)]
+    sample = pd.DataFrame({"filled": [1] * 5, **dict.fromkeys(names)})
+    connector = _CountingConnector(sample, count_error=TimeoutError("cancelled"))
+
+    _profile(STOCK, _typed("filled", *names), connector)
+
+    assert len(connector.counts) == 1
+    store_empty_marks.assert_called_once_with("t1", [], ["filled", *names])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_nothing_is_counted_while_the_sampling_breaker_is_open(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(_full_sample(filled=1, blank=None))
+    # The sample itself succeeds, then the breaker opens, as it does when
+    # another table of the run gives out.
+    original = connector.execute
+
+    def _execute(sql: str, parameters=None, *, timeout_s: int | None = None):
+        result = original(sql, parameters, timeout_s=timeout_s)
+        for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+            _sampling_breaker.record_failure(connector, TimeoutError("cancelled"))
+        return result
+
+    connector.execute = _execute  # type: ignore[method-assign]
+
+    _profile(STOCK, _typed("filled", "blank"), connector)
+
+    assert connector.counts == []
+    # What was not proven is not kept from last time.
+    store_empty_marks.assert_called_once_with("t1", [], ["filled", "blank"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_timed_out_count_counts_against_the_count_streak(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(
+        _full_sample(filled=1, blank=None), count_error=TimeoutError("cancelled")
+    )
+    with patch.object(_sampling_breaker, "record_failure") as record_failure:
+        _profile(STOCK, _typed("filled", "blank"), connector)
+
+    record_failure.assert_called_once()
+    assert isinstance(record_failure.call_args.args[1], TimeoutError)
+    assert record_failure.call_args.kwargs == {"counting": True}
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_counts_that_time_out_table_after_table_stop_the_counting_only(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    """Each table's bounded sample succeeds, which resets the sampling streak."""
+    connector = _CountingConnector(
+        _full_sample(filled=1, blank=None), count_error=TimeoutError("cancelled")
+    )
+    tables = _MAX_CONSECUTIVE_SAMPLE_FAILURES + 2
+
+    for position in range(tables):
+        _profile(
+            {"id": f"t{position}", "name": f"stock_{position}", "schema_name": "raw"},
+            _typed("filled", "blank"),
+            connector,
+        )
+
+    assert len(connector.counts) == _MAX_CONSECUTIVE_SAMPLE_FAILURES
+    assert _sampling_breaker.count_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    samples = [sql for sql, _ in connector.calls if sql.startswith("SELECT *")]
+    assert len(samples) == tables
+    # What was not counted is not kept from last time.
+    store_empty_marks.assert_called_with(f"t{tables - 1}", [], ["filled", "blank"])
+
+
+def test_failed_counts_never_open_the_sampling_breaker() -> None:
+    """A count is an unbounded read; it must not shut off the bounded sample."""
+    connector = _CountingConnector(_full_sample(blank=None))
+
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES * 2):
+        _sampling_breaker.record_failure(
+            connector, TimeoutError("cancelled"), counting=True
+        )
+
+    assert _sampling_breaker.count_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    # The sampling streak did not move either: one more sample failure is the
+    # first of its own.
+    _sampling_breaker.record_failure(connector, TimeoutError("cancelled"))
+    assert not _sampling_breaker.is_open(connector)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_the_count_result_is_logged_only_when_the_counting_finished(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sample = _full_sample(filled=1, blank=None)
+    done = _CountingConnector(sample, n_rows=10)
+    failed = _CountingConnector(sample, count_error=TimeoutError("cancelled"))
+
+    with caplog.at_level("INFO", logger="auto_ontology.semantic.visit_enter"):
+        _profile(STOCK, _typed("filled", "blank"), failed)
+        assert "confirmed empty" not in caplog.text
+        _profile(STOCK, _typed("filled", "blank"), done)
+
+    assert "[stock] 1 of 1 all-null column(s) confirmed empty" in caplog.text
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_count_that_succeeds_resets_the_count_streak(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(_full_sample(filled=1, blank=None))
+    outcomes = [TimeoutError("cancelled")] * (_MAX_CONSECUTIVE_SAMPLE_FAILURES - 1)
+    outcomes += [None] + outcomes
+
+    for position, error in enumerate(outcomes):
+        connector.count_error = error
+        _profile(
+            {"id": f"t{position}", "name": f"stock_{position}", "schema_name": "raw"},
+            _typed("filled", "blank"),
+            connector,
+        )
+
+    assert len(connector.counts) == len(outcomes)
+    assert not _sampling_breaker.count_is_open(connector)
+    assert store_empty_marks.call_count == len(outcomes)
+
+
+class _SecondBatchFailsConnector(_CountingConnector):
+    """Answers the first count statement of every table and fails the next."""
+
+    def execute(self, sql: str, parameters=None, *, timeout_s: int | None = None):
+        if sql.startswith("SELECT COUNT(*)") and "blank_0000" not in sql:
+            self.calls.append((sql, timeout_s))
+            raise TimeoutError("cancelled")
+        return super().execute(sql, parameters, timeout_s=timeout_s)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_table_whose_later_batch_fails_counts_against_the_streak(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    """A first batch that succeeds does not undo the failure of the second."""
+    names = [f"blank_{i:04d}" for i in range(_EMPTY_COLUMN_COUNT_BATCH + 1)]
+    connector = _SecondBatchFailsConnector(
+        pd.DataFrame({"filled": [1] * 5, **dict.fromkeys(names)})
+    )
+
+    for position in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        _profile(
+            {"id": f"t{position}", "name": f"stock_{position}", "schema_name": "raw"},
+            _typed("filled", *names),
+            connector,
+        )
+
+    assert len(connector.counts) == 2 * _MAX_CONSECUTIVE_SAMPLE_FAILURES
+    assert _sampling_breaker.count_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_stop_request_ends_the_counting_between_batches(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    names = [f"blank_{i:04d}" for i in range(2 * _EMPTY_COLUMN_COUNT_BATCH + 1)]
+    connector = _CountingConnector(
+        pd.DataFrame({"filled": [1] * 5, **dict.fromkeys(names)})
+    )
+    original = connector.execute
+
+    def _execute(sql: str, parameters=None, *, timeout_s: int | None = None):
+        result = original(sql, parameters, timeout_s=timeout_s)
+        if sql.startswith("SELECT COUNT(*)"):
+            request_cancel()
+        return result
+
+    connector.execute = _execute  # type: ignore[method-assign]
+    try:
+        _profile(STOCK, _typed("filled", *names), connector)
+    finally:
+        clear_cancel()
+
+    assert len(connector.counts) == 1
+    # The first batch was counted; the columns after it stay unproven.
+    first = names[:_EMPTY_COLUMN_COUNT_BATCH]
+    store_empty_marks.assert_called_once_with(
+        "t1", first, ["filled", *names[_EMPTY_COLUMN_COUNT_BATCH:]]
+    )
+    # A stop is not a failure of the warehouse.
+    assert not _sampling_breaker.count_is_open(connector)
+
+
+@pytest.mark.parametrize(
+    ("n_rows", "count"),
+    [
+        # No row was counted, so nothing was shown to be empty.
+        (0, 0),
+        (None, 0),
+        ("n/a", 0),
+        (float("nan"), 0),
+        # A count that does not read as a whole number proves nothing.
+        (5_000_000, None),
+        (5_000_000, "n/a"),
+        (5_000_000, float("nan")),
+        (5_000_000, 0.5),
+        (5_000_000, True),
+        (5_000_000, -1),
+    ],
+)
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_zero_row_count_or_an_unreadable_number_gives_no_mark(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    n_rows: object,
+    count: object,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(
+        _full_sample(filled=1, blank=None), n_rows=n_rows, non_null={"blank": count}
+    )
+
+    _profile(STOCK, _typed("filled", "blank"), connector)
+
+    assert len(connector.counts) == 1
+    store_empty_marks.assert_called_once_with("t1", [], ["filled", "blank"])
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (0, 0),
+        (12, 12),
+        (np.int64(12), 12),
+        (Decimal("12"), 12),
+        (12.0, 12),
+        (None, None),
+        (True, None),
+        (-1, None),
+        (0.5, None),
+        (float("nan"), None),
+        (float("inf"), None),
+        ("12", None),
+        (pd.NA, None),
+    ],
+)
+def test_read_count_accepts_only_whole_non_negative_numbers(
+    raw: object, expected: int | None
+) -> None:
+    assert _read_count(raw) == expected
+
+
+@pytest.mark.parametrize("zero", [0, np.int64(0), Decimal("0"), 0.0])
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_zero_count_is_read_in_whatever_type_the_driver_returns(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    zero: object,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(
+        _full_sample(filled=1, blank=None),
+        n_rows=Decimal("5000000"),
+        non_null={"blank": zero},
+    )
+
+    _profile(STOCK, _typed("filled", "blank"), connector)
+
+    store_empty_marks.assert_called_once_with("t1", ["blank"], ["filled"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_the_count_is_part_of_the_distinct_value_probing_switch(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(_full_sample(filled=1, blank=None))
+
+    _profile(STOCK, _typed("filled", "blank"), connector, probe_distinct_values=False)
+
+    # No unbounded read, and what was not proven is not kept from last time.
+    assert connector.counts == []
+    store_empty_marks.assert_called_once_with("t1", [], ["filled", "blank"])
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_nothing_is_counted_or_marked_when_sample_values_are_off(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(_full_sample(filled=1, blank=None))
+
+    _profile(STOCK, _typed("filled", "blank"), connector, capture_sample_values=False)
+
+    assert connector.counts == []
+    store_empty_marks.assert_not_called()
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_table_without_an_all_null_column_issues_no_count(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    connector = _CountingConnector(_full_sample(filled=1, other=2))
+
+    _profile(STOCK, _typed("filled", "other"), connector)
+
+    assert [sql for sql, _ in connector.calls] == [
+        "SELECT * FROM `raw`.`stock` LIMIT 1000"
+    ]
+    # Still the clean-up: a column that has values now drops an old mark.
+    store_empty_marks.assert_called_once_with("t1", [], ["filled", "other"])
+
+
+@pytest.mark.parametrize("error", [None, TimeoutError("cancelled"), ValueError("x")])
+def test_a_table_that_was_not_sampled_keeps_its_marks(
+    error: Exception | None, store_empty_marks: MagicMock
+) -> None:
+    """A failed sample, or one without a row, says nothing about any column."""
+    if error is None:
+        connector = _CountingConnector(pd.DataFrame({"filled": [], "blank": []}))
+    else:
+        connector = _CappedConnector(error)
+
+    assert _profile(STOCK, _typed("filled", "blank"), connector) == {}
+
+    assert len(connector.calls) == 1
+    store_empty_marks.assert_not_called()
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_the_count_quotes_names_the_way_the_dialect_does(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_empty_marks: MagicMock,
+) -> None:
+    sample = _full_sample(**{"partno": 1, "binlabel": None, 'shelf "a" code': None})
+    statements: list[str] = []
+
+    def _fake_execute(sql: str) -> pd.DataFrame:
+        statements.append(sql)
+        if sql.startswith("SELECT COUNT(*)"):
+            return pd.DataFrame([[42_000, 0, 0]])
+        return sample
+
+    connector = _mock_connector()
+    connector.execute.side_effect = _fake_execute
+    table = {"id": "t1", "name": "Parts", "schema_name": "public"}
+
+    _profile(table, _typed("partno", "binlabel", 'shelf "a" code'), connector)
+
+    assert statements[1:] == [
+        'SELECT COUNT(*) AS ao_n_rows, COUNT("binlabel") AS ao_c0, '
+        'COUNT("shelf ""a"" code") AS ao_c1 FROM "public"."Parts"'
+    ]
+    store_empty_marks.assert_called_once_with(
+        "t1", ["binlabel", 'shelf "a" code'], ["partno"]
+    )

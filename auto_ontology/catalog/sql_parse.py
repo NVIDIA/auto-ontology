@@ -72,7 +72,7 @@ def parse_query_slim(
         bare_name = table_key.split(".")[-1]
 
         schema = schemas.get(match.schema_name) if match.schema_name else None
-        if schema is None:
+        if schema is None and "." not in table_key:
             for s in schemas.values():
                 if s.table_exists(bare_name):
                     schema = s

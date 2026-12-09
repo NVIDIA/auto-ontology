@@ -184,8 +184,12 @@ class PostgresDatabase(SQLDatabase):
             ORDER BY n.nspname, c.relname
         """)
 
-    def get_columns(self) -> pd.DataFrame:
+    def get_columns(self, timeout_s: float | None = None) -> pd.DataFrame:
         """Columns for every relation :meth:`get_tables` returns.
+
+        With *timeout_s*, the server cancels the lookup after that long, as
+        :meth:`execute` does; without it, it runs as long as it takes, which a
+        large catalog scan during ingestion needs.
 
         Also driven from ``pg_catalog``, and for the same reason: matview
         columns are absent from ``information_schema.columns``, so a matview
@@ -209,7 +213,8 @@ class PostgresDatabase(SQLDatabase):
         catalogues, embeds and offers every table it cannot read, and every
         generated query against them dies with ``permission denied``.
         """
-        return self.execute("""
+        return self.execute(
+            """
             SELECT
                 n.nspname                        AS table_schema,
                 c.relname                        AS table_name,
@@ -230,7 +235,9 @@ class PostgresDatabase(SQLDatabase):
               AND a.attnum > 0
               AND NOT a.attisdropped
             ORDER BY n.nspname, c.relname, a.attnum
-        """)
+        """,
+            timeout_s=timeout_s,
+        )
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Return recent queries from ``pg_stat_activity``.

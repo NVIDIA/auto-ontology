@@ -7654,6 +7654,7 @@
             "table_name": "inventory"
           }
         ],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "film_id",
         "table_id": "<table:pagila.public.film>",
@@ -7687,6 +7688,7 @@
           "table_name": "film"
         },
         "referenced_columns": [],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "rating",
         "table_id": "<table:pagila.public.film>",
@@ -7720,6 +7722,7 @@
           "table_name": "film"
         },
         "referenced_columns": [],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "title",
         "table_id": "<table:pagila.public.film>",

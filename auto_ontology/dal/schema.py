@@ -1023,6 +1023,54 @@ column_attribute__term = Table(
     UniqueConstraint("attribute_id"),
 )
 
+# The last certification of a ColumnAttribute. One row per attribute, so status
+# reads join it without multiplying rows; the columns it was certified against
+# are `column_attribute_review_binding`, as an attribute shared across sources
+# has one owning column in each.
+column_attribute_review = Table(
+    "column_attribute_review",
+    METADATA,
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(column_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("incompatible", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "reviewed_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+)
+
+# One owning column of a reviewed ColumnAttribute, as it was when certified.
+column_attribute_review_binding = Table(
+    "column_attribute_review_binding",
+    METADATA,
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(column_attribute_review.c.attribute_id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    # No catalog FKs, as on `sql_attribute_review`: a dropped source, table or
+    # column is evidence of drift, not a reason to erase the last review.
+    Column("column_id", Text, primary_key=True),
+    Column("database_id", Text, nullable=False),
+    # A reset source comes back under a new id but the same name; the name is
+    # how a refresh still finds the old binding.
+    Column("database_name", Text, nullable=False),
+    Column("schema_id", Text, nullable=False),
+    Column("table_id", Text, nullable=False),
+    Column("table_name", Text, nullable=False),
+    Column("column_name", Text, nullable=False),
+    Column("data_type", Text, nullable=True),
+    Index("ix_column_attribute_review_binding_database_name", "database_name"),
+    Index("ix_column_attribute_review_binding_database_id", "database_id"),
+)
+
 # HAS_ATTRIBUTE and SEMANTIC_FK both run Column -> ColumnAttribute, but they
 # assert different things and get their own tables rather than one table with a
 # `kind` discriminator:
@@ -1966,6 +2014,8 @@ __all__ = [
     "catalog_schema",
     "catalog_table",
     "column_attribute",
+    "column_attribute_review",
+    "column_attribute_review_binding",
     "column__has_attribute",
     "column__semantic_fk",
     "column_attribute__term",
