@@ -227,3 +227,48 @@ compiled; confirm with `check_readiness`. It also appears when a
 
 **Client shows no tools** — check the client's MCP logs. The server logs to
 stderr.
+
+## Running without a server-side chat model (embedding-only MCP mode)
+
+If you use an external coding agent (such as Claude Code, Codex, or Cursor) to
+do SQL and ontology reasoning directly over MCP, you can run Auto-Ontology with
+only an embedding endpoint configured and no server-side chat model.
+
+In this mode, automated semantic compilation is disabled, so the glossary is
+populated by importing a hand-authored or previously exported ontology YAML
+(native Auto-Ontology or Apache Ossie format) that defines `semantic_layer`
+terms, column attributes, and SQL attributes via `POST /api/model/import`.
+Catalog ingest alone does not create semantic terms; without either semantic
+compilation or an imported `semantic_layer`, the glossary MCP read tools return
+empty results.
+
+### What works without a chat model
+
+- **Startup & catalog ingest**: database connection, schema extraction, and
+  embedding generation.
+- **Model import**: loading a hand-authored or exported ontology YAML
+  containing `semantic_layer` definitions via `POST /api/model/import` (with
+  semantic compilation disabled). `POST /api/model/import` defaults to
+  `replace=true`, which can delete omitted semantic terms, column attributes,
+  SQL attributes, and custom analyses in the imported databases (a term is
+  deleted when all of its tables are collectively in the databases named by the
+  YAML, even across multiple named databases). Pass `replace=false` to skip
+  scoped deletions of omitted semantics; note that for any term included in the
+  YAML, an existing term–table link omitted from `represents` is still removed
+  (and the term disappears from glossary reads if that was its only table).
+- **MCP read & discovery tools (backed by the imported semantic layer)**:
+  `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`,
+  `get_sql_attribute`, `describe_table`, and `check_readiness`. Note that with
+  imported terms and a catalog, `check_readiness` can report `ready=true`
+  without checking chat-model availability — that verdict reflects only the
+  catalog/glossary/connection checks the signed-in account was permitted to
+  perform (any `403` probe lands in `unverified`), not that `ask_question` will
+  succeed.
+
+### What requires a server-side chat model
+
+- **`ask_question`**: end-to-end server-side question answering and SQL
+  synthesis.
+- **Semantic compilation**: LLM-assisted ontology generation and enrichment.
+- **`check_answerable` grading**: question entity extraction and coverage
+  grading rely on a chat model.
