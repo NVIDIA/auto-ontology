@@ -20,6 +20,7 @@ the schema expects, and `True` is a plausible one.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 import time
 import uuid
@@ -708,6 +709,87 @@ def test_reimport_replaces_semantic_fk_evidence_it_carries(world) -> None:
             "rationale": None,
         }
     ]
+
+
+_REVIEWED_AT = datetime(2026, 12, 9, 14, 30, tzinfo=timezone.utc)
+
+
+def _record_review(world) -> None:
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(
+            s.column__semantic_fk.c.column_id == world.customer_ref,
+            s.column__semantic_fk.c.attribute_id == world.attribute,
+        )
+        .values(method="reviewed", reviewed_by="user-1", reviewed_at=_REVIEWED_AT)
+    )
+
+
+def _copied_review(document) -> list[dict]:
+    return store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.reviewed_by,
+            s.column__semantic_fk.c.reviewed_at,
+        )
+        .select_from(
+            s.column__semantic_fk.join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__semantic_fk.c.column_id,
+            )
+        )
+        .where(
+            s.catalog_column.c.imported_id
+            == document.semantic_layer.semantic_fks[0].column_id
+        )
+    )
+
+
+def test_a_review_is_exported_with_who_and_when(world) -> None:
+    _record_review(world)
+
+    fk = _document(world).semantic_layer.semantic_fks[0]
+
+    assert fk.method == "reviewed"
+    assert fk.reviewed_by == "user-1"
+    assert fk.reviewed_at == _REVIEWED_AT
+
+
+def test_a_review_survives_export_and_reimport(world) -> None:
+    _record_review(world)
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+
+    try:
+        mi.apply_import_model(document, replace=False)
+
+        assert _copied_review(document) == [
+            {
+                "method": "reviewed",
+                "reviewed_by": "user-1",
+                "reviewed_at": _REVIEWED_AT,
+            }
+        ]
+    finally:
+        _cleanup(f"{world.prefix}-copy")
+
+
+def test_import_marks_no_link_reviewed_unless_the_file_says_so(world) -> None:
+    """The world's own edge carries no review, so neither may its copy: an
+    import is not a review, however often the file round-trips."""
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+
+    try:
+        mi.apply_import_model(document, replace=False)
+
+        assert _copied_review(document) == [
+            {"method": None, "reviewed_by": None, "reviewed_at": None}
+        ]
+    finally:
+        _cleanup(f"{world.prefix}-copy")
 
 
 def test_reimport_without_evidence_keeps_the_stored_evidence(world) -> None:

@@ -403,6 +403,8 @@ def _export_semantic_fks(database_ids: list[str]) -> list[dict[str, Any]]:
                 s.column__semantic_fk.c.vector_distance,
                 s.column__semantic_fk.c.join_verified,
                 s.column__semantic_fk.c.rationale,
+                s.column__semantic_fk.c.reviewed_by,
+                s.column__semantic_fk.c.reviewed_at,
             )
             .select_from(
                 _catalog_join().join(
@@ -594,6 +596,8 @@ def assemble_export_document(
             vector_distance=row.get("vector_distance"),
             join_verified=row.get("join_verified"),
             rationale=row.get("rationale"),
+            reviewed_by=row.get("reviewed_by"),
+            reviewed_at=row.get("reviewed_at"),
         )
         for row in rows["semantic_fks"]
         if str(row.get("column_attribute_id") or "") in _attribute_ids
@@ -2618,6 +2622,8 @@ _SEMANTIC_FK_EVIDENCE = (
     "vector_distance",
     "join_verified",
     "rationale",
+    "reviewed_by",
+    "reviewed_at",
 )
 
 
@@ -2691,6 +2697,8 @@ def _import_semantic_fks(
                 "vector_distance": fk.vector_distance,
                 "join_verified": fk.join_verified,
                 "rationale": fk.rationale,
+                "reviewed_by": fk.reviewed_by,
+                "reviewed_at": fk.reviewed_at,
             }
         )
     if replace:

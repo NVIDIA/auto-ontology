@@ -556,6 +556,8 @@ def _fetch_table_semantic_fks(
             fk.c.vector_distance,
             fk.c.join_verified,
             fk.c.rationale,
+            fk.c.reviewed_by,
+            fk.c.reviewed_at,
             outgoing,
         )
         .select_from(

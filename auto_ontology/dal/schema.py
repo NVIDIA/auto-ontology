@@ -1130,7 +1130,9 @@ column__semantic_fk = Table(
     #                    meaning_judged (values matched by coincidence, so
     #                    the model judged names and descriptions alone) |
     #                    extension_key (the model judged the table an
-    #                    extension of the target's, and its key was demoted)
+    #                    extension of the target's, and its key was demoted) |
+    #                    reviewed (a person confirmed the link, or added it,
+    #                    in curation; it ranks above every method above)
     #   containment      share of the FK's comparable values found in the key
     #   vector_distance  retriever distance of the chosen vector-search hit
     #   join_verified    TRUE when joining the two columns returned a row;
@@ -1138,15 +1140,24 @@ column__semantic_fk = Table(
     #                    an edge is not stored)
     #   rationale        the model's stated reason for its pick, or for its
     #                    judgement under meaning_judged and extension_key
+    #
+    # `reviewed_by` and `reviewed_at` say who confirmed a `reviewed` edge and
+    # when, and are NULL for every other edge. `reviewed_by` is a Better Auth
+    # user id, NULL when the confirmation carried no identity. Compilation
+    # never rewrites an existing edge's evidence, and export and import carry
+    # both, so a review survives all three; an import marks no edge reviewed
+    # unless the model file says so explicitly.
     Column("method", Text, nullable=True),
     Column("containment", Float, nullable=True),
     Column("vector_distance", Float, nullable=True),
     Column("join_verified", Boolean, nullable=True),
     Column("rationale", Text, nullable=True),
+    Column("reviewed_by", Text, nullable=True),
+    Column("reviewed_at", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
-        "'meaning_judged', 'extension_key')",
+        "'meaning_judged', 'extension_key', 'reviewed')",
         name="method_value",
     ),
 )
