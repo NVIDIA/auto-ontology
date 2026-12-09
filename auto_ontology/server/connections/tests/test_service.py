@@ -323,6 +323,9 @@ def _oracle_connection(**overrides: object) -> dict[str, object]:
         # allowlist and the user's schema is what gets ingested.
         ({"schemas": [" "]}, {"user": "SALES"}, True),
         ({"schemas": ["HR", " "]}, {"user": "SALES"}, False),
+        # A quoted schema can be named like Oracle's own scope term. Choosing
+        # it is still a new allowlist, not the user's schema by another name.
+        ({}, {"schemas": ["user=HR"]}, True),
     ],
 )
 def test_update_connection_reingests_when_the_oracle_default_schema_changes(
