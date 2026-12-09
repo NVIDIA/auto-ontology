@@ -39,6 +39,11 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.column_attribute_reviews import (  # noqa: E402
+    record_column_review,
+    review_status as column_review_status,
+    with_review as column_with_review,
+)
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 from auto_ontology.server.model_interchange.schemas import (  # noqa: E402
     AutoOntologyModelDocument,
@@ -577,6 +582,51 @@ def test_importing_onto_the_source_catalog_adopts_it(world) -> None:
     """
     summary = mi.apply_import_model(_document(world), replace=False)
     assert sum(summary["created"].values()) == 0, summary["created"]
+
+
+def _column_review_status(attr_id: str) -> str:
+    return store().query_read(
+        select(column_review_status().label("status"))
+        .select_from(column_with_review(s.column_attribute))
+        .where(s.column_attribute.c.id == attr_id)
+    )[0]["status"]
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["merge", "replace"])
+def test_an_import_that_adds_an_owning_column_needs_a_new_review(
+    world: World, replace: bool
+) -> None:
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(certified=True)
+    )
+    with write_transaction():
+        record_column_review(world.attribute)
+    assert _column_review_status(world.attribute) == "current"
+    document = _document(world)
+    [term] = document.semantic_layer.terms
+    [attribute] = term.columns_attributes
+    term.columns_attributes.append(
+        attribute.model_copy(update={"column_id": world.customer_ref})
+    )
+
+    mi.apply_import_model(document, replace=replace)
+
+    owners = store().query_read(
+        select(s.column__has_attribute.c.column_id).where(
+            s.column__has_attribute.c.attribute_id == world.attribute
+        )
+    )
+    assert {row["column_id"] for row in owners} == {
+        world.order_id,
+        world.customer_ref,
+    }
+    assert _column_review_status(world.attribute) == "incompatible"
+
+    with write_transaction():
+        record_column_review(world.attribute)
+    assert _column_review_status(world.attribute) == "current"
 
 
 def test_reimport_updates_semantic_fk_join_path_selection(world) -> None:

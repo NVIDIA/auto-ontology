@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import auto_ontology.semantic.compile as compile_mod
+from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import pipeline, semantic_fk, unmatched_fks
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.pipeline import TableCompilationError
@@ -143,7 +144,9 @@ def test_fk_stages_skip_tables_that_failed_compilation(
     excluded = frozenset({"failed"})
     resolve_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
     attach_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
-    write_edge.assert_called_once_with("healthy", "attr")
+    write_edge.assert_called_once_with(
+        "healthy", "attr", SemanticFkEvidence(method="declared")
+    )
     assert attached == ["healthy"]
 
 

@@ -41,6 +41,7 @@
     "attributes.find_column_attribute_by_column_id": "<attr:Film/film id/film_id>",
     "attributes.find_join_path__inventory_to_film": [
       {
+        "method": null,
         "source_column": "film_id",
         "source_database": "pagila",
         "source_schema": "public",
@@ -56,6 +57,7 @@
     ],
     "attributes.find_join_path__rental_to_customer": [
       {
+        "method": null,
         "source_column": "customer_id",
         "source_database": "pagila",
         "source_schema": "public",
@@ -6732,6 +6734,7 @@
         {
           "column_attribute_id": "<attr:Film/film id/film_id>",
           "containment": null,
+          "data_backed": false,
           "join_verified": null,
           "method": null,
           "rationale": null,
@@ -7651,6 +7654,7 @@
             "table_name": "inventory"
           }
         ],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "film_id",
         "table_id": "<table:pagila.public.film>",
@@ -7684,6 +7688,7 @@
           "table_name": "film"
         },
         "referenced_columns": [],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "rating",
         "table_id": "<table:pagila.public.film>",
@@ -7717,6 +7722,7 @@
           "table_name": "film"
         },
         "referenced_columns": [],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "title",
         "table_id": "<table:pagila.public.film>",

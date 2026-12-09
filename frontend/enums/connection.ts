@@ -13,6 +13,7 @@ export enum ConnectionType {
 	TRINO = 'trino',
 	CLICKHOUSE = 'clickhouse',
 	BIGQUERY = 'bigquery',
+	FABRIC = 'fabric',
 }
 
 export const connectionDisplayName: Record<ConnectionType, string> = {
@@ -25,6 +26,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.TRINO]: 'Trino',
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
 	[ConnectionType.BIGQUERY]: 'BigQuery',
+	[ConnectionType.FABRIC]: 'Microsoft Fabric',
 };
 
 export const isConnectionType = (value: string | null | undefined): value is ConnectionType =>
@@ -54,6 +56,9 @@ export type ConnectionFieldKey =
 	| 'project'
 	| 'datasets'
 	| 'location'
+	| 'tenant_id'
+	| 'token_auth'
+	| 'include_query_history'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -328,12 +333,66 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			hint: 'Optional BigQuery processing location, for example US or EU.',
 		},
 	],
+	[ConnectionType.FABRIC]: [
+		{
+			key: 'host',
+			label: 'SQL Endpoint',
+			placeholder: '<workspace>.datawarehouse.fabric.microsoft.com',
+			hint: 'The SQL connection string from the warehouse or lakehouse settings. Uses TLS.',
+		},
+		{
+			key: 'port',
+			label: 'Port',
+			placeholder: '1433',
+			optional: true,
+			hint: 'Leave empty to use the port in the SQL endpoint, or 1433 if none is specified.',
+		},
+		{
+			key: 'user',
+			label: 'Client ID',
+			hint: 'The application (client) ID of an Entra ID service principal with the Viewer role on the workspace.',
+		},
+		{ key: 'password', label: 'Client Secret', secret: true },
+		{
+			key: 'database',
+			label: 'Warehouse or Lakehouse',
+			placeholder: 'sales_warehouse',
+		},
+		{
+			key: 'tenant_id',
+			label: 'Tenant ID',
+			visibleWhen: { key: 'token_auth', value: 'true' },
+			hint: 'The Entra ID directory (tenant) ID. Required only when fetching the token in process.',
+		},
+		{
+			key: 'token_auth',
+			label: 'Fetch Entra Token in Process',
+			defaultValue: 'true',
+			optional: true,
+			boolean: true,
+			hint: 'Acquire the access token with azure-identity and pass it to the driver, instead of letting the ODBC driver sign in as the service principal.',
+		},
+		{
+			key: 'include_query_history',
+			label: 'Ingest Query History',
+			optional: true,
+			boolean: true,
+			hint: 'Off by default. Query Insights can include other users’ SQL and sensitive literal values, which are stored in the catalog and used in embeddings. Schema and table filters do not restrict this history.',
+		},
+		{
+			key: 'schema',
+			label: 'Schema',
+			placeholder: 'Leave Empty to Choose from a List',
+			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+			optional: true,
+		},
+	],
 };
 
 /**
  * Fields offered for every connector, appended after the type-specific ones.
  *
- * Kept separate rather than copied into all eight lists: they are enforced
+ * Kept separate rather than copied into every list: they are enforced
  * centrally at catalog extraction (`auto_ontology/catalog/table_filter.py`), so
  * every connector honours them identically and none may drift.
  */
