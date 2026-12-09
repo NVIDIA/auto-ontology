@@ -38,7 +38,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import Table, func, select  # noqa: E402
+from sqlalchemy import Table, func, null, select  # noqa: E402
 
 from auto_ontology.dal import conversation_uploads as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
@@ -421,8 +421,15 @@ def test_vault_save_during_last_transcript_deletion_preserves_its_connection(
     upload = _ingested(scope)
 
     def stale_lookup(name: str) -> bool:
-        # Publish after the negative Vault lookup, before catalog pruning.
-        connections.insert_connection(database_name=name, connection="")
+        # A Vault-only writer can update the row while leaving its settings
+        # SQL NULL. Only the changed row version distinguishes the new owner.
+        changed = store().query_write(
+            s.catalog_database.update()
+            .where(s.catalog_database.c.name == name)
+            .values(connection=null())
+            .returning(s.catalog_database.c.connection.is_(None).label("sql_null"))
+        )
+        assert changed == [{"sql_null": True}]
         return False
 
     monkeypatch.setattr(dal, "has_secret", stale_lookup)

@@ -179,11 +179,20 @@ use HTTP and require a trusted private network.
 The API signs each immediate ingestion notification
 for the saved file revision. For managed file URLs in `CONNECTION_STRINGS`,
 an on-demand notification is bound to the configured URL and database name.
-The scheduler can ingest configured files directly. Helm supplies a shared
-secret by default. For Compose or
-standalone deployments, set it in the shared environment before starting the
-services (for example, generate it with `openssl rand -hex 32`). Rotating an
-existing secret invalidates existing login sessions.
+The scheduler can ingest configured files directly. Helm generates a shared
+`AUTH_SECRET` on first install. For Compose or standalone deployments, set it in
+the shared environment before starting the services (for example, generate it
+with `openssl rand -hex 32`).
+
+Rotating `AUTH_SECRET` invalidates existing login sessions. In Helm, set
+`authSecret` explicitly to the new value on upgrade. An empty value preserves
+the existing Secret. Running pods read the key at startup, so restart the
+frontend, backend API and ingestion deployments together after the upgrade.
+For Compose, update the shared environment and recreate all three services
+with `docker compose up -d --no-deps --force-recreate auto-ontology-frontend auto-ontology ingestion-service`.
+For standalone deployments, update each service’s environment and restart all
+three together. Managed-file requests can fail while replicas use different
+keys. Resume them once all replicas are running with the new key.
 
 The backend reserves space before receiving each upload. Retained and attached
 snapshots plus active upload reservations share a 10 GiB budget. To change it,

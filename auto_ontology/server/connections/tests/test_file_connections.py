@@ -554,6 +554,7 @@ def test_operator_alias_tracks_the_bytes_of_a_published_upload(
     target.symlink_to(published)
     with create_connector(build_connection_string(file_source)) as alias:
         assert alias.shared_file.digest() == digest
+        assert alias.shared_file.revision_digest() == digest
     with create_connector(
         build_connection_string(
             {**file_source, "file_path": str(published.relative_to(root))}
