@@ -32,12 +32,70 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 from typing import Optional
+from weakref import WeakKeyDictionary
 
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.file_database import managed_file_source
 
 logger = logging.getLogger(__name__)
 
 _EPHEMERAL_COUNTER = itertools.count()
+
+
+# DuckDB reuses a native database instance for every connection to the same
+# path. After a file is replaced, wait for borrowers of the old inode to close.
+_file_lock = threading.RLock()
+_open_files: WeakKeyDictionary[
+    duckdb.DuckDBPyConnection, tuple[Path, tuple[int, int]]
+] = WeakKeyDictionary()
+
+
+class DuckDBFileReplaced(ValueError):
+    """A connection to the prior database file is still open, or the source moved during open."""
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+def _open_database(
+    database: str, read_only: bool, config: dict
+) -> duckdb.DuckDBPyConnection:
+    if not database or database.startswith(":memory:"):
+        return duckdb.connect(database=database, read_only=read_only, config=config)
+    path = Path(database).resolve()
+    with _file_lock:
+        before = _file_identity(path)
+        if any(
+            name == path and identity != before
+            for name, identity in _open_files.values()
+        ):
+            raise DuckDBFileReplaced(
+                "The previous DuckDB file is still in use. Retry after active queries finish."
+            )
+        # Preserve driver-specific names (including remote databases) and new
+        # writable paths. Pin an existing local file to its resolved path.
+        conn = duckdb.connect(
+            database=str(path) if before is not None else database,
+            read_only=read_only,
+            config=config,
+        )
+        try:
+            after = _file_identity(path)
+            if before is not None and before != after:
+                raise DuckDBFileReplaced(
+                    "The DuckDB file changed while opening it. Retry with the current file."
+                )
+            if after is not None:
+                _open_files[conn] = (path, after)
+        except Exception:
+            conn.close()
+            raise
+        return conn
 
 
 def _execute(
@@ -66,17 +124,37 @@ class DuckDBDatabase(SQLDatabase):
 
     supports_statement_timeout = True
 
-    def __init__(self, connection_string: str, *, read_only: bool = True) -> None:
+    def __init__(
+        self,
+        connection_string: str,
+        *,
+        read_only: bool = True,
+        staging_path: Path | None = None,
+    ) -> None:
         db_path = connection_string
-        if db_path.startswith("duckdb://"):
+        config = {}
+        if db_path.startswith("duckdb+file:///"):
+            path, self.shared_file = managed_file_source(
+                connection_string, staging_path=staging_path
+            )
+            db_path = str(path)
+            read_only = True
+            config = {"enable_external_access": "false"}
+        elif db_path.startswith("duckdb://"):
             db_path = db_path[len("duckdb://") :]
-        self.conn = duckdb.connect(database=db_path, read_only=read_only)
+        self.conn = _open_database(db_path, read_only, config)
         self._connection_string: str = (
             f":memory:{next(_EPHEMERAL_COUNTER)}"
             if db_path in ("", ":memory:")
             else str(Path(db_path).resolve())
         )
-        self._database_name: str = self.execute("SELECT current_database()").iloc[0, 0]
+        try:
+            self._database_name: str = self.execute("SELECT current_database()").iloc[
+                0, 0
+            ]
+        except Exception:
+            self.close()
+            raise
         logger.debug(
             "DuckDB connected (database=%r, read_only=%s).",
             self._database_name,
@@ -120,6 +198,8 @@ class DuckDBDatabase(SQLDatabase):
             :class:`StatementTimeout`. DuckDB has no server-side cap, so a
             timer thread calls ``interrupt()``.
         """
+        if self.shared_file is not None:
+            self.shared_file.check_unchanged()
         logger.debug("DuckDB executing (→ DataFrame): %s", sql[:200])
         if timeout_s is None:
             return _execute(self.conn, sql, parameters)
@@ -224,4 +304,6 @@ class DuckDBDatabase(SQLDatabase):
 
     def close(self) -> None:
         """Close the DuckDB connection."""
-        self.conn.close()
+        with _file_lock:
+            self.conn.close()
+            _open_files.pop(self.conn, None)

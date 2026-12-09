@@ -4,8 +4,11 @@
 
 """Tests for the prewarmed chat worker's request loop."""
 
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
+import pytest
 from pytest import MonkeyPatch, raises
 
 from auto_ontology.server.chat import worker as worker_module
@@ -33,8 +36,12 @@ def _run_loop(
     connector_batches: list[list[str]],
     *,
     evidence: str | None = None,
+    target_db: str | None = None,
+    file_access: bool = False,
+    stream: Callable[[dict], Iterator[dict]] | None = None,
+    asks: int = 1,
 ) -> dict:
-    """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
+    """Drive ASK messages through ``_worker_loop`` and return the agent payload it built.
 
     ``connector_batches`` is what successive ``get_connectors()`` calls return, so a
     worker that booted before the store was reachable can be simulated with ``[[], [...]]``.
@@ -54,8 +61,10 @@ def _run_loop(
 
     remaining = list(connector_batches)
 
-    def fake_get_connectors() -> list[str]:
-        return remaining.pop(0) if remaining else []
+    def fake_get_connectors(
+        *, include_managed_files: bool = True, target_db: str | None = None
+    ) -> list[str]:
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
 
     captured: dict = {}
 
@@ -63,7 +72,12 @@ def _run_loop(
         captured.update(payload)
         return iter(())
 
-    monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.warm_chat_connectors", fake_get_connectors
+    )
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_connectors", fake_get_connectors
+    )
     monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
@@ -77,10 +91,19 @@ def _run_loop(
         "auto_ontology.server.chat.settings_dal.fetch_custom_prompts", lambda: ""
     )
     monkeypatch.setattr(
-        "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
+        "auto_ontology.retrieval.text_to_sql.main.stream_agent_response",
+        stream or fake_stream,
     )
 
-    in_q = _FakeQueue([(worker_module._MSG_ASK, ("q", None, None, None, [], evidence))])
+    in_q = _FakeQueue(
+        [
+            (
+                worker_module._MSG_ASK,
+                ("q", None, target_db, None, [], evidence, file_access),
+            )
+            for _ in range(asks)
+        ]
+    )
     worker_module._worker_loop(in_q, _FakeQueue())
     return captured
 
@@ -102,12 +125,19 @@ def test_worker_reresolves_connectors_before_building_the_payload(
 def test_worker_reuses_the_boot_connectors_when_they_are_present(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
+    """A cache with no change returns the prewarmed connectors."""
     payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
 
     assert payload["connectors"] == ["boot-connector"]
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
+
+
+def test_worker_can_use_a_recovered_file_alongside_healthy_connectors(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    payload = _run_loop(monkeypatch, [["healthy"], ["healthy", "recovered"]])
+    assert payload["connectors"] == ["healthy", "recovered"]
 
 
 def test_worker_forwards_evidence_without_changing_question(
@@ -317,3 +347,131 @@ def test_standby_that_fails_to_start_is_not_kept(monkeypatch: MonkeyPatch) -> No
     pool._spawn_sync()
 
     assert pool._standby is None
+
+
+def test_worker_checks_tokenless_authority_before_streaming(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.connectors.databricks_oauth import DatabricksOAuthError
+
+    resolve = Mock(side_effect=DatabricksOAuthError("Sign-in required"))
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_connectors_for_subject_token", resolve
+    )
+    assert _run_loop(monkeypatch, [["cached-connector"]], target_db="sales") == {}
+    resolve.assert_called_once_with(
+        None, target_db="sales", include_managed_files=False
+    )
+
+
+@pytest.mark.parametrize("kind", ["duckdb", "sqlite"])
+def test_snapshot_requires_a_chat_grant_at_worker_selection(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    kind: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import sqlite3
+    import duckdb
+    from contextlib import closing
+    from auto_ontology.connectors.registry import create_connector
+
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    filename = f"inventory.{kind}"
+    driver = duckdb.connect if kind == "duckdb" else sqlite3.connect
+    with closing(driver(str(tmp_path / filename))) as database:
+        database.execute("CREATE TABLE inventory (quantity INTEGER)")
+        database.commit()
+    with create_connector(f"{kind}+file:///{filename}") as snapshot:
+        from unittest.mock import Mock
+
+        resolve = Mock(return_value=[snapshot])
+        monkeypatch.setattr(
+            "auto_ontology.connectors.registry.get_connectors_for_subject_token",
+            resolve,
+        )
+        for target in ("inventory", None):
+            caplog.clear()
+            assert _run_loop(monkeypatch, [[]], target_db=target) == {}
+            resolve.assert_called_once_with(
+                None, target_db=target, include_managed_files=False
+            )
+            resolve.reset_mock()
+            assert (
+                "Query managed database files through the authenticated chat API"
+                in caplog.text
+            )
+            payload = _run_loop(monkeypatch, [[]], target_db=target, file_access=True)
+            assert payload["connectors"] == [snapshot]
+            resolve.assert_called_once_with(
+                None, target_db=target, include_managed_files=True
+            )
+            resolve.reset_mock()
+
+
+def test_next_ask_opens_replacement_after_a_duckdb_stream(
+    monkeypatch: MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from contextlib import closing
+    import hashlib
+    import duckdb
+    from auto_ontology.connectors import registry
+    from auto_ontology.dal import connections
+
+    current, replacement = tmp_path / "orders.duckdb", tmp_path / "replacement.duckdb"
+    for path, value in ((current, 1), (replacement, 2)):
+        with closing(duckdb.connect(str(path))) as db:
+            db.execute("CREATE TABLE orders AS SELECT ? AS quantity", [value])
+    first = "first:" + hashlib.sha256(current.read_bytes()).hexdigest()
+    second = "second:" + hashlib.sha256(replacement.read_bytes()).hexdigest()
+    revision = first
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(
+        connections,
+        "list_connections",
+        lambda: [
+            {
+                "type": "duckdb",
+                "database": "orders",
+                "file_path": current.name,
+                "_file_revision": revision,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        connections,
+        "file_ingestion_revisions",
+        lambda: {"orders": (revision, revision)},
+    )
+    select = registry.get_connectors
+    monkeypatch.setattr(
+        registry,
+        "get_connectors_for_subject_token",
+        lambda _token, **kwargs: select(**kwargs),
+    )
+    quantities = []
+
+    def stream(payload: dict) -> Iterator[dict]:
+        nonlocal revision
+        (source,) = payload["connectors"]
+        quantities.append(int(source.execute("SELECT quantity FROM orders").iloc[0, 0]))
+        if revision == first:
+            replacement.replace(current)
+            revision = second
+        yield {"type": "answer"}
+
+    try:
+        _run_loop(
+            monkeypatch,
+            [[]],
+            file_access=True,
+            target_db="orders",
+            stream=stream,
+            asks=2,
+        )
+        assert quantities == [1, 2]
+    finally:
+        registry.invalidate_connectors_cache()

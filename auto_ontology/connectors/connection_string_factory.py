@@ -17,6 +17,8 @@ import re
 from typing import Any, Mapping
 from urllib.parse import quote
 
+from auto_ontology.connectors.file_database import is_file_database
+
 DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_MYSQL_PORT = "3306"
 DEFAULT_ORACLE_PORT = "1521"
@@ -96,6 +98,10 @@ def _encode_private_key(pem: str) -> str:
 def build_connection_string(connection: Mapping[str, Any]) -> str:
     """Return a connector connection string for a structured *connection*."""
     conn_type = str(connection.get("type") or "").strip().lower()
+
+    if is_file_database(conn_type):
+        path = _require(connection, "file_path")
+        return f"{conn_type}+file:///{quote(path, safe='/')}"
 
     if conn_type in ("postgresql", "postgres"):
         host = _require(connection, "host").rstrip("/")

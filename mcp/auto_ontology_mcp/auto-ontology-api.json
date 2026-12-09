@@ -1939,6 +1939,9 @@
           "403": {
             "description": "The caller lacks the required permission"
           },
+          "409": {
+            "description": "The file is being ingested or cleaned up. Retry the save."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1979,6 +1982,16 @@
               "title": "Database Name",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "require_status_access",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Require Status Access",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -1986,7 +1999,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DataResponse_PublicConnection_"
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
                 }
               }
             },
@@ -2065,6 +2078,9 @@
           "403": {
             "description": "The caller lacks the required permission"
           },
+          "409": {
+            "description": "The file is being ingested or cleaned up. Retry the save."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2084,6 +2100,66 @@
           }
         ],
         "x-auto-ontology-source": "frontend/app/api/connections/[database_name]/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/connections/{database_name}/removal-status": {
+      "get": {
+        "description": "Read a previous removal outcome without issuing another delete.",
+        "operationId": "get_api_connections_database_name_removal_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "409": {
+            "description": "The catalog name is still in use."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Removal Status",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/[database_name]/removal-status/route.ts",
         "x-auto-ontology-permissions": {
           "connection": ["manage"]
         },
@@ -2153,6 +2229,75 @@
           }
         ],
         "x-auto-ontology-source": "frontend/app/api/connections/[database_name]/sso-federation/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/connections/{database_name}/versions/{version}": {
+      "delete": {
+        "description": "Remove only the connection version shown in the confirmation dialog.",
+        "operationId": "delete_api_connections_database_name_versions_version_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "412": {
+            "description": "The confirmed connection was replaced or removed."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Connection Version",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/[database_name]/versions/[version]/route.ts",
         "x-auto-ontology-permissions": {
           "connection": ["manage"]
         },
@@ -2282,6 +2427,187 @@
           }
         ],
         "x-auto-ontology-source": "frontend/app/api/connections/test/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/connections/uploads": {
+      "get": {
+        "description": "List reusable uploaded databases which have no configured connection.",
+        "operationId": "get_api_connections_uploads",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RetainedUpload"
+                  },
+                  "title": "Response List Retained Uploads Api Connections Uploads Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "summary": "List Retained Uploads",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/uploads/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "post": {
+        "description": "Upload a database snapshot and return the file_path used for testing and saving.",
+        "operationId": "post_api_connections_uploads",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": ["duckdb", "sqlite"],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "size",
+            "required": true,
+            "schema": {
+              "title": "Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedDatabase"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Database",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/uploads/route.ts",
+        "x-auto-ontology-permissions": {
+          "connection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/connections/uploads/cleanup": {
+      "post": {
+        "description": "Remove selected unused uploads and report files protected by a connection.",
+        "operationId": "post_api_connections_uploads_cleanup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clean Uploaded Files",
+        "tags": ["connections"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/connections/uploads/cleanup/route.ts",
         "x-auto-ontology-permissions": {
           "connection": ["manage"]
         },
@@ -8684,6 +9010,55 @@
         "title": "ChatCancelResponse",
         "type": "object"
       },
+      "CleanupRequest": {
+        "properties": {
+          "file_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "File Paths",
+            "type": "array"
+          }
+        },
+        "required": ["file_paths"],
+        "title": "CleanupRequest",
+        "type": "object"
+      },
+      "CleanupResult": {
+        "properties": {
+          "already_missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Already Missing",
+            "type": "array"
+          },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "in_use": {
+            "items": {
+              "type": "string"
+            },
+            "title": "In Use",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "required": ["removed", "already_missing", "in_use", "failed"],
+        "title": "CleanupResult",
+        "type": "object"
+      },
       "ColumnAttribute": {
         "additionalProperties": true,
         "description": "A ColumnAttribute of a Term.\n\n``primary_column`` is the HAS_ATTRIBUTE owner and ``referenced_columns``\nthe SEMANTIC_FK sources; both are absent from the patch response, which\nechoes only the fields it wrote.",
@@ -10029,6 +10404,17 @@
         },
         "required": ["data"],
         "title": "DataResponse[PublicConnection]",
+        "type": "object"
+      },
+      "DataResponse_RemovedConnection_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RemovedConnection"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[RemovedConnection]",
         "type": "object"
       },
       "DataResponse_Rule_": {
@@ -11830,7 +12216,7 @@
       },
       "PublicConnection": {
         "additionalProperties": true,
-        "description": "A UI-managed connection with its credentials stripped.\n\n``connection`` is absent from the delete response, which echoes only the\ndatabase name it tore down; the list and create reads carry the full\ncredential-free config.",
+        "description": "A UI-managed connection with its credentials stripped.",
         "properties": {
           "connection": {
             "anyOf": [
@@ -11847,10 +12233,87 @@
           "database_name": {
             "title": "Database Name",
             "type": "string"
+          },
+          "removal_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque version for a conditional deletion from the signed connection list.",
+            "title": "Removal Version"
           }
         },
         "required": ["database_name"],
         "title": "PublicConnection",
+        "type": "object"
+      },
+      "RemovedConnection": {
+        "additionalProperties": true,
+        "description": "A detached connection and whether it has a remaining Vault erasure obligation.",
+        "properties": {
+          "connection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection"
+          },
+          "credential_cleanup_pending": {
+            "title": "Credential Cleanup Pending",
+            "type": "boolean"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "removal_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque version for a conditional deletion from the signed connection list.",
+            "title": "Removal Version"
+          }
+        },
+        "required": ["database_name", "credential_cleanup_pending"],
+        "title": "RemovedConnection",
+        "type": "object"
+      },
+      "RetainedUpload": {
+        "properties": {
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["sqlite", "duckdb"],
+            "title": "Kind",
+            "type": "string"
+          },
+          "modified_at": {
+            "title": "Modified At",
+            "type": "number"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": ["file_path", "kind", "size", "modified_at"],
+        "title": "RetainedUpload",
         "type": "object"
       },
       "Rule": {
@@ -14547,6 +15010,17 @@
           }
         },
         "title": "TermUpdate",
+        "type": "object"
+      },
+      "UploadedDatabase": {
+        "properties": {
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": ["file_path"],
+        "title": "UploadedDatabase",
         "type": "object"
       },
       "ValidationError": {

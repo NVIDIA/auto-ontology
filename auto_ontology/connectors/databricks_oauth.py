@@ -83,8 +83,9 @@ def any_connection_uses_sso_federation() -> bool:
 
     Drives the chat endpoint's fail-closed check: when nothing is federated the
     request proceeds without a token, exactly as before this feature existed.
-    Lookup failures return False so a storage blip degrades to the stored access
-    token rather than taking chat down.
+    On a lookup failure the router admits the ask for worker-side resolution.
+    If settings cannot be verified, a tokenless worker request can still use
+    an explicitly selected independent database. Per-user resolution stops.
 
     The result is cached for :data:`_SSO_FEDERATION_TTL_S` seconds to avoid a
     catalog + Vault round-trip on every chat completion request.
@@ -102,7 +103,9 @@ def any_connection_uses_sso_federation() -> bool:
         result = any(uses_sso_federation(conn) for conn in list_connections())
     except Exception:
         logger.exception("Failed to check connections for SSO federation")
-        result = False
+        # Preserve the existing admission fallback for this request only. The
+        # next request must check again as soon as the catalog recovers.
+        return False
 
     with _sso_federation_lock:
         _sso_federation_result = result

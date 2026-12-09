@@ -47,6 +47,8 @@ def get_schemas_by_ids(relevant_schemas_ids: list | None = None) -> dict:
     before_get_all = time.time()
     data_array = fetch_schemas_by_ids(relevant_schemas_ids)
     logger.info(f"time took to get all data from graph: {time.time() - before_get_all}")
+    if not data_array:
+        return {}
     data_df = pd.DataFrame(data_array)
     dbs = list(data_df["database_name"].unique())
 

@@ -17,11 +17,11 @@ import type { Connection } from '@/types/connection';
 const LIST_KEY = ['connections', 'list'] as const;
 
 export const connectionQueries = {
-	list: () =>
+	list: (load = () => connectionsApi.getAll()) =>
 		queryOptions({
 			queryKey: LIST_KEY,
 			queryFn: async (): Promise<Connection[]> => {
-				const res = await connectionsApi.getAll();
+				const res = await load();
 				if (res.error) throw new Error(res.message ?? 'Failed to load connections.');
 				return res.data ?? [];
 			},

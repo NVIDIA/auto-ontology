@@ -7,3 +7,6 @@ import { proxyToBackend } from '@/auth/proxy-backend';
 
 // connectionsApi.isEnvSource — whether connections come from env config.
 export const GET = withPermission({ connection: ['read'] })((req) => proxyToBackend(req));
+
+// A file such as source.sqlite has this literal route as its connection URL.
+export { DELETE, PUT } from '../[database_name]/route';

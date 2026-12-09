@@ -82,7 +82,10 @@ def _worker_loop(
         )
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
-        from auto_ontology.connectors import get_connectors
+        from auto_ontology.connectors.registry import (
+            get_connectors_for_subject_token,
+            warm_chat_connectors,
+        )
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
@@ -99,7 +102,7 @@ def _worker_loop(
         # Eagerly build the heavyweights so they're hot before the first ask.
         data_retriever = get_data_objects_retriever()
         semantic_retriever = get_semantic_objects_retriever()
-        connectors = get_connectors()
+        warm_chat_connectors()
         try:
             follow_up_llm = get_non_reasoning_llm_client(max_tokens=4096)
         except Exception:
@@ -142,35 +145,22 @@ def _worker_loop(
             subject_token,
             conversation_history,
             evidence,
+            file_access,
         ) = payload
         try:
-            # Connections are resolved once at worker init. If that
-            # lookup came back empty — the store not yet reachable when this
-            # subprocess booted, or the first connection created afterwards —
-            # the snapshot would stay empty for the life of the process and
-            # every question would fail with "missing required 'connectors'"
-            # until the pod restarted. Re-resolve lazily so the worker heals
-            # itself; get_connectors() caches a non-empty result and only
-            # retries while there is nothing to cache, so this costs nothing
-            # on the normal path.
-            #
-            # This has to run BEFORE ``ask_connectors`` is bound: binding first
-            # would capture the stale empty list, and rebinding ``connectors``
-            # here would not update it, leaving the healing ineffective.
-            if not connectors:
-                connectors = get_connectors()
+            # Recheck per-user authority against the connectors for this ask,
+            # including when the router admitted it without an SSO token.
+            ask_connectors = get_connectors_for_subject_token(
+                subject_token, target_db=target_db, include_managed_files=file_access
+            )
 
-            # Per-user Databricks auth trades the prewarmed connectors for ones
-            # bound to the caller's exchanged token. Databricks connectors open
-            # connections per operation, so rebuilding them here is cheap.
-            if subject_token is not None:
-                from auto_ontology.connectors.registry import (
-                    get_connectors_for_subject_token,
+            if not file_access and any(
+                getattr(connector, "shared_file", None) is not None
+                for connector in ask_connectors
+            ):
+                raise PermissionError(
+                    "Query managed database files through the authenticated chat API."
                 )
-
-                ask_connectors = get_connectors_for_subject_token(subject_token)
-            else:
-                ask_connectors = connectors
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,
@@ -206,6 +196,10 @@ def _worker_loop(
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # The registry owns idle handles. Drop this ask's references before
+            # signalling completion so the next ask can open a replaced DuckDB file.
+            ask_connectors = None
+            agent_payload = None
             try:
                 out_q.put((_TAG_DONE, None))
             except Exception:  # noqa: BLE001
@@ -255,6 +249,7 @@ class PrewarmedWorker:
         subject_token: str | None = None,
         conversation_history: list[dict[str, str | None]] | None = None,
         evidence: str | None = None,
+        file_access: bool = False,
     ) -> None:
         """Ask *question*, optionally forcing the prediction/SQL branch.
 
@@ -282,6 +277,7 @@ class PrewarmedWorker:
                     subject_token,
                     conversation_history or [],
                     evidence,
+                    file_access,
                 ),
             )
         )

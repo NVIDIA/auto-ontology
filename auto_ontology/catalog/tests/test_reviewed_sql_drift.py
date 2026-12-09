@@ -378,6 +378,69 @@ def test_sqlite_retype_blocks_a_silent_wrong_answer(
     assert {row["id"] for row in world.readback(schools)[0]} == {target, control}
 
 
+def test_empty_file_replacement_retires_reviewed_sql(
+    world: ReviewWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    from auto_ontology.connectors.registry import open_notified_connector
+    from auto_ontology.dal.connections import (
+        insert_connection,
+        file_ingestion_revisions,
+    )
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    path = tmp_path / f"{world.prefix}_shop.sqlite"
+    shop = _sqlite_copy(
+        None, path, "shop", "CREATE TABLE orders (id INTEGER PRIMARY KEY)"
+    )
+    world.sources.append(shop)
+    ingest_catalog(shop)
+    target = world.create(shop, "orders", "Order count", "SELECT COUNT(*) FROM orders")
+    world.approve(target)
+    legacy = world.create(
+        shop, "orders", "Legacy count", "SELECT COUNT(id) FROM orders"
+    )
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id == legacy)
+        .values(certified=True)
+    )
+    assert _status(legacy) == "untracked"
+
+    other = _sqlite_copy(
+        None,
+        tmp_path / f"{world.prefix}_other.sqlite",
+        "other",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY)",
+    )
+    world.sources.append(other)
+    ingest_catalog(other)
+
+    folder = tmp_path / "replacement"
+    folder.mkdir()
+    empty = folder / path.name
+    with sqlite3.connect(empty) as db:
+        db.execute("VACUUM")
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(folder))
+    settings = {
+        "type": "sqlite",
+        "database": shop.database_name,
+        "file_path": empty.name,
+    }
+    revision = insert_connection(
+        database_name=shop.database_name,
+        connection=json.dumps(settings),
+        file_digest=hashlib.sha256(empty.read_bytes()).hexdigest(),
+    )["file_revision"]
+    assert sql_utils.get_schemas(other.database_name)
+    assert sql_utils.get_schemas(shop.database_name) == {}
+    with open_notified_connector(shop.database_name, revision) as replacement:
+        assert replacement is not None
+        assert run_ingest(replacement)
+    assert file_ingestion_revisions()[shop.database_name] == (revision, revision)
+    assert _status(target) == _status(legacy) == "incompatible"
+
+
 def test_a_reset_source_still_refuses_its_stale_reviewed_sql(
     world: ReviewWorld, tmp_path: Path
 ) -> None:

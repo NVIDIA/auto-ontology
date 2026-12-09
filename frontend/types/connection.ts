@@ -4,6 +4,13 @@
 
 import { ConnectionType } from '@/enums/connection';
 
+type DatabaseFileInput = {
+	type: ConnectionType.DUCKDB | ConnectionType.SQLITE;
+	file_path: string;
+	/** Read-only status returned by the catalog for a saved revision. */
+	file_ingest_pending?: boolean;
+};
+
 export type DatabricksConnectionParams = {
 	type: ConnectionType.DATABRICKS;
 	host: string;
@@ -123,6 +130,7 @@ export type TableFilterParams = {
 
 /** Structured connection form fields, discriminated by `type`. */
 export type ConnectionParams = (
+	| (DatabaseFileInput & { database: string })
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
 	| MySqlConnectionParams
@@ -135,9 +143,46 @@ export type ConnectionParams = (
 
 /** A stored connection returned by the API. */
 export type Connection = {
+	removal_version?: string;
 	database_name: string;
 	connection: ConnectionParams;
 };
 
 /** User-provided fields for testing or creating a connection. */
-export type ConnectionInput = ConnectionParams;
+export type ConnectionInput = ConnectionParams | (DatabaseFileInput & TableFilterParams);
+
+export type RetainedUpload = {
+	kind: ConnectionType.DUCKDB | ConnectionType.SQLITE;
+	file_path: string;
+	size: number;
+	modified_at: number;
+};
+
+export type UploadCleanupResult = {
+	removed: string[];
+	already_missing: string[];
+	in_use: string[];
+	failed: string[];
+};
+
+export type RetainedFileDetailsProps = {
+	file: RetainedUpload;
+	showVersion: boolean;
+};
+
+export type RetainedFilesProps = {
+	files: RetainedUpload[];
+	userId: string | undefined;
+	showTypeFilter: boolean;
+	checked: ReadonlySet<string>;
+	onCheckedChange: (paths: Set<string>) => void;
+	onCleanup: (files: RetainedUpload[]) => void;
+	onSelect: (file: RetainedUpload) => void;
+};
+
+export type UploadCleanupChoiceProps = {
+	paths: string[];
+	remove: boolean;
+	onChange: (remove: boolean) => void;
+	disabled: boolean;
+};

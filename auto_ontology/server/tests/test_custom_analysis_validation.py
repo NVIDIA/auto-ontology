@@ -36,3 +36,23 @@ def test_sql_parse_error_returns_422(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.status_code == 422
     assert response.json() == {"detail": "bad SQL"}
+
+
+def test_validation_accepts_empty_published_catalogs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.server import sql_utils
+    from auto_ontology.retrieval.data_access import graph_schemas
+    from unittest.mock import Mock
+
+    ids: list[str] = []
+    monkeypatch.setattr(sql_utils, "fetch_all_schema_ids", lambda: ids)
+    monkeypatch.setattr(sql_utils, "fetch_schema_ids_for_database", lambda _: ids)
+    fetch = Mock(return_value=[])
+    monkeypatch.setattr(graph_schemas, "fetch_schemas_by_ids", fetch)
+    for scope in (None, "pending"):
+        assert sql_utils.get_schemas(scope) == {}
+    fetch.assert_not_called()
+    ids.append("no-longer-published")
+    assert sql_utils.get_schemas() == {}
+    fetch.assert_called_once_with(ids)

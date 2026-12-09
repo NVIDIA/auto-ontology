@@ -134,6 +134,62 @@
         "title": "ChatRequest",
         "type": "object"
       },
+      "CleanupRequest": {
+        "properties": {
+          "file_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "File Paths",
+            "type": "array"
+          }
+        },
+        "required": [
+          "file_paths"
+        ],
+        "title": "CleanupRequest",
+        "type": "object"
+      },
+      "CleanupResult": {
+        "properties": {
+          "already_missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Already Missing",
+            "type": "array"
+          },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "in_use": {
+            "items": {
+              "type": "string"
+            },
+            "title": "In Use",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "removed",
+          "already_missing",
+          "in_use",
+          "failed"
+        ],
+        "title": "CleanupResult",
+        "type": "object"
+      },
       "ColumnAttribute": {
         "additionalProperties": true,
         "description": "A ColumnAttribute of a Term.\n\n``primary_column`` is the HAS_ATTRIBUTE owner and ``referenced_columns``\nthe SEMANTIC_FK sources; both are absent from the patch response, which\nechoes only the fields it wrote.",
@@ -1517,6 +1573,19 @@
           "data"
         ],
         "title": "DataResponse[PublicConnection]",
+        "type": "object"
+      },
+      "DataResponse_RemovedConnection_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RemovedConnection"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[RemovedConnection]",
         "type": "object"
       },
       "DataResponse_Rule_": {
@@ -3684,7 +3753,7 @@
       },
       "PublicConnection": {
         "additionalProperties": true,
-        "description": "A UI-managed connection with its credentials stripped.\n\n``connection`` is absent from the delete response, which echoes only the\ndatabase name it tore down; the list and create reads carry the full\ncredential-free config.",
+        "description": "A UI-managed connection with its credentials stripped.",
         "properties": {
           "connection": {
             "anyOf": [
@@ -3701,12 +3770,100 @@
           "database_name": {
             "title": "Database Name",
             "type": "string"
+          },
+          "removal_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque version for a conditional deletion from the signed connection list.",
+            "title": "Removal Version"
           }
         },
         "required": [
           "database_name"
         ],
         "title": "PublicConnection",
+        "type": "object"
+      },
+      "RemovedConnection": {
+        "additionalProperties": true,
+        "description": "A detached connection and whether it has a remaining Vault erasure obligation.",
+        "properties": {
+          "connection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection"
+          },
+          "credential_cleanup_pending": {
+            "title": "Credential Cleanup Pending",
+            "type": "boolean"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "removal_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque version for a conditional deletion from the signed connection list.",
+            "title": "Removal Version"
+          }
+        },
+        "required": [
+          "database_name",
+          "credential_cleanup_pending"
+        ],
+        "title": "RemovedConnection",
+        "type": "object"
+      },
+      "RetainedUpload": {
+        "properties": {
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "sqlite",
+              "duckdb"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "modified_at": {
+            "title": "Modified At",
+            "type": "number"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file_path",
+          "kind",
+          "size",
+          "modified_at"
+        ],
+        "title": "RetainedUpload",
         "type": "object"
       },
       "Rule": {
@@ -6509,6 +6666,19 @@
         "title": "TermsPageResponse",
         "type": "object"
       },
+      "UploadedDatabase": {
+        "properties": {
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path"
+        ],
+        "title": "UploadedDatabase",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -7113,7 +7283,7 @@
     },
     "/api/connections": {
       "get": {
-        "description": "List every configured database connection, credential-free.\n\nCredentials \u2014 passwords, private keys and the Kyuubi truststore password \u2014\nare stripped from each connection object, so the payload is safe to render\nin the UI. ``database_name`` doubles as the connection's identity in the\nother routes here.",
+        "description": "List every configured database connection, credential-free.\n\nThe frontend includes its method-bound read grant to list managed files.\nUnsigned direct backend reads include network connections only.\n\nCredentials \u2014 passwords, private keys and the Kyuubi truststore password \u2014\nare stripped from each connection object, so the payload is safe to render\nin the UI. ``database_name`` doubles as the connection's identity in the\nother routes here.",
         "operationId": "list_connections_api_connections_get",
         "responses": {
           "200": {
@@ -7155,6 +7325,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "The file is being ingested or cleaned up. Retry the save."
           },
           "422": {
             "content": {
@@ -7260,9 +7433,151 @@
         ]
       }
     },
+    "/api/connections/uploads": {
+      "get": {
+        "description": "List reusable uploaded databases which have no configured connection.",
+        "operationId": "list_retained_uploads_api_connections_uploads_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RetainedUpload"
+                  },
+                  "title": "Response List Retained Uploads Api Connections Uploads Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Retained Uploads",
+        "tags": [
+          "connections"
+        ]
+      },
+      "post": {
+        "description": "Upload a database snapshot and return the file_path used for testing and saving.",
+        "operationId": "upload_database_api_connections_uploads_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "duckdb",
+                "sqlite"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "size",
+            "required": true,
+            "schema": {
+              "title": "Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedDatabase"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Database",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/uploads/cleanup": {
+      "post": {
+        "description": "Remove selected unused uploads and report files protected by a connection.",
+        "operationId": "clean_uploaded_files_api_connections_uploads_cleanup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clean Uploaded Files",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
     "/api/connections/{database_name}": {
       "delete": {
-        "description": "Remove a connection, echoing the database name it tore down.\n\n404 when no connection carries that ``database_name``. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone, not that its graph is.",
+        "description": "Remove a connection, echoing the database name it tore down.\n\nA retry can read the outcome of a pending removal. A name with neither an\nactive connection nor a pending removal returns 404. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone. A removal that schedules Vault erasure reports\n``credential_cleanup_pending`` until final background cleanup releases the name.\nDirect callers can set ``require_status_access`` to verify the shared signing\ngrant before detaching. Settings uses the version-specific deletion route.",
         "operationId": "delete_connection_api_connections__database_name__delete",
         "parameters": [
           {
@@ -7275,6 +7590,16 @@
               "title": "Database Name",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "require_status_access",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Require Status Access",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -7282,7 +7607,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DataResponse_PublicConnection_"
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
                 }
               }
             },
@@ -7341,6 +7666,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "The file is being ingested or cleaned up. Retry the save."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -7353,6 +7681,52 @@
           }
         },
         "summary": "Update Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/{database_name}/removal-status": {
+      "get": {
+        "description": "Check a removal after a lost response without touching a same-name replacement.",
+        "operationId": "get_removal_status_api_connections__database_name__removal_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "The catalog name is still in use."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Removal Status",
         "tags": [
           "connections"
         ]
@@ -7408,6 +7782,61 @@
           }
         },
         "summary": "Set Sso Federation",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/{database_name}/versions/{version}": {
+      "delete": {
+        "description": "Remove only the connection version a manager confirmed in Settings.",
+        "operationId": "delete_connection_version_api_connections__database_name__versions__version__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_RemovedConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "412": {
+            "description": "The confirmed connection was replaced or removed."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Connection Version",
         "tags": [
           "connections"
         ]
@@ -7473,7 +7902,7 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "The conversation exists and replace was not set, it is still being ingested or deleted, or it was replaced, deleted or reset while this upload ingested"
+            "description": "Connection removal is pending, the conversation already exists without replace, or another ingest, deletion or reset conflicts with this upload."
           },
           "413": {
             "description": "The file is larger than the upload limit"

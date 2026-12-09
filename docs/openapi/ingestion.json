@@ -143,6 +143,9 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "description": "Managed file notifications require a grant for the configured source."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -157,16 +160,18 @@
         "summary": "Ingest Connection"
       }
     },
-    "/ingest/delete": {
+    "/ingest/cleanup-detached": {
       "post": {
-        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.",
-        "operationId": "ingest_delete_ingest_delete_post",
+        "description": "Finish a recorded Settings removal, preserving any active replacement.",
+        "operationId": "cleanup_detached_connection_ingest_cleanup_detached_post",
         "parameters": [
           {
             "in": "query",
             "name": "database_name",
             "required": true,
             "schema": {
+              "minLength": 1,
+              "pattern": "\\S",
               "title": "Database Name",
               "type": "string"
             }
@@ -182,6 +187,64 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "Cleanup is busy. Retry the request."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cleanup Detached Connection"
+      }
+    },
+    "/ingest/delete": {
+      "post": {
+        "description": "Trigger a non-blocking reset of a database's ingested data.\n\nActive managed file settings and their snapshots are preserved. Settings\nrequests a detached-only reset after recording the removal in the catalog.",
+        "operationId": "ingest_delete_ingest_delete_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "title": "Database Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "only_if_detached",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Only If Detached",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Cleanup is busy. Retry the request."
           },
           "422": {
             "content": {

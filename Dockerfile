@@ -98,7 +98,8 @@ RUN apt-get update \
         tini \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 1000 auto_ontology \
- && useradd  --system --uid 1000 --gid auto_ontology --home /app --shell /usr/sbin/nologin auto_ontology
+ && useradd  --system --uid 1000 --gid auto_ontology --home /app --shell /usr/sbin/nologin auto_ontology \
+ && install -d -m 0750 -o auto_ontology -g auto_ontology /data/connections/.uploads
 
 WORKDIR /app
 

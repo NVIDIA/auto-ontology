@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Icon, IconName } from '@/common/icons';
+import { ConnectorLogo } from './ConnectorLogo';
 
 export type EnvConnectionsSectionProps = {
 	/** Reduced to `scheme://user:***` by the backend — never a raw credential. */
@@ -45,7 +46,7 @@ export const EnvConnectionsSection = ({
 						key={`${index}:${connectionString}`}
 						className="flex items-start gap-2 rounded-lg border border-zinc-200/90 bg-surface-default px-4 py-4 shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950"
 					>
-						<Icon name={IconName.Database} className="h-6 w-6 shrink-0 text-body" />
+						<ConnectorLogo type={connectionString.split(/[+:]/, 1)[0]} size={24} />
 						<code className="min-w-0 flex-1 font-mono text-sm break-all text-heading select-all">
 							{connectionString}
 						</code>

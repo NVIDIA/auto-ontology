@@ -48,7 +48,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, literal, or_, select
+from sqlalchemy import ColumnElement, Select, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.dal import schema as s
@@ -256,6 +256,23 @@ def list_rules(
 
     tags = _tags_by_rule([rule["id"] for rule in rules])
     return [{**rule, "tags": tags[rule["id"]]} for rule in rules]
+
+
+def column_rule_data_ids(database_name: str) -> set[str]:
+    """Database and schema filter IDs for a file, including a pending revision."""
+    rows = store().query_read(
+        select(s.catalog_schema.c.id, s.catalog_schema.c.database_id)
+        .select_from(s.catalog_schema.join(s.catalog_database))
+        .where(s.catalog_database.c.name == database_name)
+    )
+    return {value for row in rows for value in (row["id"], row["database_id"])}
+
+
+def rule_has_candidates(matched: Select) -> bool:
+    """Whether a scoped rule could match any column before applying tag filters."""
+    return bool(
+        store().query_read(select(matched.exists().label("matched")))[0]["matched"]
+    )
 
 
 def count_rules(*, search: str | None = None) -> int:

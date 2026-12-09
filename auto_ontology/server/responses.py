@@ -40,6 +40,7 @@ from auto_ontology.server.models import (
     IdRef,
     PqlAnalysis,
     PublicConnection,
+    RemovedConnection,
     Rule,
     SchemaSummary,
     SemanticExplorationGraph,
@@ -79,6 +80,7 @@ __all__ = [
     "ColumnExplorationDetailsResponse",
     "ConnectionListResponse",
     "ConnectionResponse",
+    "ConnectionRemovalResponse",
     "ConnectionTestResponse",
     "ConversationUploadListResponse",
     "ConversationUploadResponse",
@@ -369,6 +371,7 @@ TableZonesResponse = DataResponse[dict[str, list[ZoneChip]]]
 
 # Connections
 ConnectionResponse = DataResponse[PublicConnection]
+ConnectionRemovalResponse = DataResponse[RemovedConnection]
 ConnectionListResponse = ListResponse[PublicConnection]
 EnvConnectionListResponse = ListResponse[str]
 SsoFederationResponse = DataResponse[SsoFederationState]

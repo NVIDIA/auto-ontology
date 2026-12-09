@@ -8,24 +8,56 @@ import asyncio
 import logging
 import threading
 import time
-from contextlib import contextmanager
-from typing import Any, Iterator
+from contextlib import ExitStack, contextmanager
+from typing import Any, Iterator, Literal
+
+import pandas as pd
 
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
+from auto_ontology.utils.embedding_rows import COLUMN_SAMPLE_MARKER
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
-from auto_ontology.connectors.registry import (
-    get_connectors,
-    invalidate_connectors_cache,
+from auto_ontology.catalog.store.db import delete_schema
+from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
+from auto_ontology.dal.pii import (
+    pii_columns_for_database,
+    unprocessed_columns_for_published_file,
 )
-from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
+from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.column_attribute_reviews import (
+    backfill_column_reviews,
+    mark_incompatible_column_reviews,
+)
+from auto_ontology.dal.sql_attribute_reviews import (
+    flag_untracked_of_sources,
+    mark_incompatible_reviews,
+)
+from auto_ontology.vdb import get_data_vdb
+from auto_ontology.connectors.registry import open_notified_connector
+from auto_ontology.dal.connections import (
+    begin_file_ingest,
+    can_ingest_unrevisioned,
+    current_file_revision,
+    finish_file_ingest,
+    reopen_file_ingest,
+    pending_connection_resets,
+)
+from auto_ontology.infra.connection_work import (
+    ConnectionWorkBusy,
+    try_connection_work_lock,
+)
+from auto_ontology.dal.reset import (
+    delete_semantic_layer,
+    reset_connection_data,
+)
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
     is_flag_enabled,
 )
 from auto_ontology.ingestion_service.rules import replay_rules
+from auto_ontology.server.rules.service import apply_file_pii_rules
 from auto_ontology.ingestion_service.pii import run_pii_propagation
 from auto_ontology.pii_detection.service import detect_and_tag_pii
 
@@ -63,41 +95,124 @@ def _row_count(frame: Any) -> int:
         return 0
 
 
-def _run_pii_detection(columns_df: Any, database_name: str) -> None:
-    """Enrich persisted columns without making catalog ingestion depend on it."""
-
+def _apply_pii_policy(
+    columns_df: Any,
+    database_name: str,
+    *,
+    file_phase: Literal["publication", "catch_up"] | None = None,
+    detect: bool = True,
+) -> None:
+    """Keep file policy source-scoped and require completion for publication."""
+    publishing = file_phase == "publication"
     try:
-        detect_and_tag_pii(columns_df)
+        if detect:
+            result = detect_and_tag_pii(columns_df)
+            if publishing and result.processed != result.scanned:
+                raise RuntimeError(
+                    f"PII detection is incomplete for file {database_name!r}."
+                )
+        if publishing:
+            apply_file_pii_rules(database_name)
     except Exception:
+        if publishing:
+            raise
         logger.exception(
             "PII detection failed for database %s; catalog ingestion will "
             "continue. Unprocessed columns will be retried on the next ingest",
             database_name,
         )
-    run_pii_propagation(database_name)
+        return
+    finally:
+        if file_phase is not None:
+            propagated = run_pii_propagation(
+                database_name, required_database=database_name
+            )
+        else:
+            propagated = run_pii_propagation(database_name)
+    if publishing and not propagated:
+        raise RuntimeError(
+            f"PII detection or propagation is incomplete for file {database_name!r}."
+        )
 
 
-def run_ingest(connector: SQLDatabase) -> None:
+def _refresh_published_file_policy(name: str, revision: str) -> bool:
+    """Return true if privacy catch-up must replace the acknowledged tabular index."""
+    detect = is_flag_enabled(PII_DETECTION_ENABLED_KEY)
+    columns = unprocessed_columns_for_published_file(name, revision) if detect else []
+    ids = set(pii_columns_for_database(name))
+    ids.update(row["id"] for row in columns)
+    if ids:
+        try:
+            vdb = get_data_vdb()
+            stale = vdb.ids_with_content_containing(sorted(ids), COLUMN_SAMPLE_MARKER)
+        except Exception:
+            reopen_file_ingest(name, revision)
+            raise
+        if stale:
+            return reopen_file_ingest(name, revision)
+    if detect:
+        _apply_pii_policy(
+            pd.DataFrame.from_records(columns), name, file_phase="catch_up"
+        )
+    return False
+
+
+def run_ingest(connector: SQLDatabase, *, scheduled: bool = False) -> bool:
+    """Index pending revisions; scheduled passes also retry newly enabled PII detection."""
+    revision = getattr(connector, "file_revision", None)
+    name = connector.database_name
+    with try_connection_work_lock(name) as acquired:
+        if not acquired:
+            return False
+        if not isinstance(revision, str):
+            if not can_ingest_unrevisioned(
+                name, getattr(connector, "catalog_connection_name", None)
+            ):
+                return False
+            _run_ingest(connector)
+            return True
+        shared = getattr(connector, "shared_file", None)
+        pending = begin_file_ingest(
+            name, revision, shared_digest=shared.revision_digest() if shared else None
+        )
+        if pending is None:
+            if not (
+                scheduled
+                and current_file_revision(name) == revision
+                and _refresh_published_file_policy(name, revision)
+            ):
+                logger.info(
+                    "Skipping published or superseded file ingestion for %s", name
+                )
+                return False
+            pending = revision
+        _run_ingest(connector)
+        if shared:
+            shared.check_unchanged()
+        finish_file_ingest(name, pending)
+        return True
+
+
+def _run_ingest(connector: SQLDatabase) -> None:
     """Extract, embed, and persist a connector's tabular catalog.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
     close it, since scheduled runs reuse cached connectors from
     :func:`auto_ontology.connectors.registry.get_connectors`.
 
-    Two straight-line steps: the catalog write
-    (:func:`auto_ontology.catalog.ingest_catalog`) and the embedding sync
-    (:func:`auto_ontology.utils.catalog_embed_sync.sync_catalog_embeddings`),
-    which embeds only the tables and columns whose text changed.
-
-    Embedding is the long pole — minutes of remote round trips against tens of
-    seconds for everything else — so the sync writes chunks to pgvector as they
-    arrive, and a failure three minutes in has already persisted most of the
-    changes, with the untouched rows still in place.
+    The embedding sync uses the persisted catalog after PII processing.
+    Network sources update changed rows incrementally. A pending file revision
+    starts with an empty index and requires a complete sync before publication.
     """
     if connector is None:
         raise ValueError("Connector is not set")
 
     database_name = connector.database_name
+    managed = isinstance(getattr(connector, "file_revision", None), str)
+    if managed:
+        # Pending files are withheld from queries. Remove the retired index
+        # before extraction or an external embedding call, including on retry.
+        get_data_vdb().delete_by_database(database_name)
     embed_params = get_embed_params()
 
     started = time.monotonic()
@@ -106,17 +221,39 @@ def run_ingest(connector: SQLDatabase) -> None:
     with _shared_connection(connector):
         tables_df, columns_df = ingest_catalog(connector)
 
-    if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
-        _run_pii_detection(columns_df, database_name)
-    else:
+    detect = is_flag_enabled(PII_DETECTION_ENABLED_KEY)
+    if managed or detect:
+        _apply_pii_policy(
+            columns_df,
+            database_name,
+            file_phase="publication" if managed else None,
+            detect=detect,
+        )
+    if not detect:
         logger.info(
             "PII detection skipped for database %s (disabled in settings)",
             database_name,
         )
-
-    # Incremental: only rows whose text changed since the last run are embedded,
-    # built from the stored catalog so curated descriptions are what get embedded.
-    rows_written = sync_catalog_embeddings(database_name, embed_params)
+    if managed and tables_df.empty and columns_df.empty:
+        # A successfully extracted empty file replaces the previous catalog.
+        # The retired vectors were cleared before extraction.
+        with write_transaction():
+            # The empty revision retires every table. Retain the review evidence
+            # before deleting the links that identify the affected attributes.
+            backfill_column_reviews(database_name)
+            flag_untracked_of_sources(database_name)
+            for schema in get_schemas_ids_and_names(database_name=database_name):
+                delete_schema(schema["schema_id"])
+            # The catalog writer skips its binding check when extraction is empty.
+            mark_incompatible_reviews(database_name)
+            mark_incompatible_column_reviews(database_name)
+        rows_written = 0
+    else:
+        # Read the stored catalog after PII policy has cleared protected values.
+        # A file may be published only when all required vectors were written.
+        rows_written = sync_catalog_embeddings(
+            database_name, embed_params, strict=managed
+        )
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:
@@ -126,9 +263,7 @@ def run_ingest(connector: SQLDatabase) -> None:
             database_name,
         )
 
-    # Only reached when every step above succeeded: each one raises rather than
-    # returning a failure, and nothing here catches. So this line means the run
-    # is genuinely complete, not merely over.
+    # Managed file runs also require all expected embeddings to have been written.
     logger.info(
         "Data ingestion finished successfully for database %s — "
         "%d table(s), %d column(s), %d embedding row(s) in %.1fs",
@@ -140,40 +275,24 @@ def run_ingest(connector: SQLDatabase) -> None:
     )
 
 
-def trigger_ingest(connection: dict[str, Any]) -> None:
+def trigger_ingest(
+    connection: dict[str, Any], *, file_revision: str | None = None
+) -> None:
     """Run ingest for a newly created connection without blocking the caller."""
     database_name = str(connection.get("database") or "")
 
     def _run() -> None:
         try:
-            # The connection was just created, so reload the connector cache to
-            # pick it up, then ingest via the same connectors the scheduler uses
-            # (schema filter included).
-            invalidate_connectors_cache()
-            key = database_name.strip().casefold()
-            connector = next(
-                (
-                    c
-                    for c in get_connectors()
-                    if str(getattr(c, "database_name", "")).casefold() == key
-                ),
-                None,
-            )
-            if connector is None:
-                logger.error(
-                    "Ingest skipped: no loaded connector for database %s",
-                    database_name,
-                )
-                return
-            run_ingest(connector)
-            # Unconditional, unlike the ingest pass's own replay: neither
-            # scheduler covers this path. It is a bare thread, and creating a
-            # connection asks for an ingest without asking for a compilation
-            # (see ``server/connections/service.py``), so nothing would label
-            # the database that was just ingested until a scheduler tick hours
-            # later. Runs even when compilation is on, which at worst repeats
-            # work the next semantic pass would have done -- the replay is a
-            # diff and writes nothing where the labels are already right.
+            with open_notified_connector(database_name, file_revision) as connector:
+                if connector is None:
+                    logger.info(
+                        "Ingest skipped: no admitted connector for %s", database_name
+                    )
+                    return
+                if not run_ingest(connector):
+                    return
+            # The file-specific privacy pass handles column rules. General
+            # labels and other object types follow the normal catalog replay.
             replay_rules("ingest")
         except Exception:
             logger.exception(
@@ -188,23 +307,58 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
-def trigger_delete_ingest(database_name: str | None = None) -> None:
-    """Delete a database's ingested graph and embeddings without blocking."""
+def retry_detached_resets() -> None:
+    """Retry interrupted Settings removals, even if no source connections remain."""
+    try:
+        pending = pending_connection_resets()
+    except Exception:
+        logger.exception("Could not list pending connection resets")
+        return
+    for name in pending:
+        try:
+            with try_connection_work_lock(name) as acquired:
+                if acquired:
+                    reset_connection_data(name, only_if_detached=True)
+        except Exception:
+            logger.exception("Could not finish pending connection reset for %s", name)
+
+
+# Bound work admitted by the HTTP endpoint before starting a thread or opening
+# a database session. The scheduler separately retries durable Settings removals.
+_reset_slots = threading.BoundedSemaphore(4)
+
+
+def trigger_delete_ingest(
+    database_name: str, *, only_if_detached: bool = False
+) -> None:
+    """Reserve reset capacity without waiting on an in-flight file operation."""
+    if not database_name or not database_name.strip():
+        raise ValueError("A database name is required for a connection reset.")
+    if not _reset_slots.acquire(blocking=False):
+        raise ConnectionWorkBusy("Connection cleanup is busy. Please retry.")
+
+    with ExitStack() as admission:
+        admission.callback(_reset_slots.release)
+        if not admission.enter_context(try_connection_work_lock(database_name)):
+            raise ConnectionWorkBusy(
+                f"Connection {database_name!r} is busy. Please retry cleanup."
+            )
+        reservation = admission.pop_all()
 
     def _run() -> None:
-        try:
-            delete_all_data(database_name)
-        except Exception:
-            logger.exception(
-                "Background delete-ingest failed for database %s",
-                database_name,
-            )
+        with reservation:
+            try:
+                reset_connection_data(database_name, only_if_detached=only_if_detached)
+            except Exception:
+                logger.exception(
+                    "Background delete-ingest failed for database %s", database_name
+                )
 
-    threading.Thread(
-        target=_run,
-        daemon=True,
-        name=f"delete-ingest-{database_name}",
-    ).start()
+    try:
+        threading.Thread(target=_run, name="delete-ingest", daemon=True).start()
+    except BaseException:
+        reservation.close()
+        raise
 
 
 # How long to wait for an in-flight compilation pass to stop before resetting

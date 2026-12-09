@@ -3,9 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { requests } from './requests';
-import type { Connection } from '@/types/connection';
-import type { ConnectionInput } from '@/types/connection';
+import type {
+	Connection,
+	ConnectionInput,
+	RetainedUpload,
+	UploadCleanupResult,
+} from '@/types/connection';
 import type { ApiError, ApiResponse, ResponseWithCount } from './types';
+
+type RemovalResponse = { data: { database_name: string; credential_cleanup_pending?: boolean } };
 
 type CreateResponse = ApiError | { data: Connection };
 // A successful test also returns the connection's schemas (for the picker).
@@ -14,10 +20,33 @@ type TestResponse = ApiError | { success: true; schemas: string[] };
 const err = (message: string): ApiError => ({ error: true, message });
 
 export const connectionsApi = {
-	getAll: (): Promise<ApiResponse<Connection[]>> =>
-		requests.get<ResponseWithCount<Connection[]>>('connections'),
+	getAll: (headers?: Record<string, string>): Promise<ApiResponse<Connection[]>> =>
+		requests.get<ResponseWithCount<Connection[]>>('connections', {}, undefined, headers),
 
 	isEnvSource: () => requests.get<boolean>('connections/source'),
+
+	retainedUploads: async (): Promise<RetainedUpload[]> => {
+		const res = await requests.get<RetainedUpload[]>('connections/uploads');
+		if (res.error) throw new Error(res.message ?? 'Could not load retained database files.');
+		return res;
+	},
+
+	cleanupUploads: (paths: string[]) =>
+		requests.post<UploadCleanupResult>('connections/uploads/cleanup', { file_paths: paths }),
+
+	upload: (
+		kind: string,
+		file: File,
+		signal: AbortSignal,
+		onProgress: (percent: number) => void,
+	) =>
+		requests.postFile<{ file_path: string }>(
+			'connections/uploads',
+			file,
+			{ kind, filename: file.name, size: file.size },
+			signal,
+			onProgress,
+		),
 
 	// CONNECTION_STRINGS entries, credentials replaced with `***` by the backend.
 	getEnv: (): Promise<ApiResponse<string[]>> =>
@@ -58,8 +87,13 @@ export const connectionsApi = {
 			{ enabled },
 		),
 
-	delete: (databaseName: string) =>
-		requests.delete<{ data: { database_name: string } }>(
-			`connections/${encodeURIComponent(databaseName)}`,
+	removalStatus: (databaseName: string) =>
+		requests.get<RemovalResponse>(
+			`connections/${encodeURIComponent(databaseName)}/removal-status`,
+		),
+
+	delete: (databaseName: string, version: string) =>
+		requests.delete<RemovalResponse>(
+			`connections/${encodeURIComponent(databaseName)}/versions/${encodeURIComponent(version)}`,
 		),
 };

@@ -16,8 +16,8 @@ decision, and the three callers do not agree, for reasons each documents:
   current.
 * The ingest pass runs it only when semantic compilation is off, because then
   there is no semantic pass to do it and no semantic layer to be stale.
-* ``trigger_ingest`` runs it unconditionally, because creating a connection
-  ingests a whole database without going through either scheduler.
+* An on-demand ingest runs it without waiting for either scheduler. Saved file
+  revisions apply the rules before publication so tagged samples are withheld.
 """
 
 from __future__ import annotations

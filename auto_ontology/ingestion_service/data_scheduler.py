@@ -21,11 +21,10 @@ import time
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    get_connectors,
-    invalidate_connectors_cache,
+    get_ingestion_connectors,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
-from auto_ontology.ingestion_service.ingest import run_ingest
+from auto_ontology.ingestion_service.ingest import retry_detached_resets, run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 
@@ -45,12 +44,9 @@ class DataScheduler(IntervalScheduler):
         super().__init__(interval)
 
     async def _run_once(self) -> None:
-        # Reload connectors each pass so newly added connections are picked up
-        # without a restart. get_connectors caches, so invalidate first; the
-        # returned connectors carry each connection's schema allowlist and are
-        # owned by the cache (run_ingest must not close them).
-        invalidate_connectors_cache()
-        connectors = get_connectors()
+        # Refresh settings without closing unchanged connectors used by other workers.
+        await asyncio.to_thread(retry_detached_resets)
+        connectors = get_ingestion_connectors(refresh=True)
         if not connectors:
             logger.info(
                 "ingest: no connections configured. "
@@ -65,8 +61,8 @@ class DataScheduler(IntervalScheduler):
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
-                await asyncio.to_thread(run_ingest, connector)
-                succeeded += 1
+                if await asyncio.to_thread(run_ingest, connector, scheduled=True):
+                    succeeded += 1
             except Exception:
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)

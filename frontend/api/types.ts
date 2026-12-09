@@ -5,6 +5,7 @@
 import type { Column, Schema } from '@/types/datasources';
 
 export type ApiError = {
+	status?: number;
 	message: string;
 	error: boolean;
 };

@@ -157,6 +157,18 @@ def test_an_attribute_is_shown_with_its_column(
     )
 
 
+def test_rejected_term_tables_do_not_restore_attributes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [{"id": "t1", "label": "Term"}])
+    monkeypatch.setattr(info_module, "fetch_tables_by_ids", lambda ids: [])
+    result = information(ctx, "order")
+    assert "Order Amount" not in result
+    assert "shop.orders" not in result
+    assert "TERM Order" in result
+    assert "SQL: SUM(amount)" in result
+
+
 def test_an_attribute_of_another_database_is_not_shown(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -268,3 +280,24 @@ def test_a_long_list_is_cut_and_counted(
 
     assert len(out) <= 200
     assert out.endswith("more tables not shown; search with words to narrow them.")
+
+
+def test_probe_reads_published_file_tables_without_a_query_connector(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.retrieval.interactive.semantic_probe import semantic_definitions
+
+    rows = [dict(TABLES[0], file_revision="current")]
+    monkeypatch.setattr(
+        info_module,
+        "fetch_tables_by_ids",
+        lambda ids: [row for row in rows if row["id"] in ids],
+    )
+    hits = [{"id": "t1", "label": "Term"}, {"id": "tab-orders", "label": "Table"}]
+    catalog = semantic_definitions("orders", "shop", hits)
+    assert "Stored in: shop.orders" in catalog and "TABLE shop.orders" in catalog
+    assert "shop.orders" not in semantic_definitions("orders", "another", hits)
+    sql = info_module.render_hits(ctx, "orders", hits)
+    assert "Stored in: shop.orders" not in sql and "TABLE shop.orders" not in sql
+    rows.clear()
+    assert "shop.orders" not in semantic_definitions("orders", "shop", hits)

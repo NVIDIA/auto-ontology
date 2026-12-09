@@ -38,7 +38,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import Table, func, select  # noqa: E402
+from sqlalchemy import Table, func, null, select  # noqa: E402
 
 from auto_ontology.dal import conversation_uploads as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
@@ -392,6 +392,52 @@ def test_a_database_with_a_stored_connection_is_kept(scope: str) -> None:
 
     assert not _delete(upload["id"]).scope_removed
     assert _database_id(scope) is not None
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_pending_removal_refuses_new_reservations_and_keeps_its_scope(
+    scope: str,
+    replace: bool,
+) -> None:
+    from auto_ontology.dal import connections
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+
+    original = _start(scope)
+    connections.clear_connection(database_name=scope)
+    with pytest.raises(ConnectionWorkBusy, match="Retry the upload after cleanup"):
+        _started(scope, "different" if not replace else "c1", replace=replace)
+    assert dal.finish_ingest(original, turns=1) is not None
+    assert not _delete(original["id"]).scope_removed
+    assert connections.connection_removal_state(scope) == "detached"
+    assert not any(upload["database_name"] == scope for upload in dal.list_uploads())
+
+
+def test_vault_save_during_last_transcript_deletion_preserves_its_connection(
+    scope: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.dal import connections
+
+    upload = _ingested(scope)
+    changed = []
+
+    def stale_lookup(name: str) -> bool:
+        # A Vault-only writer can update the row while leaving its settings
+        # SQL NULL. Only the changed row version distinguishes the new owner.
+        changed.extend(
+            store().query_write(
+                s.catalog_database.update()
+                .where(s.catalog_database.c.name == name)
+                .values(connection=null())
+                .returning(s.catalog_database.c.connection.is_(None).label("sql_null"))
+            )
+        )
+        return False
+
+    monkeypatch.setattr(dal, "has_secret", stale_lookup)
+    assert not _delete(upload["id"]).scope_removed
+    assert changed == [{"sql_null": True}]
+    assert connections.connection_removal_state(scope) == "present"
 
 
 def test_a_database_whose_connection_is_in_vault_is_kept(

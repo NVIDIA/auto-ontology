@@ -36,6 +36,9 @@ __all__ = [
 ]
 
 
+COLUMN_SAMPLE_MARKER = ", sample_values: "
+
+
 class CatalogEmbeddingRowsOp:
     """Build an embedding-ready DataFrame from ``(tables_df, columns_df)``.
 
@@ -231,7 +234,7 @@ def build_column_text(
     if column_description:
         text += f", column_description: {column_description}"
     if len(sample_values) > 0:
-        text += f", sample_values: {', '.join(str(x) for x in sample_values)}"
+        text += COLUMN_SAMPLE_MARKER + ", ".join(str(x) for x in sample_values)
     return text
 
 

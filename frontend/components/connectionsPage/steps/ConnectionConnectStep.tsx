@@ -9,6 +9,7 @@ import { Dropdown, TextInput, Textarea } from '@/common/Input';
 import type { ChangeEvent } from 'react';
 import { ProductSpinner } from '@/common/Spinner';
 import { Button } from '@/common/Button';
+import { DatabaseFileField } from './DatabaseFileField';
 import { Size, ButtonTheme } from '@/enums/button';
 import {
 	connectionFieldIsVisible,
@@ -23,6 +24,8 @@ const EMPTY_KEYS: ReadonlySet<ConnectionFieldKey> = new Set();
 export type ConnectionConnectStepProps = {
 	connectionType: ConnectionType;
 	values: Partial<Record<ConnectionFieldKey, string>>;
+	onUploaded: (path: string) => void;
+	onUploadingChange: (uploading: boolean) => void;
 	onFieldChange: (key: ConnectionFieldKey, value: string) => void;
 	/** Shown but not editable — the connection's identity on the backend. */
 	readOnlyKeys?: ReadonlySet<ConnectionFieldKey>;
@@ -38,6 +41,8 @@ export type ConnectionConnectStepProps = {
 export const ConnectionConnectStep = ({
 	connectionType,
 	values,
+	onUploaded,
+	onUploadingChange,
 	onFieldChange,
 	readOnlyKeys = EMPTY_KEYS,
 	keepCurrentKeys = EMPTY_KEYS,
@@ -73,6 +78,21 @@ export const ConnectionConnectStep = ({
 						onFieldChange(field.key, target.value);
 					const inputClassName =
 						'rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 font-mono text-sm text-heading outline-none focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900';
+
+					if (field.key === 'file_path') {
+						return (
+							<DatabaseFileField
+								key={connectionType}
+								onUploaded={onUploaded}
+								onUploadingChange={onUploadingChange}
+								type={connectionType}
+								field={field}
+								value={values.file_path ?? ''}
+								onChange={(value) => onFieldChange('file_path', value)}
+								className={inputClassName}
+							/>
+						);
+					}
 
 					if (field.options != null) {
 						return (

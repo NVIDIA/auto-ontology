@@ -38,7 +38,7 @@ from auto_ontology.dal import session
 from auto_ontology.dal.session import store
 from auto_ontology.infra.postgres import get_postgres_connection_string
 
-__all__ = ["hold_scope", "share_scope", "wait_for_reset"]
+__all__ = ["hold_scope", "share_scope", "try_lock_scope_for_reset", "wait_for_reset"]
 
 _ALL_SCOPES_LOCK = 0x414F5253  # AORS: Auto-Ontology reset scope.
 
@@ -105,6 +105,20 @@ def share_scope(database_name: str) -> Iterator[None]:
             yield
         finally:
             _shared.reset(token)
+
+
+def try_lock_scope_for_reset(database_name: str) -> bool:
+    """Reserve this scope until the calling cleanup or save transaction commits or rolls back."""
+    if session.get_engine().dialect.name != "postgresql":
+        return True
+    rows = store().query_read(
+        text(
+            "SELECT pg_try_advisory_xact_lock_shared(:all_scopes) AND "
+            "pg_try_advisory_xact_lock(hashtextextended(:scope, 0)) AS acquired"
+        ),
+        {"all_scopes": _ALL_SCOPES_LOCK, "scope": _scope_key(database_name)},
+    )
+    return rows[0]["acquired"]
 
 
 def wait_for_reset(database_name: str) -> None:

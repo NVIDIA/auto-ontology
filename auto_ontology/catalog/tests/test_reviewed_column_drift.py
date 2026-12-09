@@ -294,6 +294,60 @@ def test_certifying_an_attribute_without_its_column_writes_nothing(
     assert _status(attr_id) == "pending"
 
 
+def test_empty_managed_file_retires_current_and_legacy_column_reviews(
+    world: ColumnWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import json
+    from unittest.mock import Mock
+    from auto_ontology.connectors.registry import open_notified_connector
+    from auto_ontology.dal import connections
+    from auto_ontology.ingestion_service import ingest
+
+    tracked = world.attribute("amount")
+    world.certify(tracked)
+    legacy = world.attribute("status")
+    _certify_untracked(legacy)
+    assert _status(legacy) == "untracked"
+    name = world.source.database_name
+    folder = tmp_path / "replacement"
+    folder.mkdir()
+    empty = folder / world.path.name
+    with sqlite3.connect(empty) as db:
+        db.execute("VACUUM")
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(folder))
+    revision = connections.insert_connection(
+        database_name=name,
+        connection=json.dumps(
+            {"type": "sqlite", "database": name, "file_path": empty.name}
+        ),
+        file_digest=hashlib.sha256(empty.read_bytes()).hexdigest(),
+    )["file_revision"]
+    with open_notified_connector(name, revision) as source:
+        assert source is not None
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(
+                ingest,
+                "mark_incompatible_column_reviews",
+                Mock(side_effect=RuntimeError("review unavailable")),
+            )
+            with pytest.raises(RuntimeError, match="review unavailable"):
+                ingest.run_ingest(source)
+        assert connections.file_ingestion_revisions()[name] == (revision, None)
+        # The catalog reader already captured the legacy baseline before the
+        # interrupted transaction. Both reviews still bind to the old columns.
+        assert _status(tracked) == _status(legacy) == "current"
+        assert ingest.run_ingest(source)
+    assert connections.file_ingestion_revisions()[name] == (revision, revision)
+    for attr_id, column in ((tracked, "amount"), (legacy, "status")):
+        review = _review(attr_id)
+        assert review and review["incompatible"]
+        assert [binding["column_name"] for binding in review["bindings"]] == [column]
+        assert _status(attr_id) == "incompatible"
+
+
 def test_a_source_reset_flags_the_review(world: ColumnWorld) -> None:
     attr_id = world.attribute("amount")
     world.certify(attr_id)

@@ -1,0 +1,53 @@
+Connector artwork identifies third-party products. The names and marks belong to their respective owners.
+
+Apache-2.0 artwork (see the repository LICENSE for the license text)
+
+Apache Kyuubi — Copyright 2021-2026 The Apache Software Foundation.
+This product includes software developed at The Apache Software Foundation (https://www.apache.org/).
+https://github.com/apache/kyuubi/blob/06888f81558f5aadebee1afac6d09fd4e0478705/docs/imgs/logo_red_short.png
+
+BigQuery, Databricks, Oracle, Snowflake and Trino — DBeaver Community.
+https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.bigquery/icons/bigquery_icon_big%402x.png
+https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.databricks/icons/databricks_icon_big.svg
+https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.oracle/icons/oracle_icon_big%402x.png
+https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.snowflake/icons/snowflake_icon_big%402x.png
+https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.generic/icons/trino_icon_big%402x.png
+
+HeavyDB — favicon from HEAVY.AI Immerse, converted to PNG.
+https://github.com/heavyai/immerse/blob/27466cb945747721f34f062e3dc8cc08815af16b/src/favicon.ico
+
+MIT artwork
+
+Microsoft Fabric — Microsoft Corporation, @fabric-msft/svg-icons 13.0.0 (fabric_48_color.svg).
+https://www.npmjs.com/package/@fabric-msft/svg-icons/v/13.0.0
+
+DuckDB — DuckDB Foundation.
+https://github.com/duckdb/duckdb-web/blob/fdf8c177bbf7ebb5e8eec62ac4dfb4cd803229cc/images/favicon/android-chrome-192x192.png
+
+ClickHouse, MySQL, PostgreSQL and SQLite — Devicon.
+https://github.com/devicons/devicon/tree/32fe1d3b3f36ad11f90ab94f7db59738139c2bf6/icons
+
+SPDX-License-Identifier: Apache-2.0 AND MIT
+
+The MIT License (MIT)
+
+Copyright (c) Microsoft Corporation (Microsoft Fabric artwork)
+Copyright (c) 2015 konpa (Devicon)
+Copyright 2018-2025 Stichting DuckDB Foundation (DuckDB website)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

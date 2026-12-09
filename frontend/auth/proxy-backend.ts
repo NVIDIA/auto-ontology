@@ -13,9 +13,32 @@
 // authorization boundary, so the backend's own `zone_ids` default (unscoped)
 // is what every proxied call gets.
 
+import { createHmac } from 'node:crypto';
+import { SignJWT } from 'jose';
 import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
 
 const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
+
+/** Issue a short-lived assertion after the caller's route permission check. */
+export async function fileGrantHeaders(
+	userId: string,
+	method: string,
+	pathname: string,
+	conversationId?: string,
+): Promise<Record<string, string>> {
+	const secret = process.env.AUTH_SECRET ?? '';
+	if (Buffer.byteLength(secret) < 32) return {};
+	const key = createHmac('sha256', secret).update('auto-ontology:connection-uploads:v1').digest();
+	const token = await new SignJWT(conversationId ? { conversation_id: conversationId } : {})
+		.setProtectedHeader({ alg: 'HS256' })
+		.setSubject(userId)
+		.setIssuer('auto-ontology-frontend')
+		.setAudience(method + ' ' + decodeURIComponent(pathname).replace(/\/$/, ''))
+		.setIssuedAt()
+		.setExpirationTime('60s')
+		.sign(key);
+	return { 'x-auto-ontology-upload-grant': token };
+}
 
 /**
  * What every proxied answer is allowed to be kept in, which is nothing shared.
@@ -43,7 +66,11 @@ export const PROXY_CACHE_CONTROL = 'private, no-store';
  */
 export async function proxyToBackend(
 	req: Request,
-	{ userId }: { userId?: string } = {},
+	{
+		userId,
+		streamBody = false,
+		fileGrantUserId,
+	}: { userId?: string; streamBody?: boolean; fileGrantUserId?: string } = {},
 ): Promise<Response> {
 	const incoming = new URL(req.url);
 	const target = `${PYTHON_API_URL}${incoming.pathname}${incoming.search}`;
@@ -53,10 +80,23 @@ export async function proxyToBackend(
 	if (contentType) headers['Content-Type'] = contentType;
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));
 
-	const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-	const body = hasBody ? await req.text() : undefined;
+	if (fileGrantUserId) {
+		Object.assign(
+			headers,
+			await fileGrantHeaders(fileGrantUserId, req.method, incoming.pathname),
+		);
+	}
 
-	const upstream = await fetch(target, { method: req.method, headers, body });
+	const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+	const init: RequestInit & { duplex?: 'half' } = { method: req.method, headers };
+	if (hasBody && streamBody) {
+		init.body = req.body;
+		init.duplex = 'half';
+		init.signal = req.signal;
+	} else if (hasBody) {
+		init.body = await req.text();
+	}
+	const upstream = await fetch(target, init);
 
 	// Relayed as bytes: decoding as text would replace every byte of a binary
 	// answer, such as the Ossie export's zip, that is not valid UTF-8.

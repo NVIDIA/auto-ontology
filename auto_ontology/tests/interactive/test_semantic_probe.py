@@ -103,7 +103,8 @@ _HITS = [{"id": "c-margin", "label": "Column"}]
 def test_definitions_render_the_whole_question_and_clip_it(monkeypatch):
     asked: list[str] = []
 
-    def render(ctx, query, hits):
+    def render(ctx, query, hits, *, catalog_only):
+        assert catalog_only
         asked.append(query)
         return "TERM margin: revenue minus cost\n" + "x" * 9000
 
@@ -118,7 +119,9 @@ def test_definitions_render_the_whole_question_and_clip_it(monkeypatch):
 
 def test_no_hits_give_no_definitions(monkeypatch):
     monkeypatch.setattr(
-        semantic_probe, "render_hits", lambda ctx, query, hits: "No matches for 'x'."
+        semantic_probe,
+        "render_hits",
+        lambda ctx, query, hits, **kwargs: "No matches for 'x'.",
     )
 
     assert semantic_probe.semantic_definitions("x", "db", []) == ""

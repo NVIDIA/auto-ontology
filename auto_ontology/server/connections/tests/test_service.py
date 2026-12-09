@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
@@ -393,13 +394,51 @@ def test_update_connection_reports_an_unknown_database_as_missing() -> None:
             raise AssertionError("expected a LookupError for the unknown database")
 
 
+def test_settings_cleanup_never_uses_the_legacy_unguarded_ingestion_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from unittest.mock import Mock
+    from auto_ontology.ingestion_service import router as handlers
+    from auto_ontology.server.ingestion import proxy
+
+    legacy = FastAPI()
+    legacy_resets = Mock()
+
+    @legacy.post("/ingest/delete", status_code=202)
+    def legacy_delete(database_name: str) -> dict:
+        legacy_resets(database_name)
+        return {"status": "accepted"}
+
+    current = FastAPI()
+    current.include_router(handlers.router)
+    guarded_reset = Mock()
+    monkeypatch.setattr(handlers, "trigger_delete_ingest", guarded_reset)
+    monkeypatch.setenv("INGESTION_SERVICE_URL", "http://testserver")
+    statuses = []
+    for application in (legacy, current):
+        with TestClient(application) as client:
+            client.event_hooks["response"].append(
+                lambda response: statuses.append(response.status_code)
+            )
+            monkeypatch.setattr(proxy.httpx, "post", client.post)
+            proxy.trigger_reset("orders")
+
+    assert statuses == [404, 202]
+    legacy_resets.assert_not_called()
+    guarded_reset.assert_called_once_with("orders", only_if_detached=True)
+
+
 def test_delete_connection_clears_the_stored_record() -> None:
     """The record has to go from this process. Leaving it to the ingestion
     service meant a delete did nothing whenever that service was unreachable,
     and the connection came back on the next page load."""
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "connection_for_removal",
+            return_value=nullcontext(_snowflake_connection()),
         ),
         patch.object(service, "is_vault_configured", return_value=False),
         patch.object(service, "clear_connection") as clear_connection,
@@ -408,23 +447,37 @@ def test_delete_connection_clears_the_stored_record() -> None:
     ):
         result = service.delete_connection("database")
 
-    clear_connection.assert_called_once_with(database_name="database")
+    clear_connection.assert_called_once_with(
+        database_name="database", delete_vault_secret=False
+    )
     trigger_reset.assert_called_once_with("database")
-    assert result == {"database_name": "database"}
+    assert result == {"database_name": "database", "credential_cleanup_pending": False}
 
 
-def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
-    """`list_connections` prefers a Vault secret over the row, so clearing the
-    row first would resurrect the connection if the secret delete then failed."""
+@pytest.mark.parametrize("vault_unavailable", [False, True])
+def test_delete_connection_reports_whether_vault_cleanup_is_pending(
+    vault_unavailable: bool,
+) -> None:
+    """A process interruption must leave a durable cleanup instruction."""
     calls: list[str] = []
+
+    def remove_secret(name: str) -> None:
+        assert name == "database"
+        calls.append("vault")
+        if vault_unavailable:
+            raise RuntimeError("Vault is unavailable")
 
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "connection_for_removal",
+            return_value=nullcontext(_snowflake_connection()),
         ),
         patch.object(service, "is_vault_configured", return_value=True),
         patch.object(
-            service, "delete_secrets", side_effect=lambda *_: calls.append("vault")
+            service,
+            "finish_pending_vault_delete",
+            side_effect=remove_secret,
         ),
         patch.object(
             service, "clear_connection", side_effect=lambda **_: calls.append("row")
@@ -432,14 +485,19 @@ def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
         patch.object(service, "_refresh_connection_caches"),
         patch.object(service, "trigger_reset"),
     ):
-        service.delete_connection("database")
+        result = service.delete_connection("database")
 
-    assert calls == ["vault", "row"]
+    assert calls == ["row", "vault"]
+    assert result == {
+        "database_name": "database",
+        "credential_cleanup_pending": True,
+    }
 
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
     with (
-        patch.object(service, "_stored_connection", return_value=None),
+        patch.object(service, "connection_for_removal", return_value=nullcontext(None)),
+        patch.object(service, "connection_removal_state", return_value="absent"),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "trigger_reset") as trigger_reset,
     ):

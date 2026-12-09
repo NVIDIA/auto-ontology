@@ -102,7 +102,11 @@ from auto_ontology.server.chat.conversation_dal import (
     prepare_conversation,
 )
 from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
-from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.identity import (
+    require_file_grant,
+    resolve_internal_user,
+    require_conversation_grant,
+)
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
 from auto_ontology.server.responses import ChatCancelResponse
 
@@ -180,13 +184,19 @@ def _resolve_chat_target_db(target_db: str | None) -> str | None:
 
     requested = target_db.strip()
     databases = datasources_dal.fetch_databases(zone_ids=None)
+    folded_matches = []
     for database in databases:
         database_id = str(database.get("id") or "").strip()
         database_name = str(database.get("name") or "").strip()
         if database_name and (
-            requested == database_id or requested.casefold() == database_name.casefold()
+            requested == database_id or requested.lower() == database_name.lower()
         ):
             return database_name
+        if database_name and requested.casefold() == database_name.casefold():
+            folded_matches.append(database_name)
+    # Accept the broader Unicode spelling only when it identifies one source.
+    if len(folded_matches) == 1:
+        return folded_matches[0]
 
     raise HTTPException(
         status_code=422,
@@ -496,13 +506,12 @@ def _subject_token(http_request: Request) -> str | None:
         any_connection_uses_sso_federation,
     )
 
-    if not any_connection_uses_sso_federation():
-        return None
-
     header = http_request.headers.get("authorization") or ""
     scheme, _, token = header.partition(" ")
     token = token.strip()
-    if scheme.lower() != "bearer" or not token:
+    if scheme.lower() == "bearer" and token:
+        return token
+    if any_connection_uses_sso_federation():
         raise HTTPException(
             status_code=401,
             detail=(
@@ -510,7 +519,19 @@ def _subject_token(http_request: Request) -> str | None:
                 "user, but the request carried no SSO bearer token."
             ),
         )
-    return token
+    return None
+
+
+def _has_file_access(request: Request, user_id: str | None) -> bool:
+    """A signed chat grant authorizes the worker to use a managed snapshot."""
+    if not user_id or not request.headers.get("x-auto-ontology-upload-grant"):
+        return False
+    try:
+        return require_file_grant(request) == user_id
+    except HTTPException:
+        # Keep the established network-only chat path available. The worker
+        # checks its final selection because a file can appear after admission.
+        return False
 
 
 def _stream_slot(slot: _Slot) -> Generator[str, None, None]:
@@ -579,13 +600,15 @@ async def chat_completions(
     if not semantic_layer_calculated():
         raise HTTPException(status_code=409, detail=_SEMANTIC_MISSING_MSG)
 
+    if request.conversation_id is not None:
+        # Authentication must precede claiming the slot or reading stored turns.
+        # History can contain managed-file results regardless of today's target.
+        user_id = require_conversation_grant(http_request, request.conversation_id)
+        file_access = True
+    else:
+        user_id = resolve_internal_user(http_request, required=False)
+        file_access = _has_file_access(http_request, user_id)
     target_db = await asyncio.to_thread(_resolve_chat_target_db, request.target_db)
-
-    # Conversation persistence trusts identity forwarded by the private Next.js
-    # gateway; only calls that persist (i.e. carry a conversation_id) need it.
-    user_id = resolve_internal_user(
-        http_request, required=request.conversation_id is not None
-    )
     key = (
         f"{user_id}:{request.conversation_id}"
         if request.conversation_id is not None
@@ -672,6 +695,7 @@ async def chat_completions(
         subject_token=subject_token,
         conversation_history=conversation_history,
         evidence=request.evidence,
+        file_access=file_access,
     )
     threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))
@@ -705,7 +729,7 @@ async def chat_watch(conversation_id: UUID, request: Request) -> StreamingRespon
     needed.
     """
 
-    user_id = resolve_internal_user(request, required=True)
+    user_id = require_conversation_grant(request, conversation_id)
     key = f"{user_id}:{conversation_id}"
     with _slot_lock:
         slot = _active_slots.get(key)
@@ -739,7 +763,7 @@ async def chat_cancel(conversation_id: UUID, request: Request) -> dict[str, bool
     conversation keeps its user turn with no assistant reply.
     """
 
-    user_id = resolve_internal_user(request, required=True)
+    user_id = require_conversation_grant(request, conversation_id)
     key = f"{user_id}:{conversation_id}"
     with _slot_lock:
         slot = _active_slots.get(key)

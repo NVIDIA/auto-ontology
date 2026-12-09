@@ -42,6 +42,7 @@ const extractServerMessage = (data: unknown): string | undefined => {
 
 const errorHandler = (err: AxiosError): ApiError => {
 	return {
+		status: err.response?.status,
 		message: (err.response != null && extractServerMessage(err.response.data)) || err.message,
 		error: true,
 	};
@@ -75,24 +76,61 @@ const normalizeQueryParams = (params: QueryParams): QueryParams => {
 };
 
 export const requests = {
-	get: <OutputType>(url: string, params: QueryParams = {}, abortController?: AbortController) => {
+	/** Return the SSE response immediately so callers can consume events as they arrive. */
+	stream: (url: string, init: RequestInit): Promise<Response> => {
+		const headers = new Headers(init.headers);
+		headers.set('Accept', 'text/event-stream');
+		return fetch(url, { ...init, headers });
+	},
+
+	get: <OutputType>(
+		url: string,
+		params: QueryParams = {},
+		abortController?: AbortController,
+		headers?: Record<string, string>,
+	) => {
 		return api
 			.get<OutputType>(url, {
 				params: normalizeQueryParams(params),
+				headers,
 				signal: abortController?.signal,
 			})
 			.then(responseBody)
 			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>;
 	},
 
-	post: <OutputType>(url: string, data: unknown = {}, abortController?: AbortController) => {
+	post: <OutputType>(
+		url: string,
+		data: unknown = {},
+		abortController?: AbortController,
+		headers?: Record<string, string>,
+	) => {
 		return api
 			.post<OutputType>(url, data, {
+				headers,
 				signal: abortController?.signal,
 			})
 			.then(responseBody)
 			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>;
 	},
+
+	postFile: <OutputType>(
+		url: string,
+		file: File,
+		params: QueryParams,
+		signal: AbortSignal,
+		onProgress: (percent: number) => void,
+	) =>
+		api
+			.post<OutputType>(url, file, {
+				params,
+				signal,
+				headers: { 'Content-Type': 'application/octet-stream' },
+				onUploadProgress: ({ loaded }) =>
+					onProgress(Math.min(100, Math.round((100 * loaded) / file.size))),
+			})
+			.then(responseBody)
+			.catch(errorHandler) as Promise<ResponseWithError<OutputType>>,
 
 	put: <OutputType>(url: string, data: unknown = {}, abortController?: AbortController) => {
 		return api

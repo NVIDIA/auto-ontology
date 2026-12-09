@@ -2,6 +2,8 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
+import sqlite3
 from typing import Any
 
 import httpx
@@ -168,8 +170,10 @@ def test_any_connection_uses_sso_federation(monkeypatch: MonkeyPatch) -> None:
     assert databricks_oauth.any_connection_uses_sso_federation() is True
 
 
-def test_any_connection_fails_soft_when_lookup_errors(monkeypatch: MonkeyPatch) -> None:
-    """A storage blip degrades to the stored PAT rather than breaking chat."""
+def test_federation_lookup_retries_immediately_after_storage_recovers(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A temporary read failure must not cache a decision about the deployment."""
     import auto_ontology.dal.connections as dal
 
     def boom() -> None:
@@ -177,6 +181,12 @@ def test_any_connection_fails_soft_when_lookup_errors(monkeypatch: MonkeyPatch) 
 
     monkeypatch.setattr(dal, "list_connections", boom)
     assert databricks_oauth.any_connection_uses_sso_federation() is False
+    monkeypatch.setattr(
+        dal,
+        "list_connections",
+        lambda: [{"type": "databricks", "sso_federation": True}],
+    )
+    assert databricks_oauth.any_connection_uses_sso_federation() is True
 
 
 def test_exchange_requests_all_apis_scope(monkeypatch: MonkeyPatch) -> None:
@@ -307,3 +317,111 @@ def test_purge_expired_removes_only_lapsed_tokens() -> None:
     databricks_oauth._purge_expired(now=100.0)
 
     assert set(databricks_oauth._cache) == {("host", "live")}
+
+
+def test_chat_resolves_databricks_credentials_from_current_settings(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.dal import connections
+
+    settings = {
+        "type": "databricks",
+        "host": "example.invalid",
+        "http_path": "/sql/warehouse",
+        "database": "orders",
+        "password": "test-credential",
+    }
+    warmed = registry.create_connector(build_connection_string(settings))
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: [warmed])
+    current = [dict(settings, sso_federation=True)]
+    monkeypatch.setattr(connections, "list_connections", lambda: current)
+    monkeypatch.setattr(
+        databricks_oauth, "exchange_subject_token", lambda host, token: "test-exchanged"
+    )
+    with pytest.raises(DatabricksOAuthError):
+        registry.get_connectors_for_subject_token(None)
+    (authorized,) = registry.get_connectors_for_subject_token("test-subject")
+    assert authorized is not warmed and authorized.database_name == "orders"
+    assert authorized._connect_kwargs["access_token"] == "test-exchanged"
+    current.clear()
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
+    assert registry.get_connectors_for_subject_token(None) == []
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        build_connection_string(dict(settings, database="operator")),
+    )
+    assert [
+        c.database_name for c in registry.get_connectors_for_subject_token(None)
+    ] == ["operator"]
+
+
+@pytest.mark.parametrize("subject_token", [None, "test-subject"])
+def test_unavailable_settings_preserve_caller_specific_query_authority(
+    tmp_path: Path, monkeypatch: MonkeyPatch, subject_token: str | None
+) -> None:
+    from auto_ontology.connectors import registry
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.dal import connections
+
+    warmed = registry.create_connector(
+        build_connection_string(
+            {
+                "type": "databricks",
+                "host": "example.invalid",
+                "http_path": "/sql/warehouse",
+                "database": "orders",
+                "password": "test-credential",
+            }
+        )
+    )
+
+    def unavailable() -> list[dict]:
+        raise RuntimeError("settings unavailable")
+
+    monkeypatch.setattr(connections, "list_connections", unavailable)
+    cached = [warmed]
+
+    def select_cached(
+        *, target_db: str, include_managed_files: bool
+    ) -> list[registry.SQLDatabase]:
+        return [
+            c for c in cached if not target_db or c.database_name.lower() == target_db
+        ]
+
+    monkeypatch.setattr(registry, "get_connectors", select_cached)
+    try:
+        for name in ("ORDERS", "inventory"):
+            path = tmp_path / f"{name}.sqlite"
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE inventory (count INTEGER)")
+                db.execute("INSERT INTO inventory VALUES (7)")
+            db.close()
+            cached.append(registry.create_connector(f"sqlite:///{path}"))
+
+        for target in (None, "orders", "missing"):
+            with pytest.raises(DatabricksOAuthError, match="settings"):
+                registry.get_connectors_for_subject_token(
+                    subject_token, target_db=target
+                )
+
+        if subject_token is not None:
+            # The merge-base per-user lookup stopped on a settings read failure.
+            with pytest.raises(DatabricksOAuthError, match="settings"):
+                registry.get_connectors_for_subject_token(
+                    subject_token, target_db="Inventory"
+                )
+            return
+        available = registry.get_connectors_for_subject_token(
+            subject_token, target_db="Inventory"
+        )
+        assert [connector.database_name for connector in available] == ["inventory"]
+        assert list(available[0].execute("SELECT count FROM inventory")["count"]) == [7]
+    finally:
+        for connector in cached:
+            connector.close()

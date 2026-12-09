@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
@@ -24,16 +24,19 @@ export type StepperFooterAction = {
 
 export type ModalWithStepsProps = {
 	open: boolean;
+	inert?: boolean;
+	dismissible?: boolean;
+	contentClassName?: string;
 	onClose: () => void;
 	title: string;
-	titleIcon?: IconName;
-	steps: string[];
+	titleIcon?: IconName | ReactElement;
+	steps: readonly string[];
 	activeStep: number;
 	onActiveStepChange?: (step: number) => void;
 	disabledSteps?: number[];
 	children: ReactNode;
 	footerActions: StepperFooterAction[];
-	alert?: string | null;
+	alert?: ReactNode;
 	className?: string;
 };
 
@@ -61,6 +64,9 @@ const getStepStatus = (index: number, activeStep: number, disabledSteps: number[
 
 export const ModalWithSteps = ({
 	open,
+	inert,
+	dismissible,
+	contentClassName = '',
 	onClose,
 	title,
 	titleIcon = IconName.Database,
@@ -71,7 +77,7 @@ export const ModalWithSteps = ({
 	children,
 	footerActions,
 	alert = null,
-	className = 'flex w-[760px] max-w-full flex-col overflow-hidden',
+	className = 'flex max-h-[calc(100dvh-2rem)] w-[760px] max-w-full flex-col overflow-hidden',
 }: ModalWithStepsProps) => {
 	const contentRef = useRef<HTMLDivElement>(null);
 
@@ -80,10 +86,20 @@ export const ModalWithSteps = ({
 	}, [activeStep]);
 
 	return (
-		<Modal open={open} onClose={onClose} className={className}>
-			<div className="flex items-center justify-between rounded-t-xl border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+		<Modal
+			open={open}
+			inert={inert}
+			dismissible={dismissible}
+			onClose={onClose}
+			className={className}
+		>
+			<div className="flex shrink-0 items-center justify-between rounded-t-xl border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex items-center gap-2">
-					<Icon name={titleIcon} className="h-6 w-6 text-body" />
+					{typeof titleIcon === 'string' ? (
+						<Icon name={titleIcon} className="h-6 w-6 text-body" />
+					) : (
+						titleIcon
+					)}
 					<Text as="h2" variant={TextVariant.Heading} text={title} />
 				</div>
 				<Button
@@ -98,7 +114,7 @@ export const ModalWithSteps = ({
 			</div>
 
 			<nav
-				className="flex min-h-[42px] flex-wrap items-center gap-1 border-b border-[var(--color-menu-divider)] bg-surface-default px-5 py-2"
+				className="flex min-h-[42px] shrink-0 flex-wrap items-center gap-1 border-b border-[var(--color-menu-divider)] bg-surface-default px-5 py-2"
 				aria-label="Connection wizard steps"
 			>
 				{steps.map((label, index) => {
@@ -131,18 +147,20 @@ export const ModalWithSteps = ({
 
 			<div
 				ref={contentRef}
-				className="flex max-h-[min(70vh,520px)] flex-col overflow-y-auto bg-surface-system p-5"
+				className={`flex max-h-[min(70vh,520px)] min-h-0 flex-col overflow-y-auto bg-surface-system p-5 ${contentClassName}`}
 			>
 				{children}
 			</div>
 
-			<div className="flex min-h-[60px] items-center gap-3 rounded-b-xl bg-surface-default px-4 py-3">
+			<div className="flex min-h-[60px] shrink-0 flex-col items-stretch gap-2 rounded-b-xl bg-surface-default px-4 py-3 sm:flex-row sm:items-center sm:gap-3">
 				{alert != null && (
-					<p className="min-w-0 flex-1 rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
+					<div className="max-h-[24dvh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm wrap-anywhere text-error-text">
 						{alert}
-					</p>
+					</div>
 				)}
-				<div className={`flex flex-1 justify-end gap-2 ${alert == null ? '' : 'shrink-0'}`}>
+				<div
+					className={`flex flex-1 flex-wrap justify-end gap-2 ${alert == null ? '' : 'shrink-0'}`}
+				>
 					{footerActions.map((action) => {
 						const isPrimary = action.variant !== 'outline';
 						const icon =

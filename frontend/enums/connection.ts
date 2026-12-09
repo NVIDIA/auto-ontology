@@ -5,6 +5,8 @@
 /** Connector kinds supported in the new-connection wizard. */
 export enum ConnectionType {
 	DATABRICKS = 'databricks',
+	DUCKDB = 'duckdb',
+	SQLITE = 'sqlite',
 	POSTGRESQL = 'postgresql',
 	MYSQL = 'mysql',
 	ORACLE = 'oracle',
@@ -19,6 +21,8 @@ export enum ConnectionType {
 
 export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.DATABRICKS]: 'Databricks',
+	[ConnectionType.DUCKDB]: 'DuckDB',
+	[ConnectionType.SQLITE]: 'SQLite',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
 	[ConnectionType.MYSQL]: 'MySQL',
 	[ConnectionType.ORACLE]: 'Oracle',
@@ -45,6 +49,7 @@ export type ConnectionFieldKey =
 	| 'private_key'
 	| 'private_key_passphrase'
 	| 'database'
+	| 'file_path'
 	| 'protocol'
 	| 'ssa_url'
 	| 'truststore'
@@ -111,8 +116,16 @@ export const CONNECTION_EITHER_FIELDS: Partial<Record<ConnectionType, Connection
 	[ConnectionType.SNOWFLAKE]: ['password', 'private_key'],
 };
 
-/** Form fields rendered per connector type. `database` is the connection identity. */
+const databaseFileField: ConnectionField = {
+	key: 'file_path',
+	label: 'Database File Path',
+	hint: 'Enter a path relative to the shared database directory on the server. The file is opened read-only and supplies the connection name.',
+};
+
+/** Form fields rendered per connector type. File connectors obtain their identity from the driver. */
 export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
+	[ConnectionType.DUCKDB]: [{ ...databaseFileField, placeholder: 'analytics.duckdb' }],
+	[ConnectionType.SQLITE]: [{ ...databaseFileField, placeholder: 'customers.sqlite' }],
 	[ConnectionType.DATABRICKS]: [
 		{
 			key: 'host',

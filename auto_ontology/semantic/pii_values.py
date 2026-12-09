@@ -56,24 +56,30 @@ class PiiWithholdingResult:
     columns_cleared: int = 0
     vectors_deleted: int = 0
     vectors_reembedded: int = 0
+    incomplete_databases: tuple[str, ...] = ()
 
 
 def withhold_pii_column_values(
     column_ids: list[str] | None = None,
+    *,
+    database_name: str | None = None,
 ) -> PiiWithholdingResult:
     """Clear the values of PII-tagged columns from the catalog and the semantic VDB.
 
-    Every tagged column, or only those among *column_ids*. The catalog is
-    cleared first, so a re-embed reads no values back from it.
+    The optional IDs and source database narrow both catalog and vector work.
+    Clear the catalog first so a re-embed reads no values back from it.
     """
-    columns_cleared = clear_values_of_pii_columns(column_ids)
+    columns_cleared = clear_values_of_pii_columns(
+        column_ids, database_name=database_name
+    )
 
     stale_by_table: dict[tuple[str, str], set[str]] = defaultdict(set)
     attributes_by_database: dict[str, list[dict]] = defaultdict(list)
-    for row in fetch_attributes_of_pii_columns(column_ids):
+    for row in fetch_attributes_of_pii_columns(column_ids, database_name=database_name):
         attributes_by_database[row["database_name"]].append(row)
 
     vectors_deleted = 0
+    incomplete_databases = []
     for database_name, rows in attributes_by_database.items():
         try:
             vdb = get_semantic_vdb()
@@ -89,13 +95,19 @@ def withhold_pii_column_values(
                         row["attribute_id"]
                     )
         except Exception:
+            incomplete_databases.append(database_name)
             # Still found by the next pass: the vectors are what it checks.
             logger.warning(
                 "Could not clear PII vectors for %s", database_name, exc_info=True
             )
 
     vectors_reembedded = _reembed(stale_by_table)
-    result = PiiWithholdingResult(columns_cleared, vectors_deleted, vectors_reembedded)
+    result = PiiWithholdingResult(
+        columns_cleared,
+        vectors_deleted,
+        vectors_reembedded,
+        tuple(sorted(incomplete_databases)),
+    )
     if columns_cleared or vectors_deleted:
         logger.info(
             "Withheld PII values: %d column(s) cleared, %d vector(s) deleted, "
@@ -113,7 +125,17 @@ def _reembed(stale_by_table: dict[tuple[str, str], set[str]]) -> int:
     written = 0
     for (database_name, table_id), attribute_ids in stale_by_table.items():
         if database_name not in embedders:
-            embedders[database_name] = build_semantic_embedder(database_name)
+            try:
+                embedders[database_name] = build_semantic_embedder(database_name)
+            except Exception:
+                # The stale vectors were already deleted. An optional search
+                # rebuild must not discard that result or prevent other rebuilds.
+                logger.warning(
+                    "Could not initialize the semantic embedder for %s",
+                    database_name,
+                    exc_info=True,
+                )
+                embedders[database_name] = None
         embedder = embedders[database_name]
         if embedder is None:
             logger.warning(

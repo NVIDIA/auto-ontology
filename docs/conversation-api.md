@@ -98,8 +98,17 @@ owns it. The web UI manages its own conversation IDs.
 
 ## Trust boundary
 
-Call the Next.js gateway (`APP_URL`, port 3000 in Docker Compose). It resolves
-the user and forwards an internal `x-auto-ontology-user-id` header to FastAPI
-(port 3001). FastAPI trusts that header without verifying it, so keep port 3001
-on a private network. A direct FastAPI request without `conversation_id` stays
-stateless; one with `conversation_id` requires the trusted identity header.
+Call the Next.js gateway (`APP_URL`, port 3000 in Docker Compose). For a
+persistent turn, it checks chat and conversation-write permissions and signs a
+short-lived grant for the user, route and conversation ID. FastAPI verifies
+the grant before reserving the run or loading history. It checks the stored
+owner before reading prior turns. Reconnecting to a live conversation uses a
+fresh grant after the gateway verifies read permission and ownership. Stopping
+a run also requires a fresh grant for that conversation and write permission.
+
+Keep port 3001 private. Configure the same `AUTH_SECRET` (at least 32 bytes)
+on the gateway and backend before routing persistent chat traffic to an
+updated deployment. Drain older backend replicas and switch the gateway and
+backend together when enabling saved conversations. Direct stateless network
+chat remains available under the configured data source's authentication rules. Clients using saved history
+should call the public gateway with their session or API token.

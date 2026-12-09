@@ -46,12 +46,15 @@ services:
         WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology
+    volumes:
+      - connection_uploads:${FILE_CONNECTIONS_DIR:-/data/connections}/.uploads
     restart: unless-stopped
     ports:
       - "3001:3001"
     env_file:
       - .env
     environment:
+      FILE_CONNECTIONS_DIR: ${FILE_CONNECTIONS_DIR:-/data/connections}
       POSTGRES_HOST: postgres
       # In-network port; POSTGRES_PORT in .env is the host-side mapping.
       POSTGRES_PORT: "5432"
@@ -80,6 +83,8 @@ services:
         WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-ingestion-service
+    volumes:
+      - connection_uploads:${FILE_CONNECTIONS_DIR:-/data/connections}/.uploads:ro
     restart: unless-stopped
     command: ["ingestion_service"]
     ports:
@@ -101,6 +106,7 @@ services:
     env_file:
       - .env
     environment:
+      FILE_CONNECTIONS_DIR: ${FILE_CONNECTIONS_DIR:-/data/connections}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
     depends_on:
@@ -125,6 +131,11 @@ services:
         WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-migrate
+    # Docker initializes an empty named volume from the image directory's
+    # UID/GID and mode. Do this at the baked-in path before API and ingestion
+    # start, even if their FILE_CONNECTIONS_DIR points elsewhere.
+    volumes:
+      - connection_uploads:/data/connections/.uploads:ro
     env_file:
       - .env
     environment:
@@ -187,5 +198,6 @@ services:
         condition: service_completed_successfully
 
 volumes:
+  connection_uploads:
   postgres_data:
   pgadmin_data:

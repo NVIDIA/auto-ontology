@@ -59,6 +59,12 @@ embedEndpoint: ""
 embedModel: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
+# Shared ReadWriteMany PVC for uploaded databases. Requires hard links and
+# cross-node flock on both files and directories (see docs/connections.md).
+connectionUploads:
+  # Shared file root in both API and ingestion containers.
+  directory: /data/connections
+  existingClaim: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
 vaultAddr: ""
 vaultNamespace: ""
@@ -134,7 +140,7 @@ backend:
   # wait-for-catalog-schema init container blocks until public.alembic_version
   # matches it, so new Pods never serve against a schema the migration Job has
   # not finished applying. Bump this with the migration, in the same commit.
-  alembicRevision: a9e4c7d2b815
+  alembicRevision: d07028e6e95d
   # The images' published paths, not where the release pushes them. Releases
   # are staged in nvcr.io/nvstaging/gsf and NGC Catalog publishing copies this
   # chart to nvidia unmodified, so it has to name the registry customers

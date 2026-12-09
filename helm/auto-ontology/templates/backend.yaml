@@ -40,12 +40,25 @@ spec:
       {{- end }}
     spec:
       {{- include "auto-ontology.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.connectionUploads.existingClaim }}
+      securityContext:
+        fsGroup: 1000
+      volumes:
+        - name: connection-uploads
+          persistentVolumeClaim:
+            claimName: {{ . | quote }}
+      {{- end }}
       initContainers:
         {{- include "auto-ontology.waitForDeps" . | nindent 8 }}
         {{- include "auto-ontology.waitForCatalogSchema" . | nindent 8 }}
         {{- include "auto-ontology.waitForFrontendColumns" . | nindent 8 }}
       containers:
         - name: backend
+          {{- with .Values.connectionUploads.existingClaim }}
+          volumeMounts:
+            - name: connection-uploads
+              mountPath: {{ printf "%s/.uploads" (trimSuffix "/" (include "auto-ontology.connectionFilesDir" $)) | quote }}
+          {{- end }}
           image: "{{ include "auto-ontology.image" .Values.backend.image }}"
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           args: ["server"]
@@ -56,6 +69,10 @@ spec:
             - secretRef:
                 name: {{ include "auto-ontology.secretName" . }}
           env:
+            - name: FILE_CONNECTIONS_DIR
+              value: {{ include "auto-ontology.connectionFilesDir" . | quote }}
+            - name: DATABASE_UPLOADS_ENABLED
+              value: {{ .Values.connectionUploads.existingClaim | empty | not | quote }}
             - name: PORT
               value: "3001"
             # App version, logged at startup. Sourced from the Helm chart version.

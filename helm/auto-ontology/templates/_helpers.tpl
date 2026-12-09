@@ -17,6 +17,14 @@ SPDX-License-Identifier: Apache-2.0
 {{- end -}}
 {{- end -}}
 
+{{- define "auto-ontology.connectionFilesDir" -}}
+{{- $dir := default "/data/connections" .Values.connectionUploads.directory -}}
+{{- if not (isAbs $dir) -}}
+{{- fail "connectionUploads.directory must be an absolute path" -}}
+{{- end -}}
+{{- clean $dir -}}
+{{- end -}}
+
 {{- define "auto-ontology.labels" -}}
 app.kubernetes.io/name: {{ include "auto-ontology.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}

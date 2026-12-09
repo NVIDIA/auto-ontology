@@ -58,12 +58,14 @@ def get_schemas(database_name: str | None = None) -> dict:
     SQLite DBs all using ``main``) that would otherwise merge/overwrite
     each other in the assembled ``all_schemas`` map.
     """
-    if database_name is None:
-        schemas_ids = fetch_all_schema_ids()
-        return get_schemas_by_ids(schemas_ids)
-
-    scoped_ids = fetch_schema_ids_for_database(database_name)
-    return get_schemas_by_ids(scoped_ids)
+    schema_ids = (
+        fetch_all_schema_ids()
+        if database_name is None
+        else fetch_schema_ids_for_database(database_name)
+    )
+    # The loader treats an empty list as every schema. An empty result here
+    # means the requested catalog has no published tables.
+    return get_schemas_by_ids(schema_ids) if schema_ids else {}
 
 
 def validate_sql(sql: str, dialects: list[str], schemas: dict) -> Any:

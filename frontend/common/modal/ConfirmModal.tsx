@@ -21,6 +21,8 @@ export type ConfirmModalProps = {
 	onConfirm: () => void | Promise<void>;
 	onCancel: () => void;
 	confirming?: boolean;
+	confirmDisabled?: boolean;
+	dismissible?: boolean;
 	error?: string | null;
 	tone?: Tone;
 	/** Overrides the default trash icon shown in the header and confirm button. */
@@ -37,6 +39,8 @@ export const ConfirmModal = ({
 	onConfirm,
 	onCancel,
 	confirming = false,
+	confirmDisabled = false,
+	dismissible = false,
 	error = null,
 	tone = 'danger',
 	icon = IconName.Trash,
@@ -51,7 +55,12 @@ export const ConfirmModal = ({
 	const showTrash = tone === 'danger';
 
 	return (
-		<Modal open={open} onClose={onCancel} className={className}>
+		<Modal
+			open={open}
+			dismissible={dismissible && !confirming}
+			onClose={onCancel}
+			className={className}
+		>
 			<div className="flex items-center gap-2 rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				{showTrash && (
 					<Icon name={icon} className="h-6 w-6 shrink-0 text-heading" aria-hidden />
@@ -93,6 +102,7 @@ export const ConfirmModal = ({
 						void onConfirm();
 					}}
 					loading={confirming}
+					disabled={confirmDisabled || confirming}
 					theme={tone === 'danger' ? ButtonTheme.DangerOutline : ButtonTheme.Primary}
 					size={Size.REGULAR}
 				>

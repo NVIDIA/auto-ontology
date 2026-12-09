@@ -4,6 +4,9 @@
 
 'use client';
 
+import { UploadCleanupChoice } from './UploadedDatabaseFiles';
+import { describeCleanup, isUploadedPath, uploadVersion } from '@/lib/database-uploads';
+
 import { type ReactNode, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
@@ -25,6 +28,8 @@ import {
 	patchConnectionList,
 } from '@/lib/queries/connections';
 import type { Connection } from '@/types/connection';
+
+type RemovalStage = 'confirm' | 'status' | 'cleanup' | 'review-file';
 
 export type ConnectionsViewProps = {
 	/** Read-only CONNECTION_STRINGS list, shown above the UI-managed connections. */
@@ -50,18 +55,23 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 
 	const [connectionModalOpen, setConnectionModalOpen] = useState(false);
 	const [editingConnection, setEditingConnection] = useState<Connection | null>(null);
-	const [deletingConnection, setDeletingConnection] = useState<string | null>(null);
+	const [deletingConnection, setDeletingConnection] = useState<Connection | null>(null);
+	const [removeUpload, setRemoveUpload] = useState(false);
+	const [removalStage, setRemovalStage] = useState<RemovalStage>('confirm');
+	const [cleanupMessage, setCleanupMessage] = useState('');
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [ssoFederationPending, setSsoFederationPending] = useState<string | null>(null);
 	const [ssoError, setSsoError] = useState<string | null>(null);
 
 	const handleCreateConnection = () => {
+		setCleanupMessage('');
 		setEditingConnection(null);
 		setConnectionModalOpen(true);
 	};
 
 	const handleEditConnection = (connection: Connection) => {
+		setCleanupMessage('');
 		setEditingConnection(connection);
 		setConnectionModalOpen(true);
 	};
@@ -107,8 +117,13 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 	};
 
 	const handleDeleteRequest = (databaseName: string) => {
+		setCleanupMessage('');
 		setDeleteError(null);
-		setDeletingConnection(databaseName);
+		setRemoveUpload(false);
+		setRemovalStage('confirm');
+		setDeletingConnection(
+			connections.find((row) => row.database_name === databaseName) ?? null,
+		);
 	};
 
 	const handleDeleteClose = () => {
@@ -117,22 +132,109 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		setDeleteError(null);
 	};
 
+	const settings = deletingConnection?.connection;
+	const uploadPath =
+		settings && 'file_path' in settings && isUploadedPath(settings.file_path)
+			? settings.file_path
+			: null;
+
+	const name = deletingConnection?.database_name ?? '';
+	const prompt = {
+		confirm: {
+			title: 'Remove Connection',
+			message: `Remove ${name}? The connection is removed immediately and its ingested data is cleaned up in the background. This action cannot be undone.`,
+			confirm: removeUpload ? 'Remove connection and file' : 'Remove',
+			cancel: 'Cancel',
+		},
+		status: {
+			title: 'Check removal status',
+			message: `Check whether the name ${name} is still in use.`,
+			confirm: 'Check removal status',
+			cancel: 'Close',
+		},
+		cleanup: {
+			title: 'Connection removed',
+			message: 'The connection has been removed.',
+			confirm: removeUpload ? 'Retry cleanup' : 'Close',
+			cancel: 'Close',
+		},
+		'review-file': {
+			title: 'Review retained file',
+			message: `No active connection uses the name ${name}. The status check could not confirm who removed the connection. Review the retained file (version ${uploadPath && uploadVersion(uploadPath)}) before deleting it.`,
+			confirm: 'Delete retained file',
+			cancel: 'Keep file',
+		},
+	}[removalStage];
+
 	const handleDeleteConfirm = async () => {
-		if (deletingConnection == null) return;
+		if (!deletingConnection || deleting) return;
 		setDeleting(true);
 		setDeleteError(null);
-		const res = await connectionsApi.delete(deletingConnection);
-		setDeleting(false);
-
-		if (res.error) {
-			setDeleteError(res.message ?? 'Failed to delete connection.');
-			return;
+		try {
+			if (removalStage === 'confirm' || removalStage === 'status') {
+				const checkRemoval = removalStage === 'status';
+				const version = deletingConnection.removal_version;
+				if (!version) {
+					setDeletingConnection(null);
+					void invalidateConnectionList(queryClient);
+					setCleanupMessage(
+						'A connection version is required. Refresh the list and confirm the current connection.',
+					);
+					return;
+				}
+				const res = checkRemoval
+					? await connectionsApi.removalStatus(name)
+					: await connectionsApi.delete(name, version);
+				if (checkRemoval) void invalidateConnectionList(queryClient);
+				if (res.error) {
+					if (!checkRemoval && res.status === 412) {
+						setDeletingConnection(null);
+						void invalidateConnectionList(queryClient);
+						setCleanupMessage(
+							res.message ?? 'The connection changed. Review it before removing it.',
+						);
+						return;
+					}
+					setRemovalStage('status');
+					setDeleteError(res.message ?? 'Failed to delete connection.');
+					return;
+				}
+				const vaultNotice = res.data.credential_cleanup_pending
+					? ' Vault credential cleanup is pending. Keep Vault deletion access enabled until cleanup finishes.'
+					: '';
+				if (checkRemoval) {
+					setCleanupMessage(`No active connection uses the name ${name}.${vaultNotice}`);
+					if (removeUpload && uploadPath) {
+						setRemoveUpload(false);
+						setRemovalStage('review-file');
+					} else {
+						setDeletingConnection(null);
+					}
+					return;
+				}
+				if (vaultNotice) setCleanupMessage(`Removed ${name}.${vaultNotice}`);
+				setRemovalStage('cleanup');
+				await patchConnections((prev) => prev.filter((c) => c.database_name !== name));
+			}
+			if (removeUpload && uploadPath) {
+				const res = await connectionsApi.cleanupUploads([uploadPath]);
+				if (res.error) {
+					setDeleteError(
+						res.message ?? 'Could not clean up uploaded files. Please retry.',
+					);
+					return;
+				}
+				const message = describeCleanup(res);
+				if (res.failed.length) {
+					setDeleteError(message);
+					return;
+				}
+				setCleanupMessage((previous) => [previous, message].filter(Boolean).join(' '));
+			}
+			setDeletingConnection(null);
+		} finally {
+			setDeleting(false);
 		}
-
-		await patchConnections((prev) =>
-			prev.filter((c) => c.database_name !== deletingConnection),
-		);
-		setDeletingConnection(null);
 	};
 
 	const header = (
@@ -145,8 +247,7 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		</>
 	);
 
-	// CONNECTION_STRINGS is what the app reads while it is set, so connections
-	// made here would not be used: only the connection strings are offered.
+	// Settings displays deployment-managed connections read-only.
 	if (envSection) {
 		return header;
 	}
@@ -225,19 +326,27 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 				)}
 
 				<ConfirmModal
+					dismissible
 					open={deletingConnection !== null}
-					title="Remove Connection"
+					title={prompt.title}
 					message={
 						deletingConnection ? (
 							<>
-								Are you sure you want to remove{' '}
-								<strong>{deletingConnection}</strong>? The connection goes away
-								immediately; its ingested data is cleaned up in the background. This
-								action cannot be undone.
+								{prompt.message}
+								{uploadPath && removalStage !== 'status' && (
+									<UploadCleanupChoice
+										paths={[uploadPath]}
+										remove={removeUpload}
+										onChange={setRemoveUpload}
+										disabled={deleting}
+									/>
+								)}
 							</>
 						) : null
 					}
-					confirmLabel="Remove"
+					cancelLabel={prompt.cancel}
+					confirmLabel={prompt.confirm}
+					confirmDisabled={removalStage === 'review-file' && !removeUpload}
 					onConfirm={handleDeleteConfirm}
 					onCancel={handleDeleteClose}
 					confirming={deleting}
@@ -250,6 +359,14 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 					connection={editingConnection}
 					onConfirm={handleConnectionModalConfirm}
 					onCancel={handleConnectionModalClose}
+					onCleanup={setCleanupMessage}
+				/>
+
+				<Toast
+					open={Boolean(cleanupMessage)}
+					message={cleanupMessage}
+					variant={ToastVariant.Info}
+					onClose={() => setCleanupMessage('')}
 				/>
 
 				<Toast

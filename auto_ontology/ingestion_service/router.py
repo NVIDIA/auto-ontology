@@ -8,8 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from auto_ontology.connectors.registry import environment_file_revision
+from auto_ontology.dal.connections import current_file_revision
+from auto_ontology.infra import file_ingest_grant
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
     get_last_successful_run,
@@ -27,6 +31,8 @@ from auto_ontology.server.responses import (
 )
 
 router = APIRouter()
+
+_CLEANUP_RESPONSES = {409: {"description": "Cleanup is busy. Retry the request."}}
 
 
 @router.get(
@@ -71,21 +77,67 @@ async def liveness() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.post("/ingest", status_code=202, response_model=StatusResponse)
-async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str, str]:
+@router.post(
+    "/ingest",
+    status_code=202,
+    response_model=StatusResponse,
+    responses={
+        403: {
+            "description": "Managed file notifications require a grant for the configured source."
+        }
+    },
+)
+def ingest_connection(
+    request: Request, connection: dict[str, Any] = Body(...)
+) -> dict[str, str]:
     """Trigger a non-blocking ingest for a single connection."""
-    trigger_ingest(connection)
+    name = str(connection.get("database") or "").strip()
+    try:
+        authorized = file_ingest_grant.granted_revision(
+            name, request.headers.get(file_ingest_grant.HEADER)
+        )
+    except ValueError as exc:
+        raise HTTPException(403, "Invalid file ingestion grant.") from exc
+    expected = current_file_revision(name) or environment_file_revision(name)
+    if authorized != expected:
+        raise HTTPException(403, "A grant for the configured file source is required.")
+    trigger_ingest(connection, file_revision=authorized)
     return {"status": "accepted"}
 
 
-@router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
-async def ingest_delete(database_name: str) -> dict[str, str]:
+@router.post(
+    "/ingest/delete",
+    status_code=202,
+    response_model=StatusResponse,
+    responses=_CLEANUP_RESPONSES,
+)
+def ingest_delete(
+    database_name: str = Query(min_length=1, pattern=r"\S"),
+    only_if_detached: bool = False,
+) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
-    ``database_name`` is required: this endpoint always targets one database.
+    Active managed file settings and their snapshots are preserved. Settings
+    requests a detached-only reset after recording the removal in the catalog.
     """
-    trigger_delete_ingest(database_name)
+    try:
+        trigger_delete_ingest(database_name, only_if_detached=only_if_detached)
+    except ConnectionWorkBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "accepted"}
+
+
+@router.post(
+    "/ingest/cleanup-detached",
+    status_code=202,
+    response_model=StatusResponse,
+    responses=_CLEANUP_RESPONSES,
+)
+def cleanup_detached_connection(
+    database_name: str = Query(min_length=1, pattern=r"\S"),
+) -> dict[str, str]:
+    """Finish a recorded Settings removal, preserving any active replacement."""
+    return ingest_delete(database_name, only_if_detached=True)
 
 
 @router.post("/semantic/reset", status_code=202, response_model=StatusResponse)

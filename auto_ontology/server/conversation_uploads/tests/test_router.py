@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auto_ontology.dal.conversation_uploads import DeletedUpload
+from auto_ontology.infra.connection_work import ConnectionWorkBusy
 from auto_ontology.server import owners
 from auto_ontology.server.conversation_uploads import router as uploads_router
 from auto_ontology.server.conversation_uploads import service
@@ -114,6 +115,7 @@ def test_a_file_over_the_limit_is_refused_before_parsing(
         (service.InvalidUploadError("not JSON"), 422),
         (service.ConversationExistsError("scope", "c1"), 409),
         (service.UploadInProgressError("scope", "c1"), 409),
+        (ConnectionWorkBusy("Connection removal pending. Retry after cleanup."), 409),
         (service.IngestFailedError({"error": "embedding failed"}), 502),
     ],
 )

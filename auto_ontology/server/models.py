@@ -1238,15 +1238,22 @@ class ExplorationRelatedNodes(ApiModel):
 
 
 class PublicConnection(ApiModel):
-    """A UI-managed connection with its credentials stripped.
-
-    ``connection`` is absent from the delete response, which echoes only the
-    database name it tore down; the list and create reads carry the full
-    credential-free config.
-    """
+    """A UI-managed connection with its credentials stripped."""
 
     database_name: str
     connection: dict[str, Any] | None = None
+
+    removal_version: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Opaque version for a conditional deletion from the signed connection list.",
+    )
+
+
+class RemovedConnection(PublicConnection):
+    """A detached connection and whether it has a remaining Vault erasure obligation."""
+
+    credential_cleanup_pending: bool
 
 
 class SsoFederationState(ApiModel):

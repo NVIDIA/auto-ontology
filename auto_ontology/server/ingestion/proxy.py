@@ -4,8 +4,7 @@
 
 """HTTP client for the ingestion service API.
 
-Lightweight on purpose: it only depends on ``httpx`` so the server can trigger
-ingest over HTTP without importing ``auto_ontology.ingestion_service.ingest``
+The server triggers ingestion over HTTP without loading the worker.
 """
 
 from __future__ import annotations
@@ -15,6 +14,10 @@ import os
 from typing import Any
 
 import httpx
+
+from auto_ontology.connectors.file_database import is_file_database
+from auto_ontology.dal.connections import current_file_revision
+from auto_ontology.infra import file_ingest_grant
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +37,27 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     """Ask the ingestion service to ingest a connection (best-effort)."""
     url = f"{_base_url()}/ingest"
     try:
-        httpx.post(url, json=connection, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        if is_file_database(connection.get("type")):
+            from auto_ontology.connectors.registry import environment_file_revision
+
+            name = str(connection.get("database") or "")
+            revision = current_file_revision(name) or environment_file_revision(name)
+            if not revision:
+                raise ValueError("No configured file source for the ingestion request.")
+            httpx.post(
+                url,
+                json={"database": name, "type": connection["type"]},
+                headers={
+                    file_ingest_grant.HEADER: file_ingest_grant.issue_grant(
+                        name, revision
+                    )
+                },
+                timeout=_REQUEST_TIMEOUT,
+            ).raise_for_status()
+        else:
+            httpx.post(
+                url, json=connection, timeout=_REQUEST_TIMEOUT
+            ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger ingest via %s", url)
 
@@ -102,13 +125,19 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
 
 
 def trigger_reset(database_name: str) -> None:
-    """Ask the ingestion service to reset a database's data (best-effort)."""
-    url = f"{_base_url()}/ingest/delete"
+    """Notify ingestion about a detached connection without resetting by name."""
+    # Older workers ignore unknown query parameters on /ingest/delete. A
+    # separate path lets them decline safely while the catalog retains the job.
+    url = f"{_base_url()}/ingest/cleanup-detached"
     try:
-        httpx.post(
-            url,
-            params={"database_name": database_name},
-            timeout=_REQUEST_TIMEOUT,
-        ).raise_for_status()
+        response = httpx.post(
+            url, params={"database_name": database_name}, timeout=_REQUEST_TIMEOUT
+        )
+        if response.status_code == 404:
+            logger.info(
+                "Detached cleanup endpoint unavailable; leaving the removal for the scheduler"
+            )
+            return
+        response.raise_for_status()
     except Exception:
         logger.exception("Failed to trigger reset via %s", url)
