@@ -1049,7 +1049,12 @@ def test_no_other_connector_adds_ingest_scope_terms() -> None:
         assert terms == [], connector_class.__name__
 
 
-def test_statements_share_pooled_connections(driver: SimpleNamespace) -> None:
+def test_statements_share_pooled_connections(
+    driver: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A stopped clock keeps each capped call at the full 5000 ms budget; on a
+    # live one, a pause of over a millisecond would make it 4999.
+    monkeypatch.setattr("auto_ontology.connectors.oracle.time.monotonic", lambda: 100.0)
     driver.reuse = True
     database = OracleDatabase(_CONNECTION_STRING)
 
