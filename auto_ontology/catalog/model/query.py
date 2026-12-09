@@ -20,6 +20,8 @@ class Query:
         self.id = id
         self.tables: list = []
         self.tables_ids: list[str] = []
+        # Physical tables the SQL names that the catalog does not have.
+        self.unresolved_tables: list[str] = []
         self.edges: list = []
         self.ast_node_count: int = 0
         self.join_count: int = 0

@@ -1,8 +1,9 @@
 {
   "attributes": {
+    "SemanticFkEvidence": "class(object)",
     "column_participates_in_semantic_fk": "(col_id: 'str') -> 'bool'",
     "delete_column_attributes": "(column_id: 'str', attribute_ids: 'list[str]') -> 'list[str]'",
-    "demote_extension_key": "(column_id: 'str', attribute_ids: 'list[str]', parent_attribute_id: 'str') -> 'list[str]'",
+    "demote_extension_key": "(column_id: 'str', attribute_ids: 'list[str]', parent_attribute_id: 'str', *, rationale: 'str | None' = None) -> 'list[str]'",
     "fetch_attr_column_contexts": "(attr_ids: 'list[str]', *, database_name: 'str | None') -> 'dict[str, dict]'",
     "fetch_attr_sample_values": "(attr_ids: 'list[str]') -> 'dict[str, list[str]]'",
     "fetch_attributes_to_describe": "(database_name: 'str') -> 'list[dict[str, Any]]'",
@@ -20,9 +21,9 @@
     "find_kept_table_bridges": "(table_ids: 'list[str]', allowed_table_ids: 'set[str] | None' = None, max_bridge_tables: 'int' = 5) -> 'tuple[list[dict], list[list[dict]], int]'",
     "find_shared_hub_bridge": "(col_a_id: 'str', col_b_id: 'str') -> 'dict'",
     "find_table_bridge": "(table_a_id: 'str', table_b_id: 'str', allowed_table_ids: 'set[str] | None' = None) -> 'tuple[list[dict], list[dict]]'",
-    "find_unlinked_fk_columns": "(database_name: 'str | None' = None) -> 'list[dict[str, Any]]'",
+    "find_unlinked_fk_columns": "(database_name: 'str | None' = None, *, excluded_table_ids: 'frozenset[str]' = frozenset()) -> 'list[dict[str, Any]]'",
     "merge_column_attribute": "(*, term_name: 'str', table_id: 'str', source_column: 'str', attr_name: 'str', datatype: 'str', description: 'str | None' = None) -> 'str | None'",
-    "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str') -> 'bool'",
+    "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str', evidence: 'SemanticFkEvidence | None' = None) -> 'bool'",
     "not_useful_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
     "set_semantic_fk_join_defaults": "(edges: 'list[tuple[str, str]]', enabled: 'set[tuple[str, str]]') -> 'None'",
     "store_attribute_descriptions": "(descriptions: 'dict[str, str]') -> 'int'",
@@ -204,6 +205,19 @@
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"
+  },
+  "sql_attribute_reviews": {
+    "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "expression_hash": "(sql: str) -> str",
+    "incompatible_review": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "incompatible_reviewed_sql": "(database_name: str, sql: str) -> list[str]",
+    "lock_review_target": "(attr_id: str) -> dict[str, typing.Any] | None",
+    "mark_incompatible_reviews": "(database_name: str) -> list[str]",
+    "mark_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
+    "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]) -> None",
+    "review_sources": "(attr_id: str, expression: str) -> list[tuple[str, str | None]]",
+    "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },
   "sql_attributes": {
     "SqlAttributeExpressionConflict": "class(Exception)",

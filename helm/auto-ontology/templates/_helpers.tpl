@@ -150,6 +150,43 @@ Runs after auto-ontology.waitForDeps, so Postgres is reachable.
 {{- end -}}
 
 {{/*
+Init container that blocks until the Prisma columns the backend writes to in the
+`frontend` schema exist. The backend's chat persistence (server/chat/conversation_dal.py)
+inserts into and updates Prisma-owned tables, and the frontend migrate Job runs in
+parallel with the backend rollout. Gating on a table's existence is satisfied before
+`prisma db push` adds a new column, so this checks information_schema.columns for
+every column the backend's writes name that was added after the table itself.
+Add a pair to `$columns` whenever such a write starts naming a new Prisma column.
+Runs after auto-ontology.waitForDeps, so Postgres is reachable.
+*/}}
+{{- define "auto-ontology.waitForFrontendColumns" -}}
+{{- $columns := list "messages.target_db" "conversation_analytics.target_db" -}}
+{{- $pairs := list -}}
+{{- range $columns -}}
+{{- $parts := splitList "." . -}}
+{{- $pairs = append $pairs (printf "('%s','%s')" (index $parts 0) (index $parts 1)) -}}
+{{- end -}}
+- name: wait-for-frontend-columns
+  image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+  imagePullPolicy: {{ .Values.imagePullPolicy }}
+  envFrom:
+    - secretRef:
+        name: {{ include "auto-ontology.secretName" . }}
+  command:
+    - sh
+    - -c
+    - |
+      until PGPASSWORD="$POSTGRES_PASSWORD" psql -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" \
+        -U "$POSTGRES_USER" -d "$POSTGRES_DATABASE" -tAc \
+        "SELECT count(*) FROM information_schema.columns WHERE table_schema='frontend' AND (table_name, column_name) IN ({{ join "," $pairs }})" \
+        2>/dev/null | grep -qx {{ len $columns }}; do
+        echo "waiting for prisma columns ({{ join ", " $columns }})..."
+        sleep 2
+      done
+  {{- include "auto-ontology.initResources" . | nindent 2 }}
+{{- end -}}
+
+{{/*
 Tiny resource bounds for the busybox wait-* init containers. Without an explicit
 limit, some namespace LimitRanges inject a large default limits.cpu, which
 (because pod quota counts max(initContainers, sum(containers))) can make every

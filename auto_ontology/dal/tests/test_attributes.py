@@ -1489,11 +1489,27 @@ def test_demoting_an_extension_key_points_it_at_the_parent(world) -> None:
     parent = world.attributes["customers-id"]
 
     assert a.demote_extension_key(
-        world.columns["dim_customer.id"], [child], parent
+        world.columns["dim_customer.id"], [child], parent, rationale="same entity"
     ) == [child]
 
     assert not _attribute_exists(child)
     assert _semantic_fk_targets(world.columns["dim_customer.id"]) == {parent}
+    edge = store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.rationale,
+            s.column__semantic_fk.c.containment,
+            s.column__semantic_fk.c.join_verified,
+        ).where(s.column__semantic_fk.c.column_id == world.columns["dim_customer.id"])
+    )
+    assert [dict(row) for row in edge] == [
+        {
+            "method": "extension_key",
+            "rationale": "same entity",
+            "containment": None,
+            "join_verified": None,
+        }
+    ]
 
 
 def test_demoting_writes_no_edge_when_nothing_is_deleted(world) -> None:
@@ -1519,7 +1535,7 @@ def test_a_refused_edge_rolls_the_demotion_back(world, monkeypatch) -> None:
     _keyed_table(world, "customers")
     _keyed_table(world, "dim_customer")
     child = world.attributes["dim_customer-id"]
-    monkeypatch.setattr(a, "merge_semantic_fk", lambda column_id, attr_id: False)
+    monkeypatch.setattr(a, "merge_semantic_fk", lambda *args: False)
 
     with pytest.raises(ValueError):
         a.demote_extension_key(
@@ -1679,6 +1695,64 @@ def test_merge_semantic_fk_is_idempotent(world) -> None:
         )
     )
     assert len(rows) == 1
+
+
+def test_merge_semantic_fk_stores_evidence_with_a_new_edge_only(world) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    column = world.columns["orders.customer_id"]
+
+    a.merge_semantic_fk(
+        column,
+        attr,
+        a.SemanticFkEvidence(
+            method="value_confirmed",
+            containment=0.95,
+            vector_distance=0.3,
+            join_verified=True,
+            rationale="named after the key",
+        ),
+    )
+    a.merge_semantic_fk(column, attr, a.SemanticFkEvidence(method="llm_pick"))
+
+    rows = store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.containment,
+            s.column__semantic_fk.c.vector_distance,
+            s.column__semantic_fk.c.join_verified,
+            s.column__semantic_fk.c.rationale,
+        ).where(s.column__semantic_fk.c.attribute_id == attr)
+    )
+    assert rows == [
+        {
+            "method": "value_confirmed",
+            "containment": 0.95,
+            "vector_distance": 0.3,
+            "join_verified": True,
+            "rationale": "named after the key",
+        }
+    ]
+
+
+def test_merge_semantic_fk_without_evidence_leaves_it_null(world) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+
+    a.merge_semantic_fk(world.columns["orders.customer_id"], attr)
+
+    rows = store().query_read(
+        select(s.column__semantic_fk.c.method, s.column__semantic_fk.c.rationale).where(
+            s.column__semantic_fk.c.attribute_id == attr
+        )
+    )
+    assert rows == [{"method": None, "rationale": None}]
 
 
 def test_merge_semantic_fk_refuses_a_cross_database_edge(world) -> None:

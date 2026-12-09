@@ -323,9 +323,14 @@ def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
                 break
     hits = [{"id": h["id"], "label": h["label"], "name": h.get("name")} for h in raw]
     extra = expand_info([{"id": h["id"], "label": h["label"]} for h in hits])
+    enriched: list[dict] = []
     for hit in hits:
-        hit.update(extra.get(hit["id"]) or extra.get(str(hit["id"])) or {})
-    return hits
+        fields = extra.get(hit["id"]) or extra.get(str(hit["id"]))
+        if hit["label"] == LABEL_SQL_ATTRIBUTE and not fields:
+            continue
+        hit.update(fields or {})
+        enriched.append(hit)
+    return enriched
 
 
 def _merge_hits(*searches: list[dict]) -> list[dict]:

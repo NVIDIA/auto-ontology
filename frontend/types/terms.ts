@@ -106,6 +106,7 @@ export type SqlAttribute = {
 	zones?: TermZone[];
 	tags?: TagChip[];
 	certified: boolean;
+	review_status?: 'pending' | 'untracked' | 'current' | 'incompatible' | null;
 	/** A user id or a group id. Null when the attribute is unassigned. */
 	owner_id?: string | null;
 } & GlossaryActivity;

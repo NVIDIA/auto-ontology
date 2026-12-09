@@ -16,6 +16,7 @@ from typing import Any, Dict
 
 from langchain_core.messages import AIMessage
 
+from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
 from auto_ontology.retrieval.text_to_sql.models import SQLGenerationModel
 from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
@@ -111,6 +112,7 @@ class ReactSQLAgent(BaseAgent):
             evidence=state.get("evidence") or "",
             prediction_llm=state.get("llm"),
             custom_prompts=state.get("custom_prompts") or "",
+            incompatible_reviewed_sql=incompatible_reviewed_sql,
         )
         connector = connector_for(ctx)
         # A connector that charges for queries says so through cost_status.
@@ -161,6 +163,10 @@ class ReactSQLAgent(BaseAgent):
                 "custom_analyses_used": custom_analyses_used(ctx, None, dialect),
             }
             path_state["final_response"] = response
+            if not result.prediction.answered:
+                path_state["target_db"] = None
+            elif result.prediction.database:
+                path_state["target_db"] = result.prediction.database
             return {
                 "decision": "predicted",
                 "messages": list(state.get("messages") or [])
@@ -200,6 +206,7 @@ class ReactSQLAgent(BaseAgent):
             path_state["relevant_tables"] = tables_in_database(
                 path_state["relevant_tables"], ctx.submitted_database
             )
+            path_state["target_db"] = ctx.submitted_database
         path_state["sql_code"] = submission.sql
         analyses_used = custom_analyses_used(ctx, submission.sql, dialect)
         if answer_synthesis_enabled():

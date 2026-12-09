@@ -12,6 +12,7 @@ run BFS over tables while retaining the exact join columns on every edge.
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from dataclasses import asdict, dataclass
 import itertools
 import logging
 from typing import Any
@@ -31,7 +32,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_col_table_contexts
@@ -521,6 +522,8 @@ def column_participates_in_semantic_fk(col_id: str) -> bool:
 
 def find_unlinked_fk_columns(
     database_name: str | None = None,
+    *,
+    excluded_table_ids: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
@@ -535,6 +538,9 @@ def find_unlinked_fk_columns(
     are returned. Multiple databases can be co-resident in the same store, so
     scoping keeps each compile pass' FK-resolution isolated to a single
     database. When omitted, every unlinked FK column is returned.
+
+    Defer columns on excluded tables and columns with any declared FK into
+    an excluded table until those tables have had another chance to compile.
 
     ``fk_target_col_id`` comes from an outer join, so a column with no declared
     foreign key still appears with ``None`` — those are exactly the ones the
@@ -584,6 +590,25 @@ def find_unlinked_fk_columns(
                     s.catalog_database.c.name == database_name
                 )
             )
+        )
+
+    if excluded_table_ids:
+        excluded = any_(
+            literal(sorted(excluded_table_ids), ARRAY(s.catalog_column.c.table_id.type))
+        )
+        declared_fk = s.column__foreign_key.alias("declared_fk_to_excluded_table")
+        target = s.catalog_column.alias("excluded_fk_target")
+        statement = statement.where(
+            ~(s.catalog_column.c.table_id == excluded),
+            ~select(literal(1))
+            .select_from(
+                declared_fk.join(target, declared_fk.c.target_column_id == target.c.id)
+            )
+            .where(
+                declared_fk.c.source_column_id == s.catalog_column.c.id,
+                target.c.table_id == excluded,
+            )
+            .exists(),
         )
 
     return [dict(r) for r in store().query_read(statement)]
@@ -796,19 +821,25 @@ def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[s
 
 
 def demote_extension_key(
-    column_id: str, attribute_ids: list[str], parent_attribute_id: str
+    column_id: str,
+    attribute_ids: list[str],
+    parent_attribute_id: str,
+    *,
+    rationale: str | None = None,
 ) -> list[str]:
     """Make the key *column_id* a foreign key to *parent_attribute_id*.
 
     Deletes the key's *attribute_ids* as :func:`delete_column_attributes`
     does, and in the same transaction points the column at the parent's key
-    attribute with a ``SEMANTIC_FK``. Returns the ids deleted; when none are,
-    no edge is written either. Raises ``ValueError``, deleting nothing, when
-    the edge is refused.
+    attribute with a ``SEMANTIC_FK``, stored as ``extension_key`` with the
+    model's *rationale*. Returns the ids deleted; when none are, no edge is
+    written either. Raises ``ValueError``, deleting nothing, when the edge is
+    refused.
     """
+    evidence = SemanticFkEvidence(method="extension_key", rationale=rationale)
     with write_transaction():
         deleted = delete_column_attributes(column_id, attribute_ids)
-        if deleted and not merge_semantic_fk(column_id, parent_attribute_id):
+        if deleted and not merge_semantic_fk(column_id, parent_attribute_id, evidence):
             raise ValueError(
                 f"{column_id} cannot reference {parent_attribute_id}: "
                 "different databases"
@@ -986,7 +1017,37 @@ def _involves_not_useful_column(src_column_id: str, tgt_attr_id: str) -> bool:
     return bool(store().query_read(statement))
 
 
-def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
+@dataclass(frozen=True)
+class SemanticFkEvidence:
+    """How a SEMANTIC_FK edge was arrived at, stored on the edge.
+
+    ``method`` is one of ``declared`` (a database constraint), ``llm_pick``
+    (the model's pick among vector-search hits, not checked against values),
+    ``value_confirmed`` (a vector-search hit whose key holds the FK's values),
+    ``value_match`` (the model's pick among keys found by values alone),
+    ``meaning_judged`` (the key holds nearly every value in the FK's range, so
+    its values prove nothing, and the model judged names and descriptions
+    alone; ``rationale`` is that judgement's reason) or ``extension_key`` (the
+    model judged the column's table an extension of the target's, and
+    :func:`demote_extension_key` made its key reference the target's).
+    The other fields are whatever that method measured; ``None`` means it
+    measured nothing of that kind. ``join_verified`` is ``True`` when joining
+    the two columns in the warehouse returned a row, and ``None`` when that
+    check did not run; an edge whose join returns nothing is never stored.
+    """
+
+    method: str
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
+
+
+def merge_semantic_fk(
+    src_column_id: str,
+    tgt_attr_id: str,
+    evidence: SemanticFkEvidence | None = None,
+) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
     Refuses — writes nothing, returns ``False`` — when the two belong to
@@ -999,6 +1060,9 @@ def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
     to remember to check first.
 
     Refuses as well when either end is a column flagged ``is_not_useful``.
+
+    *evidence* is stored with a new edge only; an existing edge keeps the
+    evidence it was written with.
     """
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
@@ -1016,7 +1080,11 @@ def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
         return False
     store().query_write(
         insert(s.column__semantic_fk)
-        .values(column_id=src_column_id, attribute_id=tgt_attr_id)
+        .values(
+            column_id=src_column_id,
+            attribute_id=tgt_attr_id,
+            **(asdict(evidence) if evidence else {}),
+        )
         .on_conflict_do_nothing()
     )
     return True
