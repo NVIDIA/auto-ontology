@@ -109,7 +109,7 @@ export const FileUpload = ({
 						? `cursor-default border-link bg-surface-upload ${uploading ? '' : 'opacity-60'}`
 						: isDragOver
 							? 'border-link-hover bg-surface-upload'
-							: 'border-link bg-surface-upload hover:border-link-hover hover:[&_button:enabled]:text-link-hover'
+							: `border-link bg-surface-upload hover:border-link-hover ${value ? '' : 'hover:[&_button:enabled]:text-link-hover'}`
 				} ${className}`}
 			>
 				{value ? (
