@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
@@ -307,7 +307,14 @@ def get_connectors_for_subject_token(
     databricks_names = {
         c.database_name.lower() for c in cached if isinstance(c, DatabricksDatabase)
     }
-    if not target and subject_token is None and not databricks_names:
+    if (
+        not target
+        and subject_token is None
+        and not databricks_names
+        and not any(
+            isinstance(getattr(c, "shared_file", None), SharedFile) for c in cached
+        )
+    ):
         return cached
 
     # Bind the Databricks authority and credentials to one settings read after
@@ -356,7 +363,7 @@ def get_connectors_for_subject_token(
             table_filter=_table_filter(conn),
         )
         if federated:
-            federated_names.add(connector.database_name.casefold())
+            federated_names.add(connector.database_name)
         loaded.append(connector)
 
     if not connections:
@@ -373,16 +380,26 @@ def get_connectors_for_subject_token(
         for conn in connections
         if is_file_database(conn.get("type")) and not conn.get("file_ingest_pending")
     }
-    loaded.extend(
-        c
-        for c in cached
-        if not isinstance(c, DatabricksDatabase)
-        and c.database_name.casefold() not in federated_names
-        and (
-            not isinstance(getattr(c, "file_revision", None), str)
-            or (c.catalog_connection_name, c.file_revision) in saved_files
-        )
-    )
+    # A newly saved source can supersede an operator connector between reads.
+    # Settings names keep their catalog identity; operator aliases are unscoped.
+    operator_reserved = {
+        str(conn["database"]).casefold() for conn in connections if conn.get("database")
+    }
+    for connector in cached:
+        if isinstance(connector, DatabricksDatabase):
+            continue
+        catalog_name = connector.catalog_connection_name
+        if (
+            catalog_name is None
+            and connector.database_name.casefold() in operator_reserved
+        ):
+            continue
+        if catalog_name in federated_names:
+            continue
+        revision = connector.file_revision
+        if isinstance(revision, str) and (catalog_name, revision) not in saved_files:
+            continue
+        loaded.append(connector)
     return loaded
 
 
@@ -550,23 +567,34 @@ def _managed_file_url(url: str) -> bool:
     return url.startswith(("sqlite+file:///", "duckdb+file:///"))
 
 
-def environment_file_revision(database_name: str) -> str | None:
-    """Bind an operator notification to its configured URL without opening the database."""
-    name = database_name.strip().casefold()
-    for url in configured_connection_strings():
+def _operator_file_match(
+    database_name: str, urls: Iterable[str]
+) -> tuple[str, str] | None:
+    """Resolve one configured managed URL by exact name or a unique folded match."""
+    requested = database_name.strip()
+    matches: set[tuple[str, str]] = set()
+    for url in urls:
         if not _managed_file_url(url):
             continue
         try:
-            _, target = managed_file_paths(url, file_connections_dir())
+            _, path = managed_file_paths(url, file_connections_dir())
         except (ValueError, OSError):
             continue
-        if target.stem.casefold() == name:
-            # Catalog sources take precedence over the environment in the registry.
-            from auto_ontology.dal.connections import list_connections
+        if path.stem.casefold() == requested.casefold():
+            matches.add((path.stem, url))
+    exact = {item for item in matches if item[0] == requested}
+    selected = exact or matches
+    return next(iter(selected)) if len(selected) == 1 else None
 
-            if not list_connections():
-                return _environment_revision(url)
-    return None
+
+def environment_file_revision(database_name: str) -> str | None:
+    """Bind an operator notification to its configured URL without opening the database."""
+    selected = _operator_file_match(database_name, configured_connection_strings())
+    if selected is None:
+        return None
+    from auto_ontology.dal.connections import list_connections
+
+    return None if list_connections() else _environment_revision(selected[1])
 
 
 def _environment_revision(url: str) -> str:
@@ -578,13 +606,26 @@ def open_notified_connector(
     database_name: str, file_revision: str | None
 ) -> Iterator[SQLDatabase | None]:
     """Open only sources admitted for this notification. The scheduler owns its own cache."""
-    name = database_name.strip().casefold()
-    for url, schemas, table_filter, saved, catalog_name in _connection_specs():
+    name = database_name.strip()
+    specs = _connection_specs()
+    operator = None
+    if file_revision and file_revision.startswith("env:"):
+        operator = _operator_file_match(
+            name, (s.url for s in specs if s.catalog_name is None)
+        )
+        if not operator or _environment_revision(operator[1]) != file_revision:
+            yield None
+            return
+    for url, schemas, table_filter, saved, catalog_name in specs:
         if _managed_file_url(url):
-            expected = saved if catalog_name is not None else _environment_revision(url)
-            if not file_revision or expected != file_revision:
-                continue
-            if catalog_name is not None and catalog_name.casefold() != name:
+            if catalog_name is None:
+                if not operator or url != operator[1]:
+                    continue
+            elif (
+                not file_revision
+                or saved != file_revision
+                or catalog_name.lower() != name.lower()
+            ):
                 continue
         elif file_revision is not None:
             continue
@@ -596,7 +637,10 @@ def open_notified_connector(
             # The factory logged the failure. Another configured source can still match.
             continue
         with connector:
-            if connector.database_name.strip().casefold() != name:
+            if operator:
+                if connector.database_name != operator[0]:
+                    continue
+            elif connector.database_name.strip().lower() != name.lower():
                 continue
             connector.file_revision = saved
             connector.catalog_connection_name = catalog_name

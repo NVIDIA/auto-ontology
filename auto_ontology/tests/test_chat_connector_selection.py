@@ -266,5 +266,81 @@ def test_target_keeps_saved_network_and_file_with_distinct_catalog_names(
                 None, target_db="Strasse"
             )
         ] == ["Strasse"]
+        network["sso_federation"] = True
+        monkeypatch.setattr(
+            databricks_oauth, "exchange_subject_token", lambda *_: "fixture"
+        )
+        both = registry.get_connectors_for_subject_token("fixture")
+        assert {source.database_name for source in both} == {"Strasse", "Straße"}
     finally:
         registry.invalidate_connectors_cache()
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+@pytest.mark.parametrize("target", [None, "orders"])
+def test_operator_file_rechecked_after_loading_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replaced: bool,
+    target: str | None,
+) -> None:
+    with closing(sqlite3.connect(tmp_path / "orders.sqlite")) as db:
+        db.execute("CREATE TABLE items (quantity INTEGER)")
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("CONNECTION_STRINGS", "sqlite+file:///orders.sqlite")
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(connections, "file_ingestion_revisions", lambda: {})
+    current = (
+        [
+            {
+                "database": "orders",
+                "type": "sqlite",
+                "_file_revision": "new",
+                "file_ingest_pending": True,
+            }
+        ]
+        if replaced
+        else []
+    )
+    settings = Mock(side_effect=[[], current])
+    monkeypatch.setattr(connections, "list_connections", settings)
+    try:
+        selected = registry.get_connectors_for_subject_token(None, target_db=target)
+        assert [c.database_name for c in selected] == ([] if replaced else ["orders"])
+        assert settings.call_count == 2
+    finally:
+        registry.invalidate_connectors_cache()
+
+
+def test_operator_notifications_resolve_exact_or_unique_file_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    urls = ["sqlite+file:///a/Straße.sqlite", "sqlite+file:///b/Strasse.sqlite"]
+    for index, name in enumerate(("Straße", "Strasse")):
+        directory = tmp_path / ("a", "b")[index]
+        directory.mkdir()
+        with closing(sqlite3.connect(directory / f"{name}.sqlite")) as db:
+            db.execute("CREATE TABLE marker AS SELECT ? AS id", [index])
+            db.commit()
+    monkeypatch.setenv("FILE_CONNECTIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("CONNECTION_STRINGS", ",".join(urls))
+    monkeypatch.setattr(connections, "list_connections", lambda: [])
+    folded = registry.environment_file_revision("STRASSE")
+    assert folded is None
+    first, second = (
+        registry.environment_file_revision(name) for name in ("Straße", "Strasse")
+    )
+    assert first and second and first != second
+    for name, revision, expected in (("Straße", first, 0), ("Strasse", second, 1)):
+        with registry.open_notified_connector(name, revision) as connector:
+            assert connector is not None
+            assert (
+                int(connector.execute("SELECT id FROM marker").iloc[0, 0]) == expected
+            )
+    for name, revision in (("STRASSE", first), ("Strasse", first)):
+        with registry.open_notified_connector(name, revision) as connector:
+            assert connector is None
+    monkeypatch.setenv("CONNECTION_STRINGS", urls[0])
+    assert registry.environment_file_revision("STRASSE") == first
+    with registry.open_notified_connector("STRASSE", first) as connector:
+        assert connector is not None and connector.database_name == "Straße"

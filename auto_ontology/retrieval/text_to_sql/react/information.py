@@ -15,6 +15,7 @@ give. Same searches, same database scope, a different rendering.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
@@ -168,7 +169,7 @@ def _term_line(term: dict[str, Any]) -> str:
     return line
 
 
-def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
+def _term_block(term: dict[str, Any], visible: Callable[[dict], bool]) -> str:
     """One term with the tables that store it, its attributes and definitions."""
     term_id = str(term["id"])
     table_ids = [
@@ -177,7 +178,7 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
     tables = {
         str(t["id"]): f"{t['schema_name']}.{t['name']}"
         for t in fetch_tables_by_ids(list(dict.fromkeys(table_ids)))
-        if _in_database(ctx, t)
+        if visible(t)
     }
     lines = [_term_line(term)]
     if tables:
@@ -317,8 +318,24 @@ def search_hits(
     )
 
 
-def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str:
-    """*hits* of *query* as :func:`information` shows them."""
+def render_hits(
+    ctx: ToolContext,
+    query: str,
+    hits: list[dict[str, Any]],
+    *,
+    catalog_only: bool = False,
+) -> str:
+    """Render the published catalog rows for hits, scoped to the caller's database."""
+
+    def visible(table: dict) -> bool:
+        # The semantic probe reads published rows from fetch_tables_by_ids and
+        # never executes SQL. Query episodes also need the admitted connector.
+        if catalog_only:
+            return (
+                not ctx.database_name or table.get("database_name") == ctx.database_name
+            )
+        return _in_database(ctx, table)
+
     terms = (
         _database_terms(ctx) if any(h.get("label") == LABEL_TERM for h in hits) else {}
     )
@@ -345,7 +362,7 @@ def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str
     tables = {
         str(t["id"]): t
         for t in (fetch_tables_by_ids(table_ids) if table_ids else [])
-        if _in_database(ctx, t)
+        if visible(t)
     }
 
     blocks: list[str] = []
@@ -356,7 +373,7 @@ def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str
         if label == LABEL_TERM and hit_id in terms:
             if len(full_terms) < _FULL_TERMS:
                 full_terms.add(str(terms[hit_id].get("name")))
-                blocks.append(_term_block(ctx, terms[hit_id]))
+                blocks.append(_term_block(terms[hit_id], visible))
             else:
                 blocks.append(_term_line(terms[hit_id]))
         elif label == LABEL_COLUMN_ATTRIBUTE and hit_id in attributes:

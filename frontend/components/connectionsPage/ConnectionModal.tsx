@@ -163,8 +163,11 @@ export const ConnectionModal = ({
 		queryClient.setQueryData<RetainedUpload[]>(retainedKey, []);
 		void refetch();
 	};
-	const rememberUpload = (path: string) =>
+	const rememberUpload = (path: string) => {
 		setDraftUploads((paths) => (paths.includes(path) ? paths : [...paths, path]));
+		const query = { queryKey: retainedKey, exact: true };
+		void queryClient.cancelQueries(query).then(() => queryClient.invalidateQueries(query));
+	};
 	const requestCancel = useCallback(() => {
 		if (loading) return;
 		if (filesOnExit.length || uploading) {

@@ -387,7 +387,9 @@ def test_unavailable_settings_preserve_caller_specific_query_authority(
     monkeypatch.setattr(connections, "list_connections", unavailable)
     cached = [warmed]
 
-    def select_cached(*, target_db: str, include_managed_files: bool):
+    def select_cached(
+        *, target_db: str, include_managed_files: bool
+    ) -> list[registry.SQLDatabase]:
         return [
             c for c in cached if not target_db or c.database_name.lower() == target_db
         ]

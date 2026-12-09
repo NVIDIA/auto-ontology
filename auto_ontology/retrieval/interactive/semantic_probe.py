@@ -90,7 +90,7 @@ def semantic_definitions(
     if not hits:
         return ""
     try:
-        found = render_hits(_context(db_name), question, hits)
+        found = render_hits(_context(db_name), question, hits, catalog_only=True)
     except Exception:
         logger.warning("Semantic probe — rendering the lookup failed", exc_info=True)
         return ""

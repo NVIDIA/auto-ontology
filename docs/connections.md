@@ -185,10 +185,13 @@ The scheduler can ingest configured files directly. Helm generates a shared
 the shared environment before starting the services (for example, generate it
 with `openssl rand -hex 32`).
 
-Rotating `AUTH_SECRET` invalidates existing login sessions. In Helm, set
-`authSecret` explicitly to the new value on upgrade. An empty value preserves
-the existing Secret. Running pods read the key at startup, so restart the
-frontend, backend API and ingestion deployments together after the upgrade.
+Rotating `AUTH_SECRET` invalidates existing login sessions. With Helm’s bundled
+Secret enabled, set `authSecret` to the new value on upgrade. An empty value
+preserves the existing key. With `bundledSecret.enabled=false`, update
+`AUTH_SECRET` in the external secret provider first and wait for it to update
+the Kubernetes Secret referenced by the three workloads. Once the Secret has
+the new value, restart the frontend, backend API and ingestion deployments
+together so they read it at startup.
 For Compose, update the shared environment and recreate all three services
 with `docker compose up -d --no-deps --force-recreate auto-ontology-frontend auto-ontology ingestion-service`.
 For standalone deployments, update each service’s environment and restart all
@@ -307,7 +310,11 @@ save the file in Settings using **Shared directory path** or **Upload database f
 
 #### Before downgrading a deployment with managed file connections
 
-Before switching to an older release, back up the catalog, saved settings (including Vault if configured), and the shared file volume. While running the current version, remove each UI-managed DuckDB or SQLite connection in Settings. If the page is read-only, temporarily unset all `CONNECTION_STRINGS` entries and restart the services before using Settings. Alternatively, use a connection manager’s authenticated versioned DELETE described above. Keep the uploaded files when prompted. Removal schedules cleanup of the ingested catalog for that connection, so wait for it to finish. Remove any managed `duckdb+file:///` or `sqlite+file:///` URLs from `CONNECTION_STRINGS`. Check that unrelated connections are still listed before deploying the older version. Run the Alembic downgrade with the newer release before starting older images.
+1. Back up the catalog, saved settings (including Vault if configured), and the shared file volume.
+2. On the current version, remove each UI-managed DuckDB or SQLite connection in Settings. If Settings is read-only, record the original `CONNECTION_STRINGS` in your deployment configuration, temporarily unset it, and restart the services. A connection manager can also use the authenticated versioned DELETE described above. Keep the uploaded files when prompted and wait for catalog cleanup to finish.
+3. Restore the original `CONNECTION_STRINGS` with the managed `duckdb+file:///` and `sqlite+file:///` URLs removed. Keep the other entries and restart the services with this configuration. Check that unrelated connections are listed.
+4. Run the Alembic downgrade with the newer release before starting older images.
+
 Keep Vault configured with permission to delete the connection credential until
 all pending removals finish. If a removal is waiting for Vault, restore access
 and retry cleanup before decommissioning Vault or downgrading.
