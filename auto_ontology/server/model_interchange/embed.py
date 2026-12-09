@@ -37,6 +37,11 @@ class ImportEmbedBuffer:
     # Live ids whose semantic rows the import changed: their stored vectors
     # are deleted before the fresh rows are written, since the store appends.
     replaced_semantic_ids: set[str] = field(default_factory=set)
+    # Rows for the matched entities the import left alone, built from what it
+    # committed. The flush writes only those whose (id, database) has no vector,
+    # so a retry repairs an import whose embed failed after it committed (#970).
+    backfill_rows: list[dict[str, Any]] = field(default_factory=list)
+    backfill_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -262,9 +267,20 @@ def _embed_and_ingest_rows(rows: list[dict[str, Any]], vdb: Any) -> int:
     return len(embedded)
 
 
+def embeddings_configured() -> bool:
+    """Whether an embed key is set, without which the flush writes nothing."""
+    return bool(resolve("EMBED", "API_KEY"))
+
+
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
-    """Embed and ingest accumulated rows into both VDB collections (no reset)."""
-    if not resolve("EMBED", "API_KEY"):
+    """Embed and ingest accumulated rows into both VDB collections (no reset).
+
+    ``semantic_rows`` counts every semantic vector written: the import's own
+    rows and the backfilled ones. ``backfilled`` is the part of it that
+    repaired matched rows with no vector, and ``backfill_failed`` says whether
+    building or writing that repair failed.
+    """
+    if not embeddings_configured():
         logger.warning(
             "EMBED API key not set — skipping VDB flush after model import",
         )
@@ -273,6 +289,8 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
             "reason": "embed_api_key_missing",
             "data_rows": 0,
             "semantic_rows": 0,
+            "backfilled": 0,
+            "backfill_failed": False,
         }
 
     result: dict[str, Any] = {"skipped": False}
@@ -284,6 +302,9 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     else:
         result["data_rows"] = 0
 
+    result["semantic_rows"] = 0
+    result["backfilled"] = 0
+    result["backfill_failed"] = buffer.backfill_failed
     if buffer.semantic_rows:
         semantic_vdb = get_semantic_vdb()
         # Embed first: if the endpoint fails, the replaced rows keep their old
@@ -294,7 +315,48 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
             semantic_vdb.delete_by_id(live_id)
         write_embedded_rows(semantic_vdb, embedded)
         result["semantic_rows"] = len(embedded)
-    else:
-        result["semantic_rows"] = 0
+
+    if buffer.backfill_rows:
+        # After this import's own rows, and on its own: a repair of rows an
+        # earlier import left without vectors must not cost this one its writes.
+        try:
+            semantic_vdb = get_semantic_vdb()
+            backfill = _missing_rows(semantic_vdb, buffer.backfill_rows)
+            if backfill:
+                embedded = embed_rows(backfill, get_embed_params(), what="backfilled")
+                # The check above holds no lock, and the store appends: an
+                # overlapping import or edit may have written the same
+                # placement since. Clearing it first keeps that from leaving
+                # two vectors; in the normal case it deletes nothing.
+                semantic_vdb.delete_placements(
+                    sorted({_placement(row) for row in backfill})
+                )
+                write_embedded_rows(semantic_vdb, embedded)
+                result["semantic_rows"] += len(embedded)
+                result["backfilled"] = len(embedded)
+        except Exception:  # noqa: BLE001 -- the import itself already succeeded
+            result["backfill_failed"] = True
+            logger.warning(
+                "Embedding matched rows with no vector failed; a later import "
+                "retries them",
+                exc_info=True,
+            )
 
     return result
+
+
+def _placement(row: dict[str, Any]) -> tuple[str, str]:
+    metadata = row.get("metadata") or {}
+    return str(metadata.get("id") or ""), metadata.get("database_name") or ""
+
+
+def _missing_rows(vdb: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The *rows* whose ``(id, database_name)`` has no stored vector.
+
+    Checked per database, so an entity with a vector in one database is still
+    repaired in another. Rows that have one are left out: their vectors stay.
+    """
+    if not rows:
+        return []
+    stored = vdb.stored_placements(sorted({_placement(row)[0] for row in rows}))
+    return [row for row in rows if _placement(row) not in stored]

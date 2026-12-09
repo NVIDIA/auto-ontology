@@ -39,7 +39,7 @@ from auto_ontology.dal.custom_analyses import (
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attributes import (
     detach_existing_sql_edges,
-    fetch_sql_attribute_docs,
+    fetch_sql_attribute_docs_by_id,
     link_to_term,
 )
 from auto_ontology.semantic.constants import (
@@ -59,6 +59,7 @@ from auto_ontology.server.model_interchange.embed import (
     build_sql_attribute_semantic_row,
     build_table_data_row,
     build_term_semantic_rows,
+    embeddings_configured,
 )
 from auto_ontology.server.model_interchange.schemas import (
     AutoOntologyModelDocument,
@@ -1537,6 +1538,21 @@ def apply_import_model(
 
     if embed_buffer is not None:
         _queue_replacement_rows(embed_buffer)
+        # Only a replacing import, which already needs catalog-wide edit rights,
+        # republishes vectors for rows it matched, and only when the flush will
+        # embed them. The import has committed, so a failure here must not keep
+        # its own rows from the flush.
+        if replace and embeddings_configured():
+            try:
+                _queue_backfill_rows(embed_buffer, document, id_map)
+            except Exception:  # noqa: BLE001
+                embed_buffer.backfill_rows.clear()
+                embed_buffer.backfill_failed = True
+                logger.warning(
+                    "Building rows for matched entities with no vector failed; "
+                    "a later import retries them",
+                    exc_info=True,
+                )
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
@@ -2218,17 +2234,74 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
     """Build the replaced entities' vectors from what the import committed.
 
     The flush deletes a replaced id's vectors in every database, so each entity
-    gets a row for every database it belongs to now: a Term for each database
-    it represents a table in, a ColumnAttribute for each database it has a
-    column in, and a SqlAttribute for its Terms' databases. Reading committed
-    rows rather than the document keeps representation moves, rejected
-    renames, and links outside a scoped document in step. An id nothing could
-    be built for keeps its vectors.
+    gets a row for every database it belongs to now (see
+    :func:`_committed_semantic_rows`). An id nothing could be built for keeps
+    its vectors.
     """
     ids = sorted(embed_buffer.replaced_semantic_ids)
     if not ids:
         return
-    rows = embed_buffer.semantic_rows
+    rows, built = _committed_semantic_rows(ids)
+    embed_buffer.semantic_rows.extend(rows)
+    embed_buffer.replaced_semantic_ids.intersection_update(built)
+
+
+def _queue_backfill_rows(
+    embed_buffer: ImportEmbedBuffer,
+    document: AutoOntologyModelDocument,
+    id_map: dict[str, str],
+) -> None:
+    """Build rows for the matched entities this import neither created nor replaced.
+
+    The embed runs after the import commits, so when it fails the new rows are
+    stored without vectors, and a retry matches them and would embed nothing
+    (#970). The flush writes only the rows whose ``(id, database)`` has no
+    vector, so healthy vectors are left as they are.
+
+    Scope, on purpose:
+
+    - Only replacing imports get here, so a failed embed from an additive
+      import is repaired by the next replacing one.
+    - The check is presence, not freshness: a vector built by an older
+      embedding model, or from older text, counts as present.
+    - Rows come from committed state, so a document scoped to database A also
+      repairs the same entity's missing placement in database B.
+    """
+    yaml_ids = [
+        *(term.id for term in document.semantic_layer.terms),
+        *(
+            attr.id
+            for term in document.semantic_layer.terms
+            for attr in term.columns_attributes
+        ),
+        *(
+            attr.id
+            for key in _YAML_SOURCE_KEYS
+            for attr in getattr(document.semantic_layer.sql_attributes, key)
+        ),
+    ]
+    queued = {row["metadata"].get("id") for row in embed_buffer.semantic_rows}
+    ids = sorted(
+        {id_map[yaml_id] for yaml_id in yaml_ids if yaml_id in id_map}
+        - queued
+        - embed_buffer.replaced_semantic_ids
+    )
+    if ids:
+        embed_buffer.backfill_rows.extend(_committed_semantic_rows(ids)[0])
+
+
+def _committed_semantic_rows(
+    ids: list[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for *ids* built from committed rows, and the ids built.
+
+    Each entity gets a row for every database it belongs to now: a Term for
+    each database it represents a table in, a ColumnAttribute for each database
+    it has a column in, and a SqlAttribute for its Terms' databases. Reading
+    committed rows rather than the document keeps representation moves,
+    rejected renames, and links outside a scoped document in step.
+    """
+    rows: list[dict[str, Any]] = []
     built: set[str] = set()
 
     terms = store().query_read(
@@ -2328,8 +2401,9 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
     sql_places = _term_database_names(
         sorted({t for ts in sql_terms.values() for t in ts})
     )
+    sql_docs = fetch_sql_attribute_docs_by_id(sorted(sql_terms))
     for attr_id, term_ids in sql_terms.items():
-        docs = fetch_sql_attribute_docs(attr_id)
+        docs = sql_docs.get(attr_id)
         if not docs:
             continue
         places = list(dict.fromkeys(p for t in term_ids for p in sql_places.get(t, [])))
@@ -2339,7 +2413,7 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
             if new:
                 built.add(attr_id)
 
-    embed_buffer.replaced_semantic_ids.intersection_update(built)
+    return rows, built
 
 
 def _import_terms(

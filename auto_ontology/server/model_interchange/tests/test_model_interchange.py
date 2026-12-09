@@ -960,3 +960,112 @@ def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -
         embed.flush_import_embeddings(buffer)
 
     assert deleted == []
+
+
+def _backfill_flush(
+    monkeypatch: pytest.MonkeyPatch, stored: set[tuple[str, str]]
+) -> tuple[list[tuple[str, object]], dict]:
+    from auto_ontology.server.model_interchange import embed
+
+    calls: list[tuple[str, object]] = []
+
+    class FakeVDB:
+        def stored_placements(self, node_ids: list[str]) -> set[tuple[str, str]]:
+            return {pair for pair in stored if pair[0] in node_ids}
+
+        def delete_placements(self, placements: list[tuple[str, str]]) -> int:
+            calls.append(("clear", placements))
+            return 0
+
+        def delete_by_id(self, node_id: str) -> int:
+            calls.append(("delete", node_id))
+            return 1
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(
+        embed,
+        "embed_rows",
+        lambda rows, params, what: calls.append(("embed", _ids(rows))) or rows,
+    )
+    monkeypatch.setattr(
+        embed,
+        "write_embedded_rows",
+        lambda vdb, rows: calls.append(("write", _ids(rows))),
+    )
+    buffer = embed.ImportEmbedBuffer(
+        backfill_rows=[
+            {"metadata": {"id": "t1", "database_name": "a"}},
+            {"metadata": {"id": "t1", "database_name": "b"}},
+            {"metadata": {"id": "s1", "database_name": None}},
+        ]
+    )
+    return calls, embed.flush_import_embeddings(buffer)
+
+
+def _ids(rows: list[dict]) -> list[tuple[str, str]]:
+    return [(r["metadata"]["id"], r["metadata"]["database_name"] or "") for r in rows]
+
+
+def test_a_retry_embeds_only_the_placements_with_no_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#970: a vector for t1 in database a must not stop its repair in b."""
+    calls, result = _backfill_flush(monkeypatch, stored={("t1", "a")})
+
+    missing = [("t1", "b"), ("s1", "")]
+    assert calls == [("embed", missing), ("clear", sorted(missing)), ("write", missing)]
+    assert result["backfilled"] == 2
+    assert result["semantic_rows"] == 2
+    assert result["backfill_failed"] is False
+
+
+def test_a_retry_with_every_vector_in_place_embeds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls, result = _backfill_flush(
+        monkeypatch, stored={("t1", "a"), ("t1", "b"), ("s1", "")}
+    )
+
+    assert calls == []
+    assert result["backfilled"] == 0
+
+
+def test_a_failed_backfill_does_not_cost_the_import_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.server.model_interchange import embed
+
+    written: list[list] = []
+
+    class FakeVDB:
+        def stored_placements(self, node_ids: list[str]) -> set[tuple[str, str]]:
+            return set()
+
+        def delete_by_id(self, node_id: str) -> int:
+            return 1
+
+    def embed_or_fail(rows: list, params: object, what: str) -> list:
+        if what == "backfilled":
+            raise RuntimeError("embedding endpoint down")
+        return rows
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(embed, "embed_rows", embed_or_fail)
+    monkeypatch.setattr(
+        embed, "write_embedded_rows", lambda vdb, rows: written.append(rows)
+    )
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[{"metadata": {"id": "new"}}],
+        backfill_rows=[{"metadata": {"id": "old", "database_name": "a"}}],
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert written == [[{"metadata": {"id": "new"}}]]
+    assert result["semantic_rows"] == 1
+    assert result["backfilled"] == 0
+    assert result["backfill_failed"] is True
