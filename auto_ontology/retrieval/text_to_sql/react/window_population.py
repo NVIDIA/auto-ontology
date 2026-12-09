@@ -34,8 +34,12 @@ reads no column in this scope and is not judged. Not read at all: filters in
 a join's ``ON`` clause, an aggregate under ``FILTER (WHERE ...)``, and a
 named window's definition (``WINDOW w AS (...)``) — ``OVER w`` carries no
 partition of its own here, so it is judged as partition-less. Grouped queries
-(whose windows read group rows, a different population) and non-aggregate
-windows (``ROW_NUMBER``, ``RANK``) are left alone.
+(whose windows read group rows, a different population) and
+non-aggregate windows are left alone: ``ROW_NUMBER`` is not an aggregate, and
+the ranking and navigation functions sqlglot files under ``AggFunc``
+(``RANK``, ``DENSE_RANK``, ``NTILE``, ``CUME_DIST``, ``PERCENT_RANK``,
+``LAG``, ``LEAD``, ``FIRST_VALUE``, ``LAST_VALUE``, ``NTH_VALUE``) are
+excluded explicitly.
 
 The shape is not always wrong: "the minimum among the retained courses" is
 meant over the filtered rows, and no reading of the SQL can tell that from
@@ -59,6 +63,53 @@ logger = logging.getLogger(__name__)
 
 _MAX_REPORTED = 5
 
+# One rendered window or filter is clipped to this many characters, and only
+# the first few filters of a finding are shown, so a finding always keeps
+# its shape and its advice: the window, the filters, and the
+# CTE-or-derived-table fix. The refusal's overall ceiling is a backstop on
+# top of this, not the only bound.
+_MAX_DESCRIBE_PART_CHARS = 300
+_MAX_LISTED_FILTERS = 3
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    """*text* clipped to *limit* chars, keeping its start and its end.
+
+    A window's tail carries its ``OVER (...)`` clause, which says which
+    window the finding is about; a start-only clip would drop it.
+    """
+    if len(text) <= limit:
+        return text
+    if limit < 3:
+        # Too short to keep both ends; a start-only clip is exact here.
+        return _clip(text, limit)
+    head = limit // 2
+    return text[:head] + "…" + text[-(limit - head - 1) :]
+
+
+# Ranking and navigation functions are not aggregates, but sqlglot files
+# them under ``AggFunc`` (30.17.0): ``Rank``, ``DenseRank``, ``Ntile``,
+# ``CumeDist``, ``PercentRank``, ``Lag``, ``Lead``, ``FirstValue``,
+# ``LastValue`` and ``NthValue`` all inherit from it. The check is scoped to
+# aggregates, so these are excluded explicitly; ``First`` and ``Last`` stay,
+# as they are aggregates in the dialects that offer them.
+_NON_AGGREGATE_WINDOW_FUNCS = (
+    exp.Rank,
+    exp.DenseRank,
+    exp.Ntile,
+    exp.CumeDist,
+    exp.PercentRank,
+    exp.Lag,
+    exp.Lead,
+    exp.FirstValue,
+    exp.LastValue,
+    exp.NthValue,
+)
+
 
 @dataclass(frozen=True)
 class ShrunkWindow:
@@ -68,9 +119,13 @@ class ShrunkWindow:
     filters: tuple[str, ...]
 
     def describe(self) -> str:
-        filters = ", ".join(f"`{f}`" for f in self.filters)
+        window = _clip_middle(self.window, _MAX_DESCRIBE_PART_CHARS)
+        shown = self.filters[:_MAX_LISTED_FILTERS]
+        filters = ", ".join(f"`{_clip(f, _MAX_DESCRIBE_PART_CHARS)}`" for f in shown)
+        if len(self.filters) > len(shown):
+            filters += f", and {len(self.filters) - len(shown)} more"
         return (
-            f"{self.window} is computed after the WHERE of the same SELECT, "
+            f"{window} is computed after the WHERE of the same SELECT, "
             f"so it reads only the rows that filter keeps ({filters}), not "
             "the full population. If the question names the full population, "
             "compute the window in a CTE or derived table over it first, "
@@ -110,7 +165,9 @@ class _ScopeCheck:
         windows = [
             node
             for node in self.select.find_all(exp.Window)
-            if self._local(node) and isinstance(node.this, exp.AggFunc)
+            if self._local(node)
+            and isinstance(node.this, exp.AggFunc)
+            and not isinstance(node.this, _NON_AGGREGATE_WINDOW_FUNCS)
         ]
         if not windows:
             return []
@@ -204,6 +261,11 @@ def submit_refusal(
 
     *resubmit* says how to send the same query again, as in ``submit``. On the
     last answer attempt there is no turn to send it again in, so it is accepted.
+    The refusal is a tool result, so it stays within the observation ceiling:
+    each finding is rendered with its window and filters clipped, so a
+    finding always keeps its shape and its advice, and the listing as a
+    whole is cut only as a backstop, never the instruction for how to
+    proceed — unless the ceiling is smaller than the instruction itself.
     """
     if (
         not config.window_population_check_enabled()
@@ -213,12 +275,21 @@ def submit_refusal(
     ):
         return None
     ctx.window_population_refused.add(sql)
-    return (
+    head = (
         "Not accepted. Does the question measure over all rows, or only the "
         "filtered ones? A filter in the same SELECT narrows the population a "
-        f"window aggregate reads:\n- {_listed(findings)}\nIf the question does "
-        f"want the measure over the filtered rows only, {resubmit} again unchanged."
+        "window aggregate reads:\n- "
     )
+    tail = (
+        f"\nIf the question does want the measure over the filtered rows only, "
+        f"{resubmit} again unchanged."
+    )
+    listed = _listed(findings)
+    limit = config.max_observation_chars()
+    if len(head) + len(listed) + len(tail) <= limit:
+        return head + listed + tail
+    room = max(limit - len(head) - len(tail) - 1, 0)
+    return head + listed[:room] + "…" + tail
 
 
 def run_sql_hint(findings: list[ShrunkWindow], limit: int) -> str:

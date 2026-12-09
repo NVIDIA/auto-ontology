@@ -20,7 +20,7 @@ import sqlite3
 import pytest
 import sqlglot
 
-from auto_ontology.retrieval.text_to_sql.react import loop, window_population
+from auto_ontology.retrieval.text_to_sql.react import config, loop, window_population
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
@@ -208,6 +208,49 @@ def test_a_non_aggregate_window_is_left_alone() -> None:
     assert _findings(sql) == []
 
 
+@pytest.mark.parametrize(
+    "window",
+    [
+        "RANK() OVER (PARTITION BY department ORDER BY units)",
+        "DENSE_RANK() OVER (PARTITION BY department ORDER BY units)",
+        "NTILE(4) OVER (PARTITION BY department ORDER BY units)",
+        "CUME_DIST() OVER (PARTITION BY department ORDER BY units)",
+        "PERCENT_RANK() OVER (PARTITION BY department ORDER BY units)",
+        "LAG(units) OVER (PARTITION BY department ORDER BY units)",
+        "LEAD(units) OVER (PARTITION BY department ORDER BY units)",
+        "FIRST_VALUE(units) OVER (PARTITION BY department ORDER BY units)",
+        "LAST_VALUE(units) OVER (PARTITION BY department ORDER BY units)",
+        "NTH_VALUE(units, 2) OVER (PARTITION BY department ORDER BY units)",
+    ],
+)
+def test_a_ranking_or_navigation_window_is_left_alone(window: str) -> None:
+    """Ranking and navigation functions are not aggregates, even though
+    sqlglot files them under AggFunc; a filter narrows no population they
+    measure."""
+    sql = f"""
+        SELECT department, units, {window} AS x
+        FROM courses
+        WHERE units > 5
+    """
+    assert _findings(sql) == []
+
+
+def test_a_ranking_window_does_not_hide_an_aggregate_window() -> None:
+    """The exclusion drops the RANK window and still flags the MIN in the
+    same query."""
+    sql = """
+        SELECT department, units,
+               RANK() OVER (PARTITION BY department ORDER BY units) AS r,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses
+        WHERE units > 5
+    """
+    findings = _findings(sql)
+    assert [finding.window for finding in findings] == [
+        "MIN(units) OVER (PARTITION BY department)"
+    ]
+
+
 def test_a_grouped_query_is_left_alone() -> None:
     sql = """
         SELECT department, SUM(units) AS total, MIN(SUM(units)) OVER () AS best
@@ -333,6 +376,77 @@ def test_submit_accepts_the_restructured_query_first_time(ctx: ToolContext) -> N
 
     assert observation == "Accepted."
     assert submission is not None
+
+
+def test_submit_refusal_stays_within_the_observation_ceiling(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long window expression must not spend the context the retry needs:
+    each window and filter is clipped, so the finding keeps its shape, its
+    OVER clause and its restructure advice, and the refusal stays within
+    the ceiling."""
+    monkeypatch.delenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", raising=False)
+    long_case = " ".join(f"WHEN units = {i} THEN {i}" for i in range(400))
+    sql = f"""
+        SELECT department, units,
+               MIN(CASE {long_case} ELSE units END)
+                   OVER (PARTITION BY department) AS m
+        FROM courses
+        WHERE units > (SELECT AVG(units) FROM courses c2
+                       WHERE c2.department = courses.department)
+    """
+    assert len(_findings(sql)) == 1
+
+    observation, submission = loop.submit(ctx, sql, "x")
+
+    assert submission is None
+    assert observation.startswith("Not accepted. Does the question measure")
+    assert len(observation) <= config.max_observation_chars()
+    assert "…" in observation
+    assert "OVER (PARTITION BY department)" in observation
+    assert "CTE or derived table" in observation
+    assert "submit this version again unchanged" in observation
+
+
+def test_submit_refusal_backstop_cuts_the_listing_not_the_instruction(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the listing alone exceeds the ceiling, the refusal is cut in
+    the listing: the first finding keeps its advice, later findings are
+    lost, and the resubmit instruction still ends the refusal."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "2000")
+    long_filter = "units > " + "1" * 400
+    findings = [
+        window_population.ShrunkWindow(
+            "MIN(units) OVER (PARTITION BY department)",
+            tuple(long_filter for _ in range(10)),
+        )
+        for _ in range(5)
+    ]
+    assert len(window_population._listed(findings)) > 2000
+
+    refusal = window_population.submit_refusal(ctx, findings, "SELECT 1")
+
+    assert refusal is not None
+    assert len(refusal) <= 2000
+    assert refusal.count("CTE or derived table") == 1
+    assert "…\nIf the question does want" in refusal
+    assert refusal.endswith("submit this version again unchanged.")
+
+
+def test_a_finding_with_many_filters_still_keeps_its_advice() -> None:
+    """Only the first few filters are listed, so a finding with twenty long
+    conjuncts still ends with its CTE-or-derived-table advice."""
+    finding = window_population.ShrunkWindow(
+        "MIN(units) OVER (PARTITION BY department)",
+        tuple(f"units > {'1' * 400}" for _ in range(20)),
+    )
+    described = finding.describe()
+    assert "and 17 more" in described
+    assert described.endswith(
+        "compute the window in a CTE or derived table over it first, "
+        "then apply the filter outside it."
+    )
 
 
 def test_the_check_can_be_turned_off(
