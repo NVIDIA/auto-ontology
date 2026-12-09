@@ -13,6 +13,7 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from typing import Any
 import uuid
 
@@ -138,7 +139,7 @@ class World:
 
 
 @pytest.fixture
-def world():
+def world() -> Iterator[World]:
     w = World(f"a-{uuid.uuid4().hex[:8]}")
     yield w
     for database_id in w.databases.values():
@@ -1887,6 +1888,143 @@ def test_merge_semantic_fk_refuses_a_not_useful_column_on_either_end(
 
     assert a.merge_semantic_fk(world.columns["orders.customer_id"], attr) is False
     assert _semantic_fk_targets(world.columns["orders.customer_id"]) == set()
+
+
+# --------------------------------------------------------------------------
+# confirm_semantic_fk
+# --------------------------------------------------------------------------
+
+
+def _semantic_fk_review(attr: str) -> list[dict]:
+    return store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.containment,
+            s.column__semantic_fk.c.rationale,
+            s.column__semantic_fk.c.reviewed_by,
+            s.column__semantic_fk.c.reviewed_at,
+        ).where(s.column__semantic_fk.c.attribute_id == attr)
+    )
+
+
+def test_confirm_semantic_fk_adds_an_edge_with_the_review(world: World) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+
+    written = a.confirm_semantic_fk(
+        world.columns["orders.customer_id"], attr, reviewed_by="user-1"
+    )
+
+    assert written is True
+    rows = _semantic_fk_review(attr)
+    assert len(rows) == 1
+    assert rows[0]["method"] == "reviewed"
+    assert rows[0]["reviewed_by"] == "user-1"
+    assert rows[0]["reviewed_at"] is not None
+
+
+def test_confirm_semantic_fk_marks_an_existing_edge_and_keeps_its_evidence(
+    world: World,
+) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    column = world.columns["orders.customer_id"]
+    a.merge_semantic_fk(
+        column,
+        attr,
+        a.SemanticFkEvidence(
+            method="llm_pick", containment=0.4, rationale="name and type match"
+        ),
+    )
+
+    written = a.confirm_semantic_fk(column, attr, reviewed_by="user-1")
+
+    assert written is True
+    rows = _semantic_fk_review(attr)
+    assert len(rows) == 1
+    assert rows[0]["method"] == "reviewed"
+    assert rows[0]["containment"] == 0.4
+    assert rows[0]["rationale"] == "name and type match"
+    assert rows[0]["reviewed_by"] == "user-1"
+    assert rows[0]["reviewed_at"] is not None
+
+
+def test_confirm_semantic_fk_replaces_an_earlier_review(world: World) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    column = world.columns["orders.customer_id"]
+
+    a.confirm_semantic_fk(column, attr, reviewed_by="user-1")
+    a.confirm_semantic_fk(column, attr, reviewed_by="user-2")
+
+    rows = _semantic_fk_review(attr)
+    assert len(rows) == 1
+    assert rows[0]["reviewed_by"] == "user-2"
+
+
+def test_a_confirmed_edge_keeps_its_review_when_compile_writes_again(
+    world: World,
+) -> None:
+    """Compilation writes through merge_semantic_fk, which never rewrites an
+    existing edge's evidence — the mechanism a review survives recompile by."""
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    column = world.columns["orders.customer_id"]
+    a.confirm_semantic_fk(column, attr, reviewed_by="user-1")
+
+    a.merge_semantic_fk(column, attr, a.SemanticFkEvidence(method="llm_pick"))
+
+    rows = _semantic_fk_review(attr)
+    assert len(rows) == 1
+    assert rows[0]["method"] == "reviewed"
+    assert rows[0]["reviewed_by"] == "user-1"
+
+
+def test_compile_does_not_delete_an_attribute_a_reviewed_edge_references(
+    world: World,
+) -> None:
+    """Deleting the attribute would cascade the confirmed link away, so a
+    reviewed edge protects its target the way a certification does."""
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    a.confirm_semantic_fk(
+        world.columns["orders.customer_id"], attr, reviewed_by="user-1"
+    )
+
+    assert a.delete_column_attributes(world.columns["customers.id"], [attr]) == []
+    assert _attribute_exists(attr)
+    rows = _semantic_fk_review(attr)
+    assert len(rows) == 1
+    assert rows[0]["method"] == "reviewed"
+
+
+def test_confirm_semantic_fk_refuses_a_cross_database_edge(world: World) -> None:
+    world.database("otherdb")
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("remote_orders", database="otherdb")
+    world.column("remote_orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+
+    written = a.confirm_semantic_fk(world.columns["remote_orders.customer_id"], attr)
+
+    assert written is False
+    assert _semantic_fk_review(attr) == []
 
 
 # --------------------------------------------------------------------------

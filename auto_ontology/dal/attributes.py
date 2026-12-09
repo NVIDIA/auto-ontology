@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import itertools
 import logging
 import math
@@ -693,11 +694,25 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
 
 
 def _compile_may_delete(attribute: Any) -> Any:
-    """A semantic attribute nobody certified or edited."""
+    """A semantic attribute nobody certified or edited, and no reviewed link names.
+
+    A ``reviewed`` SEMANTIC_FK referencing the attribute is a person's
+    curation, like a certification: deleting the attribute would cascade
+    the confirmed link away, so compile must leave both alone.
+    """
+    reviewed_reference = (
+        select(literal(1))
+        .where(
+            s.column__semantic_fk.c.attribute_id == attribute.c.id,
+            s.column__semantic_fk.c.method == "reviewed",
+        )
+        .exists()
+    )
     return and_(
         attribute.c.source == SEMANTIC_SOURCE,
         attribute.c.certified.is_(False),
         attribute.c.modified.is_(None),
+        ~reviewed_reference,
     )
 
 
@@ -711,8 +726,9 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
     them may be a parent, and one with ``protected`` false may be demoted.
 
     ``attribute_ids`` lists the column's semantic attributes nobody certified
-    or edited. ``protected`` is true when the column owns any other attribute,
-    which a compile must not delete. ``key_attribute_id`` is the lowest id of
+    or edited and no reviewed link references. ``protected`` is true when the
+    column owns any other attribute, which a compile must not delete.
+    ``key_attribute_id`` is the lowest id of
     all the column's attributes, the one a table extending this one references.
     Rows also carry ``table_id``, ``table_name``, ``schema_id``,
     ``schema_name``, ``description``, ``pk_column_id``, ``pk_column``,
@@ -797,7 +813,9 @@ def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[s
 
     The delete cascades to the attribute's ``HAS_ATTRIBUTE`` and Term links and
     to every ``SEMANTIC_FK`` that referenced it, so the columns on either side
-    become unlinked and FK resolution picks them up again.
+    become unlinked and FK resolution picks them up again. An attribute a
+    ``reviewed`` ``SEMANTIC_FK`` references is never deleted, so a confirmed
+    link and the attribute it names survive.
     """
     if not attribute_ids:
         return []
@@ -1035,9 +1053,11 @@ class SemanticFkEvidence:
     ``value_match`` (the model's pick among keys found by values alone),
     ``meaning_judged`` (the key holds nearly every value in the FK's range, so
     its values prove nothing, and the model judged names and descriptions
-    alone; ``rationale`` is that judgement's reason) or ``extension_key`` (the
+    alone; ``rationale`` is that judgement's reason), ``extension_key`` (the
     model judged the column's table an extension of the target's, and
-    :func:`demote_extension_key` made its key reference the target's).
+    :func:`demote_extension_key` made its key reference the target's) or
+    ``reviewed`` (a person confirmed the link, or added it, in curation;
+    ``reviewed_by`` and ``reviewed_at`` say who and when).
     The other fields are whatever that method measured; ``None`` means it
     measured nothing of that kind. ``join_verified`` is ``True`` when joining
     the two columns in the warehouse returned a row, and ``None`` when that
@@ -1049,11 +1069,14 @@ class SemanticFkEvidence:
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
 
 
 #: SEMANTIC_FK methods, best supported first. An edge with no recorded method,
 #: written before methods were, ranks after all of them.
 SEMANTIC_FK_METHOD_ORDER = (
+    "reviewed",
     "declared",
     "extension_key",
     "value_confirmed",
@@ -1065,15 +1088,16 @@ SEMANTIC_FK_METHOD_ORDER = (
 SemanticFkRank = tuple[int, bool, float, float]
 
 _DATA_BACKED_SEMANTIC_FK_METHODS = frozenset(
-    {"declared", "extension_key", "value_confirmed", "value_match"}
+    {"reviewed", "declared", "extension_key", "value_confirmed", "value_match"}
 )
 
 
 def semantic_fk_is_data_backed(method: str | None) -> bool:
     """Whether the data backs a SEMANTIC_FK edge found by *method*.
 
-    A declared key, a shared primary key, or values the referenced key holds
-    do. A meaning judgement over values that proved nothing does not, nor a
+    A person's review (``reviewed``) does: they confirmed the link against
+    the data. A declared key, a shared primary key, or values the referenced
+    key holds do. A meaning judgement over values that proved nothing does not, nor a
     model's pick whose values were never compared, even when its join
     returned a row (``join_verified``): one shared value is not a key
     relationship. Nor does an edge stored before methods were recorded.
@@ -1149,6 +1173,66 @@ def merge_semantic_fk(
             **(asdict(evidence) if evidence else {}),
         )
         .on_conflict_do_nothing()
+    )
+    return True
+
+
+def confirm_semantic_fk(
+    src_column_id: str,
+    tgt_attr_id: str,
+    *,
+    reviewed_by: str | None = None,
+) -> bool:
+    """Record a person's confirmation of a SEMANTIC_FK edge, or add the edge.
+
+    The curation flow's confirm action. An existing edge keeps the evidence
+    its method measured; only its method becomes ``reviewed``, with
+    *reviewed_by* (a Better Auth user id, ``None`` when the confirmation
+    carried no identity) and the time of the confirmation stored on it. A
+    pair with no edge gains one carrying just the review. Confirming again
+    replaces the earlier review's who and when.
+
+    Refuses — writes nothing, returns ``False`` — under the same conditions
+    as :func:`merge_semantic_fk`: the two ends belong to different ingested
+    databases, or either end is a column flagged ``is_not_useful``.
+
+    Compilation never rewrites an existing edge's evidence, so the review
+    survives recompiles; export and import carry it, so it survives those
+    too.
+    """
+    if not _same_database(src_column_id, tgt_attr_id):
+        logger.warning(
+            "confirm_semantic_fk: refusing cross-database edge %s -> %s",
+            src_column_id,
+            tgt_attr_id,
+        )
+        return False
+    if _involves_not_useful_column(src_column_id, tgt_attr_id):
+        logger.info(
+            "confirm_semantic_fk: refusing edge %s -> %s on a not-useful column",
+            src_column_id,
+            tgt_attr_id,
+        )
+        return False
+    statement = insert(s.column__semantic_fk).values(
+        column_id=src_column_id,
+        attribute_id=tgt_attr_id,
+        method="reviewed",
+        reviewed_by=reviewed_by,
+        reviewed_at=datetime.now(timezone.utc),
+    )
+    store().query_write(
+        statement.on_conflict_do_update(
+            index_elements=[
+                s.column__semantic_fk.c.column_id,
+                s.column__semantic_fk.c.attribute_id,
+            ],
+            set_={
+                "method": statement.excluded.method,
+                "reviewed_by": statement.excluded.reviewed_by,
+                "reviewed_at": statement.excluded.reviewed_at,
+            },
+        )
     )
     return True
 
