@@ -75,6 +75,14 @@ def _removal_version(
     source = {
         field: settings[field] for field in _REMOVAL_SOURCE_FIELDS if field in settings
     }
+    if str(settings.get("type") or "").strip().lower() == "oracle":
+        # Settings stores the uploaded CA as base64 and the expected peer DN as
+        # text. The connector strips both and falls back to system trust / host
+        # matching when omitted. Bind just those public TLS selectors.
+        for field in ("ssl_ca_file", "ssl_server_cert_dn"):
+            value = str(settings.get(field) or "").strip()
+            if value:
+                source[field] = value
     identity = json.dumps([database_id, file_revision, source], sort_keys=True)
     return hashlib.sha256(identity.encode()).hexdigest()
 

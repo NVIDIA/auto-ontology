@@ -102,7 +102,8 @@ conflict and preserves the current settings.
 
 Settings deletes the version shown when the removal dialog opened. The
 version identifies the catalog record, the file revision and the effective
-source settings, including Vault-backed network endpoints. Rotating a password
+source settings, including Vault-backed network endpoints. Changing the Oracle
+server certificate DN or uploaded CA requires a fresh confirmation. Rotating a password
 alone preserves the version. If the source changes or another connection reuses
 its name, Settings refreshes the list and leaves both the current connection and
 the uploaded file in place.

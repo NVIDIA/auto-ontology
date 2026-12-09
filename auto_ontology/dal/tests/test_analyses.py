@@ -525,19 +525,37 @@ def test_confirmed_removal_preserves_a_replaced_source(
     assert conn.connection_removal_state(name) == "present"
 
 
+@pytest.mark.parametrize(
+    ("kind", "field", "before", "after"),
+    [
+        ("postgresql", "host", "first.invalid", "second.invalid"),
+        ("oracle", "ssl_server_cert_dn", "CN=first", "CN=second"),
+        ("Oracle", "ssl_ca_file", "Y2EtMQ==", "Y2EtMg=="),
+    ],
+)
 @pytest.mark.parametrize("vault", [False, True])
 def test_network_removal_tracks_the_effective_source_without_using_credentials(
-    world: World, monkeypatch: pytest.MonkeyPatch, vault: bool
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    vault: bool,
+    kind: str,
+    field: str,
+    before: str,
+    after: str,
 ) -> None:
     name = world.prefix
     settings = {
-        "type": "postgresql",
+        "type": kind,
         "database": name,
         "host": "first.invalid",
         "port": 5432,
         "user": "reader",
         "password": "fixture",
     }
+
+    if kind.lower() == "oracle":
+        settings.update(port=1521, protocol="tcps")
+    settings[field] = before
 
     def read_secret(
         database_name: str, *, strict: bool = False
@@ -563,14 +581,14 @@ def test_network_removal_tracks_the_effective_source_without_using_credentials(
     settings["password"] = "rotated-fixture"
     assert write()["id"] == row_id
     assert version() == confirmed
-    settings["host"] = "second.invalid"
+    settings[field] = after
     if not vault:
         assert write()["id"] == row_id
     with pytest.raises(conn.ConnectionVersionChanged):
         with conn.connection_for_removal(name, expected_version=confirmed):
             pytest.fail("a changed network source reached deletion")
     with conn.connection_for_removal(name, expected_version=version()) as current:
-        assert current["host"] == "second.invalid"
+        assert current[field] == after
     assert conn.connection_removal_state(name) == "present"
 
 
