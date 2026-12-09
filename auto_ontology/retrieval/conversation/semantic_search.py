@@ -518,15 +518,18 @@ def _within_cutoff(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The subgraph whose every source was recorded by *cutoff*.
 
-    A node every turn of which is admitted is kept whole. One cited from both
-    sides of the cutoff -- March 15 and April 25 -- is kept as it stood on
-    the cutoff when its description records which turns each piece was
-    written from: the March turns, and only the pieces written from turns all
-    of which are admitted, or just its name when none are. Its event date,
-    quote and property value are dropped, because none records the turn it
-    came from and any could be April's.
+    A node is kept whole when every turn it cites, and every turn its
+    description's pieces were written from, is admitted. The pieces can rest
+    on more than the citations: a piece carries every turn its window showed,
+    so a node citing only March 15 can hold text written beside April 25.
 
-    Otherwise a node citing any excluded turn is dropped. A statement is one
+    Otherwise, when its description records its sources, it is kept as it
+    stood on the cutoff: its admitted turns, and only the pieces written from
+    turns all of which are admitted, or just its name when none are. Its
+    event date, quote and property value are dropped, because none records
+    the turn it came from and any could be April's.
+
+    Otherwise it is dropped. A statement is one
     claim whose value is its identity, not a summary that can be cut short,
     and a node built before descriptions recorded their sources is one text
     written from all its turns, so the April detail can sit under a March
@@ -561,10 +564,14 @@ def _within_cutoff(
         turns = node.get("turn_indexes") or []
         if not turns:
             continue
-        if all_admitted(conversation_id, turns):
+        sources = node.get("description_sources")
+        if all_admitted(conversation_id, turns) and all(
+            source.get("turn_indexes")
+            and all_admitted(conversation_id, source["turn_indexes"])
+            for source in sources or []
+        ):
             kept.append(node)
         else:
-            sources = node.get("description_sources")
             early = [index for index in turns if admitted(conversation_id, index)]
             if (
                 sources is None

@@ -868,15 +868,17 @@ def build_denials(
             continue
 
         description = result.description.strip()
-        # Written with the claim's own description in view, so it can carry
-        # the claim's words as well as the denying turn's.
-        written_from = {item.turn_index} | {
-            index
-            for source in claim.description_sources
-            for index in source.turn_indexes
-        }
-        if claim.description and not claim.description_sources:
-            written_from |= claim.turn_indexes
+        # Written with the claim's and the taken statements' descriptions in
+        # view, so it can carry their words as well as the denying turn's.
+        written_from = {item.turn_index}
+        for shown in (claim, *taken):
+            written_from |= {
+                index
+                for source in shown.description_sources
+                for index in source.turn_indexes
+            }
+            if shown.description and not shown.description_sources:
+                written_from |= shown.turn_indexes
         built.append(
             NodeDraft(
                 name=result.name.strip(),

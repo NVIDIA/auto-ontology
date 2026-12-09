@@ -541,6 +541,38 @@ def test_a_node_with_no_description_is_kept_by_name_across_the_cutoff() -> None:
     ]
 
 
+def test_a_node_citing_only_early_turns_is_trimmed_when_its_text_rests_on_late() -> (
+    None
+):
+    # Found on a real graph: a window of turns 34-36 spanned the cutoff, and
+    # its node cited only the early turn.
+    node = {
+        **_sourced_node(
+            "celsius", ["object"], ("Celsius, with a later rate limiter.", [3, 80])
+        ),
+        "turn_indexes": [3],
+    }
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert [(n["id"], n["turn_indexes"], n["description"]) for n in nodes] == [
+        ("celsius", [3], None)
+    ]
+
+
+def test_a_statement_citing_only_early_turns_is_dropped_when_its_text_rests_on_late() -> (
+    None
+):
+    node = {
+        **_sourced_node("cap", ["fact"], ("The cap is 3000, raised later.", [3, 80])),
+        "turn_indexes": [3],
+    }
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert nodes == []
+
+
 def test_a_statement_cited_on_both_sides_is_dropped_even_with_sources() -> None:
     # Its value is its identity, and no source says which turn the value is
     # from.

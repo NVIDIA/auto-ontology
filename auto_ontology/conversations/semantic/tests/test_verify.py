@@ -748,6 +748,26 @@ class TestBuildDenials:
         assert "STATEMENTS ALREADY TAKEN FROM THIS TURN" in seen[0]
         assert "Forecast caching on" in seen[0]
 
+    def test_a_denial_is_sourced_from_the_taken_statements_shown(
+        self, answer: Answer
+    ) -> None:
+        answer([])
+        self._returns(_Denial("Search caching off", evidence="never actually"))
+        claim = statement("Search caching on", {16, 35}, key="caching", value="yes")
+        other = statement(
+            "Forecast caching on",
+            {35},
+            key="caching",
+            value="yes",
+            description="Forecasts are cached.",
+            description_sources=[DescriptionSource("Forecasts are cached.", (35, 80))],
+        )
+
+        built = build_denials(_denies(claim), {35: TURN_35}, already=[claim, other])
+
+        # The writer saw the other statement's text, which rests on turn 80.
+        assert 80 in built[0].description_sources[0].turn_indexes
+
     def test_recorded_with_nothing_listed_is_reported_unresolved(
         self, answer: Answer, caplog: pytest.LogCaptureFixture
     ) -> None:
