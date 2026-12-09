@@ -213,6 +213,22 @@ def requirements_check_enabled() -> bool:
     return value in _TRUTHY
 
 
+def evidence_conflict_check_enabled() -> bool:
+    """Whether ``submit`` checks the query against conflicts between the
+    question and the supplied evidence.
+
+    On by default; ``TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK=false`` turns
+    it off. The one extraction call runs only on episodes that carry
+    evidence, so the cost is bounded to those episodes — unlike the
+    requirements check, which is off by default because it charges every
+    question — and what it guards against is a silent wrong answer: a
+    plausible number for a question nobody asked. It may also consume
+    another model turn. A failed extraction still fails open: no conflicts
+    are read and nothing is held back.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK", True)
+
+
 def answer_synthesis_enabled() -> bool:
     """Whether final calculation prose is rewritten from the executed rows.
 

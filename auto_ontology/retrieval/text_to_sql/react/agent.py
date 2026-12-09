@@ -19,6 +19,7 @@ from langchain_core.messages import AIMessage
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
 from auto_ontology.retrieval.text_to_sql.models import SQLGenerationModel
+from auto_ontology.retrieval.text_to_sql.react import evidence_conflict
 from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
     synthesize_answer,
 )
@@ -237,6 +238,22 @@ class ReactSQLAgent(BaseAgent):
             # Added here rather than asked of synthesis, which can drop it.
             answer = f"{answer}\n\n{_SNAPSHOT}"
             assumptions = f"{assumptions}\n{_SNAPSHOT}".strip()
+        if ctx.evidence_conflicts_applied:
+            # Same reason: an answer that follows evidence the question
+            # contradicts must say so, whoever wrote its words.
+            note = evidence_conflict.answer_note(ctx.evidence_conflicts_applied)
+            answer = f"{answer}\n\n{note}"
+            assumptions = f"{assumptions}\n{note}".strip()
+        population_conflicts = evidence_conflict.episode_population_conflicts(ctx)
+        if population_conflicts:
+            # Same reason again, and the note is neutral — both phrases
+            # are grounded in the two texts, so it is true whichever
+            # population the query used and never claims a side was
+            # followed. Without it, an answer under a population conflict
+            # could present its number as if the two inputs agreed.
+            note = evidence_conflict.population_note(population_conflicts)
+            answer = f"{answer}\n\n{note}"
+            assumptions = f"{assumptions}\n{note}".strip()
         path_state["sql_generation_result"] = SQLGenerationModel(
             thought=assumptions or _NO_ASSUMPTIONS,
             sql_code=submission.sql,

@@ -44,6 +44,7 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
+    evidence_conflict,
     fanout,
     precision,
     prompts,
@@ -141,7 +142,10 @@ def submit(
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
-    before it runs (:mod:`.requirements`). After a read that found nothing, the
+    before it runs (:mod:`.requirements`). The first query that applies a
+    formula the supplied evidence states, where that formula conflicts with
+    the question, also comes back before it runs
+    (:mod:`.evidence_conflict`). After a read that found nothing, the
     first query that returns that finding without reading a table comes back,
     and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
 
@@ -197,6 +201,8 @@ def submit(
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
+    if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
+        return refusal, None
     if (
         ctx.submit_sql is not None
         and ctx.ask_user is not None
@@ -216,6 +222,9 @@ def submit(
                 # error; running it here first would be paid for twice.
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
+                ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
+                    ctx, check.statement
+                )
                 submission = Submission(
                     sql, (response or "").strip(), assumptions, unrun, snapshot
                 )
@@ -251,6 +260,9 @@ def submit(
     ):
         return rejection, None
     response = (response or "").strip()
+    ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
+        ctx, check.statement
+    )
     submission = Submission(sql, response, assumptions, db_response, snapshot)
     ctx.submitted_database = getattr(connector, "database_name", None)
     if snapshot:
@@ -412,6 +424,11 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.question = question
     ctx.requirements = None
     ctx.requirements_checked.clear()
+    ctx.evidence_conflicts = None
+    ctx.evidence_conflict_refused.clear()
+    ctx.evidence_denominator_refused.clear()
+    ctx.evidence_population_refused.clear()
+    ctx.evidence_conflicts_applied.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
     ctx.snapshot_checked.clear()
