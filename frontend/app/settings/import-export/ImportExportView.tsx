@@ -224,6 +224,7 @@ export const ImportExportView = () => {
 			<div className="flex flex-col gap-5">
 				<SettingsSection
 					title="Export Model"
+					bodyClassName="flex flex-col gap-3"
 					hint="Download the catalog and semantic layer for the selected databases as a YAML file, or as a .zip when the Ossie ontology is included."
 				>
 					<fieldset>
@@ -353,6 +354,7 @@ export const ImportExportView = () => {
 
 				<SettingsSection
 					title="Import Model"
+					bodyClassName="flex flex-col gap-3"
 					hint="Upload a native Auto Ontology or Apache Ossie model YAML file to write it into the catalog and semantic layer. The format is detected from the file."
 				>
 					<FileUpload
