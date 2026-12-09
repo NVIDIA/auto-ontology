@@ -16,6 +16,7 @@ const logoFiles: Record<ConnectionType, string> = {
 	[ConnectionType.HEAVYDB]: 'heavydb.png',
 	[ConnectionType.KYUUBI]: 'kyuubi.png',
 	[ConnectionType.MYSQL]: 'mysql.svg',
+	[ConnectionType.ORACLE]: 'oracle.png',
 	[ConnectionType.POSTGRESQL]: 'postgresql.svg',
 	[ConnectionType.SNOWFLAKE]: 'snowflake.png',
 	[ConnectionType.TRINO]: 'trino.png',

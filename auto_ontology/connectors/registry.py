@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
 from time import monotonic
-from typing import NamedTuple
+from typing import Any, Mapping, NamedTuple
 from urllib.parse import unquote, unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -39,6 +39,7 @@ from auto_ontology.connectors.fabric import FabricDatabase
 from auto_ontology.connectors.heavydb import HeavyDBDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
+from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
@@ -63,6 +64,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "postgres": PostgresDatabase,
     "postgresql": PostgresDatabase,
     "mysql": MySQLDatabase,
+    "oracle": OracleDatabase,
     "databricks": DatabricksDatabase,
     "duckdb": DuckDBDatabase,
     "fabric": FabricDatabase,
@@ -173,7 +175,7 @@ def redact_connection_string(connection_string: str) -> str:
     return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
 
 
-def _schema_filter(connection: dict) -> list[str] | None:
+def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
     """Clean optional ``schemas`` ingestion allowlist off a connection dict.
 
     Returns a list of non-empty schema names, or ``None`` when absent (meaning
@@ -222,8 +224,8 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, BigQuery, and Fabric); for others it is ignored so their
-    behaviour is unchanged.
+    Kyuubi, Trino, BigQuery, Fabric, and Oracle); for others it is ignored so
+    their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
     it applies to every connector, because it is enforced centrally in
@@ -250,6 +252,7 @@ def create_connector(
             TrinoDatabase,
             BigQueryDatabase,
             FabricDatabase,
+            OracleDatabase,
         ):
             connector = connector_class(connection_string, schemas=schemas)
         else:
@@ -359,7 +362,7 @@ def get_connectors_for_subject_token(
             )
         connector = create_connector(
             build_connection_string(conn),
-            schemas=_schema_filter(conn),
+            schemas=schema_filter(conn),
             table_filter=_table_filter(conn),
         )
         if federated:
@@ -534,14 +537,14 @@ def _connection_specs() -> list[_ConnectionSpec]:
 
     # Specs carry the connection URL, schema/table filters and optional file revision. The
     # schema filter is honoured only during ingestion introspection
-    # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, and Fabric); it is inert for retrieval,
+    # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, and Oracle); it is inert for retrieval,
     # which executes SQL rather than introspecting. The table filter is
     # likewise ingestion-only, but applies to every connector.
     try:
         specs: list[_ConnectionSpec] = [
             _ConnectionSpec(
                 build_connection_string(conn),
-                tuple(_schema_filter(conn) or ()),
+                tuple(schema_filter(conn) or ()),
                 _table_filter(conn),
                 conn.get("_file_revision")
                 if is_file_database(conn.get("type"))

@@ -20,6 +20,8 @@ from auto_ontology.connectors.file_database import (
 )
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
+    CONNECTOR_REGISTRY,
+    schema_filter,
     configured_connection_strings,
     create_connector,
     invalidate_connectors_cache,
@@ -195,9 +197,23 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     re-ingest — otherwise a newly excluded table stays in the catalog and
     retrieval keeps offering it, which is exactly what the operator used the
     pattern to prevent.
+
+    A connector can add other fields through
+    :meth:`~auto_ontology.connectors.base.SQLDatabase.ingest_scope_terms`;
+    Oracle adds the connecting user when there is no allowlist.
+
+    The allowlist is read the way the connector receives it, blank names
+    dropped, so ``[" "]`` is no allowlist here either.
     """
-    schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
+    schemas = sorted(schema_filter(connection) or [])
     scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    # Read the type the way ``build_connection_string`` does: the create path
+    # stores it as sent, so ``"Oracle"`` is a valid Oracle connection too.
+    connector_class = CONNECTOR_REGISTRY.get(
+        str(connection.get("type") or "").strip().lower()
+    )
+    if connector_class is not None:
+        scope += connector_class.ingest_scope_terms(connection, schemas)
     if is_file_database(connection.get("type")):
         scope.append(f"file_path={connection.get('file_path')}")
     return scope

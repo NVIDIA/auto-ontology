@@ -41,6 +41,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import numbers
 import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -205,6 +206,13 @@ def _normalise_cell(value: Any) -> str:
     """
     if value is None or str(value) in ("NaT", "<NA>"):
         return "NULL"
+    # A float column holds a NULL as NaN, so a float or Decimal NaN reads as NULL.
+    if (
+        isinstance(value, numbers.Real)
+        and not isinstance(value, numbers.Integral)
+        and math.isnan(value)
+    ) or (isinstance(value, Decimal) and value.is_nan()):
+        return "NULL"
     if isinstance(value, bool):
         return repr(value)
     if isinstance(value, numbers.Real):
@@ -215,7 +223,7 @@ def _normalise_cell(value: Any) -> str:
                 exact = Decimal(repr(float(value)))
             return str(exact.quantize(_CENT, rounding=ROUND_HALF_UP))
         except (InvalidOperation, ValueError):
-            return str(value)  # NaN, infinity
+            return str(value)  # infinity
     if isinstance(value, Decimal):
         return str(value.quantize(_CENT, rounding=ROUND_HALF_UP))
     if hasattr(value, "strftime"):

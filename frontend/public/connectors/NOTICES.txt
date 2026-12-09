@@ -6,9 +6,10 @@ Apache Kyuubi — Copyright 2021-2026 The Apache Software Foundation.
 This product includes software developed at The Apache Software Foundation (https://www.apache.org/).
 https://github.com/apache/kyuubi/blob/06888f81558f5aadebee1afac6d09fd4e0478705/docs/imgs/logo_red_short.png
 
-BigQuery, Databricks, Snowflake and Trino — DBeaver Community.
+BigQuery, Databricks, Oracle, Snowflake and Trino — DBeaver Community.
 https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.bigquery/icons/bigquery_icon_big%402x.png
 https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.databricks/icons/databricks_icon_big.svg
+https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.oracle/icons/oracle_icon_big%402x.png
 https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.snowflake/icons/snowflake_icon_big%402x.png
 https://github.com/dbeaver/dbeaver/blob/abac64bd82ae10bb65f0b6557c466c5da98ee2a9/plugins/org.jkiss.dbeaver.ext.generic/icons/trino_icon_big%402x.png
 
