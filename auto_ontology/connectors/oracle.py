@@ -21,7 +21,9 @@ import binascii
 import logging
 import math
 import ssl
+import threading
 import time
+import weakref
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -43,6 +45,19 @@ _CONNECTION_OPTIONS = frozenset(
 # The driver giving up on a round trip at ``call_timeout``: DPY-4024 in thin
 # mode, ORA-03156 (and the older ORA-03136) in thick mode.
 _TIMEOUT_CODES = frozenset({"DPY-4024", "ORA-03156", "ORA-03136"})
+
+# Connections the pool holds open at most. Ingestion profiles a few tables at
+# once and probes joins on worker threads inside each, so a handful are busy
+# together; a statement that finds them all busy waits for one, inside its own
+# time budget. The numbers match the Postgres connector's pool.
+_POOL_MAX = 4
+# A connection idle this long beyond the first is closed, and none is kept past
+# _POOL_LIFETIME_S, so a long-lived connector does not pin sessions forever.
+_POOL_IDLE_S = 300
+_POOL_LIFETIME_S = 1800
+# A connection idle longer than this is pinged before it is handed out, so one
+# the server or a firewall dropped is replaced instead of failing a statement.
+_POOL_PING_INTERVAL_S = 60
 
 _TABLE_COLUMNS = ["table_schema", "table_name", "table_type"]
 _COLUMN_COLUMNS = [
@@ -210,6 +225,14 @@ def _error_code(exc: BaseException) -> str:
     return str(getattr(detail, "full_code", "") or "")
 
 
+def _is_healthy(connection: Any) -> bool:
+    """Whether *connection* can be handed out again after an error."""
+    try:
+        return bool(connection.is_healthy())
+    except oracledb.Error:
+        return False
+
+
 def _output_type_handler(cursor: Any, metadata: Any) -> Any:
     """Fetch LOB columns as plain ``str``/``bytes`` instead of LOB locators.
 
@@ -227,6 +250,11 @@ def _output_type_handler(cursor: Any, metadata: Any) -> Any:
 
 class OracleDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by ``python-oracledb`` (thin mode).
+
+    Statements run on a small connection pool, so profiling's many short
+    queries do not each pay a login (and over TCPS, a TLS handshake). A
+    connection a call timeout or network error leaves unusable is dropped
+    rather than returned, and :meth:`close` closes the pool.
 
     Parameters
     ----------
@@ -290,7 +318,26 @@ class OracleDatabase(SQLDatabase):
             logger.info(
                 "Oracle ingestion restricted to schemas: %s", self._schema_names
             )
-        self.ping()
+        # Every call takes a slot before it takes a connection, so the pool
+        # itself never makes a caller wait: the slot wait is the one that can
+        # be held to the caller's time budget.
+        self._slots = threading.BoundedSemaphore(_POOL_MAX)
+        self._pool = oracledb.create_pool(
+            min=1,
+            max=_POOL_MAX,
+            increment=1,
+            getmode=oracledb.POOL_GETMODE_WAIT,
+            timeout=_POOL_IDLE_S,
+            max_lifetime_session=_POOL_LIFETIME_S,
+            ping_interval=_POOL_PING_INTERVAL_S,
+            **self._connect_kwargs,
+        )
+        self._finalizer = weakref.finalize(self, self._pool.close, True)
+        try:
+            self.ping()
+        except BaseException:
+            self._finalizer()
+            raise
 
     @property
     def dialect(self) -> str:
@@ -309,10 +356,40 @@ class OracleDatabase(SQLDatabase):
     # Execution
     # ------------------------------------------------------------------
 
-    def _connect(self) -> Any:
-        connection = oracledb.connect(**self._connect_kwargs)
+    def _acquire(self, timeout_s: float | None, started: float) -> Any:
+        """Take a pooled connection, waiting no longer than the budget allows.
+
+        Raises:
+            StatementTimeout: every connection stayed busy past *timeout_s*.
+        """
+        if timeout_s is None:
+            self._slots.acquire()
+        else:
+            wait = timeout_s - (time.monotonic() - started)
+            if wait <= 0 or not self._slots.acquire(timeout=wait):
+                raise StatementTimeout.since(timeout_s, started)
+        try:
+            connection = self._pool.acquire()
+        except BaseException:
+            self._slots.release()
+            raise
         connection.outputtypehandler = _output_type_handler
+        if connection.call_timeout:
+            # Left over from the statement that last used this connection.
+            connection.call_timeout = 0
         return connection
+
+    def _release(self, connection: Any, *, reusable: bool) -> None:
+        """Return *connection* to the pool, or drop it if it cannot be reused."""
+        try:
+            if reusable:
+                self._pool.release(connection)
+            else:
+                self._pool.drop(connection)
+        except oracledb.Error:
+            logger.debug("Could not return an Oracle connection", exc_info=True)
+        finally:
+            self._slots.release()
 
     @staticmethod
     def _spend(connection: Any, timeout_s: float | None, started: float) -> None:
@@ -378,22 +455,24 @@ class OracleDatabase(SQLDatabase):
         # changes nothing about what the statement means.
         statement = sql.strip().rstrip(";").strip()
 
-        # The clock starts before connecting: callers hand over what is left of
-        # a shared budget, and a slow connect should spend it too.
+        # The clock starts before taking a connection: callers hand over what
+        # is left of a shared budget, and waiting for a busy pool or opening a
+        # new connection should spend it too.
         started = time.monotonic()
-        connection = self._connect()
+        connection = self._acquire(timeout_s, started)
+        reusable = True
         try:
             return self._run(connection, statement, parameters, timeout_s, started)
         except oracledb.Error as exc:
-            if timeout_s is not None and _error_code(exc) in _TIMEOUT_CODES:
+            timed_out = _error_code(exc) in _TIMEOUT_CODES
+            # A call timeout leaves the connection unusable; so can a network
+            # error. Either way it must not go back to the pool.
+            reusable = not timed_out and _is_healthy(connection)
+            if timeout_s is not None and timed_out:
                 raise StatementTimeout.since(timeout_s, started) from exc
             raise
         finally:
-            try:
-                connection.close()
-            except oracledb.Error:
-                # A call timeout leaves the connection already dead.
-                logger.debug("Oracle connection was already closed", exc_info=True)
+            self._release(connection, reusable=reusable)
 
     # ------------------------------------------------------------------
     # Schema introspection
@@ -657,11 +736,14 @@ class OracleDatabase(SQLDatabase):
     # ------------------------------------------------------------------
 
     def ping(self) -> None:
-        connection = self._connect()
+        connection = self._acquire(None, time.monotonic())
+        reusable = False
         try:
             connection.ping()
+            reusable = True
         finally:
-            connection.close()
+            self._release(connection, reusable=reusable)
 
     def close(self) -> None:
-        """No-op because each operation owns and closes its connection."""
+        """Close the connection pool, ending its sessions."""
+        self._finalizer()

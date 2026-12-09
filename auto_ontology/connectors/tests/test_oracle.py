@@ -18,6 +18,7 @@ from sqlglot import exp
 from auto_ontology.catalog.normalize import normalize_columns
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors import oracle as oracle_module
 from auto_ontology.connectors.oracle import OracleDatabase, _parse_connection_string
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
@@ -78,6 +79,10 @@ class Connection:
         self.outputtypehandler: Any = None
         self.pinged = False
         self.closed = False
+        self.healthy = True
+        # Set by the fake pool: handed back for reuse, or thrown away.
+        self.released = False
+        self.dropped = False
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name == "call_timeout" and value is not None:
@@ -95,8 +100,62 @@ class Connection:
     def ping(self) -> None:
         self.pinged = True
 
+    def is_healthy(self) -> bool:
+        return self.healthy
+
     def close(self) -> None:
         self.closed = True
+
+
+class Pool:
+    """Stands in for ``oracledb.create_pool``'s pool.
+
+    Each ``acquire`` opens a new connection through ``oracledb.connect`` (so a
+    test can patch that), unless *reuse* is set, when a released connection is
+    handed out again as a real pool would.
+    """
+
+    def __init__(self, state: SimpleNamespace, kwargs: dict[str, Any]) -> None:
+        self._state = state
+        self.kwargs = kwargs
+        self.idle: list[Connection] = []
+        self.closed = False
+
+    def acquire(self) -> Connection:
+        if self.closed:
+            raise oracledb.InterfaceError("DPY-1002: connection pool is not open")
+        if self._state.reuse and self.idle:
+            connection = self.idle.pop()
+        else:
+            connect_kwargs = {
+                k: v for k, v in self.kwargs.items() if k not in _POOL_KEYS
+            }
+            connection = oracledb.connect(**connect_kwargs)
+        connection.released = connection.dropped = False
+        return connection
+
+    def release(self, connection: Connection) -> None:
+        connection.released = True
+        self.idle.append(connection)
+
+    def drop(self, connection: Connection) -> None:
+        connection.dropped = True
+
+    def close(self, force: bool = False) -> None:
+        self.closed = True
+
+
+_POOL_KEYS = frozenset(
+    {
+        "min",
+        "max",
+        "increment",
+        "getmode",
+        "timeout",
+        "max_lifetime_session",
+        "ping_interval",
+    }
+)
 
 
 @pytest.fixture
@@ -106,15 +165,25 @@ def driver(monkeypatch: MonkeyPatch) -> SimpleNamespace:
     Results queued on ``driver.results`` are consumed by statements in order,
     across connections, since the connector opens one per call.
     """
-    state = SimpleNamespace(connections=[], results=[], connect=None)
+    state = SimpleNamespace(
+        connections=[], results=[], connect=None, pools=[], reuse=False
+    )
 
     def connect(**kwargs: Any) -> Connection:
         connection = Connection(state.results, kwargs)
         state.connections.append(connection)
         return connection
 
+    def create_pool(**kwargs: Any) -> Pool:
+        pool = Pool(state, kwargs)
+        state.pools.append(pool)
+        return pool
+
     state.connect = connect
     monkeypatch.setattr("auto_ontology.connectors.oracle.oracledb.connect", connect)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.oracle.oracledb.create_pool", create_pool
+    )
     return state
 
 
@@ -429,7 +498,7 @@ def test_registry_creates_oracle_connector(driver: SimpleNamespace) -> None:
     assert database.dialect == "oracle"
     assert database.database_name == "FREEPDB1"
     assert driver.connections[0].pinged
-    assert driver.connections[0].closed
+    assert driver.connections[0].released
 
 
 def test_registry_passes_the_schema_allowlist(driver: SimpleNamespace) -> None:
@@ -585,7 +654,7 @@ def test_introspection_defaults_to_the_connecting_users_schema(
     assert "OWNER = SYS_CONTEXT('USERENV', 'SESSION_USER')" in statement
 
 
-def test_execute_returns_dataframe_and_closes_connection(
+def test_execute_returns_dataframe_and_releases_the_connection(
     driver: SimpleNamespace,
 ) -> None:
     database = OracleDatabase(_CONNECTION_STRING)
@@ -599,7 +668,7 @@ def test_execute_returns_dataframe_and_closes_connection(
     # exactly as written.
     assert connection.executed == [("SELECT :1 AS VALUE FROM DUAL", [1])]
     assert connection.call_timeout is None
-    assert connection.closed
+    assert connection.released
 
 
 def test_execute_sends_statements_as_written(driver: SimpleNamespace) -> None:
@@ -631,7 +700,8 @@ def test_a_syntax_error_reaches_the_caller_without_a_retry(
         database.execute('SELECT * FROM "HR"."EMPLOYEES" LIMIT 5')
 
     assert len(driver.connections[-1].executed) == 1
-    assert driver.connections[-1].closed
+    # A SQL error leaves the session usable, so it goes back to the pool.
+    assert driver.connections[-1].released
 
 
 def test_execute_does_not_retry_other_errors(driver: SimpleNamespace) -> None:
@@ -642,7 +712,7 @@ def test_execute_does_not_retry_other_errors(driver: SimpleNamespace) -> None:
         database.execute("SELECT * FROM missing_table")
 
     assert len(driver.connections[-1].executed) == 1
-    assert driver.connections[-1].closed
+    assert driver.connections[-1].released
 
 
 def test_core_profiling_queries_reach_oracle_as_valid_oracle(
@@ -685,7 +755,9 @@ def test_timeout_is_set_per_call_and_becomes_statement_timeout(
 
     assert raised.value.timeout_s == 2.5
     assert driver.connections[-1].call_timeout == 2500
-    assert driver.connections[-1].closed
+    # A call timeout leaves the session unusable: dropped, never reused.
+    assert driver.connections[-1].dropped
+    assert not driver.connections[-1].released
 
 
 def test_timeout_counts_the_time_spent_connecting(
@@ -746,7 +818,8 @@ def test_timeout_covers_the_fetches_as_well_as_the_execute(
     # 0.5s left, and the fourth was never sent.
     assert connection.call_timeouts == [2500, 2500, 1500, 500]
     assert connection.fetches == 3
-    assert connection.closed
+    # Stopped between round trips, not mid-call, so the session is intact.
+    assert connection.released
 
 
 def test_a_result_fetched_within_the_cap_is_returned_whole(
@@ -935,3 +1008,88 @@ def test_no_other_connector_adds_ingest_scope_terms() -> None:
     for connector_class in set(CONNECTOR_REGISTRY.values()) - {OracleDatabase}:
         terms = connector_class.ingest_scope_terms({"user": "someone"}, [])
         assert terms == [], connector_class.__name__
+
+
+def test_statements_share_pooled_connections(driver: SimpleNamespace) -> None:
+    driver.reuse = True
+    database = OracleDatabase(_CONNECTION_STRING)
+
+    database.execute("SELECT 1 FROM DUAL", timeout_s=5)
+    database.execute("SELECT 2 FROM DUAL")
+
+    # The ping's connection served both statements: no new login per call.
+    assert len(driver.connections) == 1
+    connection = driver.connections[0]
+    assert [sql for sql, _ in connection.executed] == [
+        "SELECT 1 FROM DUAL",
+        "SELECT 2 FROM DUAL",
+    ]
+    # The first statement's cap (set for the execute and each fetch) was
+    # cleared before the uncapped one ran.
+    assert connection.call_timeouts == [5000, 5000, 5000, 0]
+
+
+def test_the_pool_is_bounded_and_carries_the_connect_options(
+    driver: SimpleNamespace,
+) -> None:
+    OracleDatabase(_CONNECTION_STRING)
+
+    kwargs = driver.pools[0].kwargs
+    assert kwargs["min"] == 1
+    assert kwargs["max"] == oracle_module._POOL_MAX
+    assert kwargs["getmode"] == oracledb.POOL_GETMODE_WAIT
+    assert kwargs["service_name"] == "FREEPDB1"
+
+
+def test_a_connection_left_unhealthy_by_an_error_is_dropped(
+    driver: SimpleNamespace,
+) -> None:
+    driver.reuse = True
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.connections[0].healthy = False
+    driver.results.append(_oracle_error("DPY-4011"))
+
+    with pytest.raises(oracledb.DatabaseError):
+        database.execute("SELECT 1 FROM DUAL")
+
+    assert driver.connections[0].dropped
+    database.execute("SELECT 1 FROM DUAL")
+    assert len(driver.connections) == 2
+
+
+def test_a_busy_pool_is_waited_on_only_within_the_budget(
+    driver: SimpleNamespace,
+) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+    for _ in range(oracle_module._POOL_MAX):
+        database._slots.acquire()
+    opened = len(driver.connections)
+
+    with pytest.raises(StatementTimeout):
+        database.execute("SELECT 1 FROM DUAL", timeout_s=0.05)
+
+    assert len(driver.connections) == opened
+
+
+def test_close_closes_the_pool(driver: SimpleNamespace) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+
+    database.close()
+
+    assert driver.pools[0].closed
+    with pytest.raises(oracledb.InterfaceError):
+        database.execute("SELECT 1 FROM DUAL")
+
+
+def test_a_failed_first_ping_closes_the_pool(
+    driver: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    def refuse(**kwargs: Any) -> Connection:
+        raise _oracle_error("ORA-01017")
+
+    monkeypatch.setattr("auto_ontology.connectors.oracle.oracledb.connect", refuse)
+
+    with pytest.raises(oracledb.DatabaseError):
+        OracleDatabase(_CONNECTION_STRING)
+
+    assert driver.pools[0].closed
