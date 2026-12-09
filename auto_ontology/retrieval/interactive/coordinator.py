@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Union
 
 # NOTE: get_agent_response_with_state and AgentRequest are imported lazily
@@ -736,6 +737,209 @@ def _stabilize_submitted_order(
     )
 
 
+# ── Confirmed-predicate guard ─────────────────────────────────────────────
+#
+# Deterministic backstop for the merge prompt's confirmed-predicate rule:
+# the prompt tells the merge model to keep a confirmed predicate unless the
+# user explicitly replaces or retracts it, but nothing enforced that. The
+# check below is deliberately narrow — without a predicate extractor, the
+# only part of a predicate that can be verified mechanically is a numeric
+# threshold (operator + value) — so it covers exactly that and nothing
+# more: not the field a threshold belongs to, not units, not a null policy.
+#
+# Known weakness, by design: the guard stands down whenever the answer
+# contains a digit or replacement/retraction-sounding language, and both
+# triggers are easy to hit by accident. A name objection — the situation
+# this guard was built for — is naturally phrased "use 'rocky planets'
+# instead", "change the name", or "ignore that term", all of which read as
+# retraction language; and an incidental digit ("Earth2", "H2O", "the 2nd
+# option") disables it just as completely. In those cases the prompt rules
+# are the only defense. Sharper heuristics that tried to tell a name
+# objection from a retraction would risk overruling answers the user
+# meant, so the guard stays conservative: it only fires on a threshold
+# loss the answer gives no sign of asking for.
+
+_THRESHOLD_RE = re.compile(
+    r"(>=|<=|>|<|=|≥|≤"
+    r"|\bgreater than\b|\bless than\b|\bat least\b|\bat most\b"
+    r"|\bmore than\b|\bfewer than\b|\bexceed\w*"
+    r"|\babove\b|\bbelow\b|\bover\b|\bunder\b"
+    r"|\b\w+er than\b"
+    r")\s*\$?\s*(-?\d[\d,]*(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_THRESHOLD_AFTER_RE = re.compile(
+    r"(-?\d[\d,]*(?:\.\d+)?)\s*"
+    r"(or more|or fewer|or above|or below|or greater|or higher|\+)",
+    re.IGNORECASE,
+)
+_THRESHOLD_BETWEEN_RE = re.compile(
+    r"\bbetween\s*\$?\s*(-?\d[\d,]*(?:\.\d+)?)"
+    r"\s+and\s+\$?\s*(-?\d[\d,]*(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+# Keyword stems, not whole words: "removing", "dropped", and "deleted" are
+# retractions too. The negation patterns catch retractions phrased without
+# any keyword at all ("There should be no density cutoff"). Two of them are
+# deliberately scoped so vague replies do not trip them: the "no" pattern
+# allows at most two words before the cutoff word and none from the
+# precise/exact family, so "I have no precise cutoff in mind" still counts
+# as vague; and "without"/"skip" only count with a threshold-ish object,
+# so "without more info" and "skip this question" do not stand the guard
+# down. The negated use/apply/want/need pattern likewise requires the
+# cutoff word as its object, across the same bounded two-word gap,
+# because "I do not use that name" is a name objection, not a
+# retraction, while "Don't use a density cutoff" plainly is one.
+_REPLACEMENT_LANGUAGE_RE = re.compile(
+    r"\b(?:retract\w*|remov\w*|drop\w*|delet\w*|no longer|instead"
+    r"|replac\w*|chang\w*|ignor\w*|forget\w*|disregard\w*|scrap\w*)\b",
+    re.IGNORECASE,
+)
+_RETRACTION_NEGATION_RE = re.compile(
+    r"\bno\b(?:\s+(?!(?:precise|exact|specific|particular|firm"
+    r"|clear|definite|set|hard|fixed|concrete)\b)\S+){0,2}"
+    r"\s+(?:cutoff|threshold|filter|limit)\b"
+    r"|\bno\s+need\b"
+    r"|\b(?:don['’]?t|do\s+not)\s+(?:filter|limit|restrict)\b"
+    r"|\b(?:don['’]?t|do\s+not)\s+(?:use|apply|want|need)"
+    r"(?:\s+(?!(?:precise|exact|specific|particular|firm)\b)\S+){0,2}"
+    r"\s+(?:cutoff|threshold|filter|limit)\b"
+    r"|\bomit\w*\b"
+    r"|\bleave\s+out\b"
+    r"|\btake\s+out\b"
+    r"|\bregardless\b"
+    r"|\bnever\s?mind\b"
+    r"|\b(?:cutoff|threshold|filter|limit)\b[^.]{0,30}?"
+    r"(?:isn['’]?t|is\s+not|not)\s+needed\b"
+    r"|\bwithout\s+(?:the\s+|a\s+|any\s+)?"
+    r"(?:cutoff|threshold|filter\w*|limit|density)\b"
+    r"|\bskip\w*\s+(?:the\s+|a\s+|any\s+)?"
+    r"(?:cutoff|threshold|filter\w*|limit|density)\b"
+    r"|\bget\s+rid\s+of\b",
+    re.IGNORECASE,
+)
+
+_GREATER_COMPARATIVES = frozenset(
+    {
+        "higher",
+        "denser",
+        "bigger",
+        "larger",
+        "heavier",
+        "longer",
+        "wider",
+        "deeper",
+        "thicker",
+        "stronger",
+        "taller",
+        "older",
+        "faster",
+        "hotter",
+        "richer",
+    }
+)
+_LESSER_COMPARATIVES = frozenset(
+    {
+        "lesser",
+        "lower",
+        "smaller",
+        "lighter",
+        "shorter",
+        "narrower",
+        "shallower",
+        "thinner",
+        "weaker",
+        "younger",
+        "slower",
+        "cooler",
+        "poorer",
+        "fewer",
+    }
+)
+
+
+def _canonical_operator(operator: str) -> str:
+    """Collapse equivalent comparison phrasings to one symbol.
+
+    "greater than", "exceeding", and "denser than" all become ">" so a
+    merge that merely rewords a threshold is not read as losing it, while
+    a flipped comparison (">" to "<") still is. A comparative outside the
+    known lists keeps its literal wording: an identical rewording still
+    matches, and an unrecognized flip fails safe (the guard fires).
+    """
+    op = " ".join(operator.lower().split())
+    if op in (">=", "≥", "at least"):
+        return ">="
+    if op in ("<=", "≤", "at most"):
+        return "<="
+    if op in (">", "greater than", "more than", "above", "over") or op.startswith(
+        "exceed"
+    ):
+        return ">"
+    if op in ("<", "less than", "below", "under"):
+        return "<"
+    if op.endswith(" than"):
+        word = op[: -len(" than")]
+        if word in _GREATER_COMPARATIVES:
+            return ">"
+        if word in _LESSER_COMPARATIVES:
+            return "<"
+    return op
+
+
+def _canonical_suffix_operator(suffix: str) -> str:
+    """Canonical operator for a trailing phrasing ("3 or more", "3+")."""
+    if suffix.lower() in ("or fewer", "or below"):
+        return "<="
+    return ">="
+
+
+def _numeric_thresholds(text: str) -> set[tuple[str, float]]:
+    """(operator, value) pairs for the numeric comparisons in *text*."""
+    thresholds: set[tuple[str, float]] = set()
+    for match in _THRESHOLD_RE.finditer(text):
+        thresholds.add(
+            (
+                _canonical_operator(match.group(1)),
+                float(match.group(2).replace(",", "")),
+            )
+        )
+    for match in _THRESHOLD_AFTER_RE.finditer(text):
+        thresholds.add(
+            (
+                _canonical_suffix_operator(match.group(2)),
+                float(match.group(1).replace(",", "")),
+            )
+        )
+    for match in _THRESHOLD_BETWEEN_RE.finditer(text):
+        for group in (1, 2):
+            thresholds.add(("between", float(match.group(group).replace(",", ""))))
+    return thresholds
+
+
+def _merge_dropped_confirmed_threshold(
+    previous_question: str, merged_question: str, answer: str
+) -> bool:
+    """True when *merged_question* silently lost a confirmed numeric threshold.
+
+    A threshold from *previous_question* counts as lost when its
+    (operator, value) pair no longer appears in *merged_question* — so
+    rewording ">3" as "exceeding 3" is fine, but flipping it to "<3" is a
+    loss. The loss is only treated as silent — i.e. a merge error — when
+    *answer* neither supplies a number nor uses replacement/retraction
+    language (keyword stems, or a negation pattern such as "no density
+    cutoff"); otherwise the change is the user's own and the merge stands.
+    """
+    lost = _numeric_thresholds(previous_question) - _numeric_thresholds(merged_question)
+    if not lost:
+        return False
+    if re.search(r"\d", answer):
+        return False
+    if _REPLACEMENT_LANGUAGE_RE.search(answer):
+        return False
+    return _RETRACTION_NEGATION_RE.search(answer) is None
+
+
 def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
     """Record user answer and merge into working question."""
     if session._pending_question:
@@ -766,13 +970,22 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
             merged = merge_future.result()
             gaps = completeness_future.result()
 
-        if merged:
-            session.working_question = merged
-        else:
+        previous_question = session.working_question
+        if not merged:
             logger.warning(
                 "[%s] merge_clarification returned empty; keeping previous question",
                 session.task_id,
             )
+        elif _merge_dropped_confirmed_threshold(
+            previous_question, merged, last_turn["a"]
+        ):
+            logger.warning(
+                "[%s] merge_clarification dropped a confirmed numeric "
+                "threshold; keeping previous question",
+                session.task_id,
+            )
+        else:
+            session.working_question = merged
         logger.info(
             "[%s] Merged question: %s", session.task_id, session.working_question
         )

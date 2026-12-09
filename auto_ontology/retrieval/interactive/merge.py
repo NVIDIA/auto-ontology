@@ -23,6 +23,19 @@ use it to avoid coining pseudo-column names):
 Rewrite the current question to incorporate the new clarification. Rules:
 - Preserve every formula, definition, constraint, and column name already in the current question, \
   unless explicitly contradicted by the new answer, in which case you may replace misleading information.
+- A confirmed predicate in the current question — a field with a comparison operator, a threshold, \
+  units, or a null policy (e.g. whether rows with a missing value are excluded) — is superseded only \
+  when the new answer explicitly replaces it with a different value or explicitly retracts it. \
+  Otherwise carry it over unchanged: field, operator, threshold, units, and null policy all stay \
+  exactly as confirmed.
+- Expressing uncertainty is not a replacement or a retraction: an answer that voices doubt, objects \
+  to a category or term name, or says the user has no precise value in mind leaves every confirmed \
+  predicate in force. Do not drop, loosen, or reword a predicate because the answer is non-specific.
+- When the new answer explicitly replaces a predicate, use only the new value — do not retain the \
+  replaced predicate as an active constraint alongside its replacement. When it explicitly retracts \
+  one, remove it. If an answer conflicts with a confirmed predicate without resolving the conflict, \
+  keep the confirmed predicate as-is instead of silently rewriting it. An explicit contradiction of \
+  a confirmed predicate counts as a replacement (or a retraction), not an unresolved conflict.
 - If the new clarification defines or renames a metric, use that name consistently everywhere \
   in the rewritten question — including in aggregations (average, median, count) that reference it.
 - If the answer provides an EXPLICIT formula (exact operator, exact column names, exact constants), \
@@ -33,7 +46,8 @@ Rewrite the current question to incorporate the new clarification. Rules:
 - If the user explicitly names a field or column identifier in parentheses, \
   preserve that identifier name exactly — do not paraphrase or drop it.
 - If the answer describes a calculation vaguely (no exact operator or constants), or indicates a misunderstanding has occured,\
-  reflect the description using the user's words — do NOT invent a specific formula or add a guessed example.
+  reflect the description using the user's words — do NOT invent a specific formula or add a guessed example — \
+  but never alter a confirmed predicate.
 - Do NOT introduce external definitions, formulas, or example expressions beyond what the user \
   explicitly stated in the answer above.
 - Do NOT invent column names. If a metric is a computed expression (e.g. defined in external \
