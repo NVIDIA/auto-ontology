@@ -604,7 +604,7 @@ def _missing_part_mentioned(
     description counts — not a state word ("unspecified", "exact", ...),
     not a question or function word ("which", "use", ...), not one of
     the gap's own term words (the term path sets its own bar for those,
-    see _term_mentioned), and not a word another dropped gap's term or
+    see _term_mentioned), and not a word another prior gap's term or
     missing description also uses: when two gaps are missing an
     hours-like part, an exchange that settles "hours" for both
     descriptions equally and names neither gap's distinctive part is
@@ -629,12 +629,17 @@ def _missing_part_mentioned(
     return bool(present)
 
 
-def _other_dropped_words(dropped: list[tuple[str, str]], index: int) -> set[str]:
-    """Significant words of the OTHER dropped gaps' terms and missing
+def _other_prior_words(prior: list[tuple[str, str]], index: int) -> set[str]:
+    """Significant words of the OTHER prior gaps' terms and missing
     descriptions — the words a missing-part association for the gap at
-    *index* must not rely on (see _missing_part_mentioned)."""
+    *index* must not rely on (see _missing_part_mentioned).
+
+    Every prior gap counts, not only the ones the verdict dropped: a gap
+    the verdict kept still shares the ambiguous word, so an exchange
+    that settles "hours" for both descriptions equally resolves
+    neither — whether the sibling was dropped or retained."""
     words: set[str] = set()
-    for i, (term, missing) in enumerate(dropped):
+    for i, (term, missing) in enumerate(prior):
         if i != index:
             words |= _significant_words(term)
             words |= _significant_words(missing)
@@ -918,13 +923,13 @@ def _restore_unevidenced_drops(
         return gaps
     restored = [
         gap
-        for i, gap in enumerate(dropped)
+        for gap in dropped
         if not _gap_has_resolution_evidence(
             gap[0],
             gap[1],
             last_turn,
             relevant_knowledge,
-            _other_dropped_words(dropped, i),
+            _other_prior_words(current_gaps, current_gaps.index(gap)),
         )
     ]
     if not restored:
@@ -954,14 +959,14 @@ def find_delegated_drops(
     dropped = _dropped_gaps(gaps, current_gaps)
     return [
         gap
-        for i, gap in enumerate(dropped)
+        for gap in dropped
         if _delegation_covers(gap[0], last_turn)
         and not _gap_has_confirmation_evidence(
             gap[0],
             gap[1],
             last_turn,
             relevant_knowledge,
-            _other_dropped_words(dropped, i),
+            _other_prior_words(current_gaps, current_gaps.index(gap)),
         )
     ]
 

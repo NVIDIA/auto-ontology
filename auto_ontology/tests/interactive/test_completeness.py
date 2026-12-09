@@ -445,6 +445,38 @@ def test_targeted_constant_does_not_resolve_a_sibling_gap_missing_hours() -> Non
     assert gaps == [hours_gap, period_gap]
 
 
+def test_retained_sibling_gap_keeps_ambiguous_missing_part_open() -> None:
+    """The same ambiguity, but the verdict drops only the annual-hours
+    gap and keeps the operating-period gap. The retained gap still
+    shares the "hours" word, so the answer does not distinguish the
+    two gaps and the annual-hours drop must not stand either."""
+    hours_gap = ("solar panel output formula", "annual operating hours unspecified")
+    period_gap = ("capacity factor", "operating period hours unspecified")
+    gaps = _detect(
+        "Use 8,760 hours.",
+        prior=[hours_gap, period_gap],
+        response="INCOMPLETE: capacity factor | operating period hours unspecified",
+        last_q="How many hours per year should we use?",
+    )
+    assert gaps == [hours_gap, period_gap]
+
+
+def test_distinctive_missing_part_resolves_despite_retained_sibling() -> None:
+    """The question names the annual-hours gap's distinctive word
+    ("annual"), so the exchange does distinguish the two gaps even
+    though the operating-period gap is retained: the annual-hours drop
+    stands and only the period gap stays open."""
+    hours_gap = ("solar panel output formula", "annual operating hours unspecified")
+    period_gap = ("capacity factor", "operating period hours unspecified")
+    gaps = _detect(
+        "Use 8,760 hours.",
+        prior=[hours_gap, period_gap],
+        response="INCOMPLETE: capacity factor | operating period hours unspecified",
+        last_q="How many annual operating hours should we use?",
+    )
+    assert gaps == [period_gap]
+
+
 def test_divided_into_intervals_is_not_formula_evidence() -> None:
     """Data binned into intervals is a data description, not a division
     the user stated as the calculation."""
