@@ -32,6 +32,7 @@ router = APIRouter()
 #: Uploading and deleting write memory every chat on the scope reads from, so
 #: they are an admin's: no owner group can grant them on one row.
 _MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
+_READ = EditSubject(permission="conversationUpload:read", owner_id=None)
 
 
 @router.post(
@@ -41,8 +42,9 @@ _MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
     responses={
         409: {
             "description": (
-                "The conversation exists and replace was not set, or it is "
-                "still ingesting"
+                "The conversation exists and replace was not set, it is still "
+                "being ingested, built or deleted, or it was replaced, deleted or "
+                "reset while this upload ingested"
             )
         },
         413: {"description": "The file is larger than the upload limit"},
@@ -96,7 +98,11 @@ def upload_conversation(
         )
     except service.InvalidUploadError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except (service.ConversationExistsError, service.UploadInProgressError) as exc:
+    except (
+        service.ConversationExistsError,
+        service.UploadInProgressError,
+        service.UploadLostError,
+    ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except service.IngestFailedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -104,8 +110,9 @@ def upload_conversation(
 
 
 @router.get("/conversation-uploads", response_model=ConversationUploadListResponse)
-def list_conversation_uploads() -> dict[str, Any]:
+def list_conversation_uploads(request: Request) -> dict[str, Any]:
     """List uploaded conversations, newest first, with their status."""
+    enforce_edit(request, _READ)
     uploads = uploads_dal.list_uploads()
     return {"data": uploads, "count": len(uploads)}
 
@@ -115,8 +122,9 @@ def list_conversation_uploads() -> dict[str, Any]:
     response_model=ConversationUploadResponse,
     responses={404: {"description": "No such upload"}},
 )
-def get_conversation_upload(upload_id: str) -> dict[str, Any]:
+def get_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
     """Read one uploaded conversation and its status."""
+    enforce_edit(request, _READ)
     upload = uploads_dal.get_upload(upload_id)
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
@@ -160,7 +168,9 @@ def rebuild_conversation_graph(request: Request, upload_id: str) -> dict[str, An
     response_model=DeletedConversationUploadResponse,
     responses={
         404: {"description": "No such upload"},
-        409: {"description": "The conversation is still being processed"},
+        409: {
+            "description": "The conversation is still being ingested, built or deleted"
+        },
         502: {"description": "Its vectors could not be cleared; the upload is kept"},
     },
 )

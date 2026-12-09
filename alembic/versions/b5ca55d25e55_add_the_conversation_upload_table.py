@@ -53,7 +53,8 @@ def upgrade() -> None:
         ),
         sa.Column("graph_built_at", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint(
-            "status IN ('ingesting', 'ingested', 'building', 'ready', 'failed')",
+            "status IN ('ingesting', 'ingested', 'building', 'ready', 'failed', "
+            "'deleting')",
             name=op.f("ck_conversation_upload_status_value"),
         ),
         sa.ForeignKeyConstraint(

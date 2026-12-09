@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import sqlite3
 from types import SimpleNamespace
 from typing import Any
 
@@ -324,6 +325,44 @@ def test_the_cast_names_the_dialects_text_type() -> None:
     assert tool._hop_text(_TEXT_TO_INTEGER, "mysql") == (
         "public.orders.customer_ref = CAST(public.customers.id AS CHAR)"
     )
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("declared", ""),
+        ("value_match", ""),
+        ("meaning_judged", " /* unverified */"),
+        ("llm_pick", " /* unverified */"),
+        (None, ""),
+    ],
+)
+def test_a_join_is_marked_unverified_only_when_its_method_is_unbacked(
+    method, suffix
+) -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "integer", "method": method}
+    assert tool._hop_text(hop) == (
+        f"public.orders.customer_ref = public.customers.id{suffix}"
+    )
+
+
+def test_a_condition_copied_with_its_unverified_mark_still_runs() -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "integer", "method": "llm_pick"}
+    condition = tool._hop_text(hop)
+    db = sqlite3.connect(":memory:")
+    db.execute("ATTACH ':memory:' AS public")
+    db.execute("CREATE TABLE public.orders (customer_ref INTEGER)")
+    db.execute("CREATE TABLE public.customers (id INTEGER)")
+    db.execute("INSERT INTO public.orders VALUES (1)")
+    db.execute("INSERT INTO public.customers VALUES (1)")
+
+    rows = db.execute(
+        "SELECT public.customers.id FROM public.orders "
+        f"JOIN public.customers ON {condition} LIMIT 1"
+    ).fetchall()
+
+    assert "unverified" in condition
+    assert rows == [(1,)]
 
 
 def test_columns_of_the_same_non_text_type_are_joined_as_they_are() -> None:

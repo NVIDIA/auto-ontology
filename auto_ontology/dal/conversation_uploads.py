@@ -11,15 +11,20 @@ existing database the transcript was attached to, or one created for it.
 
 Removing an upload removes its transcript from all of those. When it was the
 last thing in a scope that nothing else needs -- no schemas, no other
-transcripts, no connection, no zone -- the scope row goes too, so a
-conversation-only scope does not outlive its conversations as an empty
-database in every picker.
+transcripts, no connection, no zone, nothing curated on the row -- the scope
+row goes too, so a conversation-only scope does not outlive its conversations
+as an empty database in every picker.
 
 **One attempt at a time.** The upload row is the reservation: starting an
-upload takes it under a row lock, and a transcript that is still ingesting or
-having its graph built cannot be replaced or deleted. Its start time is the
+upload takes it under a row lock, and so does starting a delete, which holds
+it as ``deleting`` while the vectors are cleared. A transcript held either way,
+or having its graph built, cannot be replaced or deleted. Its start time is the
 attempt's identity, so an attempt that outlived its lease and was taken over
 cannot write its outcome onto the row that replaced it.
+
+Reserving and recording an outcome both wait out a reset of the scope
+(:mod:`auto_ontology.dal.scope_lock`), so an upload is never marked ingested
+with vectors a reset is about to delete.
 
 **The graph build's queue** is the table itself: an ``ingested`` row is
 waiting for its graph. The worker claims one at a time and keeps a heartbeat
@@ -42,12 +47,14 @@ from sqlalchemy.dialects.postgresql import insert
 from auto_ontology.connectors.vault import has_secret
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.schema import ConversationUploadStatus
+from auto_ontology.dal.scope_lock import wait_for_reset
 from auto_ontology.dal.session import store, write_transaction
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "BUILD_LEASE",
+    "DELETE_LEASE",
     "INGEST_LEASE",
     "DeletedUpload",
     "NotBuildableError",
@@ -62,6 +69,7 @@ __all__ = [
     "finish_ingest",
     "get_upload",
     "heartbeat_build",
+    "hold_for_delete",
     "in_progress",
     "list_uploads",
     "request_rebuild",
@@ -78,6 +86,19 @@ INGEST_LEASE = timedelta(hours=1)
 #: Several missed heartbeats, so a slow store write does not hand a live build
 #: to a second worker.
 BUILD_LEASE = timedelta(minutes=5)
+
+#: How long a ``deleting`` row holds its transcript. Clearing three vector
+#: collections takes seconds; a hold this old was left by a delete that died,
+#: and the transcript should not stay locked for an ingest's lease after it.
+DELETE_LEASE = timedelta(minutes=10)
+
+_LEASES = {
+    ConversationUploadStatus.INGESTING.value: INGEST_LEASE,
+    ConversationUploadStatus.DELETING.value: DELETE_LEASE,
+}
+
+#: Tries at reserving a transcript whose row a delete removes in between.
+_RESERVE_ATTEMPTS = 3
 
 _COLUMNS = (
     s.conversation_upload.c.id,
@@ -113,7 +134,7 @@ class StartedUpload:
 
 
 class UploadConflictError(Exception):
-    """The transcript is taken: it exists unasked-for, or is still in progress."""
+    """The transcript is taken: it exists unasked-for, or is being worked on."""
 
     def __init__(
         self, database_name: str, conversation_id: str, *, in_progress: bool
@@ -123,7 +144,11 @@ class UploadConflictError(Exception):
         self.in_progress = in_progress
         super().__init__(
             f"Conversation {conversation_id!r} in {database_name!r} "
-            + ("is still being processed." if in_progress else "already exists.")
+            + (
+                "is still being ingested, built or deleted."
+                if in_progress
+                else "already exists."
+            )
         )
 
 
@@ -132,14 +157,15 @@ class NotBuildableError(Exception):
 
 
 def in_progress(upload: Mapping[str, Any]) -> bool:
-    """Whether *upload* is being ingested or built, by an attempt still alive."""
+    """Whether *upload* is an ingest, a build or a delete still inside its lease."""
     now = datetime.now(timezone.utc)
-    if upload["status"] == ConversationUploadStatus.INGESTING.value:
-        return bool(upload["uploaded_at"] > now - INGEST_LEASE)
     if upload["status"] == ConversationUploadStatus.BUILDING.value:
         heartbeat = upload["build_heartbeat_at"]
         return heartbeat is not None and bool(heartbeat > now - BUILD_LEASE)
-    return False
+    lease = _LEASES.get(upload["status"])
+    if lease is None:
+        return False
+    return bool(upload["uploaded_at"] > now - lease)
 
 
 def _select_uploads() -> Any:
@@ -199,44 +225,63 @@ def start_upload(
         "graph_built_at": None,
         "build_heartbeat_at": None,
     }
-    with write_transaction():
+    for _ in range(_RESERVE_ATTEMPTS):
+        with write_transaction():
+            started = _reserve(database_name, conversation_id, values, replace=replace)
+        if started is not None:
+            return started
+    raise RuntimeError(
+        f"could not reserve {conversation_id!r} in {database_name!r}: its upload "
+        "row kept being deleted between the insert and the lock"
+    )
+
+
+def _reserve(
+    database_name: str,
+    conversation_id: str,
+    values: Mapping[str, Any],
+    *,
+    replace: bool,
+) -> StartedUpload | None:
+    """One try at :func:`start_upload`; ``None`` when a delete removed the row."""
+    wait_for_reset(database_name)
+    store().query_write(
+        insert(s.catalog_database)
+        .values(name=database_name)
+        .on_conflict_do_nothing(index_elements=[s.catalog_database.c.name])
+    )
+    database_id = store().query_read(
+        select(s.catalog_database.c.id).where(
+            s.catalog_database.c.name == database_name
+        )
+    )[0]["id"]
+    inserted = store().query_write(
+        insert(s.conversation_upload)
+        .values(database_id=database_id, conversation_id=conversation_id, **values)
+        .on_conflict_do_nothing(
+            constraint="uq_conversation_upload_database_conversation"
+        )
+        .returning(s.conversation_upload.c.id)
+    )
+    if inserted:
+        upload_id = str(inserted[0]["id"])
+        replacing = _has_turns(database_id, conversation_id)
+    else:
+        existing = _lock_upload(database_id, conversation_id)
+        if existing is None:
+            return None
+        upload_id = str(existing["id"])
+        replacing = True
+        if in_progress(existing):
+            raise UploadConflictError(database_name, conversation_id, in_progress=True)
         store().query_write(
-            insert(s.catalog_database)
-            .values(name=database_name)
-            .on_conflict_do_nothing(index_elements=[s.catalog_database.c.name])
+            update(s.conversation_upload)
+            .where(s.conversation_upload.c.id == upload_id)
+            .values(**values, uploaded_at=func.now())
         )
-        database_id = store().query_read(
-            select(s.catalog_database.c.id).where(
-                s.catalog_database.c.name == database_name
-            )
-        )[0]["id"]
-        inserted = store().query_write(
-            insert(s.conversation_upload)
-            .values(database_id=database_id, conversation_id=conversation_id, **values)
-            .on_conflict_do_nothing(
-                constraint="uq_conversation_upload_database_conversation"
-            )
-            .returning(s.conversation_upload.c.id)
-        )
-        if inserted:
-            upload_id = str(inserted[0]["id"])
-            replacing = _has_turns(database_id, conversation_id)
-        else:
-            existing = _lock_upload(database_id, conversation_id)
-            upload_id = str(existing["id"])
-            replacing = True
-            if in_progress(existing):
-                raise UploadConflictError(
-                    database_name, conversation_id, in_progress=True
-                )
-            store().query_write(
-                update(s.conversation_upload)
-                .where(s.conversation_upload.c.id == upload_id)
-                .values(**values, uploaded_at=func.now())
-            )
-        if replacing and not replace:
-            raise UploadConflictError(database_name, conversation_id, in_progress=False)
-        row = get_upload(upload_id)
+    if replacing and not replace:
+        raise UploadConflictError(database_name, conversation_id, in_progress=False)
+    row = get_upload(upload_id)
     if row is None:
         raise RuntimeError(f"upload {upload_id} was written and cannot be read back")
     return StartedUpload(upload=row, replacing=replacing)
@@ -265,15 +310,16 @@ _ATTEMPT = (
 )
 
 
-def _lock_upload(database_id: str, conversation_id: str) -> dict[str, Any]:
-    return store().query_read(
+def _lock_upload(database_id: str, conversation_id: str) -> dict[str, Any] | None:
+    rows = store().query_read(
         select(*_ATTEMPT)
         .where(
             s.conversation_upload.c.database_id == database_id,
             s.conversation_upload.c.conversation_id == conversation_id,
         )
         .with_for_update()
-    )[0]
+    )
+    return rows[0] if rows else None
 
 
 def _lock_upload_by_id(upload_id: str) -> dict[str, Any] | None:
@@ -288,25 +334,30 @@ def _lock_upload_by_id(upload_id: str) -> dict[str, Any] | None:
 def _set_status(upload: Mapping[str, Any], **values: Any) -> dict[str, Any] | None:
     """Write the outcome of *upload*'s attempt, unless another has taken the row.
 
-    Returns ``None`` when it has: the row describes a later file now.
+    Returns ``None`` when it has -- the row describes a later file now -- or
+    when the row is gone, deleted or reset away with its scope. The row read
+    back is the one this write changed: the update's lock is held until it is
+    read.
     """
-    written = store().query_write(
-        update(s.conversation_upload)
-        .where(
-            s.conversation_upload.c.id == upload["id"],
-            s.conversation_upload.c.uploaded_at == upload["uploaded_at"],
+    with write_transaction():
+        wait_for_reset(upload["database_name"])
+        written = store().query_write(
+            update(s.conversation_upload)
+            .where(
+                s.conversation_upload.c.id == upload["id"],
+                s.conversation_upload.c.uploaded_at == upload["uploaded_at"],
+            )
+            .values(**values)
+            .returning(s.conversation_upload.c.id)
         )
-        .values(**values)
-        .returning(s.conversation_upload.c.id)
-    )
-    if not written:
-        logger.warning(
-            "Upload %s was taken over by a later attempt; not recording %s",
-            upload["id"],
-            values.get("status"),
-        )
-        return None
-    return get_upload(str(upload["id"]))
+        if not written:
+            logger.warning(
+                "Upload %s was taken over, deleted or reset; not recording %s",
+                upload["id"],
+                values.get("status"),
+            )
+            return None
+        return get_upload(str(upload["id"]))
 
 
 def finish_ingest(upload: Mapping[str, Any], *, turns: int) -> dict[str, Any] | None:
@@ -467,42 +518,78 @@ def delete_conversation_graph(database_name: str, conversation_id: str) -> int:
     return len(rows)
 
 
-def delete_upload(upload_id: str) -> DeletedUpload | None:
-    """Delete an upload with its turns and graph, and its scope if now empty.
+def hold_for_delete(upload_id: str) -> dict[str, Any] | None:
+    """Reserve an upload for deletion, so no replace can take it meanwhile.
 
-    Returns ``None`` when there is no such upload, and raises
-    :class:`UploadConflictError` while it is being processed. Rows only: the
-    vectors are in another store that cannot join this transaction, so the
-    caller clears them first, while this row still records what to clear.
+    Returns the held row, which :func:`delete_upload` takes, or ``None`` when
+    there is no such upload. Raises :class:`UploadConflictError` while another
+    attempt holds it. The hold is a new attempt, as a replace is: a delete that
+    dies leaves a row any later delete or replace can take once
+    :data:`DELETE_LEASE` runs out.
+    """
+    with write_transaction():
+        rows = store().query_read(
+            _select_uploads()
+            .where(s.conversation_upload.c.id == upload_id)
+            .with_for_update(of=s.conversation_upload)
+        )
+        if not rows:
+            return None
+        if in_progress(rows[0]):
+            raise UploadConflictError(
+                rows[0]["database_name"], rows[0]["conversation_id"], in_progress=True
+            )
+        store().query_write(
+            update(s.conversation_upload)
+            .where(s.conversation_upload.c.id == upload_id)
+            .values(
+                status=ConversationUploadStatus.DELETING.value,
+                error=None,
+                uploaded_at=func.now(),
+            )
+        )
+        return get_upload(upload_id)
+
+
+def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
+    """Delete a held upload with its turns and graph, and its scope if now empty.
+
+    *held* is what :func:`hold_for_delete` returned. Returns ``None`` when that
+    hold is no longer on the row -- it ran out and another attempt took the
+    row, or the row is gone -- and deletes nothing then. Rows only: the vectors
+    are in another store that cannot join this transaction, so the caller
+    clears them first, while the hold keeps the row describing what to clear.
     """
     database = store().query_read(
-        select(
-            s.catalog_database.c.id,
-            s.catalog_database.c.name,
-            s.catalog_database.c.connection,
-            s.conversation_upload.c.conversation_id,
-        )
+        select(s.catalog_database.c.id, s.catalog_database.c.connection)
         .select_from(
             s.conversation_upload.join(
                 s.catalog_database,
                 s.catalog_database.c.id == s.conversation_upload.c.database_id,
             )
         )
-        .where(s.conversation_upload.c.id == upload_id)
+        .where(s.conversation_upload.c.id == held["id"])
     )
     if not database:
         return None
     database_id = str(database[0]["id"])
-    database_name = str(database[0]["name"])
-    conversation_id = str(database[0]["conversation_id"])
+    database_name = str(held["database_name"])
+    conversation_id = str(held["conversation_id"])
     keep_scope = database[0]["connection"] is not None or _in_vault(database_name)
 
     with write_transaction():
-        locked = _lock_upload_by_id(upload_id)
-        if locked is None:
+        locked = store().query_read(
+            select(s.conversation_upload.c.id)
+            .where(
+                s.conversation_upload.c.id == held["id"],
+                s.conversation_upload.c.uploaded_at == held["uploaded_at"],
+                s.conversation_upload.c.status
+                == ConversationUploadStatus.DELETING.value,
+            )
+            .with_for_update()
+        )
+        if not locked:
             return None
-        if in_progress(locked):
-            raise UploadConflictError(database_name, conversation_id, in_progress=True)
         for table in (s.conversation, s.conversation_node):
             store().query_write(
                 delete(table).where(
@@ -511,7 +598,9 @@ def delete_upload(upload_id: str) -> DeletedUpload | None:
                 )
             )
         store().query_write(
-            delete(s.conversation_upload).where(s.conversation_upload.c.id == upload_id)
+            delete(s.conversation_upload).where(
+                s.conversation_upload.c.id == held["id"]
+            )
         )
         scope_removed = not keep_scope and _delete_scope_if_empty(database_id)
 
@@ -543,6 +632,11 @@ def _in_vault(database_name: str) -> bool:
 def _delete_scope_if_empty(database_id: str) -> bool:
     """Delete the scope row when nothing else hangs off it. Returns whether it did.
 
+    A scope made for an upload holds a name and nothing else. A description,
+    a certification, an owner, a dialect or an imported id was put there some
+    other way -- the catalog page, a model import, a connection -- and deleting
+    the row would lose it, so any of them keeps the scope.
+
     The row is locked first. Inserting a child row takes a share lock on its
     parent, so an ingest adding a schema or a turn either committed before the
     lock -- and the guarded delete, a new statement, sees it -- or waits for
@@ -564,6 +658,11 @@ def _delete_scope_if_empty(database_id: str) -> bool:
             and_(
                 s.catalog_database.c.id == database_id,
                 s.catalog_database.c.connection.is_(None),
+                s.catalog_database.c.description.is_(None),
+                s.catalog_database.c.description_certified.is_(False),
+                s.catalog_database.c.owner_id.is_(None),
+                s.catalog_database.c.dialect.is_(None),
+                s.catalog_database.c.imported_id.is_(None),
                 ~holds(s.catalog_schema),
                 ~holds(s.conversation),
                 ~holds(s.conversation_node),

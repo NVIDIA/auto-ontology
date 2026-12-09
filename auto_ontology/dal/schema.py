@@ -462,7 +462,9 @@ class ConversationUploadStatus(StrEnum):
     already answers from them; it is also the graph build's queue, which takes
     the oldest such row to ``building`` and then ``ready``. ``failed`` keeps
     the row, with ``error``, so the upload can be seen and retried rather than
-    vanishing; a failed build is the one with turns.
+    vanishing; a failed build is the one with turns. ``deleting`` holds the
+    row while its vectors are cleared, so a replace cannot take it between the
+    vectors and the rows.
     """
 
     INGESTING = "ingesting"
@@ -470,6 +472,7 @@ class ConversationUploadStatus(StrEnum):
     BUILDING = "building"
     READY = "ready"
     FAILED = "failed"
+    DELETING = "deleting"
 
 
 #: One row per transcript uploaded through the app, beside the turns it wrote.
