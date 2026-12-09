@@ -104,7 +104,7 @@ export const FileUpload = ({
 				onDrop={handleDrop}
 				aria-disabled={disabled || undefined}
 				aria-busy={uploading || undefined}
-				className={`flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+				className={`flex min-h-[166px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
 					disabled
 						? `cursor-default border-link bg-surface-upload ${uploading ? '' : 'opacity-60'}`
 						: isDragOver
