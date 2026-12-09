@@ -168,8 +168,9 @@ def _load_relevant_frames(
     """Load a bounded sample of each relevant table into a DataFrame.
 
     Iterates only the tables the candidate-preparation step already found relevant
-    (no full-catalog scan). Each table's connector is resolved by ``database_name``,
-    falling back to the first connector.
+    (no full-catalog scan). Each table's connector is resolved by ``database_name``.
+    A table with no database name uses the first connector; one whose database
+    has no loaded connector raises :class:`TableUnavailable`.
 
     Returns ``(frames, name_map, key_columns)`` where ``name_map`` maps each graph
     table name to its schema-qualified SQL name (used to schema-qualify
@@ -194,9 +195,15 @@ def _load_relevant_frames(
         if not table:
             continue
         schema = str(t.get("schema_name") or "").strip()
-        connector = db_to_connector.get(
-            str(t.get("database_name") or ""), default_connector
-        )
+        database = str(t.get("database_name") or "")
+        connector = db_to_connector.get(database) if database else default_connector
+        if connector is None:
+            # Reading a same-named table through another database's connector
+            # would answer from the wrong data, so refuse as for a failed read.
+            raise TableUnavailable(
+                f"{schema}.{table} is in database {database}, which has no "
+                f"loaded connector."
+            )
         name = table if table not in frames else f"{schema}_{table}"
         limit = f" LIMIT {_MAX_ROWS_PER_TABLE}" if _MAX_ROWS_PER_TABLE else ""
         logger.info(
