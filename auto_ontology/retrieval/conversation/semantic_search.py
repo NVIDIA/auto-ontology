@@ -522,9 +522,9 @@ def _within_cutoff(
     sides of the cutoff -- March 15 and April 25 -- is kept as it stood on
     the cutoff when its description records which turns each piece was
     written from: the March turns, and only the pieces written from turns all
-    of which are admitted, or just its name when none are. Its event date and
-    quote are dropped, because neither records the turn it came from and
-    either could be April's.
+    of which are admitted, or just its name when none are. Its event date,
+    quote and property value are dropped, because none records the turn it
+    came from and any could be April's.
 
     Otherwise a node citing any excluded turn is dropped. A statement is one
     claim whose value is its identity, not a summary that can be cut short,
@@ -585,6 +585,8 @@ def _within_cutoff(
                 "description_sources": pieces,
                 "evidence": None,
                 "occurred_on": None,
+                "attribute_key": None,
+                "value": None,
             }
             kept.append(node)
             trimmed[str(node["id"])] = node

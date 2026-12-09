@@ -16,6 +16,7 @@ from datetime import date
 from typing import Any, Iterator
 from unittest.mock import patch
 
+from auto_ontology.conversations.semantic.paths import graph_text
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import TurnHit
 from auto_ontology.retrieval.conversation.semantic_search import (
@@ -472,6 +473,8 @@ def _sourced_node(
         ],
         "evidence": "we hash the passwords",
         "occurred_on": date(2024, 4, 25),
+        "attribute_key": "algorithm",
+        "value": "argon2",
     }
 
 
@@ -493,11 +496,26 @@ def test_a_node_cited_on_both_sides_keeps_what_was_said_by_the_cutoff() -> None:
             "description_sources": [
                 {"text": "Passwords are hashed with bcrypt.", "turn_indexes": [3]}
             ],
-            # Neither records its turn, and either could be April's.
+            # None records its turn, and any could be April's.
             "evidence": None,
             "occurred_on": None,
+            "attribute_key": None,
+            "value": None,
         }
     ]
+
+
+def test_a_trimmed_node_shows_no_property_value_in_the_graph() -> None:
+    node = _sourced_node(
+        "hashing",
+        ["object"],
+        ("Passwords are hashed with bcrypt.", [3]),
+        ("Switched to Argon2 on April 25.", [80]),
+    )
+
+    nodes, _ = _within_cutoff([node], [], _BOUNDS, _APRIL_1)
+
+    assert "argon2" not in graph_text(nodes, [])
 
 
 def test_a_piece_written_from_both_sides_of_the_cutoff_is_left_out() -> None:
