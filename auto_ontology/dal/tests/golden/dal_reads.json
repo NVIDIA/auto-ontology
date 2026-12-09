@@ -3351,6 +3351,7 @@
       "label": "Table",
       "name": "film",
       "owner_id": null,
+      "partition_columns": null,
       "pk": [
         "film_id"
       ],
@@ -3368,6 +3369,7 @@
       "label": "Table",
       "name": "film",
       "owner_id": null,
+      "partition_columns": null,
       "pk": [
         "film_id"
       ],
@@ -4212,6 +4214,7 @@
         "id": "<table:pagila.public.rental>",
         "label": "Table",
         "name": "rental",
+        "partition_columns": null,
         "pk": [
           "rental_id"
         ],
@@ -4422,6 +4425,7 @@
         "id": "<table:pagila.public.film>",
         "label": "Table",
         "name": "film",
+        "partition_columns": null,
         "pk": [
           "film_id"
         ],

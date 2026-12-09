@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 import logging
 import time
 
+import pandas as pd
+
 from auto_ontology.catalog.store.db import (
     db_exists,
     update_node_property,
@@ -23,6 +25,7 @@ from auto_ontology.catalog.store.schemas import (
     add_fks,
     add_pks,
     delete_old_fks,
+    replace_partition_columns,
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
@@ -53,6 +56,9 @@ def populate_tabular_data(data, num_workers, dialect):
 
     if "pks" in data:
         populate_pks(pks=data["pks"], database_name=database)
+
+    if "partitions" in data:
+        populate_partition_columns(data["partitions"], database_name=database)
 
     if "queries" in data:
         populate_queries(all_schemas, data["queries"], num_workers, [dialect])
@@ -165,6 +171,24 @@ def populate_pks(pks, database_name: str):
     with write_transaction():
         reset_pks(database_name)
         add_pks(pks, database_name)
+
+
+def populate_partition_columns(
+    partitions: pd.DataFrame | None, database_name: str
+) -> None:
+    logger.info("Adding partition columns.")
+    # One unit, like the pk: between the reset and the write every table reads
+    # "not settled". Unlike the pk, a failure is logged and the ingest goes on:
+    # the transaction is rolled back, so what an earlier ingest stored stays.
+    try:
+        with write_transaction():
+            replace_partition_columns(partitions, database_name)
+    except Exception:  # noqa: BLE001 - a hint must not fail the ingest
+        logger.warning(
+            "Partition columns not stored for %s — keeping what is stored",
+            database_name,
+            exc_info=True,
+        )
 
 
 def _update_schema(schema, latest_timestamp):
