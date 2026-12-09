@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { initials } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
+import { UserAvatar } from '@/common/UserAvatar';
 import { PopoverAlign } from '@/enums/popover';
 import type { OwnerKind } from '@/types/owners';
 
@@ -16,6 +17,8 @@ export type OwnerOption = {
 	name: string;
 	kind: OwnerKind;
 	color: string | null;
+	/** A user's photo, when they set one on My Profile. */
+	image?: string | null;
 };
 
 const UNASSIGNED_LABEL = 'Unassigned';
@@ -34,6 +37,13 @@ const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
 	}
 	if (owner.kind === 'group') {
 		return <Icon name={IconName.Users} className="h-6 w-6 shrink-0" />;
+	}
+	if (owner.image) {
+		return (
+			<UserAvatar size="md" image={owner.image}>
+				{null}
+			</UserAvatar>
+		);
 	}
 	return (
 		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action text-xs font-semibold text-on-main">

@@ -160,6 +160,7 @@ export const entityOwnerSection = (
 		name: owner.name,
 		kind: owner.kind,
 		color: owner.color,
+		image: owner.image,
 	})),
 	editable,
 });
