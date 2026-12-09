@@ -111,17 +111,15 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 					/>
 				</div>
 			</div>
-			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
-			<div className="rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-2 py-1">
-				<Textarea
-					value={description}
-					readOnly={disabled}
-					onChange={(event) => onChange({ description: event.target.value })}
-					rows={Math.max(1, description.split('\n').length)}
-					placeholder="Add a description"
-					aria-label={`Description of ${schema.schema_name}`}
-				/>
-			</div>
+			<Textarea
+				fieldClassName="resize-y border-link! focus:border-link! focus:ring-link!"
+				value={description}
+				readOnly={disabled}
+				onChange={(event) => onChange({ description: event.target.value })}
+				rows={Math.max(1, description.split('\n').length)}
+				placeholder="Add a description"
+				aria-label={`Description of ${schema.schema_name}`}
+			/>
 			<SchemaStats schema={schema} />
 		</div>
 	);
