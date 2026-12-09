@@ -494,6 +494,8 @@ def test_table_details_lists_semantic_fks_both_ways_with_evidence(world) -> None
         "vector_distance": 0.2,
         "join_verified": True,
         "rationale": "named after the customer key",
+        "reviewed_by": None,
+        "reviewed_at": None,
         "data_backed": True,
     }
     assert outgoing["semantic_fks"] == [expected]

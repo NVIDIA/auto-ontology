@@ -6738,6 +6738,8 @@
           "join_verified": null,
           "method": null,
           "rationale": null,
+          "reviewed_at": null,
+          "reviewed_by": null,
           "source_column_id": "<col:pagila.public.inventory.film_id>",
           "source_column_name": "film_id",
           "source_schema_name": "public",

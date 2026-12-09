@@ -1989,6 +1989,27 @@ def test_a_confirmed_edge_keeps_its_review_when_compile_writes_again(world) -> N
     assert rows[0]["reviewed_by"] == "user-1"
 
 
+def test_compile_does_not_delete_an_attribute_a_reviewed_edge_references(
+    world,
+) -> None:
+    """Deleting the attribute would cascade the confirmed link away, so a
+    reviewed edge protects its target the way a certification does."""
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    a.confirm_semantic_fk(
+        world.columns["orders.customer_id"], attr, reviewed_by="user-1"
+    )
+
+    assert a.delete_column_attributes(world.columns["customers.id"], [attr]) == []
+    assert _attribute_exists(attr)
+    rows = _semantic_fk_review(attr)
+    assert len(rows) == 1
+    assert rows[0]["method"] == "reviewed"
+
+
 def test_confirm_semantic_fk_refuses_a_cross_database_edge(world) -> None:
     world.database("otherdb")
     world.table("customers")

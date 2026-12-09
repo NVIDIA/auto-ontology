@@ -694,11 +694,25 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
 
 
 def _compile_may_delete(attribute: Any) -> Any:
-    """A semantic attribute nobody certified or edited."""
+    """A semantic attribute nobody certified or edited, and no reviewed link names.
+
+    A ``reviewed`` SEMANTIC_FK referencing the attribute is a person's
+    curation, like a certification: deleting the attribute would cascade
+    the confirmed link away, so compile must leave both alone.
+    """
+    reviewed_reference = (
+        select(literal(1))
+        .where(
+            s.column__semantic_fk.c.attribute_id == attribute.c.id,
+            s.column__semantic_fk.c.method == "reviewed",
+        )
+        .exists()
+    )
     return and_(
         attribute.c.source == SEMANTIC_SOURCE,
         attribute.c.certified.is_(False),
         attribute.c.modified.is_(None),
+        ~reviewed_reference,
     )
 
 
@@ -712,8 +726,9 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
     them may be a parent, and one with ``protected`` false may be demoted.
 
     ``attribute_ids`` lists the column's semantic attributes nobody certified
-    or edited. ``protected`` is true when the column owns any other attribute,
-    which a compile must not delete. ``key_attribute_id`` is the lowest id of
+    or edited and no reviewed link references. ``protected`` is true when the
+    column owns any other attribute, which a compile must not delete.
+    ``key_attribute_id`` is the lowest id of
     all the column's attributes, the one a table extending this one references.
     Rows also carry ``table_id``, ``table_name``, ``schema_id``,
     ``schema_name``, ``description``, ``pk_column_id``, ``pk_column``,
@@ -798,7 +813,9 @@ def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[s
 
     The delete cascades to the attribute's ``HAS_ATTRIBUTE`` and Term links and
     to every ``SEMANTIC_FK`` that referenced it, so the columns on either side
-    become unlinked and FK resolution picks them up again.
+    become unlinked and FK resolution picks them up again. An attribute a
+    ``reviewed`` ``SEMANTIC_FK`` references is never deleted, so a confirmed
+    link and the attribute it names survive.
     """
     if not attribute_ids:
         return []
@@ -1078,9 +1095,9 @@ _DATA_BACKED_SEMANTIC_FK_METHODS = frozenset(
 def semantic_fk_is_data_backed(method: str | None) -> bool:
     """Whether the data backs a SEMANTIC_FK edge found by *method*.
 
-    A person's review does: they confirmed the link against the data. A
-    declared key, a shared primary key, or values the referenced key holds
-    do. A meaning judgement over values that proved nothing does not, nor a
+    A person's review (``reviewed``) does: they confirmed the link against
+    the data. A declared key, a shared primary key, or values the referenced
+    key holds do. A meaning judgement over values that proved nothing does not, nor a
     model's pick whose values were never compared, even when its join
     returned a row (``join_verified``): one shared value is not a key
     relationship. Nor does an edge stored before methods were recorded.
