@@ -97,6 +97,7 @@ export const ConfirmModal = ({
 					loading={confirming}
 					theme={tone === 'danger' ? ButtonTheme.DangerOutline : ButtonTheme.Primary}
 					size={Size.REGULAR}
+					iconPosition={showTrash && !confirming ? 'left' : undefined}
 				>
 					{showTrash && !confirming && (
 						<Icon name={icon} className="h-6 w-6" aria-hidden />
