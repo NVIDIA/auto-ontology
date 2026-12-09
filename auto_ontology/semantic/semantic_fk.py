@@ -205,16 +205,19 @@ def resolve_semantic_fks(
     *,
     reconciled_table_ids: frozenset[str] = frozenset(),
     excluded_table_ids: frozenset[str] = frozenset(),
+    infer: bool = True,
 ) -> int:
     """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
+    With ``infer=False``, only resolve declared edges from the stored graph.
     Returns the total number of SEMANTIC_FK edges created.
     """
     created = _resolve_semantic_fks(
         database_name,
         reconciled_table_ids=reconciled_table_ids,
         excluded_table_ids=excluded_table_ids,
+        infer=infer,
     )
     select_semantic_fk_join_defaults(database_name)
     return created
@@ -225,6 +228,7 @@ def _resolve_semantic_fks(
     *,
     reconciled_table_ids: frozenset[str],
     excluded_table_ids: frozenset[str],
+    infer: bool,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
@@ -232,12 +236,15 @@ def _resolve_semantic_fks(
         reconciled_table_ids=reconciled_table_ids,
         excluded_table_ids=excluded_table_ids,
     )
+    if not infer:
+        candidates = [col for col in candidates if col.get("fk_target_col_id")]
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
-    pii = pii_tagged_column_ids([col["id"] for col in candidates])
-    for col in candidates:
-        col["is_pii"] = col["id"] in pii
+    if infer:
+        pii = pii_tagged_column_ids([col["id"] for col in candidates])
+        for col in candidates:
+            col["is_pii"] = col["id"] in pii
     # A declared FK into a not-useful column is not re-pointed at a guessed
     # target; the column stays unlinked and is attached as a plain attribute.
     not_useful_targets = not_useful_column_ids(
@@ -310,15 +317,15 @@ def _resolve_semantic_fks(
                         col.get("name"),
                         attr_id,
                     )
-                elif not col.get("has_attribute"):
+                elif infer and not col.get("has_attribute"):
                     llm_queue.append((index, col))
-            elif not col.get("has_attribute"):
+            elif infer and not col.get("has_attribute"):
                 logger.debug(
                     "resolve_semantic_fks [declared]: target column %s has no ColumnAttribute — queuing for LLM",
                     fk_target_col_id,
                 )
                 llm_queue.append((index, col))
-        else:
+        elif infer:
             llm_queue.append((index, col))
 
     logger.info(

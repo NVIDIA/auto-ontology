@@ -7,7 +7,10 @@
 import json
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import Queue
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pandas as pd
@@ -21,11 +24,17 @@ from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.tests import catalog_inspector as catalog
 from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.dal import catalog_refreshes, schema as s
+from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.column_attribute_reviews import record_column_review
 from auto_ontology.dal.datasources import fetch_table_context
 from auto_ontology.dal.model_interchange import fetch_export_rows
-from auto_ontology.dal.semantic_reconciliation import pending_semantic_refreshes
-from auto_ontology.dal.session import store
+from auto_ontology.dal.semantic_reconciliation import (
+    pending_semantic_refreshes,
+    prepare_semantic_refresh,
+)
+from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.tags import TARGET_COLUMN_ATTRIBUTE, attach_tag, create_tag
+from auto_ontology.dal.terms import upsert_table_term
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -87,6 +96,119 @@ def _yaml_column(document: str, table_name: str, column_name: str) -> dict:
         for column in table["columns"]
         if column["name"] == column_name
     )
+
+
+def test_refresh_preserves_a_manual_tag_committed_while_retiring_attributes(
+    tmp_path: Path,
+) -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    name = f"tagrace_{uuid4().hex[:10]}"
+    path = tmp_path / f"{name}.sqlite"
+    source = _source(
+        path,
+        """
+        CREATE TABLE customers (id INTEGER PRIMARY KEY);
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, buyer_id INTEGER);
+        """,
+    )
+    database = source.database_name
+    tag = create_tag(name=name)
+    try:
+        ingest_catalog(source)
+        order = next(
+            job
+            for job in pending_semantic_refreshes(database)
+            if job["name"] == "orders"
+        )
+        upsert_table_term(name, "", order["id"])
+
+        def attribute(column: str) -> str:
+            attr_id = merge_column_attribute(
+                term_name=name,
+                table_id=order["id"],
+                source_column=column,
+                attr_name=column,
+                datatype="INTEGER",
+            )
+            assert attr_id is not None
+            return attr_id
+
+        tagged = attribute("customer_id")
+        disposable = attribute("buyer_id")
+        with sqlite3.connect(path) as connection:
+            connection.executescript(
+                """
+                DROP TABLE orders;
+                CREATE TABLE orders (
+                    id INTEGER PRIMARY KEY,
+                    customer_id INTEGER REFERENCES customers(id),
+                    buyer_id INTEGER REFERENCES customers(id)
+                );
+                """
+            )
+        ingest_catalog(source)
+        job = next(
+            job
+            for job in pending_semantic_refreshes(database)
+            if job["name"] == "orders"
+        )
+        assert job["id"] == order["id"]
+        pids: Queue[int] = Queue()
+
+        def retire() -> list[str]:
+            with write_transaction():
+                store().query_write("SET LOCAL lock_timeout = '10s'")
+                [backend] = store().query_read("SELECT pg_backend_pid() AS pid")
+                pids.put(backend["pid"])
+                return prepare_semantic_refresh(job)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with write_transaction():
+                assert attach_tag(
+                    tag_id=tag["id"],
+                    kind=TARGET_COLUMN_ATTRIBUTE,
+                    item_id=tagged,
+                    tagged_by="reviewer",
+                )
+                [backend] = store().query_read("SELECT pg_backend_pid() AS pid")
+                result = pool.submit(retire)
+                worker_pid = pids.get(timeout=5)
+                deadline = monotonic() + 5
+                while monotonic() < deadline:
+                    [wait] = store().query_read(
+                        "SELECT :tagger = ANY(pg_blocking_pids(:worker)) AS blocked",
+                        {"tagger": backend["pid"], "worker": worker_pid},
+                    )
+                    if wait["blocked"]:
+                        break
+                    assert not result.done(), (
+                        "retirement finished before the tag committed"
+                    )
+                    sleep(0.02)
+                else:
+                    pytest.fail("retirement did not wait for the tag transaction")
+            assert result.result(timeout=5) == [disposable]
+        assert store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.id.in_([tagged, disposable])
+            )
+        ) == [{"id": tagged}]
+        assert store().query_read(
+            select(s.tag_target.c.column_attribute_id, s.tag_target.c.tagged_by).where(
+                s.tag_target.c.tag_id == tag["id"]
+            )
+        ) == [{"column_attribute_id": tagged, "tagged_by": "reviewer"}]
+    finally:
+        catalog.wipe(database)
+        for table in (s.catalog_refresh, s.semantic_table_refresh):
+            store().query_write(table.delete().where(table.c.database_name == database))
+        store().query_write(s.tag.delete().where(s.tag.c.id == tag["id"]))
+        store().query_write(
+            s.column_attribute.delete().where(s.column_attribute.c.term_name == name)
+        )
+        store().query_write(s.term.delete().where(s.term.c.name == name))
+        source.close()
 
 
 def test_changed_compiled_tables_reconcile_and_another_source_is_unchanged(

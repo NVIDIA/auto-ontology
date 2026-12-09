@@ -18,16 +18,25 @@ from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.tests import catalog_inspector as catalog
 from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.dal import catalog_refreshes, schema as s
+from auto_ontology.dal.attributes import fetch_semantic_fk_ends
 from auto_ontology.dal.datasources import fetch_all_tables_without_term
 from auto_ontology.dal.semantic_reconciliation import pending_semantic_refreshes
 from auto_ontology.dal.session import store
 from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.semantic import compile as compiler
-from auto_ontology.semantic import embed, pipeline, unmatched_fks, visit_enter
+from auto_ontology.semantic import (
+    embed,
+    extension_tables,
+    pipeline,
+    semantic_fk,
+    unmatched_fks,
+    visit_enter,
+)
 from auto_ontology.semantic.models import (
     ColumnAttributeSpec,
     PotentialFkResult,
+    PotentialFkSuggestion,
     TableTermsResult,
     TermAttributeAssignment,
     TermProposal,
@@ -52,15 +61,22 @@ def test_new_table_retries_after_term_persistence(
     prefix = f"newretry_{uuid4().hex[:10]}"
     path = tmp_path / f"{prefix}.sqlite"
     first_table = "new_table" if initial else "already_compiled"
+    control_sql = (
+        "CREATE TABLE new_control ("
+        "id INTEGER PRIMARY KEY, new_table_ref INTEGER, "
+        "declared_ref INTEGER REFERENCES new_table(id))"
+    )
     with sqlite3.connect(path) as connection:
         connection.execute(f"CREATE TABLE {first_table} (id INTEGER PRIMARY KEY)")
         if initial:
-            connection.execute("CREATE TABLE new_control (id INTEGER PRIMARY KEY)")
+            connection.execute(control_sql)
     source = SQLiteDatabase(str(path))
     database = source.database_name
     dsn = get_postgres_connection_string()
     vdb = PostgresVDB(connection_string=dsn, collection_name=prefix, vector_size=3)
     visits: list[str] = []
+    searched: list[str] = []
+    wrong_target: str | None = None
 
     def extract(
         table: dict, _ctx: dict, specs: list[ColumnAttributeSpec], **_kwargs: object
@@ -90,12 +106,34 @@ def test_new_table_retries_after_term_persistence(
             ]
         )
 
+    def suggest_fk(table: dict, *_args: object) -> PotentialFkResult:
+        return PotentialFkResult(
+            suggestions=[PotentialFkSuggestion(column_name="new_table_ref")]
+            if table["name"] == "new_control"
+            else []
+        )
+
+    def resolve(col: dict, *_args: object, **_kwargs: object) -> str | None:
+        searched.append(col["name"])
+        _, [target] = fetch_terms_and_attributes_for_table(job["id"])
+        vectors = vdb.fetch_rows_for_diff(database, ["ColumnAttribute"])
+        return target["id"] if target["id"] in vectors else wrong_target
+
+    def control_edges() -> dict[str, str]:
+        return {
+            row["source_column_name"]: row["target_table_name"]
+            for row in fetch_semantic_fk_ends(database)
+            if row["source_table_name"] == "new_control"
+        }
+
     monkeypatch.setattr(visit_enter, "extract_term", extract)
-    monkeypatch.setattr(
-        visit_enter, "suggest_potential_foreign_keys", lambda *_: PotentialFkResult()
-    )
+    monkeypatch.setattr(visit_enter, "suggest_potential_foreign_keys", suggest_fk)
     monkeypatch.setattr(visit_enter, "get_connectors", lambda: [source])
     monkeypatch.setattr(embed, "batch_embed", deterministic)
+    monkeypatch.setattr(extension_tables, "_llm_pick_parent", lambda *_: None)
+    monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: object())
+    monkeypatch.setattr(semantic_fk, "_resolve_via_vdb", resolve)
+    monkeypatch.setattr(semantic_fk, "is_flag_enabled", lambda _flag: False)
     monkeypatch.setattr(
         compiler,
         "build_semantic_embedder",
@@ -109,11 +147,16 @@ def test_new_table_retries_after_term_persistence(
     try:
         ingest_catalog(source)
         if not initial:
+            [existing_job] = pending_semantic_refreshes(database)
             assert compiler.run_semantic_compilation(database) == 1
+            _, [existing_attribute] = fetch_terms_and_attributes_for_table(
+                existing_job["id"]
+            )
+            wrong_target = existing_attribute["id"]
             visits.clear()
             with sqlite3.connect(path) as connection:
                 connection.execute("CREATE TABLE new_table (id INTEGER PRIMARY KEY)")
-                connection.execute("CREATE TABLE new_control (id INTEGER PRIMARY KEY)")
+                connection.execute(control_sql)
             ingest_catalog(source)
 
         jobs = {row["name"]: row for row in pending_semantic_refreshes(database)}
@@ -139,6 +182,7 @@ def test_new_table_retries_after_term_persistence(
             fail.setattr(embed, "batch_embed", incomplete_vectors)
             assert compiler.run_semantic_compilation(database) == 2
         assert failed_after_commit
+        assert control_edges() == {"declared_ref": "new_table"}
         assert sorted(visits) == ["new_control", "new_table"]
         assert not fetch_all_tables_without_term(database)
         assert [row["id"] for row in pending_semantic_refreshes(database)] == [
@@ -157,10 +201,17 @@ def test_new_table_retries_after_term_persistence(
         [control_term], [control_attr] = fetch_terms_and_attributes_for_table(
             jobs["new_control"]["id"]
         )
+        assert control_attr["source_column"] == "id"
+        assert not searched
         assert {control_term["id"], control_attr["id"]} <= vectors.keys()
 
         assert compiler.run_semantic_compilation(database) == 1
         assert visits[2:] == ["new_table"]
+        assert searched == ["new_table_ref"]
+        assert control_edges() == {
+            "declared_ref": "new_table",
+            "new_table_ref": "new_table",
+        }
         [term], [attr] = fetch_terms_and_attributes_for_table(job["id"])
         assert term["id"] == term_before["id"] and attr["id"] == attr_before["id"]
         assert term["generation_status"] == ("fallback" if fallback else "generated")

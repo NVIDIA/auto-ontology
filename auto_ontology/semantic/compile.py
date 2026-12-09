@@ -202,6 +202,12 @@ def _run_semantic_compilation(
         table_failure = exc
         count = exc.compiled
     failed_table_ids = table_failure.failed_table_ids if table_failure else frozenset()
+    # A table that will retry may be the best inferred target for a column
+    # on any table in this source. Writing an inferred edge or a plain
+    # attribute now would take that column out of the retry's candidate pool.
+    incomplete_fk_targets = bool(deferred_embeddings) or any(
+        job["table_id"] in failed_table_ids for job in refreshes or ()
+    )
 
     logger.info("=" * 60)
     logger.info("Semantic compilation finished — %d table visits", count)
@@ -262,20 +268,25 @@ def _run_semantic_compilation(
                 if job["name"] is not None and job["previous_term_ids"]
             ),
             excluded_table_ids=failed_table_ids,
+            infer=not incomplete_fk_targets,
         )
         logger.info("Semantic FK edges created: %d", fk_count)
 
         later_stage = "unmatched FK attachment"
-        logger.info("=" * 60)
-        logger.info("Attaching unmatched FK columns…")
-        logger.info("=" * 60)
-        unmatched_count = attach_unmatched_fk_columns(
-            database_name,
-            embedder,
-            domain_summary=summary,
-            excluded_table_ids=failed_table_ids,
-        )
-        logger.info("Unmatched FK columns attached: %d", unmatched_count)
+        unmatched_count = 0
+        if incomplete_fk_targets:
+            logger.info("Deferring FK inference and attachment until table retry")
+        else:
+            logger.info("=" * 60)
+            logger.info("Attaching unmatched FK columns…")
+            logger.info("=" * 60)
+            unmatched_count = attach_unmatched_fk_columns(
+                database_name,
+                embedder,
+                domain_summary=summary,
+                excluded_table_ids=failed_table_ids,
+            )
+            logger.info("Unmatched FK columns attached: %d", unmatched_count)
 
         later_stage = "SqlAttribute suggestion"
         attr_count = 0
@@ -297,7 +308,9 @@ def _run_semantic_compilation(
 
         later_stage = "bridge-table SqlAttribute construction"
         bridge_table_count = 0
-        if is_flag_enabled("bridge_tables_enabled"):
+        if incomplete_fk_targets:
+            logger.info("Deferring bridge tables until FK inference can run")
+        elif is_flag_enabled("bridge_tables_enabled"):
             logger.info("=" * 60)
             logger.info("Building bridge tables sql attributes")
             logger.info("=" * 60)

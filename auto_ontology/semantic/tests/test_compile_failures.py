@@ -96,9 +96,42 @@ def test_later_stages_still_run_then_the_failure_is_raised(
         "wwi",
         reconciled_table_ids=frozenset({"changed"}),
         excluded_table_ids=frozenset(),
+        infer=True,
     )
     assert "finished successfully" not in caplog.text
     assert "finished with 1 failed table(s)" in caplog.text
+
+
+def test_a_failed_refresh_defers_fk_inference_and_attachment(
+    monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
+) -> None:
+    error = TableCompilationError(
+        ["sales.orders"], compiled=4, total=5, failed_table_ids=frozenset({"orders"})
+    )
+    monkeypatch.setattr(
+        compile_mod, "compile_semantic_layer", MagicMock(side_effect=error)
+    )
+    monkeypatch.setattr(compile_mod, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(
+        compile_mod,
+        "pending_semantic_refreshes",
+        lambda _db: [
+            {"table_id": "orders", "name": "orders", "previous_term_ids": ["term"]},
+        ],
+    )
+
+    with pytest.raises(TableCompilationError) as excinfo:
+        compile_mod.run_semantic_compilation("wwi")
+
+    assert excinfo.value is error
+    stages["resolve_semantic_fks"].assert_called_once_with(
+        "wwi",
+        reconciled_table_ids=frozenset({"orders"}),
+        excluded_table_ids=frozenset({"orders"}),
+        infer=False,
+    )
+    stages["attach_unmatched_fk_columns"].assert_not_called()
+    stages["build_bridge_tables_sql_attributes"].assert_not_called()
 
 
 def test_fk_stages_skip_tables_that_failed_compilation(

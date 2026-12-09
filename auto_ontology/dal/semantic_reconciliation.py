@@ -7,7 +7,7 @@
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import ColumnElement, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
@@ -339,16 +339,7 @@ def _retire_stale_attributes(table_id: str) -> set[str]:
         row["id"]
         for row in store().query_read(select(_attr.c.id).where(*owned, ~has_binding))
     }
-    removed = store().query_write(
-        _attr.delete()
-        .where(
-            *owned,
-            ~still_plain,
-            *_disposable_generated_columns(),
-        )
-        .returning(_attr.c.id)
-    )
-    return ids | {row["id"] for row in removed}
+    return ids | _delete_disposable_generated_columns(*owned, ~still_plain)
 
 
 def _disposable_generated_columns() -> tuple:
@@ -374,6 +365,23 @@ def _disposable_generated_columns() -> tuple:
     )
 
 
+def _delete_disposable_generated_columns(*candidates: ColumnElement[bool]) -> set[str]:
+    # Inside the caller's transaction, wait for any foreign-key lock taken
+    # by a concurrent tag assignment. Recheck curation in a new statement
+    # after that assignment has committed, before a DELETE can cascade.
+    store().query_read(
+        select(_attr.c.id).where(*candidates).order_by(_attr.c.id).with_for_update()
+    )
+    return {
+        row["id"]
+        for row in store().query_write(
+            _attr.delete()
+            .where(*candidates, *_disposable_generated_columns())
+            .returning(_attr.c.id)
+        )
+    }
+
+
 def retire_superseded_table_bindings(
     table_id: str, term_ids: set[str], attribute_ids: set[str]
 ) -> list[str]:
@@ -394,23 +402,12 @@ def retire_superseded_table_bindings(
         .correlate(_attr)
         .exists()
     )
-    candidates = (
+    removed = _delete_disposable_generated_columns(
         _attr.c.table_id == table_id,
         _attr.c.source == SEMANTIC_SOURCE,
         ~_attr.c.id.in_(sorted(attribute_ids)),
         ~other_binding,
     )
-    store().query_read(
-        select(_attr.c.id).where(*candidates).order_by(_attr.c.id).with_for_update()
-    )
-    removed = {
-        row["id"]
-        for row in store().query_write(
-            _attr.delete()
-            .where(*candidates, *_disposable_generated_columns())
-            .returning(_attr.c.id)
-        )
-    }
     owned = s.table__term
     other_owner = owned.alias("other_owner")
     unused_terms = (
