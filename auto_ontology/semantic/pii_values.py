@@ -44,7 +44,7 @@ from auto_ontology.semantic.embed import (
     SemanticEmbedder,
     build_semantic_embedder,
 )
-from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb import SEMANTIC_VDB_COLLECTION, shared_vdb
 
 logger = logging.getLogger(__name__)
 
@@ -76,18 +76,18 @@ def withhold_pii_column_values(
     vectors_deleted = 0
     for database_name, rows in attributes_by_database.items():
         try:
-            with get_semantic_vdb() as vdb:
-                stale = set(
-                    vdb.ids_with_content_containing(
-                        [row["attribute_id"] for row in rows], SAMPLE_VALUES_MARKER
-                    )
+            vdb = shared_vdb(SEMANTIC_VDB_COLLECTION)
+            stale = set(
+                vdb.ids_with_content_containing(
+                    [row["attribute_id"] for row in rows], SAMPLE_VALUES_MARKER
                 )
-                for row in rows:
-                    if row["attribute_id"] in stale:
-                        vectors_deleted += vdb.delete_by_id(row["attribute_id"])
-                        stale_by_table[(database_name, row["table_id"])].add(
-                            row["attribute_id"]
-                        )
+            )
+            for row in rows:
+                if row["attribute_id"] in stale:
+                    vectors_deleted += vdb.delete_by_id(row["attribute_id"])
+                    stale_by_table[(database_name, row["table_id"])].add(
+                        row["attribute_id"]
+                    )
         except Exception:
             # Still found by the next pass: the vectors are what it checks.
             logger.warning(

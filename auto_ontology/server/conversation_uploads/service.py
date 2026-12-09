@@ -410,7 +410,10 @@ def _forget_vectors(
     failed: list[str] = []
     for label, factory in collections:
         try:
-            factory().delete_by_conversation(database_name, conversation_id)
+            # A store this call creates, so closed here rather than left to
+            # hold its pool's connections (#553).
+            with factory() as vdb:
+                vdb.delete_by_conversation(database_name, conversation_id)
         except Exception:
             logger.exception(
                 "Could not delete the %s vectors of %s/%s",

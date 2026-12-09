@@ -189,6 +189,10 @@ class PostgresVDB:
         )
         self.schema_name: str = kwargs.get("schema_name", "public")
         self.embeddings: Embeddings = kwargs.get("embeddings") or _UnusableEmbeddings()
+        # A process-wide store (see ``auto_ontology.vdb.shared_vdb``): its
+        # callers do not own it, so ``close()`` and ``with`` leave it open, and
+        # only ``close_shared_vdbs()`` at shutdown disposes it.
+        self.shared: bool = bool(kwargs.get("shared", False))
 
         self._engine: Optional[PGEngine] = None
         # Workers can share one store (semantic FK resolution does), and two of
@@ -791,6 +795,17 @@ class PostgresVDB:
     _DISPOSE_TIMEOUT = 5.0
 
     def close(self) -> None:
+        """Dispose the pool of a store the caller owns; a no-op on a shared one.
+
+        A shared store serves every caller in the process, so one of them
+        closing it would pull the pool from under the rest. See
+        :meth:`dispose` for how the pool is released.
+        """
+        if self.shared:
+            return
+        self.dispose()
+
+    def dispose(self) -> None:
         """Dispose the engine's connection pool, without ever blocking forever.
 
         Three paths, because disposal has to cross a thread boundary and each
@@ -864,6 +879,6 @@ class PostgresVDB:
         # exited (#553). Close per-call stores explicitly, usually by using
         # the store as a context manager.
         try:
-            self.close()
+            self.dispose()
         except Exception:
             pass

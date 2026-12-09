@@ -40,7 +40,7 @@ from auto_ontology.conversations.model import Conversation
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import batch_embed_chunks
-from auto_ontology.vdb import get_conversation_vdb
+from auto_ontology.vdb import CONVERSATION_VDB_COLLECTION, shared_vdb
 from auto_ontology.vdb.records import to_vdb_records
 
 logger = logging.getLogger(__name__)
@@ -158,7 +158,7 @@ def _forget_turn_vectors(*, database_name: str, turn_ids: list[str]) -> None:
     several conversations is ingested with ``reset=False``.
     """
     try:
-        vdb = get_conversation_vdb()
+        vdb = shared_vdb(CONVERSATION_VDB_COLLECTION)
         for turn_id in turn_ids:
             vdb.delete_by_id(turn_id)
     except Exception:
@@ -214,7 +214,7 @@ def run_conversation_ingest(
             # write -- resetting up front would delete the stored turns and
             # then spend minutes embedding, so a bad key or a dead endpoint
             # would leave retrieval with nothing instead of the previous run.
-            vdb = get_conversation_vdb()
+            vdb = shared_vdb(CONVERSATION_VDB_COLLECTION)
             if reset:
                 vdb.delete_by_conversation(
                     database_name, str(conversation.conversation_id)

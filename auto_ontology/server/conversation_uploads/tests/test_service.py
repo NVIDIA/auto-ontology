@@ -543,9 +543,17 @@ def test_every_collection_is_tried_and_a_failure_is_raised(
 
     tried: list[str] = []
 
+    closed: list[str] = []
+
     class Broken:
         def __init__(self, name: str) -> None:
             self.name = name
+
+        def __enter__(self) -> "Broken":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            closed.append(self.name)
 
         def delete_by_conversation(self, *_: str) -> int:
             tried.append(self.name)
@@ -566,3 +574,5 @@ def test_every_collection_is_tried_and_a_failure_is_raised(
         "get_conversation_semantic_vdb",
         "get_one_hop_path_vdb",
     ]
+    # Each store this call created is closed, failure or not (#553).
+    assert closed == tried

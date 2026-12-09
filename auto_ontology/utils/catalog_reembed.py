@@ -19,7 +19,7 @@ from auto_ontology.utils.embedding import (
     stamp_embed_model,
 )
 from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
-from auto_ontology.vdb import get_data_vdb
+from auto_ontology.vdb import DATA_VDB_COLLECTION, shared_vdb
 from auto_ontology.vdb.records import write_embedded_rows
 
 logger = logging.getLogger(__name__)
@@ -67,9 +67,10 @@ def refresh_catalog_embeddings(node_ids: list[str]) -> None:
     stamp_embed_model(records, params)
     rows = embed_rows(records, params, what="tabular")
 
-    # Called once per table during a build, from worker threads. An unclosed
-    # store keeps its pool's connections open, so close it here (#553).
-    with get_data_vdb() as vdb:
-        for nid in unique_ids:
-            vdb.delete_by_id(nid)
-        write_embedded_rows(vdb, rows)
+    # Called once per table during a build, from worker threads: the shared
+    # store keeps that to one pool, where a store per call was a pool per
+    # table (#553).
+    vdb = shared_vdb(DATA_VDB_COLLECTION)
+    for nid in unique_ids:
+        vdb.delete_by_id(nid)
+    write_embedded_rows(vdb, rows)

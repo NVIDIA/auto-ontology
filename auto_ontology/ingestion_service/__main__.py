@@ -41,6 +41,7 @@ from auto_ontology.infra.feature_flags import is_flag_enabled  # noqa: E402
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
 from auto_ontology.ingestion_service.router import router  # noqa: E402
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler  # noqa: E402
+from auto_ontology.vdb import close_shared_vdbs  # noqa: E402
 from auto_ontology.version import get_app_version  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,8 @@ async def lifespan(app: FastAPI):
     finally:
         await data_scheduler.stop()
         await semantic_scheduler.stop()
+        # After the schedulers: a build still running would be using them.
+        close_shared_vdbs()
         logger.info("ingestion_service: shutting down")
 
 

@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 from auto_ontology.semantic.embed import SAMPLE_VALUES_MARKER
@@ -36,18 +35,7 @@ def _vdb(stale: list[str]) -> MagicMock:
     vdb = MagicMock()
     vdb.ids_with_content_containing.return_value = stale
     vdb.delete_by_id.return_value = 1
-    vdb.__enter__.return_value = vdb
     return vdb
-
-
-def _store_factory(vdbs: dict[str, MagicMock]) -> Callable[[], MagicMock]:
-    """Stands in for ``get_semantic_vdb``, which takes no arguments."""
-    stores = iter(vdbs.values())
-
-    def get_semantic_vdb() -> MagicMock:
-        return next(stores)
-
-    return get_semantic_vdb
 
 
 def _withhold(
@@ -62,7 +50,7 @@ def _withhold(
         patch(f"{_MODULE}.fetch_attributes_of_pii_columns", return_value=attributes),
         # One store serves every database now; the dict order stands for the
         # order the databases are visited in, one store per visit.
-        patch(f"{_MODULE}.get_semantic_vdb", _store_factory(vdbs)),
+        patch(f"{_MODULE}.shared_vdb", side_effect=list(vdbs.values())),
         patch(
             f"{_MODULE}.fetch_terms_and_attributes_for_table",
             return_value=(_TERMS, _ATTRS),
@@ -146,21 +134,3 @@ def test_a_failed_re_embed_leaves_the_vector_deleted() -> None:
 
     assert result.vectors_deleted == 1
     assert result.vectors_reembedded == 0
-
-
-def test_each_database_store_is_closed_after_its_vectors_are_cleared() -> None:
-    """A store per database visited; each is closed so its pool is returned (#553)."""
-    broken = _vdb(stale=[])
-    broken.ids_with_content_containing.side_effect = RuntimeError("vdb down")
-    healthy = _vdb(stale=["a-other"])
-    attributes = [
-        {"attribute_id": "a-email", "table_id": "t1", "database_name": "db"},
-        {"attribute_id": "a-other", "table_id": "t2", "database_name": "other"},
-    ]
-
-    _withhold(
-        attributes=attributes, vdbs={"db": broken, "other": healthy}, embedder=None
-    )
-
-    broken.__exit__.assert_called_once()
-    healthy.__exit__.assert_called_once()

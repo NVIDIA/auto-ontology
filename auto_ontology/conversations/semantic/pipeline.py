@@ -677,16 +677,20 @@ def _forget_vectors(
     By id rather than by resetting the collections, for the reason
     :func:`_semantic_path_ids` gives: other transcripts share the ``database_name``.
     """
-    from auto_ontology.vdb import get_conversation_semantic_vdb, get_one_hop_path_vdb
+    from auto_ontology.vdb import (
+        CONVERSATION_SEMANTIC_VDB_COLLECTION,
+        ONE_HOP_PATH_VDB_COLLECTION,
+        shared_vdb,
+    )
 
-    for what, factory, stale in (
-        ("node", get_conversation_semantic_vdb, node_ids),
-        ("path", get_one_hop_path_vdb, path_ids),
+    for what, collection, stale in (
+        ("node", CONVERSATION_SEMANTIC_VDB_COLLECTION, node_ids),
+        ("path", ONE_HOP_PATH_VDB_COLLECTION, path_ids),
     ):
         if not stale:
             continue
         try:
-            vdb = factory()
+            vdb = shared_vdb(collection)
             for vector_id in stale:
                 vdb.delete_by_id(vector_id)
         except Exception:
@@ -1028,7 +1032,7 @@ def _embed(
     from auto_ontology.utils import get_embed_params
     from auto_ontology.utils.embedding import embed_texts
     from auto_ontology.utils.embedding_rows import build_embed_row
-    from auto_ontology.vdb import get_conversation_semantic_vdb
+    from auto_ontology.vdb import CONVERSATION_SEMANTIC_VDB_COLLECTION, shared_vdb
     from auto_ontology.vdb.records import to_vdb_records
 
     texts = [node_text(row["name"], row["description"]) for row in stored]
@@ -1074,7 +1078,7 @@ def _embed(
                 conversation_id,
             )
             return 0
-        vdb = get_conversation_semantic_vdb()
+        vdb = shared_vdb(CONVERSATION_SEMANTIC_VDB_COLLECTION)
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         return int(vdb.run(records, upsert=True))
@@ -1105,7 +1109,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
     from auto_ontology.utils import get_embed_params
     from auto_ontology.utils.embedding import embed_texts
     from auto_ontology.utils.embedding_rows import build_embed_row
-    from auto_ontology.vdb import get_one_hop_path_vdb
+    from auto_ontology.vdb import ONE_HOP_PATH_VDB_COLLECTION, shared_vdb
     from auto_ontology.vdb.records import to_vdb_records
 
     try:
@@ -1151,7 +1155,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
                 conversation_id,
             )
             return 0
-        vdb = get_one_hop_path_vdb()
+        vdb = shared_vdb(ONE_HOP_PATH_VDB_COLLECTION)
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         # Under each path's own id, so re-embedding after re-adjudication

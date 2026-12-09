@@ -20,6 +20,7 @@ import pandas as pd
 import pytest
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.vdb import CONVERSATION_VDB_COLLECTION
 from auto_ontology.conversations.ingest import (
     ingest_conversation,
     run_conversation_ingest,
@@ -92,19 +93,19 @@ def test_the_vectors_of_deleted_turns_are_dropped(upserts: list) -> None:
             return_value=["turn-2", "turn-3"],
         ),
         patch(
-            "auto_ontology.conversations.ingest.get_conversation_vdb",
+            "auto_ontology.conversations.ingest.shared_vdb",
             return_value=vdb,
         ) as get_vdb,
     ):
         ingest_conversation(_conversation(2), database_name="shared")
 
     # The store is not bound to a database; scoping is per call.
-    get_vdb.assert_called_with()
+    get_vdb.assert_called_with(CONVERSATION_VDB_COLLECTION)
     assert vdb.deleted == ["turn-2", "turn-3"]
 
 
 def test_nothing_removed_leaves_the_vectors_alone(upserts: list) -> None:
-    with patch("auto_ontology.conversations.ingest.get_conversation_vdb") as get_vdb:
+    with patch("auto_ontology.conversations.ingest.shared_vdb") as get_vdb:
         ingest_conversation(_conversation(2), database_name="shared")
 
     get_vdb.assert_not_called()
@@ -164,7 +165,7 @@ def test_run_ingest_embeds_and_writes(upserts: list) -> None:
 
     assert written == 3
     # The store is not bound to a database; scoping is per call.
-    get_vdb.assert_called_with()
+    get_vdb.assert_called_with(CONVERSATION_VDB_COLLECTION)
     # Under each turn's id, so a re-ingest replaces rather than adds a copy.
     assert vdb.upserts == [True]
 
@@ -236,7 +237,7 @@ def _embedding(
             return_value=list(records),
         ),
         patch(
-            "auto_ontology.conversations.ingest.get_conversation_vdb", return_value=vdb
+            "auto_ontology.conversations.ingest.shared_vdb", return_value=vdb
         ) as get_vdb,
     ):
         yield get_vdb

@@ -58,7 +58,6 @@ import re
 import threading
 from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -111,7 +110,7 @@ from auto_ontology.semantic.models import (
     FkMeaningJudgement,
     SemanticFkJoinDefaultSelection,
 )
-from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb import SEMANTIC_VDB_COLLECTION, shared_vdb
 
 logger = logging.getLogger(__name__)
 
@@ -208,16 +207,13 @@ def resolve_semantic_fks(
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
     Returns the total number of SEMANTIC_FK edges created.
     """
-    # The retriever's store is closed when the resolve is done, so a
-    # multi-database build doesn't keep every database's pool open (#553).
-    with ExitStack() as cleanup:
-        created = _resolve_semantic_fks(database_name, excluded_table_ids, cleanup)
+    created = _resolve_semantic_fks(database_name, excluded_table_ids)
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
 def _resolve_semantic_fks(
-    database_name: str, excluded_table_ids: frozenset[str], cleanup: ExitStack
+    database_name: str, excluded_table_ids: frozenset[str]
 ) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
@@ -329,7 +325,6 @@ def _resolve_semantic_fks(
             len(llm_queue),
         )
         return declared_written
-    cleanup.callback(retriever.vdb_kwargs["vdb"].close)
     keys: _KeyIndex | None = None
     if not is_flag_enabled("semantic_fk_validation_enabled"):
         logger.info(
@@ -605,7 +600,9 @@ def _build_retriever(database_name: str) -> Retriever | None:
     if not params.api_key:
         return None
 
-    return Retriever(get_semantic_vdb(), params)
+    # The shared store: one per database resolved was a pool each that nothing
+    # closed (#553).
+    return Retriever(shared_vdb(SEMANTIC_VDB_COLLECTION), params)
 
 
 def _build_query_text(col: dict[str, Any]) -> str:

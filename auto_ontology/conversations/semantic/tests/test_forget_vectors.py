@@ -22,15 +22,11 @@ from auto_ontology.conversations.semantic import pipeline
 
 def test_stale_node_and_path_vectors_are_deleted_by_id() -> None:
     nodes, paths = MagicMock(), MagicMock()
-    with (
-        patch.object(
-            vdb_module, "get_conversation_semantic_vdb", autospec=True
-        ) as get_nodes,
-        patch.object(vdb_module, "get_one_hop_path_vdb", autospec=True) as get_paths,
-    ):
-        get_nodes.return_value = nodes
-        get_paths.return_value = paths
-
+    stores = {
+        vdb_module.CONVERSATION_SEMANTIC_VDB_COLLECTION: nodes,
+        vdb_module.ONE_HOP_PATH_VDB_COLLECTION: paths,
+    }
+    with patch.object(vdb_module, "shared_vdb", side_effect=stores.__getitem__):
         pipeline._forget_vectors(
             database_name="db", node_ids=["n1", "n2"], path_ids=["p1"]
         )

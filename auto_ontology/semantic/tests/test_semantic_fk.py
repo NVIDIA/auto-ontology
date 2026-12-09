@@ -1827,7 +1827,7 @@ def test_build_retriever_reads_embed_settings_when_called(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Settings resolve per call, not at import (`python -m` loads `.env` after)."""
-    monkeypatch.setattr(semantic_fk, "get_semantic_vdb", lambda: MagicMock())
+    monkeypatch.setattr(semantic_fk, "shared_vdb", lambda _collection: MagicMock())
     monkeypatch.setattr(
         semantic_fk,
         "get_embed_params",
@@ -2083,41 +2083,3 @@ def test_an_inferred_fk_whose_join_returned_rows_records_it() -> None:
             method="value_confirmed", containment=0.9, join_verified=True
         ),
     )
-
-
-@pytest.mark.parametrize("fails", [False, True], ids=["resolved", "raised"])
-def test_the_retriever_store_is_closed_after_resolving(fails: bool) -> None:
-    """One store per database resolved; it's closed so its pool is returned (#553)."""
-    candidates = [{"id": "col-1", "name": "customer_id", "table_name": "orders"}]
-    retriever = MagicMock()
-    store = retriever.vdb_kwargs["vdb"]
-    with (
-        patch(
-            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
-            return_value=candidates,
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._build_retriever",
-            return_value=retriever,
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_table_families",
-            side_effect=RuntimeError("catalog down") if fails else None,
-            return_value={},
-        ),
-        patch(
-            "auto_ontology.semantic.semantic_fk._resolve_connector", return_value=None
-        ),
-        patch("auto_ontology.semantic.semantic_fk._resolve_via_vdb", return_value=None),
-        patch(
-            "auto_ontology.semantic.semantic_fk.fetch_semantic_fk_join_groups",
-            return_value=[],
-        ),
-    ):
-        if fails:
-            with pytest.raises(RuntimeError, match="catalog down"):
-                semantic_fk.resolve_semantic_fks("database")
-        else:
-            assert semantic_fk.resolve_semantic_fks("database") == 0
-
-    store.close.assert_called_once_with()

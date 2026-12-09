@@ -139,3 +139,89 @@ def test_workers_sharing_a_store_build_one_engine(
 
     assert len(built) == 1
     assert all(engine is built[0] for engine in engines)
+
+
+def test_build_writes_share_one_pool(
+    probe: tuple[psycopg.Connection, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """40 per-table refreshes from 8 threads, as a build makes them (#553).
+
+    Through ``refresh_catalog_embeddings`` and the shared store it writes to:
+    one store is built, and a second round of calls opens no connection the
+    first round did not, so nothing grows per call.
+    """
+    import pandas as pd
+
+    import auto_ontology.vdb as vdb_module
+    from auto_ontology.utils import catalog_reembed
+
+    conn, collection = probe
+    built: list[str] = []
+    real_get_vdb = vdb_module.get_vdb
+
+    def counting_get_vdb(**kwargs: object) -> PostgresVDB:
+        built.append(str(kwargs["collection_name"]))
+        return real_get_vdb(**kwargs)  # type: ignore[arg-type]
+
+    def one_table(index: int) -> tuple[pd.DataFrame, pd.DataFrame, str]:
+        tables = pd.DataFrame(
+            [
+                {
+                    "id": f"t{index}",
+                    "table_name": f"t{index}",
+                    "table_schema": "main",
+                    "description": "",
+                }
+            ]
+        )
+        columns = pd.DataFrame(
+            [
+                {
+                    "id": f"c{index}",
+                    "table_name": f"t{index}",
+                    "table_schema": "main",
+                    "column_name": "id",
+                    "data_type": "INTEGER",
+                    "description": "",
+                    "sample_values": [],
+                }
+            ]
+        )
+        return tables, columns, "pool_probe"
+
+    def embedded(rows: list[dict], *_: object, **__: object) -> list[dict]:
+        for row in rows:
+            row["metadata"]["embedding"] = [0.001] * _DIMENSIONS
+        return rows
+
+    vdb_module._shared.clear()
+    monkeypatch.setattr(vdb_module, "get_vdb", counting_get_vdb)
+    monkeypatch.setattr(catalog_reembed, "DATA_VDB_COLLECTION", collection)
+    monkeypatch.setattr(
+        catalog_reembed, "fetch_parent_table_id_for_column", lambda _: None
+    )
+    monkeypatch.setattr(
+        catalog_reembed,
+        "fetch_tables_and_columns_by_node_ids",
+        lambda ids: one_table(int(ids[0][1:])),
+    )
+    monkeypatch.setattr(catalog_reembed, "get_embed_params", lambda: MagicMock())
+    monkeypatch.setattr(catalog_reembed, "stamp_embed_model", lambda *_: None)
+    monkeypatch.setattr(catalog_reembed, "embed_rows", embedded)
+
+    def one_call(index: int) -> None:
+        catalog_reembed.refresh_catalog_embeddings([f"t{index}"])
+
+    try:
+        # The first write creates the collection; doing that concurrently races.
+        one_call(0)
+        with ThreadPoolExecutor(_WORKERS) as pool:
+            list(pool.map(one_call, range(1, 21)))
+        after_first_round = _client_connections(conn)
+        with ThreadPoolExecutor(_WORKERS) as pool:
+            list(pool.map(one_call, range(21, 41)))
+
+        assert built == [collection]
+        assert _client_connections(conn) <= after_first_round
+    finally:
+        vdb_module.close_shared_vdbs()

@@ -13,7 +13,7 @@ from typing import Any
 from auto_ontology.utils.embedding import EmbedParams, batch_embed
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.sample_values import stringify_sample_values
-from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb import SEMANTIC_VDB_COLLECTION, shared_vdb
 from auto_ontology.vdb.postgres import PostgresVDB
 from auto_ontology.vdb.records import write_embedded_rows
 
@@ -101,7 +101,10 @@ class SemanticEmbedder:
         return self.embed_term({}, attrs)
 
     def close(self) -> None:
-        """Release the VDB's connection pool; see :meth:`PostgresVDB.close`."""
+        """Release the VDB's pool if the embedder owns it; see :meth:`PostgresVDB.close`.
+
+        A no-op for the shared store :func:`build_semantic_embedder` gives it.
+        """
         self.vdb.close()
 
 
@@ -122,7 +125,9 @@ def build_semantic_embedder(
         model_name=resolve("EMBED", "MODEL"),
         api_key=api_key,
     )
-    vdb = get_semantic_vdb()
+    # Shared: a build embeds per table, and a store per embedder was a pool
+    # per table (#553).
+    vdb = shared_vdb(SEMANTIC_VDB_COLLECTION)
     return SemanticEmbedder(
         database_name=database_name,
         embed_params=embed_params,
