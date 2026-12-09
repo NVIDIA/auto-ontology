@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from auto_ontology.connectors.duckdb import DuckDBDatabase
 from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import semantic_fk
 from auto_ontology.semantic.embed import _build_rows
@@ -804,8 +805,76 @@ def test_padded_text_is_contained_and_joined_trimmed() -> None:
         == 1.0
     )
     assert semantic_fk._join_returns_rows(keys, _padded_column(), "person-pid")
-    join_sql = connector.execute.call_args.args[0]
+    join_sql, duplicate_sql = [
+        call.args[0] for call in connector.execute.call_args_list[-2:]
+    ]
     assert 'TRIM(CAST(s."pid" AS TEXT)) = TRIM(CAST(t."pid" AS TEXT))' in join_sql
+    assert 'GROUP BY TRIM(CAST("pid" AS TEXT)) HAVING COUNT(*) > 1' in duplicate_sql
+
+
+def test_candidate_unique_in_profile_prefix_can_still_fan_out() -> None:
+    connector = DuckDBDatabase(":memory:", read_only=False)
+    try:
+        connector.execute(
+            'CREATE TABLE item ("Item ID" INTEGER, region VARCHAR);'
+            "INSERT INTO item SELECT i, 'east' FROM range(1, 1001) r(i);"
+            "INSERT INTO item VALUES (1, 'west');"
+            'CREATE TABLE orders ("Item Ref" INTEGER, region VARCHAR);'
+            "INSERT INTO orders VALUES (1, 'east'), (1, 'west')"
+        )
+        profile = connector.execute('SELECT "Item ID" FROM item LIMIT 1000')
+        assert len(profile) == profile.iloc[:, 0].nunique() == 1000
+        assert (
+            connector.execute(
+                'SELECT COUNT(*) FROM orders s JOIN item t ON s."Item Ref" = t."Item ID"'
+            ).iloc[0, 0]
+            == 4
+        )
+        assert (
+            connector.execute(
+                'SELECT COUNT(*) FROM orders s JOIN item t ON s."Item Ref" = t."Item ID" '
+                "AND s.region = t.region"
+            ).iloc[0, 0]
+            == 2
+        )
+        target = {
+            **_key_row(
+                "attr", "table-2", [1], table_name="item", column_name="Item ID"
+            ),
+            "schema_name": None,
+        }
+        source = {**_fk_column([1], name="Item Ref"), "schema_name": None}
+        with patch(
+            "auto_ontology.semantic.semantic_fk.fetch_value_key_candidates",
+            return_value=[target],
+        ):
+            keys = semantic_fk._KeyIndex("database", connector)
+        assert not semantic_fk._join_returns_rows(keys, source, "attr")
+    finally:
+        connector.close()
+
+
+@pytest.mark.parametrize(
+    ("target_values", "source_values", "accepted"),
+    [
+        ("(1), (2), (NULL), (NULL)", "(1), (1), (NULL)", True),
+        ("(1), (2), (2)", "(1), (1)", False),
+        ("('A'), (' A')", "(' A'), (' A')", False),
+    ],
+    ids=["legitimate-many-to-one", "duplicate-outside-source", "trim-collision"],
+)
+def test_inferred_join_requires_unique_non_null_target_keys(
+    target_values: str, source_values: str, accepted: bool
+) -> None:
+    padded = "'A'" in target_values
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE orders (customer_ref); CREATE TABLE target_table (id);"
+        f"INSERT INTO orders VALUES {source_values};"
+        f"INSERT INTO target_table VALUES {target_values};",
+        _key_row("attr", "table-2", ["A", " A"] if padded else [1, 2]),
+    )
+    source = _fk_column([" A"] if padded else [1])
+    assert semantic_fk._join_returns_rows(keys, source, "attr") is accepted
 
 
 def test_unpadded_join_is_not_trimmed() -> None:
@@ -1003,27 +1072,43 @@ def _join_keys(*results: object, dialect: str = "postgres") -> semantic_fk._KeyI
     return _keys([_key_row("attr", "table-2", [1])], connector)
 
 
-def test_join_validation_accepts_a_returned_row() -> None:
-    keys = _join_keys(pd.DataFrame({"hit": [1]}))
+def test_join_validation_reuses_target_key_check_across_sources() -> None:
+    hit = pd.DataFrame({"hit": [1]})
+    keys = _join_keys(hit, pd.DataFrame({"duplicate_key": []}), hit)
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    sql = keys.connector.execute.call_args.args[0]
-    assert sql == (
+    assert semantic_fk._join_returns_rows(
+        keys, _fk_column([1], name="other_ref"), "attr"
+    )
+    join_sql, duplicate_sql, second_join = [
+        call.args[0] for call in keys.connector.execute.call_args_list
+    ]
+    assert join_sql == (
         'SELECT 1 AS hit FROM "public"."orders" s JOIN "public"."target_table" t '
         'ON s."customer_ref" = t."id" LIMIT 1'
     )
+    assert duplicate_sql == (
+        'SELECT 1 AS duplicate_key FROM "public"."target_table" WHERE "id" IS NOT NULL '
+        'GROUP BY "id" HAVING COUNT(*) > 1 LIMIT 1'
+    )
+    assert 'ON s."other_ref" = t."id"' in second_join
 
 
 def test_join_validation_uses_the_dialect_row_limit() -> None:
     # A LIMIT the engine rejects reads as "the join could not run", so every
     # inferred link on that engine would be dropped.
-    keys = _join_keys(pd.DataFrame({"hit": [1]}), dialect="oracle")
+    keys = _join_keys(pd.DataFrame({"hit": [1]}), pd.DataFrame(), dialect="oracle")
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    sql = keys.connector.execute.call_args.args[0]
-    assert sql == (
+    join_sql, duplicate_sql = [
+        call.args[0] for call in keys.connector.execute.call_args_list
+    ]
+    assert join_sql == (
         'SELECT 1 AS hit FROM "public"."orders" s JOIN "public"."target_table" t '
         'ON s."customer_ref" = t."id" FETCH FIRST 1 ROWS ONLY'
+    )
+    assert duplicate_sql.endswith(
+        'GROUP BY "id" HAVING COUNT(*) > 1 FETCH FIRST 1 ROWS ONLY'
     )
 
 
@@ -1036,12 +1121,24 @@ def test_join_validation_rejects_an_empty_join_without_retrying() -> None:
 
 def test_join_validation_retries_as_text_after_a_type_error() -> None:
     keys = _join_keys(
-        RuntimeError("operator does not exist"), pd.DataFrame({"hit": [1]})
+        RuntimeError("operator does not exist"),
+        pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
     )
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    retry = keys.connector.execute.call_args.args[0]
+    _, retry, duplicate_sql = [
+        call.args[0] for call in keys.connector.execute.call_args_list
+    ]
     assert 'CAST(s."customer_ref" AS TEXT) = CAST(t."id" AS TEXT)' in retry
+    assert 'GROUP BY CAST("id" AS TEXT) HAVING COUNT(*) > 1' in duplicate_sql
+
+
+def test_join_validation_drops_an_unverified_target_without_retrying() -> None:
+    keys = _join_keys(pd.DataFrame({"hit": [1]}), TimeoutError("statement timeout"))
+
+    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert keys.connector.execute.call_count == 2
 
 
 def test_join_validation_rejects_when_both_attempts_fail() -> None:
