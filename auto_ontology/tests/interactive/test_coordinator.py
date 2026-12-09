@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -229,6 +230,59 @@ def test_merge_guard_keeps_previous_question_for_negated_value_replies() -> None
     ):
         sess = _answer_with_stubbed_merge(_DROPPED_MERGE, answer)
         assert sess.working_question == _DENSITY_QUESTION, answer
+
+
+def test_merge_guard_accepts_affirmative_retraction_after_negated_phrase() -> None:
+    """Regression (CodeRabbit #996): a negated any-value phrase early in
+    the answer does not end the check — a later affirmative retraction
+    ("...; any density is acceptable now.") grants the permission, so
+    the merge that drops the confirmed >3 threshold is accepted. The
+    paired control — an answer with only the negated phrase — stays
+    rejected, as the negated-replies test above pins."""
+    sess = _answer_with_stubbed_merge(
+        _DROPPED_MERGE,
+        "I did not say any density is acceptable earlier; "
+        "any density is acceptable now.",
+    )
+    assert sess.working_question == _DROPPED_MERGE
+
+
+def test_merge_guard_keeps_previous_question_for_quoted_negated_phrase() -> None:
+    """Regression (CodeRabbit #996): a quoted phrase is still negated —
+    in "I never really said 'any density is acceptable'" the quotation
+    mark is not a word, so "never" stays inside the look-back window
+    and the merge that drops the confirmed >3 threshold is rejected."""
+    sess = _answer_with_stubbed_merge(
+        _DROPPED_MERGE,
+        "I never really said 'any density is acceptable'",
+    )
+    assert sess.working_question == _DENSITY_QUESTION
+
+
+def test_merge_guard_keeps_previous_question_for_double_contraction() -> None:
+    """Regression (CodeRabbit #996): a double contraction is still a
+    negation — in "I wouldn't've said any density is acceptable" the
+    look-back must group the contraction as "wouldn't" (as the word
+    pattern does), so the merge that drops the confirmed >3 threshold
+    is rejected."""
+    sess = _answer_with_stubbed_merge(
+        _DROPPED_MERGE,
+        "I wouldn't've said any density is acceptable",
+    )
+    assert sess.working_question == _DENSITY_QUESTION
+
+
+def test_merge_guard_repeated_negated_candidates_stay_fast() -> None:
+    """Regression (CodeRabbit #996): the negation look-back used to split
+    the whole answer prefix for every candidate, so an answer repeating
+    a negated candidate ("not four grams; " over and over) was
+    quadratic — seconds at 64k chars. The look-back now stays inside
+    its word window; the answer still supplies nothing, so the guard
+    still fires."""
+    answer = "not four grams; " * 4000
+    start = time.perf_counter()
+    assert _merge_dropped_confirmed_threshold(_DENSITY_QUESTION, _DROPPED_MERGE, answer)
+    assert time.perf_counter() - start < 2.0
 
 
 def test_merge_guard_accepts_affirmative_replies_after_clause_punctuation() -> None:

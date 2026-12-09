@@ -1036,6 +1036,10 @@ _NEGATION_RE = re.compile(
 # Words for the look-back below: keeps n't-contractions ("don't") as one
 # word, so the negation check sees them.
 _WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?")
+# Clause separators for the look-back: sentence punctuation and
+# parentheses. A spaced hyphen separates too (so "x-ray" is not split);
+# the scan checks for it separately.
+_CLAUSE_SEPARATORS = frozenset(".,;:!?—–…()")
 
 
 def _negated_before(answer: str, pos: int, words: int) -> bool:
@@ -1048,9 +1052,44 @@ def _negated_before(answer: str, pos: int, words: int) -> bool:
     density is fine.") belongs to another clause and does not. The
     separator set covers sentence punctuation, dashes (a spaced hyphen
     only, so "x-ray" is not split), and parentheses.
+
+    The scan walks backward from *pos* and stops once it has *words*
+    words or crosses a clause separator, so it never rescans the
+    whole prefix however long the answer before *pos* is — splitting
+    the whole prefix for every candidate made an answer that repeats
+    a negated candidate ("not four grams; " over and over) quadratic.
+    Each maximal stretch of letters and apostrophes the scan crosses
+    is tokenized with _WORD_RE, exactly as the old split-based scan
+    tokenized it, so the word grouping (contractions included) is
+    unchanged — a quotation mark is not part of any word, so "said
+    'any density is acceptable'" keeps its negation in the window.
     """
-    clause = re.split(r"\s+-\s+|[.,;:!?—–…()]", answer[:pos])[-1]
-    preceding = _WORD_RE.findall(clause)[-words:]
+    preceding: list[str] = []
+    i = pos
+    while i > 0 and len(preceding) < words:
+        ch = answer[i - 1]
+        if ch in _CLAUSE_SEPARATORS or (
+            ch == "-"
+            and i < pos
+            and i >= 2
+            and answer[i].isspace()
+            and answer[i - 2].isspace()
+        ):
+            break
+        if (ch.isascii() and ch.isalpha()) or ch in "'’":
+            j = i - 1
+            while j > 0 and (
+                (answer[j - 1].isascii() and answer[j - 1].isalpha())
+                or answer[j - 1] in "'’"
+            ):
+                j -= 1
+            for word in reversed(_WORD_RE.findall(answer[j:i])):
+                if len(preceding) >= words:
+                    break
+                preceding.append(word)
+            i = j
+        else:
+            i -= 1
     return any(_NEGATION_RE.search(word) for word in preceding)
 
 
@@ -1088,23 +1127,26 @@ def _accepts_any_value(
     word ("is", "one", ...) never counts, so "Any is fine." does not
     stand the guard down. A negated phrase ("I am not saying any
     density is acceptable") is not permission: the negation in the
-    three words before the phrase keeps the guard up.
+    three words before the phrase keeps the guard up for that phrase —
+    but it does not end the check, because a later phrase can retract
+    it ("I did not say any density is acceptable earlier; any density
+    is acceptable now."). An answer whose only phrase is negated still
+    grants nothing.
     """
-    match = _ANY_VALUE_ACCEPTABLE_RE.search(answer)
-    if not match:
-        return False
-    if _negated_before(answer, match.start(), 3):
-        return False
-    noun = match.group(1).lower()
-    if noun in _FUNCTION_WORDS:
-        return False
-    if noun in _THRESHOLD_NOUNS:
-        return True
-    for op, value, start in _threshold_spans(previous_question):
-        if (op, value) not in lost:
+    for match in _ANY_VALUE_ACCEPTABLE_RE.finditer(answer):
+        if _negated_before(answer, match.start(), 3):
             continue
-        if _field_before_threshold(previous_question, start) == noun:
+        noun = match.group(1).lower()
+        if noun in _FUNCTION_WORDS:
+            return False
+        if noun in _THRESHOLD_NOUNS:
             return True
+        for op, value, start in _threshold_spans(previous_question):
+            if (op, value) not in lost:
+                continue
+            if _field_before_threshold(previous_question, start) == noun:
+                return True
+        return False
     return False
 
 
