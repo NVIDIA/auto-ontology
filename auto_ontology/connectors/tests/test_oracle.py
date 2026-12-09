@@ -3,6 +3,7 @@
 
 import base64
 import datetime
+import logging
 import re
 import ssl
 from types import SimpleNamespace
@@ -475,6 +476,23 @@ def test_schema_allowlist_matches_exact_schema_names(
     statement = driver.connections[-1].executed[0][0]
     names = ", ".join(f"'{name}'" for name in expected)
     assert f"OWNER IN ({names})" in statement
+
+
+def test_an_allowlist_name_that_matches_no_schema_is_logged(
+    driver: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    database = OracleDatabase(_CONNECTION_STRING, schemas=["hr", "hrr", '"Sales"'])
+    driver.results.append((["USERNAME"], [("HR",)]))
+    driver.results.append((["X"], []))
+
+    with caplog.at_level(logging.WARNING, logger="auto_ontology.connectors.oracle"):
+        database.get_columns()
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        "Oracle schema allowlist entry 'Sales' matches no schema",
+        "Oracle schema allowlist entry 'hrr' matches no schema",
+    ]
 
 
 def test_a_large_allowlist_stays_within_oracles_in_list_limit(

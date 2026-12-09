@@ -418,6 +418,10 @@ class OracleDatabase(SQLDatabase):
                 if name in existing or name.upper() not in existing
                 else name.upper()
             )
+        # A name that matches no user still filters, to nothing, so a misspelt
+        # schema would otherwise ingest an empty catalog without a word.
+        for name in sorted(resolved - existing):
+            logger.warning("Oracle schema allowlist entry %r matches no schema", name)
         # The catalog keys schemas case-insensitively, so ``HR`` and ``"hr"``
         # would land on one key and one of them would vanish from the ingest.
         by_key: dict[str, str] = {}
