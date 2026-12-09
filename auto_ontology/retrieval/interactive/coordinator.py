@@ -27,7 +27,12 @@ from .output_type import (
     SCALAR_HINT,
 )
 from .conditional_output import conditional_output_enabled, get_conditional_output_hint
-from .completeness import detect_incomplete_formulas
+from .completeness import (
+    _dropped_gaps,
+    _terms_match,
+    detect_incomplete_formulas,
+    find_delegated_drops,
+)
 from .evidence import (
     generate_evidence,
 )
@@ -207,6 +212,43 @@ def _format_user_clarifications(session: InteractiveSessionState) -> str:
     )
 
 
+def _format_unresolved_formula_gaps(session: InteractiveSessionState) -> str:
+    """Render still-unresolved and delegated formula gaps for the SQL evidence.
+
+    SQL generation proceeds even with gaps open (clarify budget exhausted, or
+    the decide step proceeded anyway). Without this note the generator never
+    sees the gaps and silently fills them with invented rules or conventional
+    constants, presented as though the user had confirmed them. Delegated gaps
+    are listed separately: the user left those choices to the agent, which is
+    not the same as confirming a rule.
+    """
+    sections = ""
+    if session.incomplete_formula_terms:
+        lines = "\n".join(
+            f"- {term}: {missing}" for term, missing in session.incomplete_formula_terms
+        )
+        sections += (
+            "## Unresolved Formula Gaps (NOT confirmed by the user)\n"
+            "The following are still unspecified. Do not invent a formula, "
+            "operator, or constant for them, and do not substitute a "
+            "conventional value (e.g. the usual hours in a year) as though "
+            "it were confirmed:\n"
+            f"{lines}\n\n"
+        )
+    if session.delegated_formula_terms:
+        lines = "\n".join(
+            f"- {term}: {missing}" for term, missing in session.delegated_formula_terms
+        )
+        sections += (
+            "## Delegated Formula Gaps (delegated by the user, NOT confirmed)\n"
+            "The user explicitly left the following choices to you. Use your "
+            "best judgment, but do not present the chosen rule as one the "
+            "user confirmed:\n"
+            f"{lines}\n\n"
+        )
+    return sections
+
+
 def _run_sql_generation(session: InteractiveSessionState) -> str:
     """Call Auto Ontology and persist the returned path_state back to session."""
     from auto_ontology.retrieval.text_to_sql.main import get_agent_response_with_state
@@ -282,6 +324,7 @@ def _run_sql_generation(session: InteractiveSessionState) -> str:
             f"formulas from this SQL where applicable)\n{p1_sql}\n\n"
         )
     user_clarifications_note = _format_user_clarifications(session)
+    unresolved_gaps_note = _format_unresolved_formula_gaps(session)
 
     evidence = generate_evidence(evidence_question, combined_knowledge)
     if should_inject_default_sort(session.working_question):
@@ -302,16 +345,22 @@ def _run_sql_generation(session: InteractiveSessionState) -> str:
         # SQL and its feedback reach it only through evidence.
         evidence = "\n".join(filter(None, [evidence, previous_attempt_note]))
         logger.info("[%s] SQL gen — injected previous attempt", session.task_id)
-    if expanded_question_note or user_clarifications_note or phase1_sql_reference_note:
+    if (
+        expanded_question_note
+        or user_clarifications_note
+        or phase1_sql_reference_note
+        or unresolved_gaps_note
+    ):
         evidence = (
             expanded_question_note
             + user_clarifications_note
             + phase1_sql_reference_note
+            + unresolved_gaps_note
             + evidence
         )
         logger.info(
             "[%s] SQL gen — prepended expanded question/user clarifications/"
-            "Phase 1 SQL reference to evidence",
+            "Phase 1 SQL reference/unresolved formula gaps to evidence",
             session.task_id,
         )
     if evidence:
@@ -736,6 +785,30 @@ def _stabilize_submitted_order(
     )
 
 
+def _delegated_gap_reopened(
+    delegated_term: str,
+    gaps: list[tuple[str, str]],
+    prior_gaps: list[tuple[str, str]],
+) -> bool:
+    """Whether a delegated gap is open again, so it leaves the record.
+
+    A delegated gap that was a prior gap this turn is judged by the
+    reconciliation identity (_dropped_gaps): it is open again only if it
+    survived — exactly, or renamed to a survivor no other prior gap claims.
+    A distinct still-open prior gap that merely shares domain words ("solar
+    panel efficiency" beside a delegated "solar panel output formula") is
+    that other gap under its own name, not this gap renamed, so it never
+    reopens it. A gap delegated on an earlier turn has no reconciliation
+    identity in this turn's data, so the loose match stays for it: a genuine
+    rename still leaves the record.
+    """
+    prior_terms = {term.lower() for term, _ in prior_gaps}
+    if delegated_term.lower() in prior_terms:
+        dropped_terms = {term.lower() for term, _ in _dropped_gaps(gaps, prior_gaps)}
+        return delegated_term.lower() not in dropped_terms
+    return any(_terms_match(delegated_term, term) for term, _ in gaps)
+
+
 def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
     """Record user answer and merge into working question."""
     if session._pending_question:
@@ -777,8 +850,33 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
             "[%s] Merged question: %s", session.task_id, session.working_question
         )
 
+        delegated = find_delegated_drops(
+            gaps,
+            list(session.incomplete_formula_terms),
+            last_turn,
+            relevant_knowledge,
+        )
+        prior_gaps = list(session.incomplete_formula_terms)
         session.incomplete_formula_terms = gaps
         logger.info("[%s] Incomplete formula terms: %s", session.task_id, gaps)
+        if delegated:
+            recorded = {term.lower() for term, _ in session.delegated_formula_terms}
+            session.delegated_formula_terms = session.delegated_formula_terms + [
+                gap for gap in delegated if gap[0].lower() not in recorded
+            ]
+            logger.info("[%s] Delegated formula terms: %s", session.task_id, delegated)
+        if delegated or gaps:
+            # A gap that is open again was not settled by an earlier
+            # delegation — it leaves the delegated record. Whether it is
+            # open again is judged by its reconciliation identity (see
+            # _delegated_gap_reopened), not by loose word overlap: a
+            # distinct still-open gap that shares domain words is not this
+            # gap renamed.
+            session.delegated_formula_terms = [
+                gap
+                for gap in session.delegated_formula_terms
+                if not _delegated_gap_reopened(gap[0], gaps, prior_gaps)
+            ]
 
 
 def apply_submit_result(session: InteractiveSessionState, result: dict) -> None:
