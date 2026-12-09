@@ -39,16 +39,19 @@ parameterized membership query per physical column, so a value that occurs
 only past the profiled row prefix is still found. Stored values are
 compared exactly — a stored ``'COE  '`` does not settle the literal
 ``'COE'``, because on most warehouses the filter would not match it
-either (MySQL's PAD SPACE collations are the exception: there a filter
-would match the padded value, so the exact comparison can cost a
-spurious warning) — except on
-fixed-width ``CHAR`` columns, whose values are space-padded and whose
-comparisons ignore the padding. Only text-typed columns are probed: on a
-timestamp, numeric or boolean column the value a driver returns does not
-render the way the literal reads (a timestamp gains a time part, a double
-reads ``1.0``, a boolean reads ``True``), and a warehouse collation can
-match a case the returned value then fails — so those literals are
-``unchecked``, never falsely ``not observed``.
+either (on a variable-width column under a PAD SPACE collation, e.g.
+MySQL's pre-8.0 defaults, a filter would match the padded value, so the
+exact comparison can cost a spurious warning there) — except on dialects
+whose fixed-width ``CHAR`` comparisons ignore trailing-space padding
+(Postgres, and MySQL, which trims ``CHAR`` padding on retrieval), where a
+stored ``'COE  '`` settles ``'COE'``. SQLite keeps its declared ``CHAR``
+types yet compares them exactly, so there the padded value stays distinct.
+Only text-typed columns are probed: on a timestamp, numeric or boolean
+column the value a driver returns does not render the way the literal
+reads (a timestamp gains a time part, a double reads ``1.0``, a boolean
+reads ``True``), and a warehouse collation can match a case the returned
+value then fails — so those literals are ``unchecked``, never falsely
+``not observed``.
 
 The probe is subject to the sampling circuit breaker, a per-run query
 budget and a total time budget, and the pass stops probing when the
@@ -146,6 +149,29 @@ def _is_fixed_width_char(data_type: Any) -> bool:
     return bool(tokens & {"char", "character", "nchar"})
 
 
+#: Dialects whose fixed-width ``CHAR`` comparisons ignore trailing-space
+#: padding, so a stored ``'COE  '`` is the literal ``'COE'`` there:
+#: Postgres pads ``char(n)`` on storage and compares it pad-insensitively,
+#: and MySQL pads ``CHAR`` on storage and trims the padding on retrieval
+#: unless ``PAD_CHAR_TO_FULL_LENGTH`` is set, so a returned ``CHAR`` value
+#: reads unpadded. Every other known dialect compares ``CHAR`` values
+#: exactly — SQLite keeps its declared ``CHAR(10)`` type yet stores
+#: ``'COE  '`` unpadded and ``'COE  ' = 'COE'`` is false there — so on
+#: those dialects the stored value is kept verbatim. An unknown dialect is
+#: exact too: that can only cost a spurious warning, never a false
+#: "observed". The set is keyed by dialect name, not engine: HeavyDB
+#: reports ``"postgres"`` yet treats ``CHAR`` as ``TEXT``, so it would
+#: take the padding rule if its catalog ever called a column ``char(n)``.
+_CHAR_PADDING_DIALECTS = frozenset({"postgres", "mysql"})
+
+
+def _pad_insensitive_char(data_type: Any, dialect: str | None) -> bool:
+    """Whether *data_type* is a fixed-width CHAR on a padding-insensitive dialect."""
+    return str(dialect or "").lower() in _CHAR_PADDING_DIALECTS and (
+        _is_fixed_width_char(data_type)
+    )
+
+
 @dataclass
 class LiteralFinding:
     """One explicit literal of one description, and what the check found.
@@ -177,29 +203,35 @@ class LiteralValidationReport:
 
 
 def extract_explicit_literals(description: str | None) -> list[str]:
-    """The single-quoted spans of *description*, in order, de-duplicated."""
+    """The single-quoted spans of *description*, in order, de-duplicated.
+
+    A span is kept verbatim: the spaces inside it are part of the claim,
+    so ``' Active '`` is not ``'Active'`` — stripping it would report a
+    value observed that no filter on the quoted text would match. A span
+    of only spaces is ignored.
+    """
     if not description:
         return []
     literals: list[str] = []
     seen: set[str] = set()
     for match in _QUOTED_LITERAL.finditer(description):
-        literal = match.group(1).strip()
-        if literal and literal not in seen:
+        literal = match.group(1)
+        if literal.strip() and literal not in seen:
             seen.add(literal)
             literals.append(literal)
     return literals
 
 
-def _profile_evidence(row: dict[str, Any]) -> set[str]:
+def _profile_evidence(row: dict[str, Any], dialect: str | None = None) -> set[str]:
     """The column's stored profile values, rendered the way a literal reads.
 
     Compared exactly: a stored value padded with spaces is not the literal
     without them, because a filter on the literal would not match it
-    either. The one exception is a fixed-width CHAR column, whose values
-    are padded by the type itself and whose comparisons ignore the
-    padding — there the trailing spaces are stripped.
+    either. The one exception is a fixed-width CHAR column on a dialect
+    whose CHAR comparisons ignore the padding — there the trailing spaces
+    are stripped.
     """
-    padded = _is_fixed_width_char(row.get("data_type"))
+    padded = _pad_insensitive_char(row.get("data_type"), dialect)
     evidence: set[str] = set()
     for key in ("sample_values", "distinct_values"):
         for value in parse_sample_values(row.get(key)) or []:
@@ -255,9 +287,10 @@ def _probe_column(
     # The database matched these values against the bound literals; the
     # comparison here only guards against a collation that matched more
     # loosely (MySQL's case-insensitive default) than the literal reads.
-    # Exact, except on a fixed-width CHAR column, whose returned values
-    # carry the type's own padding.
-    padded = _is_fixed_width_char(row.get("data_type"))
+    # Exact, except on a fixed-width CHAR column on a dialect whose CHAR
+    # comparisons ignore the padding, whose returned values carry the
+    # type's own padding.
+    padded = _pad_insensitive_char(row.get("data_type"), dialect)
     found: set[str] = set()
     for value in df.iloc[:, 0]:
         rendered = render_sample_value(value)
@@ -302,6 +335,10 @@ def validate_description_literals(
     for row in rows:
         rows_by_table.setdefault(str(row.get("table_id") or ""), []).append(row)
 
+    # The connector's dialect decides CHAR padding handling; it is fixed
+    # for the run, and an unknown one compares values exactly.
+    dialect = getattr(connector, "dialect", None)
+
     for table_rows in rows_by_table.values():
         try:
             pii_names = pii_column_names(
@@ -319,15 +356,50 @@ def validate_description_literals(
             )
             report.skipped_columns += len(table_rows)
             continue
-        for row in table_rows:
+        # The DAL returns one row per description, so a column and its
+        # attributes arrive as separate rows for the same column_id, all
+        # carrying the same profile evidence and live values. Group them
+        # and probe each physical column once, over the union of its
+        # descriptions' literals, or a column with one owning attribute
+        # costs two probes against the query budget and the second
+        # description's findings can go unchecked. Rows without a
+        # column_id are grouped alone, so an injected row never joins
+        # another column's probe.
+        grouped: dict[Any, list[tuple[dict[str, Any], list[str]]]] = {}
+        for index, row in enumerate(table_rows):
             if row.get("column_name") in pii_names:
                 report.skipped_columns += 1
                 continue
             literals = extract_explicit_literals(row.get("description"))
             if not literals:
                 continue
-            evidence = _profile_evidence(row)
-            unresolved = [literal for literal in literals if literal not in evidence]
+            key = row.get("column_id")
+            if key is None:
+                key = ("_row", index)
+            grouped.setdefault(key, []).append((row, literals))
+        for group in grouped.values():
+            # Every row in the group is the same physical column, so the
+            # first row's evidence, type and table settle the probe.
+            column_row = group[0][0]
+            union: list[str] = []
+            seen: set[str] = set()
+            for _, group_literals in group:
+                for literal in group_literals:
+                    if literal not in seen:
+                        seen.add(literal)
+                        union.append(literal)
+            evidence = _profile_evidence(column_row, dialect)
+            # On a pad-insensitive CHAR column the stored and probed values
+            # are stripped, so a literal carrying its own trailing spaces
+            # ('COE ') is compared stripped too — the filter on it would
+            # match the same rows as one on 'COE'. The finding still
+            # reports the literal as written.
+            padded = _pad_insensitive_char(column_row.get("data_type"), dialect)
+            unresolved = [
+                literal
+                for literal in union
+                if (literal.rstrip(_PADDING) if padded else literal) not in evidence
+            ]
             probed: set[str] | None = set()
             if unresolved:
                 if (
@@ -337,7 +409,7 @@ def validate_description_literals(
                     # value the driver returns does not render the way the
                     # literal reads, so a probe could only manufacture a
                     # false "not observed".
-                    or not is_string_type(row.get("data_type"))
+                    or not is_string_type(column_row.get("data_type"))
                     or _sampling_breaker.is_open(connector)
                 ):
                     probed = None
@@ -353,27 +425,31 @@ def validate_description_literals(
                             break
                         chunk = unresolved[start : start + MAX_LITERALS_PER_PROBE]
                         probes_left -= 1
-                        found = _probe_column(connector, row, chunk)
+                        found = _probe_column(connector, column_row, chunk)
                         if found is None:
                             probed = None
                             break
                         probed.update(found)
-            for literal in literals:
-                if literal in evidence or (probed is not None and literal in probed):
-                    status = OBSERVED
-                elif probed is None:
-                    status = UNCHECKED
-                else:
-                    status = NOT_OBSERVED
-                report.findings.append(
-                    LiteralFinding(
-                        table_name=str(row.get("table_name") or ""),
-                        column_name=str(row.get("column_name") or ""),
-                        literal=literal,
-                        status=status,
-                        attribute_name=row.get("attribute_name"),
+            for row, literals in group:
+                for literal in literals:
+                    compared = literal.rstrip(_PADDING) if padded else literal
+                    if compared in evidence or (
+                        probed is not None and compared in probed
+                    ):
+                        status = OBSERVED
+                    elif probed is None:
+                        status = UNCHECKED
+                    else:
+                        status = NOT_OBSERVED
+                    report.findings.append(
+                        LiteralFinding(
+                            table_name=str(row.get("table_name") or ""),
+                            column_name=str(row.get("column_name") or ""),
+                            literal=literal,
+                            status=status,
+                            attribute_name=row.get("attribute_name"),
+                        )
                     )
-                )
 
     _log_report(database_name, report)
     return report

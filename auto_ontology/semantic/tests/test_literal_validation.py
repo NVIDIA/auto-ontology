@@ -128,6 +128,14 @@ def test_extraction_ignores_prose_apostrophes_and_display_text() -> None:
     assert extract_explicit_literals(None) == []
 
 
+def test_extraction_keeps_spaces_inside_the_quoted_literal() -> None:
+    """The spaces inside a span are part of the claim: ``' Active '`` is
+    not ``'Active'`` — stripping it would report a value observed that no
+    filter on the quoted text would match."""
+    assert extract_explicit_literals("Status is ' Active '.") == [" Active "]
+    assert extract_explicit_literals("Codes: '  '.") == []
+
+
 # ---------------------------------------------------------------------------
 # The COE regression: the prose spelling is not the stored literal
 # ---------------------------------------------------------------------------
@@ -170,6 +178,37 @@ def test_coe_prose_spelling_is_flagged_not_observed(
     )
     assert _statuses(report) == {COE_STORED: OBSERVED}
     assert len(warehouse.statements) == statements_before
+
+
+def test_padded_literal_is_not_settled_by_the_unpadded_value() -> None:
+    """The description quotes ``' Active '`` and the evidence holds
+    ``'Active'``: the quoted value matches no rows, so it is not observed
+    — the old strip() in extraction reported it observed without probing."""
+    warehouse = _SqliteWarehouse(["Active"])
+    column = _column(
+        "Status is ' Active '.",
+        distinct_values='["Active"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {" Active ": NOT_OBSERVED}
+    assert len(warehouse.statements) == 1
+
+
+def test_padded_literal_is_settled_by_the_padded_value() -> None:
+    """The reverse: the description quotes ``' Active '`` and the evidence
+    holds exactly that — observed from the evidence, without a probe."""
+    warehouse = _SqliteWarehouse([" Active "])
+    column = _column(
+        "Status is ' Active '.",
+        distinct_values='[" Active "]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {" Active ": OBSERVED}
+    assert warehouse.statements == []
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +260,71 @@ def test_unresolved_literals_are_batched_into_one_probe_per_column() -> None:
     }
     assert len(warehouse.statements) == 1
     assert warehouse.parameters == [["Active", "Banned", "Restricted"]]
+
+
+def test_column_and_attribute_rows_share_one_probe() -> None:
+    """Thirty columns, each with a column description and one attribute
+    description quoting the same literal: the physical column is probed
+    once, not once per description, so all sixty findings settle inside
+    the query budget instead of leaving ten unchecked."""
+    warehouse = _ManyTablesWarehouse()
+    columns: list[dict[str, Any]] = []
+    for i in range(30):
+        columns.append(_column("Status, e.g. 'Active'.", name="status", table=f"t{i}"))
+        columns.append(
+            _column(
+                "Status, e.g. 'Active'.",
+                name="status",
+                table=f"t{i}",
+                attribute_name="Status",
+            )
+        )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=columns
+    )
+    assert len(report.findings) == 60
+    assert {finding.status for finding in report.findings} == {OBSERVED}
+    assert len(warehouse.statements) == 30
+    assert warehouse.parameters == [["Active"]] * 30
+
+
+def test_column_and_attribute_rows_with_different_literals_share_one_probe() -> None:
+    """The union case: the column description quotes 'Active' and the
+    attribute description quotes 'Banned'. One probe carries both, and
+    each finding lands on the row that quoted it."""
+    warehouse = _SqliteWarehouse(["Active"])
+    column = _column("Status, e.g. 'Active'.")
+    attribute = _column(
+        "Status, e.g. 'Banned'.",
+        attribute_name="Status",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column, attribute]
+    )
+    assert [
+        (finding.literal, finding.status, finding.attribute_name)
+        for finding in report.findings
+    ] == [
+        ("Active", OBSERVED, None),
+        ("Banned", NOT_OBSERVED, "Status"),
+    ]
+    assert len(warehouse.statements) == 1
+    assert warehouse.parameters == [["Active", "Banned"]]
+
+
+def test_rows_without_a_column_id_are_probed_separately() -> None:
+    """A row with no column_id never joins another column's probe: each
+    is grouped alone, so both literals are still settled."""
+    warehouse = _SqliteWarehouse(["Active"])
+    first = _column("Status, e.g. 'Active'.")
+    second = _column("Status, e.g. 'Banned'.", attribute_name="Status")
+    del first["column_id"]
+    del second["column_id"]
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[first, second]
+    )
+    assert _statuses(report) == {"Active": OBSERVED, "Banned": NOT_OBSERVED}
+    assert len(warehouse.statements) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -372,10 +476,37 @@ def test_padded_stored_value_does_not_settle_a_literal() -> None:
     assert _statuses(report) == {"COE": NOT_OBSERVED}
 
 
-def test_padded_stored_value_settles_a_literal_on_a_char_column() -> None:
-    """On a fixed-width CHAR column the padding is the type's own, and
-    comparisons ignore it — the stored 'COE  ' settles 'COE'."""
-    warehouse = _SqliteWarehouse([])
+def test_padded_value_unsettled_on_sqlite_char_column() -> None:
+    """SQLite keeps its declared CHAR(10) type yet compares it exactly —
+    the stored ``'COE  '`` is not the literal ``'COE'``, so the evidence
+    does not settle it and the probe (which finds no match) reports it
+    not observed."""
+    warehouse = _SqliteWarehouse(["COE  "])
+    column = _column(
+        "District kind, e.g. 'COE'.",
+        distinct_values='["COE  "]',
+        data_type="char(10)",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"COE": NOT_OBSERVED}
+    assert len(warehouse.statements) == 1
+
+
+class _PostgresDialectWarehouse(_SqliteWarehouse):
+    """The same SQLite store, reporting the Postgres dialect, so the
+    profile-evidence path takes the CHAR padding rule. Only usable where
+    the evidence settles the literal: a probe would bind ``%s``
+    placeholders SQLite cannot run."""
+
+    dialect = "postgres"
+
+
+def test_padded_stored_value_settles_a_literal_on_a_postgres_char_column() -> None:
+    """On Postgres the padding is the type's own and comparisons ignore
+    it — the stored 'COE  ' settles 'COE' without a probe."""
+    warehouse = _PostgresDialectWarehouse([])
     column = _column(
         "District kind, e.g. 'COE'.",
         distinct_values='["COE  "]',
@@ -386,6 +517,76 @@ def test_padded_stored_value_settles_a_literal_on_a_char_column() -> None:
     )
     assert _statuses(report) == {"COE": OBSERVED}
     assert warehouse.statements == []
+
+
+class _PaddedProbeWarehouse:
+    """Answers every probe with one stored row, ``'COE  '`` — the padded
+    value a Postgres CHAR(10) column returns for a filter on ``'COE'``."""
+
+    dialect = "postgres"
+    database_name = "bird_mini_dev"
+    supports_statement_timeout = False
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+        self.parameters: list[Any] = []
+
+    def qualify(self, schema: str | None, table: str) -> str:
+        return qualified_name(schema, table, dialect=self.dialect)
+
+    def execute(self, sql: str, parameters: Any = None) -> pd.DataFrame:
+        self.statements.append(sql)
+        self.parameters.append(parameters)
+        return pd.DataFrame([["COE  "]])
+
+
+def test_padded_probe_value_settles_a_literal_on_a_postgres_char_column() -> None:
+    """The probe's returned value carries the CHAR type's own padding, so
+    it is stripped before the comparison — the literal is observed."""
+    warehouse = _PaddedProbeWarehouse()
+    column = _column(
+        "District kind, e.g. 'COE'.",
+        data_type="char(10)",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"COE": OBSERVED}
+    assert warehouse.parameters == [["COE"]]
+
+
+def test_trailing_space_literal_settles_on_a_postgres_char_column() -> None:
+    """A literal carrying its own trailing space ('COE ') is the same
+    claim as 'COE' on a pad-insensitive CHAR column: the stored 'COE  '
+    settles it, and the finding still reports the literal as written."""
+    warehouse = _PostgresDialectWarehouse([])
+    column = _column(
+        "District kind, e.g. 'COE '.",
+        distinct_values='["COE  "]',
+        data_type="char(10)",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"COE ": OBSERVED}
+    assert warehouse.statements == []
+
+
+def test_trailing_space_literal_is_found_by_the_probe_on_a_postgres_char_column() -> (
+    None
+):
+    """The same claim, settled live: the probe binds the literal as
+    written and the returned padded value settles it."""
+    warehouse = _PaddedProbeWarehouse()
+    column = _column(
+        "District kind, e.g. 'COE '.",
+        data_type="char(10)",
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"COE ": OBSERVED}
+    assert warehouse.parameters == [["COE "]]
 
 
 # ---------------------------------------------------------------------------
