@@ -208,7 +208,7 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 				</div>
 			</div>
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
-			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
+			<div className="rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-2 py-1">
 				<Textarea
 					value={description}
 					readOnly={disabled}

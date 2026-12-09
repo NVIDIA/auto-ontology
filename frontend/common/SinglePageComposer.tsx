@@ -513,7 +513,7 @@ const EditableTextCard = ({
 				icon={IconName.Description}
 			>
 				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design. */}
-				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
+				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3">
 					<Textarea
 						ref={textareaRef}
 						value={value}
@@ -597,7 +597,7 @@ const EditableTagListCard = ({
 				title={section.title}
 				icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
 			>
-				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3">
+				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3">
 					<TagInput
 						catalog
 						value={tags}
