@@ -11,7 +11,7 @@ import pytest
 from auto_ontology.utils import model_config
 
 _PREFIXES = ("DEFAULT_MODELS", "REASONING", "NON_REASONING", "EMBED", "RERANK")
-_FIELDS = ("ENDPOINT", "API_KEY", "MODEL")
+_FIELDS = ("ENDPOINT", "API_KEY", "MODEL", "CLIENT")
 _LEGACY = ("NVIDIA_API_KEY", "BASE_URL", "MODEL_NAME")
 
 
@@ -71,3 +71,30 @@ def test_an_explicit_setting_wins_over_the_default(
     clean_env.setenv("REASONING_MODEL", "nvidia/some-other-model")
 
     assert model_config.resolve("REASONING", "MODEL") == "nvidia/some-other-model"
+
+
+def test_the_client_field_falls_back_to_default_models(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_CLIENT", "openai")
+
+    assert model_config.resolve("REASONING", "CLIENT") == "openai"
+    assert model_config.resolve("NON_REASONING", "CLIENT") == "openai"
+
+
+def test_a_role_client_setting_wins_over_the_default(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_CLIENT", "openai")
+    clean_env.setenv("REASONING_CLIENT", "nvidia")
+
+    assert model_config.resolve("REASONING", "CLIENT") == "nvidia"
+    assert model_config.resolve("NON_REASONING", "CLIENT") == "openai"
+
+
+def test_the_client_field_is_empty_when_unset(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    """No built-in default: empty is what tells _build_client to use the
+    model-name prefix rule."""
+    assert model_config.resolve("REASONING", "CLIENT") == ""

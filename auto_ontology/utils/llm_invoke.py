@@ -210,6 +210,43 @@ _NON_REASONING_BASE_URL = resolve("NON_REASONING", "ENDPOINT")
 _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
+# Chat client per role, chosen separately from the model name: <ROLE>_CLIENT is
+# "openai" or "nvidia", falling back to DEFAULT_MODELS_CLIENT. Empty (the
+# default) keeps the model-name prefix rule in `_build_client`, so hosted ids
+# like `azure/anthropic/...` are unaffected. Set it when an OpenAI-compatible
+# gateway (e.g. a LiteLLM proxy) serves models whose ids carry no prefix the
+# rule can read: the gateway would otherwise get either ChatNVIDIA's
+# provider-specific fields or a prefixed name it does not know.
+_CLIENT = resolve("REASONING", "CLIENT")
+_NON_REASONING_CLIENT = resolve("NON_REASONING", "CLIENT")
+
+# Model-name prefixes that pick ChatOpenAI when no client is configured. On the
+# hosted NVIDIA API the prefix is part of the real model id, so the name is
+# sent to the endpoint unchanged either way.
+_OPENAI_MODEL_PREFIXES = ("openai/", "azure/", "aws/")
+
+
+def _use_openai_client(model: str, client: str) -> bool:
+    """Whether *model* should be served by ``ChatOpenAI``.
+
+    An explicit *client* choice (``<ROLE>_CLIENT``: ``openai`` / ``nvidia``)
+    wins over the model name. With no choice configured, the model-name
+    prefix decides, as before. Any other value is a configuration error: a
+    typo must not silently route to the wrong client, which is the failure
+    this choice exists to fix.
+    """
+    choice = client.strip().lower()
+    if choice == "openai":
+        return True
+    if choice == "nvidia":
+        return False
+    if choice:
+        raise ValueError(
+            f"Unknown LLM client {client!r}: expected 'openai' or 'nvidia' "
+            "(set via <ROLE>_CLIENT or DEFAULT_MODELS_CLIENT)"
+        )
+    return model.startswith(_OPENAI_MODEL_PREFIXES)
+
 
 def _build_client(
     *,
@@ -218,14 +255,16 @@ def _build_client(
     base_url: str,
     temperature: float,
     max_tokens: int,
+    client: str = "",
 ) -> BaseChatModel:
     """Build a chat client for the given model/endpoint.
 
-    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
-    ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    ``ChatOpenAI``, which supports structured output, serves OpenAI-family
+    models; everything else uses ``ChatNVIDIA``. Which of the two applies is
+    decided by :func:`_use_openai_client`: the role's ``<ROLE>_CLIENT``
+    setting when one is configured, else the model-name prefix.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
+    if _use_openai_client(model, client):
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
@@ -279,6 +318,7 @@ def get_llm_client(
         base_url=_BASE_URL,
         temperature=temperature,
         max_tokens=max_tokens,
+        client=_CLIENT,
     )
 
 
@@ -308,6 +348,7 @@ def get_non_reasoning_llm_client(
         base_url=_NON_REASONING_BASE_URL,
         temperature=temperature,
         max_tokens=max_tokens,
+        client=_NON_REASONING_CLIENT,
     )
     _remember_non_reasoning(client)
     return client

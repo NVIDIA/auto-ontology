@@ -78,6 +78,90 @@ def test_a_client_exposing_model_instead_of_model_name_still_matches() -> None:
     assert _structured_output_kwargs(_AltModel())["tool_choice"] is None
 
 
+def _client_for(model: str, client: str = "") -> Any:
+    return llm_invoke._build_client(
+        model=model,
+        api_key="sk-test",
+        base_url="http://localhost:9/v1",
+        temperature=0.0,
+        max_tokens=16,
+        client=client,
+    )
+
+
+def test_prefixed_hosted_models_still_use_the_openai_client() -> None:
+    """With no <ROLE>_CLIENT set, the model-name prefix keeps deciding."""
+    from langchain_openai import ChatOpenAI
+
+    for model in (
+        "openai/gpt-5",
+        "azure/anthropic/claude-opus-5-5",
+        "aws/anthropic/bedrock-claude-opus-4-8",
+    ):
+        assert isinstance(_client_for(model), ChatOpenAI)
+
+
+def test_unprefixed_models_still_default_to_the_nvidia_client() -> None:
+    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+    for model in ("my-model", "nvidia/nemotron-3.5-lightning-30b-a3b"):
+        assert isinstance(_client_for(model), ChatNVIDIA)
+
+
+def test_an_explicit_openai_client_serves_an_unprefixed_model() -> None:
+    """The gateway case from #987: the id carries no prefix, so the prefix rule
+    sends it to ChatNVIDIA, whose NVIDIA-specific fields the gateway rejects.
+    An explicit client choice routes it to ChatOpenAI, and the name reaches
+    the gateway unchanged."""
+    from langchain_openai import ChatOpenAI
+
+    client = _client_for("my-model", client="openai")
+
+    assert isinstance(client, ChatOpenAI)
+    assert client.model == "my-model"
+
+
+def test_an_explicit_nvidia_client_overrides_an_openai_prefix() -> None:
+    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+    assert isinstance(_client_for("openai/my-model", client="nvidia"), ChatNVIDIA)
+
+
+def test_the_client_choice_is_case_and_whitespace_tolerant() -> None:
+    from langchain_openai import ChatOpenAI
+
+    assert isinstance(_client_for("my-model", client=" OpenAI "), ChatOpenAI)
+
+
+def test_an_unknown_client_choice_is_an_error() -> None:
+    with pytest.raises(ValueError, match="Unknown LLM client"):
+        _client_for("my-model", client="litellm")
+
+
+def test_the_reasoning_client_setting_reaches_get_llm_client(
+    monkeypatch: Any,
+) -> None:
+    from langchain_openai import ChatOpenAI
+
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "sk-test")
+    monkeypatch.setattr(llm_invoke, "_MODEL_NAME", "my-model")
+    monkeypatch.setattr(llm_invoke, "_CLIENT", "openai")
+
+    assert isinstance(llm_invoke.get_llm_client(), ChatOpenAI)
+
+
+def test_the_non_reasoning_client_setting_reaches_its_getter(
+    monkeypatch: Any,
+) -> None:
+    from langchain_openai import ChatOpenAI
+
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "sk-test")
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_MODEL_NAME", "my-model")
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_CLIENT", "openai")
+
+    assert isinstance(llm_invoke.get_non_reasoning_llm_client(), ChatOpenAI)
+
+
 def test_chatnvidia_client_gets_the_configured_timeout(monkeypatch: Any) -> None:
     # ChatNVIDIA sends its own timeout (default 60 s) with every request, so
     # LLM_INVOKE_TIMEOUT_S only takes effect if it is passed to the client.
