@@ -23,7 +23,7 @@ import pytest
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.utils.embedding import EmbedParams
 from auto_ontology.utils.embedding_rows import build_embed_row
-from auto_ontology.vdb.postgres import PostgresVDB
+from auto_ontology.vdb.postgres import PostgresVDB, _COPY_COLUMN_NAMES
 from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
 
 _DIMENSIONS = 2048
@@ -240,6 +240,43 @@ def test_an_upsert_replaces_the_vector_rather_than_adding_a_copy(vdb: Any) -> No
     # The second vector, not the first. One row with the right id is also what
     # a write that did nothing on conflict would leave behind.
     assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
+
+
+def test_duplicate_ids_in_one_upsert_batch_keep_the_last_row(vdb: Any) -> None:
+    written = vdb.write_to_index(
+        to_vdb_records(
+            [
+                _turn("t1", "c1", 0),
+                _turn("t1", "c1", 1),
+            ]
+        ),
+        batch_size=1,
+        upsert=True,
+    )
+
+    assert written == 1
+    assert _count(vdb) == 1
+    with psycopg.connect(vdb.connection_string) as conn:
+        node_id, vector = conn.execute(
+            f"SELECT langchain_metadata ->> 'id', embedding::text "
+            f"FROM vdb.{vdb.collection_name}"
+        ).fetchone()
+    assert node_id == "t1"
+    assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
+
+
+def test_copy_columns_match_the_real_collection_schema(vdb: Any) -> None:
+    vdb.create_index()
+    with psycopg.connect(vdb.connection_string) as conn:
+        columns = {
+            row[0]
+            for row in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = %s AND table_name = %s",
+                (vdb.schema_name, vdb.collection_name),
+            )
+        }
+    assert columns == set(_COPY_COLUMN_NAMES)
 
 
 def _row_ids(vdb: Any, node_id: str) -> list[str]:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -79,11 +80,19 @@ def _flatten(records: Iterable) -> Iterable[dict]:
             yield from _flatten(item)
 
 
-_COPY_COLUMNS = sql.SQL(
-    "(langchain_id, content, embedding, database_name, label, langchain_metadata)"
+_COPY_COLUMN_NAMES = (
+    "langchain_id",
+    "content",
+    "embedding",
+    "database_name",
+    "label",
+    "langchain_metadata",
 )
-_COPY_SELECT_COLUMNS = sql.SQL(
-    "langchain_id, content, embedding, database_name, label, langchain_metadata"
+_COPY_COLUMNS = sql.SQL("({})").format(
+    sql.SQL(", ").join(sql.Identifier(name) for name in _COPY_COLUMN_NAMES)
+)
+_COPY_SELECT_COLUMNS = sql.SQL(", ").join(
+    sql.Identifier(name) for name in _COPY_COLUMN_NAMES
 )
 _CREATE_STAGE_SQL = sql.SQL(
     "CREATE TEMP TABLE {} (LIKE {} INCLUDING DEFAULTS) ON COMMIT DROP"
@@ -91,6 +100,7 @@ _CREATE_STAGE_SQL = sql.SQL(
 _COPY_SQL = sql.SQL("COPY {} {} FROM STDIN")
 _UPSERT_SQL = sql.SQL(
     "INSERT INTO {} {} SELECT {} FROM {} "
+    "ORDER BY langchain_id "
     "ON CONFLICT (langchain_id) DO UPDATE SET "
     "content = EXCLUDED.content, "
     "embedding = EXCLUDED.embedding, "
@@ -114,7 +124,7 @@ def _build_copy_rows(
         metadata = record.get("metadata") or {}
         embedding = metadata.get("embedding")
         text = record.get("text") or record.get("content") or metadata.get("content")
-        if not embedding:
+        if embedding is None or len(embedding) == 0:
             skipped += 1
             continue
 
@@ -124,6 +134,29 @@ def _build_copy_rows(
         }
         database_name = doc_metadata.pop(_DATABASE_METADATA_COLUMN, None)
         label = doc_metadata.pop(_LABEL_METADATA_COLUMN, None)
+        record_id_label = doc_metadata.get("id")
+        for position, value in enumerate(embedding):
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"record id {record_id_label!r} has a non-numeric embedding "
+                    f"value at position {position}: {value!r}"
+                ) from exc
+            if not math.isfinite(number):
+                raise ValueError(
+                    f"record id {record_id_label!r} has a non-finite embedding "
+                    f"value at position {position}: {value!r}"
+                )
+        for field_name, field_value in (
+            (_DATABASE_METADATA_COLUMN, database_name),
+            (_LABEL_METADATA_COLUMN, label),
+        ):
+            if field_value is not None and len(str(field_value)) > 100:
+                raise ValueError(
+                    f"record id {record_id_label!r} has {field_name} longer than "
+                    "100 characters"
+                )
 
         row_id = _row_id(doc_metadata) if upsert else None
         if upsert and row_id is None:
@@ -464,6 +497,10 @@ class PostgresVDB:
         With *upsert*, each row's id is derived from its metadata ``id``, so
         writing a record again replaces its vector rather than adding a copy
         beside it. Off by default: it relies on that ``id`` naming one row.
+
+        All COPY chunks in one call share one transaction and commit together.
+        A failure rolls back every row written by this call. Callers that need
+        partial progress must split their input into separate calls.
         """
         if batch_size < 1:
             raise ValueError("batch_size must be a positive integer")

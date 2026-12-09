@@ -11,18 +11,22 @@ remains opt-in.
 
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Any
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from psycopg import sql
 
 from auto_ontology.vdb import postgres
 from auto_ontology.vdb.postgres import (
+    _COPY_COLUMN_NAMES,
     PostgresVDB,
     _build_copy_rows,
     _copy_rows,
+    _UPSERT_SQL,
 )
 
 
@@ -159,3 +163,58 @@ def test_embeddings_are_serialized_when_rows_are_copied() -> None:
     copied_row = copy.write_row.call_args.args[0]
     assert copied_row[1] == "content"
     assert copied_row[2] == "[1.0,2.5]"
+
+
+def test_upsert_merge_orders_rows_by_id() -> None:
+    assert "ORDER BY langchain_id" in str(_UPSERT_SQL)
+
+
+def test_empty_numpy_embedding_is_skipped(
+    copy_target: tuple[PostgresVDB, list[tuple[Any, ...]]],
+) -> None:
+    vdb, copied = copy_target
+
+    written = vdb.write_to_index(
+        [
+            _record("empty", embedding=np.array([])),
+            _record("kept", text="kept"),
+        ]
+    )
+
+    assert written == 1
+    assert [row[1] for row in copied] == ["kept"]
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_non_finite_embedding_fails_before_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    value: float,
+) -> None:
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    monkeypatch.setattr(vdb, "_get_store", _unexpected)
+
+    with pytest.raises(ValueError, match="non-finite embedding"):
+        vdb.write_to_index([_record("bad", embedding=[1.0, value])])
+
+
+def test_overlong_promoted_metadata_fails_before_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    monkeypatch.setattr(vdb, "_get_store", _unexpected)
+    record = _record("bad")
+    record["metadata"]["database_name"] = "x" * 101
+
+    with pytest.raises(ValueError, match="database_name longer than 100"):
+        vdb.write_to_index([record])
+
+
+def test_copy_column_names_include_promoted_metadata_columns() -> None:
+    assert _COPY_COLUMN_NAMES == (
+        "langchain_id",
+        "content",
+        "embedding",
+        "database_name",
+        "label",
+        "langchain_metadata",
+    )

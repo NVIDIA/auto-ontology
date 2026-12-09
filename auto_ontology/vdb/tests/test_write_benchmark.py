@@ -22,6 +22,8 @@ Speed is reported, not asserted, because CI hardware and database load vary.
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 import time
 import uuid
@@ -37,6 +39,7 @@ from auto_ontology.vdb.postgres import PostgresVDB, _row_id
 
 _DEFAULT_ROWS = 1000
 _DEFAULT_DIMENSIONS = 1024
+logger = logging.getLogger(__name__)
 
 
 def _make_rows(
@@ -103,12 +106,14 @@ def test_copy_upsert_markdown_benchmark() -> None:
     try:
         connection_string = get_postgres_connection_string()
     except Exception as exc:  # noqa: BLE001 — no database configuration
+        logger.warning("postgres write benchmark unavailable", exc_info=True)
         pytest.skip(f"postgres not configured: {exc}")
 
     try:
         with psycopg.connect(connection_string, connect_timeout=5) as conn:
             conn.execute("select 1")
     except Exception as exc:  # noqa: BLE001 — no database, nothing to benchmark
+        logger.warning("postgres write benchmark unavailable", exc_info=True)
         pytest.skip(f"postgres not reachable: {exc}")
 
     n = int(os.environ.get("VDB_BENCH_N", str(_DEFAULT_ROWS)))
@@ -177,6 +182,14 @@ def test_copy_upsert_markdown_benchmark() -> None:
         improvement = (
             (after_rate / before_rate - 1) * 100 if before_rate else float("inf")
         )
+        speedup_text = (
+            f"`~{speedup:.1f}x` faster" if math.isfinite(speedup) else "not measurable"
+        )
+        improvement_text = (
+            f"`+{improvement:,.0f}%`"
+            if math.isfinite(improvement)
+            else "not measurable"
+        )
 
         assert old_count == n
         assert new_count == n
@@ -185,8 +198,8 @@ def test_copy_upsert_markdown_benchmark() -> None:
         table = f"""| Metric | Before (Existing) | After (`COPY` in This PR) | Improvement |
 | :--- | :--- | :--- | :--- |
 | Batch size (`N` vectors) | `{n:,}` | `{n:,}` | n/a |
-| Total ingestion time | `{before_seconds:.2f}s` | `{after_seconds:.2f}s` | `~{speedup:.1f}x` faster |
-| Throughput | `{before_rate:,.0f}` rows/s | `{after_rate:,.0f}` rows/s | `+{improvement:,.0f}%` |"""
+| Total ingestion time | `{before_seconds:.2f}s` | `{after_seconds:.2f}s` | {speedup_text} |
+| Throughput | `{before_rate:,.0f}` rows/s | `{after_rate:,.0f}` rows/s | {improvement_text} |"""
 
         print(
             f"\nVDB write benchmark (N={n:,}, dim={dimensions}, "
