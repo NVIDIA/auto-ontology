@@ -217,6 +217,38 @@ def test_merge_guard_keeps_previous_question_on_vague_answer() -> None:
     assert sess.working_question == _DENSITY_QUESTION
 
 
+def test_merge_guard_keeps_previous_question_for_negated_value_replies() -> None:
+    """Regression (CodeRabbit #996): a negated number ("The cutoff is not
+    four.") and a negated any-value phrase ("I am not saying any density
+    is acceptable.") reject the candidate, they do not supply it — the
+    merge that drops the confirmed >3 threshold is rejected and the
+    previous question is kept."""
+    for answer in (
+        "The cutoff is not four.",
+        "I am not saying any density is acceptable.",
+    ):
+        sess = _answer_with_stubbed_merge(_DROPPED_MERGE, answer)
+        assert sess.working_question == _DENSITY_QUESTION, answer
+
+
+def test_merge_guard_accepts_affirmative_replies_after_clause_punctuation() -> None:
+    """A negation in an earlier clause does not negate the phrase that
+    follows it: "I don't care, any density is fine." grants the
+    permission, and "Don't worry, greater than four." supplies the value
+    — the merge that drops the confirmed >3 threshold is accepted."""
+    for answer in (
+        "I don't care, any density is fine.",
+        "Not sure. Any density is fine.",
+        "Doesn't matter, any density is acceptable.",
+        "Don't worry, greater than four.",
+        "No, not that. Four grams per cubic centimetre.",
+        "I don't care - any density is fine.",
+        "I don't care \u2013 any density is fine.",
+    ):
+        sess = _answer_with_stubbed_merge(_DROPPED_MERGE, answer)
+        assert sess.working_question == _DROPPED_MERGE, answer
+
+
 def test_merge_guard_accepts_merge_after_explicit_replacement() -> None:
     """Control: the user supplies a new cutoff, so a merge that replaces >3
     with >4 is accepted even though the old threshold is gone."""
@@ -370,6 +402,21 @@ def test_merge_guard_recognises_retraction_phrasings() -> None:
         "Any name is fine.",
         "Any is fine.",
         "Any one is fine.",
+        # Negated candidates do not supply the value. A negated bound
+        # ("should not be greater than four") states a bound, not a
+        # rejection, but it still fails safe and keeps the old question.
+        # A correction after a negation ("not three but four") is not
+        # picked up either — known limitation, also fails safe, as is a
+        # "not" before a comma-separated aside ("I would not, honestly,
+        # say any density is acceptable."), which the clause cutoff
+        # leaves outside the look-back.
+        "The cutoff is not four.",
+        "Density isn't four grams.",
+        "Density is not four grams per cubic centimetre.",
+        "Density should not be greater than four.",
+        "The cutoff is not three but four.",
+        "I am not saying any density is acceptable.",
+        "I am not saying that any density is acceptable.",
     )
     for answer in vague_replies:
         assert _merge_dropped_confirmed_threshold(

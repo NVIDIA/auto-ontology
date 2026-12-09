@@ -835,7 +835,9 @@ _RETRACTION_NEGATION_RE = re.compile(
 # "the number one problem is the name" is not a value. The gap after a
 # threshold noun stays at two words: "should actually be four" is not
 # covered, because three words would also accept "the cutoff slipped my
-# mind, just one question".
+# mind, just one question". A match on its own is not enough: a negated
+# candidate ("the cutoff is not four") is a rejection, not a supplied
+# value — see _supplies_number_word_value.
 _NUMBER_WORDS = (
     "two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
     "|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
@@ -1024,6 +1026,53 @@ def _numeric_thresholds(text: str) -> set[tuple[str, float]]:
     return {(op, value) for op, value, _ in _threshold_spans(text)}
 
 
+# A negation turns a candidate value into a rejected one: "the cutoff
+# is not four" rejects four, it does not supply it. Contractions count
+# via the n't tail — the apostrophe is required, so "went" does not.
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|cannot)\b|\w+n['’]t\b",
+    re.IGNORECASE,
+)
+# Words for the look-back below: keeps n't-contractions ("don't") as one
+# word, so the negation check sees them.
+_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?")
+
+
+def _negated_before(answer: str, pos: int, words: int) -> bool:
+    """True when a negation word appears in the *words* words before *pos*.
+
+    The window is deliberately short, and it stops at the last clause
+    separator before *pos*: a "not" two or three words back ("I am not
+    saying that any density is acceptable") negates the phrase that
+    follows it, while one in an earlier clause ("I don't care, any
+    density is fine.") belongs to another clause and does not. The
+    separator set covers sentence punctuation, dashes (a spaced hyphen
+    only, so "x-ray" is not split), and parentheses.
+    """
+    clause = re.split(r"\s+-\s+|[.,;:!?—–…()]", answer[:pos])[-1]
+    preceding = _WORD_RE.findall(clause)[-words:]
+    return any(_NEGATION_RE.search(word) for word in preceding)
+
+
+def _supplies_number_word_value(answer: str) -> bool:
+    """True when *answer* supplies a replacement value in words.
+
+    A number-word match only counts when it is affirmative: a negation
+    inside the match ("the cutoff is not four") or in the two words
+    before it ("not four grams") means the number is rejected, not
+    supplied, so the match must not stand the guard down. A negated
+    bound ("should not be greater than four") is not treated as a
+    supplied value either — it fails safe and keeps the old question.
+    """
+    for match in _NUMBER_WORD_VALUE_RE.finditer(answer):
+        if _NEGATION_RE.search(match.group(0)):
+            continue
+        if _negated_before(answer, match.start(), 2):
+            continue
+        return True
+    return False
+
+
 def _accepts_any_value(
     answer: str, previous_question: str, lost: set[tuple[str, float]]
 ) -> bool:
@@ -1037,10 +1086,14 @@ def _accepts_any_value(
     > 3"). A threshold noun ("value", "cutoff", ...) names the
     threshold itself, so it counts without the walk-back; a function
     word ("is", "one", ...) never counts, so "Any is fine." does not
-    stand the guard down.
+    stand the guard down. A negated phrase ("I am not saying any
+    density is acceptable") is not permission: the negation in the
+    three words before the phrase keeps the guard up.
     """
     match = _ANY_VALUE_ACCEPTABLE_RE.search(answer)
     if not match:
+        return False
+    if _negated_before(answer, match.start(), 3):
         return False
     noun = match.group(1).lower()
     if noun in _FUNCTION_WORDS:
@@ -1069,14 +1122,15 @@ def _merge_dropped_confirmed_threshold(
     (keyword stems, a negation pattern such as "no density cutoff", or
     "any <field> is acceptable" for a field the lost threshold
     constrains); otherwise the change is the user's own and the merge
-    stands.
+    stands. A negated candidate value or a negated any-value phrase
+    does not count as supplying or permitting anything.
     """
     lost = _numeric_thresholds(previous_question) - _numeric_thresholds(merged_question)
     if not lost:
         return False
     if re.search(r"\d", answer):
         return False
-    if _NUMBER_WORD_VALUE_RE.search(answer):
+    if _supplies_number_word_value(answer):
         return False
     if _REPLACEMENT_LANGUAGE_RE.search(answer):
         return False
