@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from auto_ontology.utils.llm_invoke import safe_invoke_text
 
@@ -28,8 +29,17 @@ Relevant external knowledge (may contain partial or ambiguous definitions):
 {relevant_knowledge}
 
 Your task — produce a FRESH updated list:
-1. DROP any prior gap that is now fully resolved by the user's answer above \
-   (exact operators and constants given for every part of it, all column names considered resolved).\
+1. DROP any prior gap that is now fully resolved (exact operators and constants given for every part of it, all column names considered resolved). \
+   A formula gap counts as resolved ONLY when:
+   - the user's answer states the calculation itself — the exact operation, operators and constants — or explicitly accepts a concrete formula that was proposed to them verbatim, or
+   - the relevant knowledge binds the term to an authoritative definition that itself states the exact calculation.
+   Confirming the operands, their units, or example values does NOT resolve a formula gap, and neither does a phrase like \
+   "use the standard" / "the usual formula": the standard is not named and its rule is not stated, so KEEP the gap and narrow \
+   its description to the part that is still missing (the operation, a constant, or which named standard defines it).
+   If the user declines to confirm, or cannot confirm, part of a formula (e.g. an operating period), the gap STAYS: never treat a \
+   conventional constant (e.g. the usual number of hours in a year) as confirmed in its place.
+   If the user explicitly delegates the choice to you ("you decide", "up to you", "your call"), the gap is delegated rather than \
+   confirmed: DROP it, and do not treat the delegated choice as a confirmed rule elsewhere.
 2. UPDATE a prior gap if the user's answer, relevant knowledge, or the working question provides \
     information which requires a change in the gap's description (e.g, narrowing the gap in light \
     of additional information).
@@ -48,10 +58,14 @@ Your task — produce a FRESH updated list:
      e.g. "adjusted by X", "modified with Y", "compensated for Z" where different \
      placements of the adjustment (inside a fraction vs. outside, numerator vs. denominator) \
      produce different values; include the user's exact phrase in the description
+
+Keep every surviving prior gap's term wording EXACTLY as given — only its description may change. \
+Renaming a term makes it look like a different gap.
  
 Do NOT flag:
 - Business context or motivation that does not affect SQL structure
-- Terms fully defined by an explicit formula in the answer or KB
+- Terms fully defined by an explicit formula in the answer or KB — an explicit formula states the calculation itself; \
+  confirmed operands, units, example values, or a reference to an unnamed standard ("use the standard") are not a formula
 - Minor stylistic ambiguities a SQL generator can resolve on its own (e.g. sign \
   handling, boundary operators)
 - The kind of item the question is about when the external knowledge gives it no \
@@ -86,8 +100,13 @@ Identify gaps in either of the following categories:
 
 A gap is only significant if it would prevent writing correct SQL.
 
+A term the question or knowledge refers to only as "the standard", "the usual", or a similar unnamed \
+rule — with no named source and no exact calculation stated anywhere — IS a gap: the calculation is \
+unspecified even when its operands and units are known.
+
 Do NOT flag:
-- Terms fully defined with exact operators and all relevant column names.
+- Terms fully defined with exact operators and all relevant column names — including a term bound to \
+  an authoritative definition in the knowledge that itself states the exact calculation.
 - Business context that does not affect SQL structure
 - Minor ambiguities a SQL generator can resolve on its own
 - The kind of item the question is about when the external knowledge gives it no \
@@ -98,6 +117,470 @@ Output one line per gap found, ordered from most to least critical:
 
 If everything is clearly defined for SQL generation, output:
   COMPLETE"""
+
+
+# ── Resolution evidence ─────────────────────────────────────────────────────
+# A formula gap may only be dropped when the calculation itself was confirmed
+# or authoritatively defined. The completeness LLM has repeatedly returned
+# COMPLETE for answers that merely confirm operands/units or refer to an
+# unnamed standard ("use the standard"), so each drop is gated on deterministic
+# evidence instead of trusting the verdict alone. Evidence is evaluated per
+# dropped gap: the knowledge-base text counts only when the part stating a
+# calculation also mentions the gap's term (the grounded KB covers the whole
+# question and never changes between turns, so an unrelated formula in it must
+# not resolve anything), and a delegation counts only for the gap the
+# delegated exchange was about. Every answer-derived path — a stated
+# calculation, an affirmed constant, an accepted proposal, a delegation —
+# fails closed on negation: a refusal that happens to contain an operator, a
+# number or an "up to you" confirms and delegates nothing.
+
+# Strong evidence: the text states a calculation — an equation, an arithmetic
+# operator applied to operands, or an operation described in words. Operators
+# are kept tight so prose punctuation, dates and ranges do not slip through:
+# a dash counts only next to a number or word operand ("capacity - 5",
+# "10 - 15", not "in watts - use the standard"), and not when either side is
+# a 4-digit year, so "2023 - 2024" and "Q1 - Q4" stay ranges, not arithmetic;
+# "/" counts only with surrounding spaces ("energy / capacity",
+# "actual / maximum") or spaced after a digit, never unspaced, so dates
+# ("1/1/2023") and fractions of convenience ("24/7") do not count; and "="
+# only as a spaced equation (not inside a URL or a key=value token). Two
+# word forms are fenced off for the same reason: "divided into" describes
+# data being binned, not a division, and "defined as" counts only with an
+# operand-bearing continuation (by/times/plus) — a circular "defined as the
+# output of the inverter" states no calculation.
+_STRONG_FORMULA_EVIDENCE = re.compile(
+    r"\s=\s"
+    r"|\d\s*[+*×÷]\s*[\w(]"
+    r"|\d\s+/\s+[\w(]"
+    r"|(?<![\d.])\d{1,3}(?:[.,]\d+)?(?:\s+-\s*|\s*-\s+)(?!\d{4}\b)[\d(]"
+    r"|[a-zA-Z_)]\s+-\s*(?!\d{4}\b)\d"
+    r"|[a-zA-Z_)]\s*-\s+(?!\d{4}\b)\d"
+    r"|[\w)]\s*[+*×÷]\s*[\w(]"
+    r"|\w\s+/\s+\w"
+    r"|\b(?:multiply|multiplied|subtract|subtracted)\b"
+    r"|\bdivide(?:d)?\b(?!\s+into\b)"
+    r"|\b(?:sum|average|ratio|product)\s+of\b"
+    r"|\bdefined\s+as\b[^.]*\b(?:by|times|plus)\b",
+    re.IGNORECASE,
+)
+
+# A numeric constant counts as confirmed only in an affirming context — the
+# user supplying the value ("use N", "N hours", "= N", "the cutoff is > 3").
+# A bare digit is not evidence: it appears in refusals, years and prose
+# alike, and neither are loose copula or label contexts ("it is 2023 data",
+# "a total of 3 panels", "data is 15-minute intervals", "period: 2024") —
+# those mention operands or data, they do not confirm a constant. Numbers
+# that describe the data are excluded the same way: a 4-digit year after
+# "use" ("use 2023 data") is a data selection, and years/months/units after
+# a number ("2 years of data", "200 units") are operand descriptions, so
+# they are absent from the unit words below (hours/days/weeks stay: "8,760
+# hours" is how an operating period is actually confirmed) — but even a
+# retained unit word describes the data on hand when it is followed by
+# "of data / readings / history / records" ("90 days of data", "24 hours
+# of readings"), so that phrase is fenced off by a lookahead. A refusal
+# that mentions the number ("No, I won't confirm N hours") is the reported
+# failure in numeric form, so any negation — or a hedge ("maybe", "not
+# sure") — in the answer voids numeric evidence altogether (see
+# _answer_constant_evidence).
+_AFFIRMED_CONSTANT = re.compile(
+    r"\buse\s+(?:the\s+)?(?!\d{4}\b)[\d][\d,.]*"
+    r"|=\s*[\d][\d,.]*"
+    r"|\b[\d][\d,.]*\s*(?:hours?|hrs?|days?|weeks?)\b"
+    r"(?!\s+of\s+(?:data|readings|history|records)\b)"
+    r"|\b[\d][\d,.]*\s*(?:percent|%)"
+    r"|[<>]=?\s*[\d][\d,.]*"
+    r"|^\W*[\d][\d,.]*\W*$",
+    re.IGNORECASE,
+)
+
+# Any "n't" contraction is a negation, not just the common few: "wouldn't",
+# "isn't" and "didn't" void evidence exactly like "won't" does. The
+# apostrophe may be straight or curly (’) — phone and rich-text input
+# produce the curly form. An apostrophe is required for arbitrary stems so
+# plain words ending in -nt ("want", "went", "sent") never match; the
+# apostrophe-less spellings ("cant", "wont", "didnt") are covered for known
+# contraction stems only. An outright rejection of a stated value or
+# calculation voids evidence the same way: "8,760 hours is wrong",
+# "Incorrect – 8760 hours", "Nope, 8,760 hours" and "use the metered
+# hours instead of 8,760 hours" reject the number they name, so wrong /
+# incorrect / nope / nah / avoid / instead of are negation too.
+_NEGATION = re.compile(
+    r"\b(?:not|no|never)\b"
+    r"|\b\w+n['’]t\b"
+    r"|\b(?:ca|wo|do|did|does|is|are|was|were|would|could|should|has|have|had|must)n['’]?t\b"
+    r"|\bcannot\b"
+    r"|\brather\s+not\b"
+    r"|\bdeclin\w*\b"
+    r"|\brefus\w*\b"
+    r"|\bwrong\b"
+    r"|\bincorrect\b"
+    r"|\bnope\b"
+    r"|\bnah\b"
+    r"|\bavoid\w*\b"
+    r"|\binstead\s+of\b",
+    re.IGNORECASE,
+)
+
+# A hedge is not a confirmation either: "maybe 8760, I'm unsure" floats a
+# value without settling it. Hedges block the constant path alongside
+# negation (see _answer_constant_evidence). The first-person hedges
+# ("probably", "I think", "I guess", "might") float a value the same
+# way — "Probably 8,760 hours" settles nothing.
+_HEDGE = re.compile(
+    r"\bmaybe\b"
+    r"|\bperhaps\b"
+    r"|\bunsure\b"
+    r"|\bnot\s+(?:sure|certain)\b"
+    r"|\bprobably\b"
+    r"|\bi\s+think\b"
+    r"|\bi\s+guess\b"
+    r"|\bmight\b",
+    re.IGNORECASE,
+)
+
+# An affirmative reply to the question just asked ("Yes, that's right") —
+# combined with a concrete formula proposed in that question, it is the
+# acceptance the completeness prompt describes.
+_AFFIRMATIVE = re.compile(
+    r"^\W*(?:yes|yeah|yep|correct|right|exactly|agreed|ok(?:ay)?|sounds\s+good)\b"
+    r"|^\W*that['’]?s\s+(?:right|correct|it)\b",
+    re.IGNORECASE,
+)
+
+# A deferral is not an acceptance: a leading "OK" followed by "let me
+# check and get back to you" settles nothing yet, so it blocks the
+# accepted-proposal path in _accepted_proposal_evidence.
+_DEFERRAL = re.compile(
+    r"\blet\s+me\s+check\b"
+    r"|\bget\s+back\s+to\s+you\b"
+    r"|\bi['’]?ll\s+check\b"
+    r"|\bneed\s+to\s+check\b",
+    re.IGNORECASE,
+)
+
+# An explicit delegation ("you decide") closes a gap as delegated, not
+# confirmed — distinct from "use the standard", which names no decision-maker
+# and no rule and is deliberately absent here.
+_DELEGATION = re.compile(
+    r"\byou\s+(?:decide|choose|pick|select)\b"
+    r"|\bup\s+to\s+you\b"
+    r"|\byour\s+(?:call|choice|judgment|judgement|discretion)\b"
+    r"|\bi\s+leave\s+(?:it|that|this)\s+to\s+you\b"
+    r"|\bwhatever\s+you\s+(?:think|prefer|recommend)\b",
+    re.IGNORECASE,
+)
+
+# Words too generic to tie evidence to one specific gap.
+_GENERIC_TERM_WORDS = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "of",
+        "for",
+        "in",
+        "on",
+        "to",
+        "and",
+        "or",
+        "formula",
+        "calculation",
+        "rate",
+        "total",
+    }
+)
+
+
+def _significant_words(term: str) -> set[str]:
+    return {
+        word
+        for word in re.findall(r"[a-z0-9]+", term.lower())
+        if len(word) > 2 and word not in _GENERIC_TERM_WORDS
+    }
+
+
+def _term_mentioned(term: str, text: str) -> bool:
+    """Whether the text is about this gap's term.
+
+    Requires real overlap: at least two of the term's significant words (or
+    all of them, when the term has just one) — a single shared word like
+    "output" appears in unrelated definitions too.
+    """
+    words = _significant_words(term)
+    if not words:
+        return False
+    present = words & set(re.findall(r"[a-z0-9]+", text.lower()))
+    return len(present) >= min(2, len(words))
+
+
+def _terms_match(dropped_term: str, surviving_term: str) -> bool:
+    """Whether a surviving gap is the dropped gap renamed or narrowed.
+
+    Terms are matched loosely (significant-word overlap), because the
+    completeness model sometimes renames a gap ("solar panel output formula"
+    becomes "solar output calculation"); an exact-name check would restore
+    the old term alongside the new one, and the user would be asked about
+    both.
+    """
+    if dropped_term.lower() == surviving_term.lower():
+        return True
+    dropped_words = _significant_words(dropped_term)
+    surviving_words = _significant_words(surviving_term)
+    if not dropped_words or not surviving_words:
+        return False
+    overlap = len(dropped_words & surviving_words)
+    return overlap / min(len(dropped_words), len(surviving_words)) >= 0.5
+
+
+def _answer_formula_evidence(answer: str) -> bool:
+    """Whether the answer itself states a calculation.
+
+    Gated on negation and hedging, like every other answer-derived path: a
+    refusal that happens to contain an operator or an operation word ("No,
+    I won't confirm 24 × 365 hours", "I can't tell you the ratio of those")
+    states no calculation the user confirmed, and neither does a hedged
+    operation ("I'm unsure whether to divide by the period", "Perhaps
+    multiply by hours?") — failing closed costs one more clarifying
+    question, while failing open here is exactly the invented-rule bug.
+    """
+    if _NEGATION.search(answer) or _HEDGE.search(answer):
+        return False
+    return bool(_STRONG_FORMULA_EVIDENCE.search(answer))
+
+
+def _answer_constant_evidence(answer: str) -> bool:
+    """Whether the answer affirms a numeric constant or comparison.
+
+    A bare digit is not evidence: it appears in refusals ("No, I won't
+    confirm N hours"), years and prose alike. The constant must sit in an
+    affirming context, and any negation — or a hedge ("maybe N, I'm
+    unsure") — in the answer voids it, as does the answer being a
+    question itself ("Use 8,760 hours?" settles nothing): failing closed
+    costs one more clarifying question, while failing open here is
+    exactly the invented-constant bug.
+    """
+    if _NEGATION.search(answer) or _HEDGE.search(answer):
+        return False
+    if answer.rstrip().endswith("?"):
+        return False
+    return bool(_AFFIRMED_CONSTANT.search(answer))
+
+
+def _accepted_proposal_evidence(term: str, last_turn: dict) -> bool:
+    """Whether the user accepted a concrete formula proposed for THIS gap.
+
+    The completeness prompt resolves a gap when the user "explicitly accepts
+    a concrete formula that was proposed to them verbatim" — the proposal
+    lives in the question just asked, so an affirmative answer plus a
+    formula stated in that question counts as evidence. Guards: any
+    negation in the answer voids the acceptance ("OK, but I'd rather not
+    confirm the period" accepts nothing — that is the declined-operating-
+    period replay), a hedge ("Yeah, maybe.") accepts nothing either, a
+    deferral ("OK, let me check and get back to you")
+    accepts nothing yet either, and the question must actually be about
+    this gap's term, so a "yes" to one gap's proposal cannot drop another
+    gap.
+    """
+    answer = str(last_turn.get("a") or "")
+    question = str(last_turn.get("q") or "")
+    if _NEGATION.search(answer) or _HEDGE.search(answer) or _DEFERRAL.search(answer):
+        return False
+    return bool(
+        _AFFIRMATIVE.search(answer)
+        and _STRONG_FORMULA_EVIDENCE.search(question)
+        and _term_mentioned(term, question)
+    )
+
+
+def _delegation_covers(term: str, last_turn: dict) -> bool:
+    """Whether the answer delegates THIS gap's choice to the agent.
+
+    A delegation about something else ("you decide the sort order") must not
+    close a formula gap, so the exchange (question + answer) has to be about
+    the gap's term, with the same overlap the KB path requires (see
+    _term_mentioned) — one shared generic word is not enough ("Which output
+    columns should be shown?" / "Up to you" delegates nothing about a
+    formula). A negated delegation delegates nothing either: "It's not up to
+    you" is the opposite of delegating.
+    """
+    answer = str(last_turn.get("a") or "")
+    if _NEGATION.search(answer):
+        return False
+    if not _DELEGATION.search(answer):
+        return False
+    if not _significant_words(term):
+        # A generic-only term ("total rate") cannot be tied to the exchange
+        # at all — fail closed like every other path instead of letting any
+        # delegation cover it.
+        return False
+    context = f"{last_turn.get('q') or ''} {answer}"
+    return _term_mentioned(term, context)
+
+
+def _kb_evidence_for(term: str, relevant_knowledge: str) -> bool:
+    """Whether the KB authoritatively defines THIS gap's term.
+
+    The grounded knowledge covers the whole question and is identical every
+    turn, so only a chunk that both states a calculation and mentions the
+    gap's term counts — a formula for something else resolves nothing here.
+    """
+    if not relevant_knowledge:
+        return False
+    for chunk in re.split(r"\n|(?<=[.!?])\s+", relevant_knowledge):
+        if _STRONG_FORMULA_EVIDENCE.search(chunk) and _term_mentioned(term, chunk):
+            return True
+    return False
+
+
+def _gap_has_confirmation_evidence(
+    term: str, last_turn: dict, relevant_knowledge: str, multi_gap: bool = False
+) -> bool:
+    """Whether this turn confirms the calculation for one specific gap.
+
+    The answer's own signals (a stated calculation, an affirmed constant,
+    acceptance of a proposed formula) are this turn's new information; the
+    knowledge-base path is tied to the gap's term, because the KB ranges over
+    the whole question. Delegation is separate (see _delegation_covers): it
+    closes a gap without confirming anything.
+
+    Answer-derived evidence is evaluated at turn level — the answer rarely
+    says which gap it settles. That is safe while only one gap is open: the
+    verdict can only be dropping that one. Whenever more than one prior gap
+    is open, though, one gap's formula must not carry another — the verdict
+    doing the dropping is the unreliable part — so answer-derived evidence
+    then counts only for a gap the exchange (question + answer) is actually
+    about (see _term_mentioned).
+    """
+    answer = str(last_turn.get("a") or "")
+    answer_evidence = bool(
+        _answer_formula_evidence(answer)
+        or _answer_constant_evidence(answer)
+        or _accepted_proposal_evidence(term, last_turn)
+    )
+    if answer_evidence and multi_gap:
+        context = f"{last_turn.get('q') or ''} {answer}"
+        answer_evidence = _term_mentioned(term, context)
+    return answer_evidence or _kb_evidence_for(term, relevant_knowledge)
+
+
+def _gap_has_resolution_evidence(
+    term: str, last_turn: dict, relevant_knowledge: str, multi_gap: bool = False
+) -> bool:
+    """Whether a dropped gap may stay dropped: confirmed, or delegated."""
+    return _gap_has_confirmation_evidence(
+        term, last_turn, relevant_knowledge, multi_gap
+    ) or _delegation_covers(term, last_turn)
+
+
+def _dropped_gaps(
+    gaps: list[tuple[str, str]], current_gaps: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Prior gaps whose term vanished from the new list entirely.
+
+    A prior gap that survives — exactly, or renamed/narrowed (see
+    _terms_match) — was updated, not dropped. Matching is one-to-one: exact
+    terms are paired first, then each surviving term can account for at
+    most one renamed prior gap, and a survivor that exactly matches
+    another prior gap never stands in for a rename. Gaps from one question
+    share domain words, so loose many-to-one matching would let several
+    dropped gaps all claim the same survivor and skip the evidence gate.
+    """
+    surviving_terms = [term for term, _ in gaps]
+    claimed: set[int] = set()
+    unmatched: list[tuple[str, str]] = []
+    for gap in current_gaps:
+        exact = next(
+            (
+                i
+                for i, term in enumerate(surviving_terms)
+                if i not in claimed and term.lower() == gap[0].lower()
+            ),
+            None,
+        )
+        if exact is None:
+            unmatched.append(gap)
+        else:
+            claimed.add(exact)
+    prior_terms = {term.lower() for term, _ in current_gaps}
+    dropped: list[tuple[str, str]] = []
+    for gap in unmatched:
+        rename = next(
+            (
+                i
+                for i, term in enumerate(surviving_terms)
+                if i not in claimed
+                and term.lower() not in prior_terms
+                and _terms_match(gap[0], term)
+            ),
+            None,
+        )
+        if rename is None:
+            dropped.append(gap)
+        else:
+            claimed.add(rename)
+    return dropped
+
+
+def _restore_unevidenced_drops(
+    gaps: list[tuple[str, str]],
+    current_gaps: list[tuple[str, str]],
+    last_turn: dict,
+    relevant_knowledge: str,
+) -> list[tuple[str, str]]:
+    """Put back prior gaps the verdict dropped without resolution evidence.
+
+    Each dropped gap is checked on its own evidence (see
+    _gap_has_resolution_evidence): one gap's confirmation must not carry
+    another gap whose calculation was never stated, accepted, delegated or
+    authoritatively defined.
+    """
+    if not current_gaps:
+        return gaps
+    dropped = _dropped_gaps(gaps, current_gaps)
+    if not dropped:
+        return gaps
+    multi_gap = len(current_gaps) > 1
+    restored = [
+        gap
+        for gap in dropped
+        if not _gap_has_resolution_evidence(
+            gap[0], last_turn, relevant_knowledge, multi_gap
+        )
+    ]
+    if not restored:
+        return gaps
+    logger.warning(
+        "Completeness — verdict dropped %s without resolution evidence; "
+        "keeping the gaps unresolved",
+        [term for term, _ in restored],
+    )
+    return restored + gaps
+
+
+def find_delegated_drops(
+    gaps: list[tuple[str, str]],
+    current_gaps: list[tuple[str, str]],
+    last_turn: dict,
+    relevant_knowledge: str = "",
+) -> list[tuple[str, str]]:
+    """Prior gaps dropped this turn because the user delegated the choice.
+
+    A delegated gap is closed, but it was never confirmed — the caller records
+    these separately so SQL generation can tell a delegated choice from a
+    confirmed rule. Only drops the delegation actually covers (see
+    _delegation_covers) and that no confirmation evidence explains are
+    reported: a gap the user confirmed in the same answer is confirmed.
+    """
+    dropped = _dropped_gaps(gaps, current_gaps)
+    multi_gap = len(current_gaps) > 1
+    return [
+        gap
+        for gap in dropped
+        if _delegation_covers(gap[0], last_turn)
+        and not _gap_has_confirmation_evidence(
+            gap[0], last_turn, relevant_knowledge, multi_gap
+        )
+    ]
 
 
 def _parse_gaps(
@@ -142,7 +625,11 @@ def detect_incomplete_formulas(
     When last_turn is None (turn 0): scans the KB and the question for missing
     formulas — no user answer to evaluate.
     When last_turn is provided: evaluates the answer against prior gaps and KB,
-    dropping resolved terms, keeping unresolved ones, adding new gaps.
+    dropping resolved terms, keeping unresolved ones, adding new gaps. A prior
+    gap is only dropped when the turn evidences, for that gap, a confirmed or
+    authoritatively defined calculation, or the user delegated that gap's
+    choice (see _restore_unevidenced_drops) — confirming operands or units,
+    or referring to an unnamed standard, leaves it unresolved.
     """
     if last_turn is None:
         prompt = _COMPLETENESS_PROMPT_KB_ONLY.format(
@@ -166,5 +653,9 @@ def detect_incomplete_formulas(
     response = safe_invoke_text(llm, prompt).strip()
     logger.debug("Completeness — raw response: %s", response[:600])
     gaps = _parse_gaps(response, current_gaps)
+    if last_turn is not None:
+        gaps = _restore_unevidenced_drops(
+            gaps, current_gaps, last_turn, relevant_knowledge
+        )
     logger.info("Completeness — gaps found: %s", gaps)
     return gaps
