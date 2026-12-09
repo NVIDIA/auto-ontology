@@ -806,13 +806,20 @@ def test_an_attribute_its_source_no_longer_binds_is_not_certified(
             attribute_id=world.attribute, incompatible=True
         )
     )
-    hits = _find(
-        world,
-        f"{world.prefix}_net_total",
-        {LABEL_COLUMN_ATTRIBUTE},
-        include_description=False,
-    )
-    assert [row["certified"] for row in hits] == [False]
+    try:
+        hits = _find(
+            world,
+            f"{world.prefix}_net_total",
+            {LABEL_COLUMN_ATTRIBUTE},
+            include_description=False,
+        )
+        assert [row["certified"] for row in hits] == [False]
+    finally:
+        store().query_write(
+            s.column_attribute_review.delete().where(
+                s.column_attribute_review.c.attribute_id == world.attribute
+            )
+        )
 
 
 def test_synonyms_match_whole_words_not_substrings(world: World) -> None:
