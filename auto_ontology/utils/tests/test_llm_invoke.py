@@ -496,7 +496,7 @@ def test_guided_json_empty_answer_gets_no_tool_reminder(
     learned as refusing a forced choice by a function-calling client
     sharing the URL."""
     gateway = _FakeGatewayClaude("https://integrate.api.nvidia.com/v1", [])
-    llm_invoke._TOOL_CHOICE_REFUSED_ENDPOINTS.add(gateway.base_url)
+    llm_invoke._remember_tool_choice_refusal(gateway)  # type: ignore[arg-type]
     seen: list[list[BaseMessage]] = []
 
     def guided(_llm: Any, messages: Any, _schema: Any) -> Any:
@@ -526,6 +526,65 @@ def test_refusal_warning_does_not_log_url_credentials(
     assert "gateway.example" in caplog.text
     assert "secret" not in caplog.text
     assert "user" not in caplog.text
+    # The process-wide refused set has no eviction, so it must not retain
+    # the credential-bearing URL either -- only a hash of it. The lesson
+    # still applies to this endpoint, and a different path on the same
+    # host is a different endpoint.
+    stored = repr(llm_invoke._TOOL_CHOICE_REFUSED_ENDPOINTS)
+    assert "secret" not in stored
+    assert "user" not in stored
+    assert "gateway.example" not in stored
+    assert _structured_output_kwargs(gateway) == {  # type: ignore[arg-type]
+        "method": "function_calling",
+        "tool_choice": None,
+    }
+    other_path = _FakeGatewayClaude(
+        "https://user:secret@gateway.example/other?token=secret", []
+    )
+    assert _structured_output_kwargs(other_path) == {  # type: ignore[arg-type]
+        "method": "function_calling"
+    }
+
+
+@pytest.mark.parametrize("diagnostic", ["429", "503"])
+def test_400_conflict_with_diagnostic_overload_number_still_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+    diagnostic: str,
+) -> None:
+    """A 400 explicit conflict is a refusal even when its diagnostic body
+    contains a standalone 429/503 in unrelated metadata: the status the
+    exception carries wins over numbers in the message text, so the
+    unforced fallback runs at once instead of retrying forced."""
+
+    class BadRequestError(Exception):
+        status_code = 400
+
+    gateway = _FakeGatewayClaude(
+        "https://bedrock-gateway.example/v1",
+        [
+            BadRequestError(
+                "The additional field tool_choice/type conflicts with the "
+                "existing field toolConfig.toolChoice.tool. Remove "
+                f"tool_choice/type and try again. upstream_quota_hint: {diagnostic}"
+            ),
+            _Answer(answer="ok"),
+        ],
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm_invoke.time, "sleep", sleeps.append)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        gateway,  # type: ignore[arg-type]
+        [HumanMessage(content="question")],
+        _Answer,
+    )
+
+    assert result == _Answer(answer="ok")
+    assert gateway.kwargs_seen == [
+        {"method": "function_calling"},
+        {"method": "function_calling", "tool_choice": None},
+    ]
+    assert sleeps == []
 
 
 def _interleaved() -> list[BaseMessage]:

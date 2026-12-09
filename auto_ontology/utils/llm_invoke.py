@@ -5,6 +5,7 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import hashlib
 import logging
 import os
 import random
@@ -198,9 +199,13 @@ def _error_status(e: Exception) -> int | None:
 
 def _is_retryable(e: Exception) -> bool:
     """Whether *e* signals a transient, retryable server condition."""
+    status = _error_status(e)
     return (
-        _error_status(e) in (429, 503)
-        or bool(_OVERLOAD_STATUS_RE.search(str(e)))
+        status in (429, 503)
+        # A standalone 429/503 in the message is only a status signal when
+        # the exception carries no status of its own: a 400 whose diagnostic
+        # body mentions 429 in unrelated metadata is still a 400.
+        or (status is None and bool(_OVERLOAD_STATUS_RE.search(str(e))))
         or any(tok in str(e) for tok in _RETRYABLE_TOKENS)
         or type(e).__name__ in _RETRYABLE_EXCEPTION_TYPES
     )
@@ -218,10 +223,19 @@ _OVERLOAD_EXCEPTION_TYPES = frozenset({"RateLimitError", "ServiceUnavailableErro
 
 
 def _is_overload(e: Exception) -> bool:
-    """Whether *e* signals rate limiting / service unavailability."""
+    """Whether *e* signals rate limiting / service unavailability.
+
+    A status carried by the exception is authoritative: a 400 with an
+    explicit tool-choice conflict whose diagnostic body contains a
+    standalone 429/503 in unrelated metadata is a refusal, not overload,
+    and must still get the unforced fallback. Message text and type name
+    are only consulted when no status is exposed.
+    """
+    status = _error_status(e)
+    if status is not None:
+        return status in (429, 503)
     return (
-        _error_status(e) in (429, 503)
-        or bool(_OVERLOAD_STATUS_RE.search(str(e)))
+        bool(_OVERLOAD_STATUS_RE.search(str(e)))
         or any(tok in str(e) for tok in _OVERLOAD_TOKENS)
         or type(e).__name__ in _OVERLOAD_EXCEPTION_TYPES
     )
@@ -494,9 +508,9 @@ def _system_messages_first(
 
 
 # Endpoints that have refused a forced ``tool_choice``, learned at runtime by
-# ``safe_invoke_with_structured_output``. Keyed by base URL (see
-# ``_endpoint_key``); process-wide because the refusal is a property of the
-# gateway, not of one client or call.
+# ``safe_invoke_with_structured_output``. Keyed by a hash of the base URL
+# (see ``_refused_endpoint_key``); process-wide because the refusal is a
+# property of the gateway, not of one client or call.
 _TOOL_CHOICE_REFUSED_ENDPOINTS: set[str] = set()
 _TOOL_CHOICE_REFUSED_LOCK = threading.Lock()
 
@@ -530,21 +544,40 @@ def _endpoint_key(llm: BaseChatModel) -> str:
     return f"model:{model}"
 
 
+def _refused_endpoint_key(llm: BaseChatModel) -> str | None:
+    """Storage key for *llm*'s endpoint in the refused set, or ``None``.
+
+    The endpoint key is the configured base URL, which can embed
+    credentials or tokens in its user information, path, or query. The
+    refused set is process-wide with no eviction, so it stores only a
+    SHA-256 hash of that URL: identity is preserved (distinct paths on
+    one host stay distinct) without retaining the credential-bearing
+    value beyond the client's own lifetime. A model-only key (no URL
+    exposed) yields ``None``: it cannot tell gateways apart.
+    """
+    key = _endpoint_key(llm)
+    if key.startswith("model:"):
+        return None
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
 def _tool_choice_refused(llm: BaseChatModel) -> bool:
     """Whether *llm*'s endpoint is known to refuse a forced tool choice."""
+    key = _refused_endpoint_key(llm)
+    if key is None:
+        return False
     with _TOOL_CHOICE_REFUSED_LOCK:
-        return _endpoint_key(llm) in _TOOL_CHOICE_REFUSED_ENDPOINTS
+        return key in _TOOL_CHOICE_REFUSED_ENDPOINTS
 
 
 def _remember_tool_choice_refusal(llm: BaseChatModel) -> None:
     """Record that *llm*'s endpoint refuses a forced tool choice.
 
     Only called once an unforced retry has succeeded, so a stray matching
-    error cannot suppress forcing for later calls. A model-only key (no
-    URL exposed) is not remembered: it cannot tell gateways apart.
+    error cannot suppress forcing for later calls.
     """
-    key = _endpoint_key(llm)
-    if key.startswith("model:"):
+    key = _refused_endpoint_key(llm)
+    if key is None:
         return
     with _TOOL_CHOICE_REFUSED_LOCK:
         _TOOL_CHOICE_REFUSED_ENDPOINTS.add(key)
