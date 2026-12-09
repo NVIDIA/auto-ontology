@@ -362,6 +362,7 @@ export const ImportExportView = () => {
 						uploading={importing}
 						onChange={handleImportFileChange}
 						error={confirmImportOpen ? null : importError}
+						success={importSummary && !importFile ? 'File uploaded successfully' : null}
 						onError={setImportError}
 						validate={validateYamlFile}
 						accept=".yaml,.yml"

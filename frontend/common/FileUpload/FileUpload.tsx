@@ -8,8 +8,6 @@ import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
 import { Spinner } from '@/common/Spinner';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
 import { ButtonTheme, Size } from '@/enums/button';
 
 export type FileUploadProps = {
@@ -30,6 +28,8 @@ export type FileUploadProps = {
 	validate?: (file: File) => string | null;
 	/** An upload failure, shown under the zone with the design system's error mark. */
 	error?: string | null;
+	/** A confirmation, such as "File uploaded successfully", shown under the zone with the success mark. */
+	success?: string | null;
 	/** Called with the message returned by `validate` when a file is rejected. */
 	onError?: (message: string) => void;
 	'aria-label'?: string;
@@ -46,6 +46,7 @@ export const FileUpload = ({
 	description,
 	validate,
 	error = null,
+	success = null,
 	onError,
 	'aria-label': ariaLabel = 'Upload a file',
 	className = '',
@@ -132,8 +133,8 @@ export const FileUpload = ({
 				) : (
 					<>
 						<div className="flex flex-col items-center gap-2 text-sm text-body">
-							<Text as="p" variant={TextVariant.Strong} text="Drag and drop" />
-							<Text as="p" variant={TextVariant.Note} text="-or-" />
+							<p className="text-sm/5 font-semibold text-body">Drag and drop</p>
+							<p className="text-xs/[18px] text-secondary">-or-</p>
 						</div>
 						<Button
 							theme={ButtonTheme.HyperlinkOutline}
@@ -148,7 +149,7 @@ export const FileUpload = ({
 							{label}
 						</Button>
 						{description ? (
-							<Text as="p" variant={TextVariant.Note} text={description} />
+							<p className="text-xs/[18px] text-secondary">{description}</p>
 						) : null}
 					</>
 				)}
@@ -174,6 +175,15 @@ export const FileUpload = ({
 						aria-hidden
 					/>
 					<span>{error}</span>
+				</div>
+			) : success ? (
+				<div role="status" className="flex items-center gap-1 text-sm text-body">
+					<Icon
+						name={IconName.StatusSuccess}
+						className="h-6 w-6 shrink-0 opacity-60"
+						aria-hidden
+					/>
+					<span>{success}</span>
 				</div>
 			) : null}
 		</div>
