@@ -115,9 +115,15 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     if not service_name:
         raise ValueError("Oracle connection string is missing a service name")
 
+    # ``parsed.port`` is 0 for an explicit ``:0``, which ``or`` would quietly
+    # turn into the default port instead of refusing.
+    port = DEFAULT_PORT if parsed.port is None else parsed.port
+    if port == 0:
+        raise ValueError("Oracle connection string has port 0")
+
     kwargs: dict[str, Any] = {
         "host": parsed.hostname,
-        "port": parsed.port or DEFAULT_PORT,
+        "port": port,
         "user": unquote(parsed.username or ""),
         "password": unquote(parsed.password or ""),
         "service_name": service_name,

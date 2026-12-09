@@ -308,6 +308,17 @@ def test_parse_connection_string_defaults_the_port() -> None:
     assert _parse_connection_string("oracle://u:p@db/XEPDB1")["port"] == 1521
 
 
+def test_parse_connection_string_rejects_port_zero() -> None:
+    # ``:0`` is an explicit port, not a missing one: it must not become 1521.
+    with pytest.raises(ValueError, match="port 0"):
+        _parse_connection_string("oracle://u:p@db:0/XEPDB1")
+
+
+def test_parse_connection_string_keeps_an_explicit_port() -> None:
+    connection_string = "oracle://u:p@db:2484/XEPDB1?protocol=tcps"
+    assert _parse_connection_string(connection_string)["port"] == 2484
+
+
 @pytest.mark.parametrize(
     "connection_string",
     [
@@ -489,6 +500,21 @@ def test_build_connection_string_defaults_the_port() -> None:
     )
 
     assert connection_string == "oracle://scott:tiger@db.example.com:1521/ORCLPDB1"
+
+
+@pytest.mark.parametrize("port", [0, "0", "00", "65536"])
+def test_build_connection_string_rejects_a_port_out_of_range(port: object) -> None:
+    connection = {
+        "type": "oracle",
+        "host": "db",
+        "port": port,
+        "user": "u",
+        "password": "p",
+        "database": "svc",
+    }
+
+    with pytest.raises(ValueError, match="between 1 and 65535"):
+        build_connection_string(connection)
 
 
 def test_registry_creates_oracle_connector(driver: SimpleNamespace) -> None:
