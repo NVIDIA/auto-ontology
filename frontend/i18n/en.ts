@@ -498,6 +498,38 @@ export const settingsGroups = {
 	roleViewer: 'Viewer',
 };
 
+export const settingsRuleInfo = {
+	closeAriaLabel: 'Close rule information',
+	createdBy: 'Created By',
+	renamedBy: 'Renamed By',
+	tags: 'Tags',
+	searchedWord: 'Searched Word',
+	appliesTo: 'Applies To',
+	allTypes: 'All types',
+};
+
+export const settingsTagDetail = {
+	columnName: 'Name',
+	columnType: 'Type',
+	columnLocation: 'Location',
+	columnTaggedBy: 'Tagged By',
+	columnTagged: 'Tagged',
+	loadingItems: 'Loading tagged items',
+	emptyTitle: 'Nothing is tagged with this tag',
+	emptyDescription:
+		'Terms, tables, columns, column attributes and SQL attributes carrying this tag will be listed here.',
+	openErrorTitle: 'This tag could not be opened',
+	backToTags: 'Back to Tags',
+	failedToLoadTag: 'Failed to load tag.',
+	failedToLoadItems: 'Failed to load tagged items.',
+	taggedCount: '{count} tagged · Created {date}',
+	typeTerm: 'Term',
+	typeTable: 'Table',
+	typeColumn: 'Column',
+	typeColumnAttribute: 'Column Attribute',
+	typeSqlAttribute: 'SQL Attribute',
+};
+
 export const pagesAnalysis = {
 	titleSql: 'Custom Analyses',
 	titlePql: 'PQL Analyses',
@@ -763,6 +795,8 @@ export const dictionaries = {
 		settingsConnections,
 		settingsUserModals,
 		settingsGroups,
+		settingsRuleInfo,
+		settingsTagDetail,
 		pagesAnalysis,
 		pagesTerms,
 		pagesAnalytics,

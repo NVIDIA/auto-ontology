@@ -19,18 +19,21 @@ import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { TagItemType } from '@/enums/tags';
 import { useInfiniteList } from '@/hooks/useInfiniteList';
+import { useTranslate } from '@/hooks/useTranslate';
+import type { Translate } from '@/i18n/translate';
+import type { TranslationKey } from '@/i18n/en';
 import type { TableColumn } from '@/types/table';
 import type { Tag, TagItem } from '@/types/tags';
 
 import { tagItemPath } from './tag-item-path';
 import { TAGS_PANEL_PADDING, TAGS_PATH } from './tags-path';
 
-const TYPE_LABELS: Record<TagItemType, string> = {
-	[TagItemType.Term]: 'Term',
-	[TagItemType.Table]: 'Table',
-	[TagItemType.Column]: 'Column',
-	[TagItemType.ColumnAttribute]: 'Column Attribute',
-	[TagItemType.SqlAttribute]: 'SQL Attribute',
+const TYPE_LABEL_KEYS: Record<TagItemType, TranslationKey> = {
+	[TagItemType.Term]: 'settingsTagDetail.typeTerm',
+	[TagItemType.Table]: 'settingsTagDetail.typeTable',
+	[TagItemType.Column]: 'settingsTagDetail.typeColumn',
+	[TagItemType.ColumnAttribute]: 'settingsTagDetail.typeColumnAttribute',
+	[TagItemType.SqlAttribute]: 'settingsTagDetail.typeSqlAttribute',
 };
 
 // The same icon each kind is drawn with in global search — see
@@ -94,10 +97,10 @@ const TaggedByCell = ({ item }: { item: TagItem }) => {
 	);
 };
 
-const COLUMNS: TableColumn<TagItem>[] = [
+const buildColumns = (t: Translate): TableColumn<TagItem>[] => [
 	{
 		key: 'name',
-		header: 'Name',
+		header: t('settingsTagDetail.columnName'),
 		truncate: true,
 		title: (item) => item.name,
 		cell: (item) => (
@@ -114,15 +117,15 @@ const COLUMNS: TableColumn<TagItem>[] = [
 	},
 	{
 		key: 'type',
-		header: 'Type',
+		header: t('settingsTagDetail.columnType'),
 		width: 'w-44',
 		nowrap: true,
 		className: 'text-body dark:text-zinc-400',
-		cell: (item) => TYPE_LABELS[item.type],
+		cell: (item) => t(TYPE_LABEL_KEYS[item.type]),
 	},
 	{
 		key: 'path',
-		header: 'Location',
+		header: t('settingsTagDetail.columnLocation'),
 		truncate: true,
 		title: (item) => item.path ?? '',
 		className: 'text-body dark:text-zinc-400',
@@ -131,14 +134,14 @@ const COLUMNS: TableColumn<TagItem>[] = [
 	},
 	{
 		key: 'tagged_by',
-		header: 'Tagged By',
+		header: t('settingsTagDetail.columnTaggedBy'),
 		width: 'w-48',
 		nowrap: true,
 		cell: (item) => <TaggedByCell item={item} />,
 	},
 	{
 		key: 'tagged',
-		header: 'Tagged',
+		header: t('settingsTagDetail.columnTagged'),
 		width: 'w-32',
 		nowrap: true,
 		className: 'text-secondary dark:text-zinc-400',
@@ -167,6 +170,7 @@ type TagDetailViewProps = {
  */
 export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 	const router = useRouter();
+	const t = useTranslate();
 	// No loading flag beside these: the two reads render independently, and a
 	// tag that has not arrived is `tag == null`, which is what the title
 	// skeletons on. One flag covering both would tie the table to the title.
@@ -178,7 +182,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		tagsApi.getById(tagId).then((response) => {
 			if (cancelled) return;
 			if (response.error) {
-				setError(response.message ?? 'Failed to load tag.');
+				setError(response.message ?? t('settingsTagDetail.failedToLoadTag'));
 				setTag(null);
 			} else {
 				setError(null);
@@ -188,17 +192,17 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		return () => {
 			cancelled = true;
 		};
-	}, [tagId]);
+	}, [tagId, t]);
 
 	const fetchItemsPage = useCallback(
 		async (skip: number, limit: number) => {
 			const response = await tagsApi.getTargets(tagId, { skip, limit });
 			if (response.error) {
-				return { error: response.message ?? 'Failed to load tagged items.' };
+				return { error: response.message ?? t('settingsTagDetail.failedToLoadItems') };
 			}
 			return { items: response.data ?? [], total: response.total ?? 0 };
 		},
-		[tagId],
+		[tagId, t],
 	);
 
 	const {
@@ -236,13 +240,18 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 			<div className={`w-full space-y-5 ${TAGS_PANEL_PADDING}`}>
 				<EmptyState
 					icon={IconName.Tag}
-					title="This tag could not be opened"
+					title={t('settingsTagDetail.openErrorTitle')}
 					description={error}
-					action={{ label: 'Back to Tags', onClick: () => router.push(TAGS_PATH) }}
+					action={{
+						label: t('settingsTagDetail.backToTags'),
+						onClick: () => router.push(TAGS_PATH),
+					}}
 				/>
 			</div>
 		);
 	}
+
+	const columns = buildColumns(t);
 
 	return (
 		<InfiniteScroll
@@ -274,8 +283,12 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 							    failed to load has no count rather than a count of
 							    none. */}
 							<span className="ml-auto shrink-0 text-xs text-secondary dark:text-zinc-400">
-								{itemsLoading || itemsError != null ? null : `${total} tagged · `}
-								Created {formatDate(tag.created)}
+								{itemsLoading || itemsError != null
+									? null
+									: t('settingsTagDetail.taggedCount', {
+											count: total,
+											date: formatDate(tag.created),
+										})}
 							</span>
 						</>
 					)}
@@ -288,14 +301,14 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 				) : null}
 
 				{itemsLoading ? (
-					<div role="status" aria-label="Loading tagged items">
+					<div role="status" aria-label={t('settingsTagDetail.loadingItems')}>
 						<SkeletonTable columns={5} rows={4} />
 					</div>
 				) : null}
 
 				{items.length > 0 ? (
 					<Table
-						columns={COLUMNS}
+						columns={columns}
 						rows={items}
 						rowKey={(item) => `${item.type}:${item.id}`}
 						onRowClick={handleRowClick}
@@ -307,8 +320,8 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 					<EmptyState
 						variant={EmptyStateVariant.Inline}
 						icon={IconName.Tag}
-						title="Nothing is tagged with this tag"
-						description="Terms, tables, columns, column attributes and SQL attributes carrying this tag will be listed here."
+						title={t('settingsTagDetail.emptyTitle')}
+						description={t('settingsTagDetail.emptyDescription')}
 						className="rounded-lg border border-dashed border-zinc-300/90 bg-white/70 dark:border-zinc-600 dark:bg-zinc-900/30"
 					/>
 				) : null}
