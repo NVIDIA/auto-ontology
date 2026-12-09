@@ -206,10 +206,12 @@ def _normalise_cell(value: Any) -> str:
     """
     if value is None or str(value) in ("NaT", "<NA>"):
         return "NULL"
-    # A float64 column holds a NULL as NaN, so a NaN of either type reads as NULL.
-    if (isinstance(value, float) and math.isnan(value)) or (
-        isinstance(value, Decimal) and value.is_nan()
-    ):
+    # A float column holds a NULL as NaN, so a float or Decimal NaN reads as NULL.
+    if (
+        isinstance(value, numbers.Real)
+        and not isinstance(value, numbers.Integral)
+        and math.isnan(value)
+    ) or (isinstance(value, Decimal) and value.is_nan()):
         return "NULL"
     if isinstance(value, bool):
         return repr(value)
