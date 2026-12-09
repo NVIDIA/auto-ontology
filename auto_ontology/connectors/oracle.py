@@ -573,7 +573,8 @@ class OracleDatabase(SQLDatabase):
         # materialized view. Nested-table storage, the overflow and mapping
         # tables behind an index-organized table and the recycle bin are
         # storage details, not relations; the index-organized table itself
-        # (IOT_TYPE = 'IOT') is an ordinary table.
+        # (IOT_TYPE = 'IOT') is an ordinary table. Oracle documents DROPPED as
+        # NULL for a partitioned table, so NULL counts as not dropped.
         frame = self.execute(
             f"""
             SELECT
@@ -584,7 +585,7 @@ class OracleDatabase(SQLDatabase):
             WHERE {self._owner_condition("t.OWNER")}
               AND t.NESTED = 'NO'
               AND t.SECONDARY = 'N'
-              AND t.DROPPED = 'NO'
+              AND NVL(t.DROPPED, 'NO') = 'NO'
               AND (t.IOT_TYPE IS NULL OR t.IOT_TYPE = 'IOT')
               AND NOT EXISTS (
                   SELECT 1 FROM ALL_MVIEWS m

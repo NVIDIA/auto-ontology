@@ -642,6 +642,19 @@ def test_get_tables_keeps_index_organized_tables(driver: SimpleNamespace) -> Non
     assert "(t.IOT_TYPE IS NULL OR t.IOT_TYPE = 'IOT')" in statement
 
 
+def test_get_tables_keeps_partitioned_tables(driver: SimpleNamespace) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append((["X"], []))
+
+    database.get_tables()
+
+    statement = driver.connections[-1].executed[0][0]
+    # Oracle documents DROPPED as NULL for a partitioned table; a plain
+    # ``DROPPED = 'NO'`` would leave every one of them out of the catalog.
+    assert "NVL(t.DROPPED, 'NO') = 'NO'" in statement
+    assert "t.DROPPED = 'NO'" not in statement
+
+
 def test_introspection_defaults_to_the_connecting_users_schema(
     driver: SimpleNamespace,
 ) -> None:
