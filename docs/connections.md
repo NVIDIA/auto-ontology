@@ -188,6 +188,13 @@ The service principal needs:
 A Fabric administrator must also allow service principals to use Fabric APIs
 in the tenant settings. Write access is never needed.
 
+To read view SQL through `get_views()`, grant `VIEW DEFINITION` on the relevant
+views (or an enclosing scope). Read access alone does not guarantee visibility
+of `sys.sql_modules.definition`; see Microsoft's
+[definition permissions](https://learn.microsoft.com/sql/t-sql/functions/object-definition-transact-sql?view=fabric).
+This lets the connector read the definition, but the current catalog ingestion
+does not consume the `views` frame and therefore does not retain that SQL.
+
 #### Query history (opt-in)
 
 Query-history ingestion is **disabled by default**, even if the service
