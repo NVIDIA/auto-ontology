@@ -234,15 +234,30 @@ If you use an external coding agent (such as Claude Code, Codex, or Cursor) to
 do SQL and ontology reasoning directly over MCP, you can run Auto-Ontology with
 only an embedding endpoint configured and no server-side chat model.
 
+In this mode, automated semantic compilation is disabled, so the glossary is
+populated by importing a hand-authored or previously exported ontology YAML
+(native Auto-Ontology or Apache Ossie format) that defines `semantic_layer`
+terms, column attributes, and SQL attributes via `POST /api/model/import`.
+Catalog ingest alone does not create semantic terms; without either semantic
+compilation or an imported `semantic_layer`, the glossary MCP read tools return
+empty results.
+
 ### What works without a chat model
 
 - **Startup & catalog ingest**: database connection, schema extraction, and
   embedding generation.
-- **Model import**: loading a hand-authored or exported ontology YAML via
-  `POST /api/model/import` (with semantic compilation disabled).
-- **MCP read & discovery tools**: `search_terms`, `get_term`,
-  `get_term_columns`, `get_term_sql_attributes`, `describe_table`, and
-  `check_readiness`.
+- **Model import**: loading a hand-authored or exported ontology YAML
+  containing `semantic_layer` definitions via `POST /api/model/import` (with
+  semantic compilation disabled). Note that `POST /api/model/import` defaults to
+  `replace=true`, which deletes omitted semantic terms whose tables all lie in a
+  database named by the YAML; pass `replace=false` to import without deleting
+  existing semantics.
+- **MCP read & discovery tools (backed by the imported semantic layer)**:
+  `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`,
+  `get_sql_attribute`, `describe_table`, and `check_readiness`. Note that with
+  imported terms, a catalog, and a live connection, `check_readiness` can report
+  `ready=true` without checking chat-model availability — that verdict confirms
+  catalog/glossary/connection state, not that `ask_question` will succeed.
 
 ### What requires a server-side chat model
 
