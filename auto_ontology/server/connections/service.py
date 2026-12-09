@@ -268,7 +268,13 @@ def test_connection(
             raise LookupError(f"No connection found for database {replacing!r}")
         if database_name != replacing:
             raise ValueError("A connection's database name cannot be changed")
-        connection = _with_stored_secrets(connection, stored)
+        stored_type = str(stored.get("type") or "").strip()
+        incoming_type = str(connection.get("type") or "").strip()
+        if incoming_type and stored_type and incoming_type != stored_type:
+            raise ValueError("A connection's type cannot be changed")
+        connection = _with_stored_secrets(
+            {**connection, "type": stored_type or incoming_type}, stored
+        )
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -302,6 +308,12 @@ def test_connection(
         connector.close()
 
 
+def _validate_required_fields(connection: dict[str, Any]) -> None:
+    """Reject invalid Fabric settings before they can break the registry load."""
+    if str(connection.get("type") or "").strip().lower() == "fabric":
+        build_connection_string(connection)
+
+
 def create_connection(
     *,
     connection: dict[str, Any],
@@ -324,6 +336,7 @@ def create_connection(
         # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
         # a pattern that can never be honoured.
         from_connection(connection)
+        _validate_required_fields(connection)
 
         if _database_already_connected(database_name):
             raise ValueError(
@@ -379,6 +392,7 @@ def update_connection(
         },
         stored,
     )
+    _validate_required_fields(updated)
     with file_save_lock(updated):
         shared = None
         if is_file_database(updated["type"]):

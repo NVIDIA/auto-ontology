@@ -107,6 +107,38 @@ _MYSQL_DIALECT_RULES = (
 )
 
 
+# Microsoft Fabric Warehouses and Lakehouse SQL endpoints speak T-SQL. The
+# Fabric connector rewrites a stray LIMIT into TOP, but the rest of the
+# model's Postgres habits fail at execution or, worse, return wrong numbers:
+# AVG over an INT column and INT / INT both truncate to an integer.
+_TSQL_DIALECT_RULES = (
+    "**T-SQL / Microsoft Fabric-specific (these OVERRIDE the generic rules above)**\n"
+    "- There is no LIMIT. Use `SELECT TOP (n) ...` or "
+    "`ORDER BY ... OFFSET 0 ROWS FETCH NEXT n ROWS ONLY`.\n"
+    "- INT / INT and AVG() over an INT column both truncate to an integer. Cast "
+    "the operand to FLOAT or DECIMAL first, e.g. `AVG(CAST(qty AS FLOAT))`, "
+    "`CAST(a AS FLOAT) / b`.\n"
+    "- NULLS FIRST / NULLS LAST are not supported. Sort NULLs explicitly: "
+    "`ORDER BY CASE WHEN col IS NULL THEN 1 ELSE 0 END, col DESC`.\n"
+    "- ORDER BY is not allowed inside a subquery or CTE unless it also uses TOP "
+    "or OFFSET/FETCH; order the outer query instead.\n"
+    "- WHERE, GROUP BY and HAVING cannot reference SELECT aliases. Repeat the "
+    "expression or wrap the query in a subquery/CTE.\n"
+    "- No `::` casts, ILIKE, EXTRACT, DATE_TRUNC or INTERVAL. Use CAST(), "
+    "UPPER()/LOWER() with LIKE, DATEPART(), DATEADD(), DATEDIFF(), "
+    "EOMONTH() and `CAST(col AS DATE)`.\n"
+    "- A comparison is not a value: write `CASE WHEN ... THEN 1 ELSE 0 END` "
+    "instead of selecting or summing a boolean expression.\n"
+    "- Fabric supports `||`, which returns NULL if either operand is NULL. "
+    "Use CONCAT() only when NULL operands should count as empty strings. "
+    "For other T-SQL engines, check whether `||` is supported.\n"
+    "- String equality and LIKE follow the effective collation, including "
+    "column overrides. Use an explicit COLLATE when the requested case "
+    "sensitivity differs. Quote identifiers with [brackets] or double quotes "
+    "using the EXACT case shown.\n\n"
+)
+
+
 def format_dialect_rules(dialect: str | None) -> str:
     """Return dialect-specific SQL rules for the ``dialect_rules`` prompt slot.
 
@@ -114,8 +146,9 @@ def format_dialect_rules(dialect: str | None) -> str:
     LEAST/GREATEST, stats aggregates, EXTRACT/DATE_TRUNC). Snowflake needs
     identifier-quoting and VARIANT/FLATTEN guidance for case-sensitive
     lowercase columns (Spider2 PATENTS etc.). MySQL needs the generic
-    division-cast rule lifted, since its casts round results. Returns '' for
-    other dialects.
+    division-cast rule lifted, since its casts round results. T-SQL (Microsoft
+    Fabric) needs TOP instead of LIMIT and casts against integer truncation.
+    Returns '' for other dialects.
     """
     normalized = (dialect or "").strip().lower()
     if normalized == "sqlite":
@@ -126,6 +159,8 @@ def format_dialect_rules(dialect: str | None) -> str:
         return _POSTGRES_DIALECT_RULES
     if normalized == "mysql":
         return _MYSQL_DIALECT_RULES
+    if normalized in ("fabric", "tsql"):
+        return _TSQL_DIALECT_RULES
     return ""
 
 

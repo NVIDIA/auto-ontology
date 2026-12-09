@@ -11,6 +11,7 @@ const logoFiles: Record<ConnectionType, string> = {
 	[ConnectionType.CLICKHOUSE]: 'clickhouse.svg',
 	[ConnectionType.DATABRICKS]: 'databricks.svg',
 	[ConnectionType.DUCKDB]: 'duckdb.png',
+	[ConnectionType.FABRIC]: 'fabric.svg',
 	[ConnectionType.SQLITE]: 'sqlite.svg',
 	[ConnectionType.HEAVYDB]: 'heavydb.png',
 	[ConnectionType.KYUUBI]: 'kyuubi.png',

@@ -17,6 +17,9 @@ https://github.com/heavyai/immerse/blob/27466cb945747721f34f062e3dc8cc08815af16b
 
 MIT artwork
 
+Microsoft Fabric — Microsoft Corporation, @fabric-msft/svg-icons 13.0.0 (fabric_48_color.svg).
+https://www.npmjs.com/package/@fabric-msft/svg-icons/v/13.0.0
+
 DuckDB — DuckDB Foundation.
 https://github.com/duckdb/duckdb-web/blob/fdf8c177bbf7ebb5e8eec62ac4dfb4cd803229cc/images/favicon/android-chrome-192x192.png
 
@@ -27,6 +30,7 @@ SPDX-License-Identifier: Apache-2.0 AND MIT
 
 The MIT License (MIT)
 
+Copyright (c) Microsoft Corporation (Microsoft Fabric artwork)
 Copyright (c) 2015 konpa (Devicon)
 Copyright 2018-2025 Stichting DuckDB Foundation (DuckDB website)
 

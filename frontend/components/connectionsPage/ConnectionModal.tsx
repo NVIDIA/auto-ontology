@@ -48,6 +48,7 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
 	ConnectionType.TRINO,
+	ConnectionType.FABRIC,
 ]);
 
 type FieldValues = Partial<Record<ConnectionFieldKey, string>>;
@@ -62,11 +63,20 @@ const defaultFieldValues = (type: ConnectionType): FieldValues =>
 /** The form stores every value as a string; a checkbox is 'true'/''. */
 const toFieldValue = (raw: unknown): string => {
 	if (typeof raw === 'boolean') return raw ? 'true' : '';
+	if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
 	if (Array.isArray(raw)) {
 		return raw.filter((value): value is string => typeof value === 'string').join('\n');
 	}
 	return typeof raw === 'string' ? raw : '';
 };
+
+/**
+ * A checkbox's stored value as 'true'/''. A connection saved through the API
+ * can hold a flag as a string ('1', 'yes', 'TRUE'), which the backend reads as
+ * on; reading only `true` here would untick it and turn it off on save.
+ */
+const toBooleanFieldValue = (raw: unknown): string =>
+	raw === true || ['1', 'true', 'yes'].includes(String(raw).trim().toLowerCase()) ? 'true' : '';
 
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;
@@ -85,7 +95,9 @@ const toFieldValues = (params: ConnectionParams): FieldValues => {
 				field.key,
 				normalized[field.key] == null
 					? (field.defaultValue ?? '')
-					: toFieldValue(normalized[field.key]),
+					: field.boolean
+						? toBooleanFieldValue(normalized[field.key])
+						: toFieldValue(normalized[field.key]),
 			]),
 	);
 };
