@@ -302,14 +302,22 @@ def _is_access_denied(error: BaseException) -> bool:
     return sqlstate == "42000" and bool(_ACCESS_DENIED_NATIVE.search(str(error)))
 
 
-def _has_limit_keyword(sql: str, dialect: str) -> bool:
+def _has_limit_keyword(sql: str, dialect: str, tree: exp.Expression) -> bool:
     """Whether *sql* spells a row cap as ``LIMIT``, which T-SQL lacks.
 
     sqlglot parses ``LIMIT n`` and T-SQL's native ``TOP n`` into the same
     ``exp.Limit`` node, so only the tokens tell them apart.
     """
     tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
-    return any(token.token_type == TokenType.LIMIT for token in tokens)
+    identifiers = {
+        (identifier.meta.get("start"), identifier.meta.get("end"))
+        for identifier in tree.find_all(exp.Identifier)
+    }
+    return any(
+        token.token_type == TokenType.LIMIT
+        and (token.start, token.end) not in identifiers
+        for token in tokens
+    )
 
 
 def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
@@ -334,7 +342,7 @@ def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
             "Fabric connector is read-only: only SELECT and WITH queries are "
             f"allowed, not {tree.key.upper()}"
         )
-    if _has_limit_keyword(sql, dialect):
+    if _has_limit_keyword(sql, dialect, tree):
         raise ReadOnlyViolation(
             "Fabric does not support LIMIT; use SELECT TOP (n) or "
             "ORDER BY ... OFFSET ... ROWS FETCH NEXT ... ROWS ONLY"

@@ -299,7 +299,9 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         if token_auth is None:
             token_auth = True
         if not isinstance(token_auth, bool):
-            flag = str(token_auth).strip().lower()
+            if not isinstance(token_auth, str):
+                raise ValueError("Fabric token_auth must be a boolean")
+            flag = token_auth.strip().lower()
             if flag not in ("1", "true", "yes", "0", "false", "no"):
                 raise ValueError("Fabric token_auth must be a boolean")
             token_auth = flag in ("1", "true", "yes")

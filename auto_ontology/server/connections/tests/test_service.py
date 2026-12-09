@@ -524,3 +524,41 @@ def test_fabric_endpoint_injection_is_rejected_before_any_write(
     write_secret.assert_not_called()
     refresh.assert_not_called()
     trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("incoming_type", ["postgres", "snowflake"])
+def test_replacement_test_rejects_type_change_before_reusing_secrets(
+    incoming_type: str,
+) -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "_with_stored_secrets") as merge_secrets,
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        with pytest.raises(ValueError, match="type cannot be changed"):
+            service.test_connection(
+                {**_fabric_connection(), "type": incoming_type, "password": ""},
+                replacing="database",
+            )
+    merge_secrets.assert_not_called()
+    create_connector.assert_not_called()
+
+
+def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
+    stored = _databricks_connection()
+    incoming = {**stored, "host": "other.databricks.com", "password": ""}
+    incoming.pop("type")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "build_connection_string", return_value="unused"
+        ) as build,
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["sales"])
+        ),
+    ):
+        assert service.test_connection(incoming, replacing="main") == ["sales"]
+    tested = build.call_args.args[0]
+    assert tested["type"] == "databricks"
+    assert tested["host"] == "other.databricks.com"
+    assert tested["password"] == stored["password"]

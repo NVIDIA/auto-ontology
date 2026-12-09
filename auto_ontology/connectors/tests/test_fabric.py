@@ -322,7 +322,7 @@ def test_build_connection_string_strips_a_pasted_url_with_port_and_path() -> Non
     assert url == f"fabric://c:s@{HOST}:1444/db?auth=service_principal"
 
 
-@pytest.mark.parametrize("flag", [True, "true"])
+@pytest.mark.parametrize("flag", [True, "true", "1"])
 def test_build_connection_string_token_auth(flag: object) -> None:
     url = build_connection_string(
         {
@@ -636,6 +636,7 @@ def test_read_queries_are_sent_unchanged(sql: str) -> None:
     "sql",
     [
         "SELECT a FROM t LIMIT 1",
+        "SELECT a AS limit FROM t LIMIT 1",
         "SELECT a FROM t limit 1",
         "SELECT a FROM t LIMIT 0 OFFSET 2",
         "SELECT a FROM t WHERE b = ? LIMIT ?",
@@ -662,6 +663,10 @@ def test_limit_is_refused_before_connecting(driver: FakeDriver, sql: str) -> Non
         "SELECT TOP 1 'LIMIT 5' AS note",
         "SELECT TOP 1 [LIMIT] FROM [dbo].[t]",
         'SELECT TOP 1 "LIMIT" FROM "dbo"."t"',
+        "SELECT 1 AS limit",
+        "SELECT TOP 1 a AS limit FROM t",
+        "SELECT TOP 1 limit FROM t",
+        "SELECT TOP 1 a FROM limit",
         "SELECT TOP 1 a FROM t -- LIMIT 5",
         "SELECT TOP 1 a FROM t /* LIMIT 5 */",
         "SELECT TOP 1 a FROM t UNION ALL SELECT TOP 2 a FROM u",
@@ -1317,7 +1322,7 @@ def test_schema_allowlist_is_cached_until_connection_reset(
     assert sum(SCHEMA_LIST in sql for sql, _, _ in driver.executed) == 2
 
 
-@pytest.mark.parametrize("flag", ["tru", "", "enabled", 2, [], {}])
+@pytest.mark.parametrize("flag", ["tru", "", "enabled", 0, 1, 0.0, 1.0, 2, [], {}])
 def test_invalid_token_auth_is_rejected(flag: object) -> None:
     with pytest.raises(ValueError, match="token_auth must be a boolean"):
         build_connection_string(
@@ -1392,3 +1397,29 @@ def test_invalid_live_url_scheme_does_not_expose_credentials(
         create_connector(url)
     assert secret not in str(registry_error.value)
     assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("cap", [1, 50])
+def test_empty_result_probe_uses_the_fabric_row_cap(
+    driver: FakeDriver, cap: int
+) -> None:
+    from sqlglot import exp
+
+    from auto_ontology.retrieval.text_to_sql.db_probe.executor import ProbeExecutor
+    from auto_ontology.retrieval.text_to_sql.react.empty_result import _query
+
+    database = FabricDatabase(URL)
+    sql = _query(
+        [exp.Literal.number(1)],
+        exp.to_table("dbo.orders"),
+        exp.column("id").eq(1),
+        cap,
+        database.dialect,
+    )
+    result = ProbeExecutor(database, max_rows=10).run(sql)
+    assert result["ok"], result["error"]
+    sent = driver.executed[-1][0]
+    assert "LIMIT" not in sent
+    assert f"TOP {min(cap, 10)} " in sent
+    if cap == 1:
+        assert sent == sql
