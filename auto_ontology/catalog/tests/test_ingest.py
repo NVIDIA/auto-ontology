@@ -181,3 +181,34 @@ def test_a_failed_review_scan_does_not_fail_the_written_ingest() -> None:
         tables_df, _ = ingest_catalog(connector)
 
     assert list(tables_df["id"]) == ["t1"]
+
+
+def test_retired_sql_without_a_table_job_refuses_to_orphan_its_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    column = {"schema": "main", "table": "orders", "column": "amount", "id": "c1"}
+    before = {
+        "tables": [],
+        "columns": [{**column, "table_id": "t1", "data_type": "INTEGER"}],
+        "foreign_keys": [],
+        "generated_sql": [
+            {
+                "id": "sql-1",
+                "expression": "SUM(amount)",
+                "table_ids": [],
+                "column_ids": ["c1"],
+                "owner_tables": ["t1"],
+            }
+        ],
+    }
+    after = {"tables": [], "columns": [], "foreign_keys": []}
+    monkeypatch.setattr(ingest, "retire_generated_sql", lambda rows: ["sql-1"])
+    monkeypatch.setattr(ingest, "retire_inferred_edges", lambda keys: [])
+
+    def unexpected(*_args: object) -> None:
+        pytest.fail("Nothing may be queued without the vector cleanup")
+
+    monkeypatch.setattr(ingest, "enqueue_semantic_refreshes", unexpected)
+
+    with pytest.raises(RuntimeError, match="vector cleanup"):
+        ingest._reconcile_generated("shop", before, after)

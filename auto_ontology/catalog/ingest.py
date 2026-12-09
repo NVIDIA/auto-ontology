@@ -14,7 +14,9 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -91,8 +93,6 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
         data = extract_tabular_db_data(connector)
         if not data:
             return empty
-        if data.get("database_name") != database_name:
-            raise RuntimeError("Source name changed during catalog extraction")
         if database_name:
             with lock_catalog_publication(lock, database_name):
                 schemas = _refresh_source(database_name, data, connector.dialect)
@@ -121,47 +121,63 @@ def _refresh_source(database_name: str, data: dict, dialect: str) -> dict[str, S
         if before["tables"]
         else {}
     )
-    recovered: dict[str, list[str]] = {}
-    retired = _empty_retirements()
-    recovered_tables: set[str] = set()
+    recovered = _Reconciliation()
     report_inventory = inventory
+    carried: dict[str, Any] | None = None
     if (pending := key_checkpoint(database_name)) is not None:
-        # Retry against the catalog that actually landed, before a new
-        # write can mask the change (for example by restoring an old key).
-        recovered, retired, recovered_tables = _complete_key_check(
-            database_name, pending, before
-        )
         report_inventory = pending["baseline"].get("semantic_inventory", inventory)
+        try:
+            # Retry against the catalog that actually landed, before a new
+            # write can mask the change (for example by restoring an old key).
+            recovered = _complete_key_check(database_name, pending, before)
+        except Exception:  # noqa: BLE001 — a persistent failure must not stop refreshes
+            # Keep the older baseline: the key check after this write compares
+            # it with the refreshed catalog and retries the whole span.
+            logger.exception(
+                "Could not finish the interrupted key check of %s; "
+                "retrying it after this refresh",
+                database_name,
+            )
+            carried = pending
     deferred = _record_review_baselines(database_name)
     # Even the first publication needs recovery: catalog writes can commit
     # before the work for newly discovered tables has been queued.
-    checkpoint = save_key_checkpoint(
+    checkpoint = carried or save_key_checkpoint(
         database_name, {**before, "semantic_inventory": inventory}
     )
     schemas = populate_tabular_data(data, num_workers=4, dialect=dialect)
     confirmed_empty = data.get("confirmed_empty", False)
     if not schemas and not confirmed_empty:
-        # An incomplete empty writer result has made no changes.
-        if checkpoint is not None:
+        # An incomplete empty writer result has made no changes, but the
+        # recovery above may have committed some that still need a report.
+        if checkpoint is not carried:
             clear_key_checkpoint(database_name)
+        if recovered.committed():
+            _report_refresh(
+                database_name,
+                started_at,
+                before,
+                recovered,
+                inventory=report_inventory,
+                descriptions={"tables": [], "columns": []},
+                checkpoint=None,
+            )
         return {}
 
-    incompatible = _flag_incompatible_reviews(database_name)
+    bindings = _Reconciliation(incompatible=_flag_incompatible_reviews(database_name))
     flagged = _backfill_sql_reviews(database_name, flag_invalid=True, retry=deferred)[
         "flagged"
     ]
-    _merge_incompatible(incompatible, {"sql_attributes": flagged})
-    _merge_incompatible(incompatible, recovered)
-    descriptions = _follow_source_descriptions(database_name, data, before)
+    found = recovered.merged(bindings).merged(
+        _Reconciliation(incompatible={"sql_attributes": flagged})
+    )
     _report_refresh(
         database_name,
         started_at,
         before,
-        incompatible,
-        descriptions,
-        retired,
-        report_inventory,
-        recovered_tables,
+        found,
+        inventory=report_inventory,
+        descriptions=_follow_source_descriptions(database_name, data, before),
         checkpoint=checkpoint,
         confirmed_empty=confirmed_empty,
     )
@@ -342,13 +358,48 @@ def _follow_source_descriptions(
     return changes
 
 
-def _empty_retirements() -> dict[str, list]:
-    return {"sql_attributes": [], "inferred_relationships": []}
+@dataclass
+class _Reconciliation:
+    """What reconciling a refresh did to the ontology, beyond the catalog diff.
+
+    ``incompatible`` holds review ids flagged by kind, ``retired`` the generated
+    definitions removed by kind, ``table_ids`` the tables queued for rebuilding.
+    """
+
+    incompatible: dict[str, list[str]] = field(
+        default_factory=lambda: {"sql_attributes": [], "column_attributes": []}
+    )
+    retired: dict[str, list] = field(
+        default_factory=lambda: {"sql_attributes": [], "inferred_relationships": []}
+    )
+    table_ids: set[str] = field(default_factory=set)
+
+    def committed(self) -> bool:
+        return (
+            bool(self.table_ids)
+            or any(self.incompatible.values())
+            or any(self.retired.values())
+        )
+
+    def merged(self, other: _Reconciliation) -> _Reconciliation:
+        return _Reconciliation(
+            incompatible={
+                kind: sorted(
+                    set(self.incompatible.get(kind, ()))
+                    | set(other.incompatible.get(kind, ()))
+                )
+                for kind in sorted(self.incompatible.keys() | other.incompatible.keys())
+            },
+            retired={
+                kind: rows + other.retired[kind] for kind, rows in self.retired.items()
+            },
+            table_ids=self.table_ids | other.table_ids,
+        )
 
 
 def _reconcile_generated(
     database_name: str, before: dict[str, list[dict]], after: dict[str, list[dict]]
-) -> tuple[dict[str, list], set[str]]:
+) -> _Reconciliation:
     table_ids, column_ids = drifted_bindings(before, after)
     candidates = [
         row
@@ -377,19 +428,25 @@ def _reconcile_generated(
     )
     jobs = changed_semantic_tables(before, after, regenerate=regenerate)
     if sql_ids:
+        if not jobs:
+            # Rolls back the retirement rather than orphan its vectors.
+            raise RuntimeError(
+                f"Retired generated SQL of {database_name} has no table job "
+                "to carry its vector cleanup"
+            )
         # The same transaction retires definitions and persists vector cleanup,
         # even if the only affected table was dropped or another refresh lands.
         jobs[0]["stale_vector_ids"] = sorted(sql_ids)
     enqueue_semantic_refreshes(database_name, jobs)
-    return (
-        {
+    return _Reconciliation(
+        retired={
             "sql_attributes": sorted(sql_ids),
             "inferred_relationships": sorted(
                 retired_edges,
                 key=lambda edge: (edge["column_id"], edge["attribute_id"]),
             ),
         },
-        {job["table_id"] for job in jobs},
+        table_ids={job["table_id"] for job in jobs},
     )
 
 
@@ -397,12 +454,12 @@ def _complete_key_check(
     database_name: str,
     checkpoint: dict[str, Any],
     after: dict[str, list[dict]],
-) -> tuple[dict[str, list[str]], dict[str, list], set[str]]:
+) -> _Reconciliation:
     """Flag both review kinds and consume the checkpoint atomically."""
     baseline = checkpoint["baseline"]
     if same_catalog_snapshot(baseline, after):
         clear_key_checkpoint(database_name)
-        return {}, _empty_retirements(), set()
+        return _Reconciliation()
 
     table_ids, column_ids = key_dependencies(baseline, after)
     # Legacy checkpoints have no publication lock or post-publication
@@ -410,7 +467,7 @@ def _complete_key_check(
     exemptions = baseline.get(KEY_REVIEW_EXEMPTIONS)
     cutoff = checkpoint["started_at"] if exemptions is None else None
     exemptions = exemptions or {}
-    conflicts: dict[str, list[str]] = {}
+    conflicts = _Reconciliation().incompatible
     with write_transaction():
         if table_ids or column_ids:
             conflicts["sql_attributes"] = mark_reviews_reading_keys(
@@ -426,7 +483,7 @@ def _complete_key_check(
                 excluded_review_ids=exemptions.get("column_attributes", ()),
                 reviewed_before=cutoff,
             )
-        retired, tables = _reconcile_generated(database_name, baseline, after)
+        generated = _reconcile_generated(database_name, baseline, after)
         clear_key_checkpoint(database_name)
     for kind, ids in conflicts.items():
         if ids:
@@ -436,32 +493,28 @@ def _complete_key_check(
                 kind,
                 ", ".join(sorted(ids)),
             )
-    return conflicts, retired, tables
-
-
-def _merge_incompatible(
-    incompatible: dict[str, list[str]], flagged: dict[str, list[str]]
-) -> None:
-    for kind, ids in flagged.items():
-        incompatible[kind] = sorted(set(incompatible[kind]) | set(ids))
+    return _Reconciliation(
+        incompatible=conflicts,
+        retired=generated.retired,
+        table_ids=generated.table_ids,
+    )
 
 
 def _report_refresh(
     database_name: str,
     started_at: datetime,
     before: dict[str, list[dict]],
-    incompatible: dict[str, list[str]],
-    descriptions: dict[str, list[dict]],
-    retired: dict[str, list],
-    inventory: dict[str, Any],
-    recovered_tables: set[str],
+    found: _Reconciliation,
     *,
+    inventory: dict[str, Any],
+    descriptions: dict[str, list[dict]],
     checkpoint: dict[str, Any] | None,
     confirmed_empty: bool = False,
 ) -> None:
     """Flag definitions on changed keys and save what this refresh changed.
 
-    A failed key check leaves its checkpoint intact for the next refresh.
+    Without *checkpoint*, only *found* is reported. A failed key check leaves
+    its checkpoint intact for the next refresh.
     """
     try:
         after = catalog_snapshot(database_name)
@@ -470,73 +523,25 @@ def _report_refresh(
             "Could not snapshot the refreshed catalog of %s", database_name
         )
         return
-    live_tables = {row["id"] for row in after["tables"]}
-    added_tables = live_tables - {row["id"] for row in before["tables"]}
-
-    def publish(
-        checked: dict[str, list[str]],
-        newly_retired: dict[str, list],
-        changed: set[str],
-        *,
-        key_check_pending: bool = False,
-    ) -> dict:
-        conflicts = {kind: ids.copy() for kind, ids in incompatible.items()}
-        _merge_incompatible(conflicts, checked)
-        removed = {kind: rows + newly_retired[kind] for kind, rows in retired.items()}
-        report = diff_snapshots(before, after)
-        if confirmed_empty and not live_tables:
-            report["catalog_empty"] = True
-        if key_check_pending:
-            report["key_check_pending"] = True
-        report["incompatible"] = conflicts
-        report["descriptions"] = descriptions
-        if any(removed.values()):
-            report["retired_generated"] = removed
-            report["summary"]["retired_generated"] = {
-                kind: len(rows) for kind, rows in removed.items()
-            }
-        report["summary"]["incompatible"] = {
-            kind: len(ids) for kind, ids in conflicts.items()
-        }
-        report["summary"]["descriptions"] = {
-            "applied": sum(c["applied"] for k in descriptions.values() for c in k),
-            "kept": sum(not c["applied"] for k in descriptions.values() for c in k),
-        }
-        table_ids = recovered_tables | changed | added_tables
-        if table_ids:
-            record_refresh(
-                database_name,
-                started_at,
-                report,
-                semantic_baseline={
-                    "inventory": inventory,
-                    "table_ids": sorted(table_ids),
-                    "live_table_ids": sorted(table_ids & live_tables),
-                    "all_live_table_ids": sorted(live_tables),
-                    "retired_sql": removed["sql_attributes"],
-                    "retired_edge_columns": sorted(
-                        {
-                            edge["column_id"]
-                            for edge in removed["inferred_relationships"]
-                        }
-                    ),
-                    "incompatible": conflicts,
-                },
-            )
-        else:
-            record_refresh(database_name, started_at, report)
-        return report
-
+    publish = partial(
+        _record_report,
+        database_name,
+        started_at,
+        before,
+        after,
+        inventory=inventory,
+        descriptions=descriptions,
+        confirmed_empty=confirmed_empty,
+    )
     try:
         if checkpoint is None:
-            report = publish({}, _empty_retirements(), set())
+            report = publish(found)
         else:
             try:
                 # The queue and the receipt must agree on what can be rebuilt.
                 with write_transaction():
-                    report = publish(
-                        *_complete_key_check(database_name, checkpoint, after)
-                    )
+                    checked = _complete_key_check(database_name, checkpoint, after)
+                    report = publish(found.merged(checked))
             except Exception:
                 logger.exception(
                     "Could not finish catalog reconciliation for %s; will retry",
@@ -547,7 +552,8 @@ def _report_refresh(
                     for job in changed_semantic_tables(checkpoint["baseline"], after)
                 }
                 report = publish(
-                    {}, _empty_retirements(), changed, key_check_pending=True
+                    found.merged(_Reconciliation(table_ids=changed)),
+                    key_check_pending=True,
                 )
     except Exception:  # noqa: BLE001 — the catalog write already committed
         logger.exception("Could not record the refresh report of %s", database_name)
@@ -557,3 +563,63 @@ def _report_refresh(
         database_name,
         json.dumps(report["summary"], sort_keys=True),
     )
+
+
+def _record_report(
+    database_name: str,
+    started_at: datetime,
+    before: dict[str, list[dict]],
+    after: dict[str, list[dict]],
+    found: _Reconciliation,
+    *,
+    inventory: dict[str, Any],
+    descriptions: dict[str, list[dict]],
+    confirmed_empty: bool,
+    key_check_pending: bool = False,
+) -> dict:
+    """Save the report of one refresh, with a rebuild baseline if tables changed."""
+    live_tables = {row["id"] for row in after["tables"]}
+    added_tables = live_tables - {row["id"] for row in before["tables"]}
+    # record_refresh extends the baseline's lists in place.
+    conflicts = {kind: ids.copy() for kind, ids in found.incompatible.items()}
+    removed = found.retired
+    report = diff_snapshots(before, after)
+    if confirmed_empty and not live_tables:
+        report["catalog_empty"] = True
+    if key_check_pending:
+        report["key_check_pending"] = True
+    report["incompatible"] = conflicts
+    report["descriptions"] = descriptions
+    if any(removed.values()):
+        report["retired_generated"] = removed
+        report["summary"]["retired_generated"] = {
+            kind: len(rows) for kind, rows in removed.items()
+        }
+    report["summary"]["incompatible"] = {
+        kind: len(ids) for kind, ids in conflicts.items()
+    }
+    report["summary"]["descriptions"] = {
+        "applied": sum(c["applied"] for k in descriptions.values() for c in k),
+        "kept": sum(not c["applied"] for k in descriptions.values() for c in k),
+    }
+    table_ids = found.table_ids | added_tables
+    if not table_ids:
+        record_refresh(database_name, started_at, report)
+        return report
+    record_refresh(
+        database_name,
+        started_at,
+        report,
+        semantic_baseline={
+            "inventory": inventory,
+            "table_ids": sorted(table_ids),
+            "live_table_ids": sorted(table_ids & live_tables),
+            "all_live_table_ids": sorted(live_tables),
+            "retired_sql": removed["sql_attributes"],
+            "retired_edge_columns": sorted(
+                {edge["column_id"] for edge in removed["inferred_relationships"]}
+            ),
+            "incompatible": conflicts,
+        },
+    )
+    return report

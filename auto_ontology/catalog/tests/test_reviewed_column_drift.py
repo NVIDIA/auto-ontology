@@ -365,6 +365,73 @@ def test_failed_key_check_is_retried_without_another_catalog_change(
     assert "key_check_pending" not in latest["report"]
 
 
+def test_a_persistently_failing_key_check_does_not_block_refreshes(
+    world: ColumnWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    referenced = world.attribute("id")
+    world.certify(referenced)
+    world.alter(
+        "CREATE TABLE returns (id INTEGER PRIMARY KEY, "
+        "order_id INTEGER REFERENCES orders(id))"
+    )
+
+    def unavailable(*args: object, **kwargs: object) -> list[str]:
+        raise RuntimeError("Persistent review failure")
+
+    with monkeypatch.context() as active:
+        active.setattr(ingest, "mark_column_reviews_reading_keys", unavailable)
+        world.ingest()
+        first = key_checkpoint(world.source.database_name)
+        assert first is not None
+        world.alter("ALTER TABLE orders ADD COLUMN note TEXT")
+
+        world.ingest()
+
+    assert (
+        catalog.column_property(world.source.database_name, "orders", "note", "id")
+        is not None
+    )
+    carried = key_checkpoint(world.source.database_name)
+    assert carried is not None and carried["started_at"] == first["started_at"]
+    [failed] = list_refreshes(world.source.database_name, 1)
+    assert failed["report"]["key_check_pending"] is True
+    assert _status(referenced) == "current"
+
+    world.ingest()
+
+    assert _status(referenced) == "incompatible"
+    assert key_checkpoint(world.source.database_name) is None
+
+
+def test_a_recovery_before_an_incomplete_extract_is_still_reported(
+    world: ColumnWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    referenced = world.attribute("id")
+    world.certify(referenced)
+    world.alter(
+        "CREATE TABLE returns (id INTEGER PRIMARY KEY, "
+        "order_id INTEGER REFERENCES orders(id))"
+    )
+
+    def unavailable(*args: object, **kwargs: object) -> list[str]:
+        raise RuntimeError("Transient review failure")
+
+    with monkeypatch.context() as active:
+        active.setattr(ingest, "mark_column_reviews_reading_keys", unavailable)
+        world.ingest()
+    assert key_checkpoint(world.source.database_name) is not None
+
+    with monkeypatch.context() as incomplete:
+        incomplete.setattr(ingest, "populate_tabular_data", lambda *_a, **_k: {})
+        world.ingest()
+
+    assert _status(referenced) == "incompatible"
+    assert key_checkpoint(world.source.database_name) is None
+    [latest] = list_refreshes(world.source.database_name, 1)
+    assert latest["report"]["incompatible"]["column_attributes"] == [referenced]
+    assert "key_check_pending" not in latest["report"]
+
+
 def _describe_columns(
     world: ColumnWorld, monkeypatch: pytest.MonkeyPatch, descriptions: dict[str, str]
 ) -> None:
