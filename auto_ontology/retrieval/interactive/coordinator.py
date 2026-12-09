@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
+from bisect import bisect_left, bisect_right
 from typing import Any, Union
 
 # NOTE: get_agent_response_with_state and AgentRequest are imported lazily
@@ -758,10 +759,11 @@ def _stabilize_submitted_order(
 # are the only defense. Two sharper heuristics try to tell a stated value
 # or removal from a vague reply — a number word only counts in a
 # value-supplying position, and "any <field> is acceptable" only counts
-# when the field is the first content word walking back from a lost
-# threshold's operator — but both are deliberately narrow, so the guard
-# stays conservative: it only fires on a threshold loss the answer gives
-# no sign of asking for.
+# when the field is the first content word walking back from every lost
+# threshold's operator — carrying across a range's first bound when the
+# shape allows (see _field_before_threshold) — but both are deliberately
+# narrow, so the guard stays conservative: it only fires on a threshold
+# loss the answer gives no sign of asking for.
 
 _THRESHOLD_RE = re.compile(
     r"(>=|<=|>|<|=|≥|≤"
@@ -772,9 +774,25 @@ _THRESHOLD_RE = re.compile(
     r")\s*\$?\s*(-?\d[\d,]*(?:\.\d+)?)",
     re.IGNORECASE,
 )
+# The lookbehinds keep the number from starting inside a digit run:
+# without them the engine re-scanned a long run of digits from every
+# digit in it, so a question carrying a long number with no threshold
+# suffix was quadratic. A real threshold number starts after a
+# boundary (space, operator, ...), never mid-run — but it may follow a
+# comma after a word ("mass >10 kg,5 or more"), so the second
+# lookbehind only blocks a comma preceded by a digit or another comma.
 _THRESHOLD_AFTER_RE = re.compile(
-    r"(-?\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?<!\d)(?<![\d,],)(-?\d[\d,]*(?:\.\d+)?)\s*"
     r"(or more|or fewer|or above|or below|or greater|or higher|\+)",
+    re.IGNORECASE,
+)
+# A threshold suffix trailing a bound's number ("5 or fewer", "3 or
+# more"): the bound's range ends after it, so the carried-field check
+# skips it instead of treating "or" as a connective that ends the
+# range ("more than 3 or fewer moons" is one threshold on moons, not
+# a range on one field followed by a new bound).
+_TRAILING_SUFFIX_RE = re.compile(
+    r"\s*(or more|or fewer|or above|or below|or greater|or higher|\+)",
     re.IGNORECASE,
 )
 _THRESHOLD_BETWEEN_RE = re.compile(
@@ -857,9 +875,10 @@ _NUMBER_WORD_VALUE_RE = re.compile(
     re.IGNORECASE,
 )
 # "Any <field> is acceptable" removes the constraint on that field — but
-# only when the field sits just before a lost threshold's operator (see
-# _accepts_any_value), so a name objection ("any name is fine") does not
-# stand the guard down even when the question mentions a name elsewhere.
+# only when the field sits just before every lost threshold's operator
+# (see _accepts_any_value), so a name objection ("any name is fine")
+# does not stand the guard down even when the question mentions a name
+# elsewhere.
 _ANY_VALUE_ACCEPTABLE_RE = re.compile(
     r"\bany\s+(\w+)\s+(?:is\s+)?(?:acceptable|fine|ok|okay)\b",
     re.IGNORECASE,
@@ -888,12 +907,14 @@ _FUNCTION_WORDS = frozenset(
 # Nouns that name the threshold itself, so "any value is fine" counts
 # without the proximity check below.
 _THRESHOLD_NOUNS = frozenset({"value", "cutoff", "threshold", "limit", "filter"})
-# Words skipped when walking back from a threshold operator to its field:
-# function words, modals, and qualifiers that sit between the field and
-# the operator ("whose stored density is greater than 3"). Anything else
-# stops the walk — in particular "with", "whose" and "has", so the entity
-# a question is about ("planets with density > 3") is never mistaken for
-# the field the threshold constrains.
+# Words the walk-back skips in its plain phase: function words,
+# modals, and qualifiers that sit between the field and the operator
+# ("whose stored density is greater than 3"). Anything else stops the
+# walk — in particular "with", "whose" and "has", so the entity a
+# question is about ("planets with density > 3") is never mistaken for
+# the field the threshold constrains. A second bound in a range carries
+# across the first bound's tail instead (see _field_before_threshold),
+# whose own word sets live with it.
 _FIELD_SKIP_WORDS = _FUNCTION_WORDS | {
     "should",
     "must",
@@ -902,19 +923,408 @@ _FIELD_SKIP_WORDS = _FUNCTION_WORDS | {
     "average",
     "of",
 }
+# Connectives that join two bounds of one range ("density greater than
+# 3 and less than 5"): the walk-back carries across one of these to
+# the field both bounds share.
+_TAIL_CONNECTIVES = frozenset({"and", "or", "but", "nor"})
+# Words skipped only while following a second bound after a connective
+# in the carried-field check ("no more than 5", "up to 5"): they are
+# not operator words, so the walk-back itself must not skip them.
+_LOOKAHEAD_SKIP = frozenset({"no", "not", "up", "to"})
+# Operator words the walk-back carries across inside a range's tail
+# ("greater than", "at least", "above", ...). Comparatives ("denser",
+# "higher", ...) and "exceed..." verbs count too — see
+# _is_operator_word.
+_TAIL_OPERATOR_WORDS = frozenset(
+    {
+        "than",
+        "greater",
+        "less",
+        "more",
+        "fewer",
+        "least",
+        "most",
+        "at",
+        "above",
+        "below",
+        "over",
+        "under",
+    }
+)
+# Units the guard knows, mirroring the unit alternatives in
+# _NUMBER_WORD_VALUE_RE — except "row"/"rows": a row count is a
+# plausible field ("more than 3 rows"), so the walk must not swallow
+# it as a unit. A row-count range on another field then fails safe
+# ("size over 10 rows and under 50" keeps the guard up on "Any size
+# is acceptable."). "degree"/"degrees" stay in the set even though a
+# field can be named "degree" too ("nodes with degree above 3 and
+# below 5" then fails safe on "Any degree is acceptable."): a
+# temperature range ("above 3 degrees and below 5") is the far more
+# common phrasing. The walk-back carries across one after a bound's
+# value ("greater than 3 g/cm³ and less than 5"), and the
+# carried-field check skips one after the current bound's number.
+_UNIT_WORDS = frozenset(
+    {
+        "gram",
+        "grams",
+        "kilogram",
+        "kilograms",
+        "milligram",
+        "milligrams",
+        "tonne",
+        "tonnes",
+        "ton",
+        "tons",
+        "metre",
+        "metres",
+        "meter",
+        "meters",
+        "centimetre",
+        "centimetres",
+        "centimeter",
+        "centimeters",
+        "millimetre",
+        "millimetres",
+        "millimeter",
+        "millimeters",
+        "litre",
+        "litres",
+        "liter",
+        "liters",
+        "percent",
+        "degree",
+        "degrees",
+        "dollar",
+        "dollars",
+        "euro",
+        "euros",
+        "pound",
+        "pounds",
+        "g",
+        "kg",
+        "cm",
+        "mm",
+        "m",
+    }
+)
+# The numeric part of a threshold, reused to find where a bound's
+# number ends (so the guard can check what follows it).
+_NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
-def _field_before_threshold(previous_question: str, start: int) -> str | None:
-    """The field a threshold constrains: the first content word walking
-    back from *start* (a threshold operator's offset), skipping only
-    function words, modals and qualifiers. None when no content word
-    precedes the operator."""
-    words = re.findall(r"\w+", previous_question[:start])
-    for word in reversed(words):
-        if word.lower() in _FIELD_SKIP_WORDS:
+def _looks_like_unit(word: str) -> bool:
+    """True when *word* (already lowercased) is a known unit, allowing
+    a superscript or digit suffix ("cm³", "m2")."""
+    return word in _UNIT_WORDS or word.rstrip("²³0123456789") in _UNIT_WORDS
+
+
+def _is_operator_word(word: str) -> bool:
+    """True when *word* (already lowercased) is part of a comparison
+    phrasing: a tail operator word, an "exceed..." verb, or a known
+    comparative ("denser", "higher", "lower", ...)."""
+    return (
+        word in _TAIL_OPERATOR_WORDS
+        or word.startswith("exceed")
+        or word in _GREATER_COMPARATIVES
+        or word in _LESSER_COMPARATIVES
+    )
+
+
+def _starts_at_number(question: str, start: int) -> bool:
+    """True when the threshold at *start* is a trailing one ("5 or
+    more", "5+"): its number starts at the offset, so its field, if
+    any, follows the number rather than preceding the operator."""
+    if start >= len(question):
+        return False
+    ch = question[start]
+    if ch.isdigit():
+        return True
+    return ch == "-" and start + 1 < len(question) and question[start + 1].isdigit()
+
+
+def _skip_second_bound(
+    question: str,
+    tokens: list[tuple[str, int, int]],
+    first: int,
+) -> int | None:
+    """Skip one bound starting at token *first* (an operator word, a
+    number, or a "no"/"not"/"up"/"to" before one): its operator words,
+    its number (a "$" may precede it, as in "less than $5"), and a
+    trailing threshold suffix ("or fewer"), but not its units — the
+    caller keeps scanning and finds the bound's field after them.
+    Returns the offset just after the bound, or None when the bound
+    does not scan, so the caller treats the connective/separator as
+    ending the carried-field check."""
+    j = first
+    while j < len(tokens) and (
+        _is_operator_word(tokens[j][0].lower())
+        or tokens[j][0].lower() in _LOOKAHEAD_SKIP
+    ):
+        j += 1
+    anchor = tokens[j - 1][2] if j > first else tokens[first][1]
+    num = _NUMBER_RE.search(question, anchor)
+    if num is None or question[anchor : num.start()].strip(" $") != "":
+        return None
+    end = num.end()
+    suffix = _TRAILING_SUFFIX_RE.match(question, end)
+    if suffix is not None:
+        end = suffix.end()
+    return end
+
+
+def _carried_field_allowed(
+    question: str,
+    tokens: list[tuple[str, int, int]],
+    token_starts: list[int],
+    start: int,
+) -> bool:
+    """Decide whether a threshold whose field the walk-back carried
+    across a range keeps a carried field ("density greater than 3 and
+    less than 5" keeps "density"), or whether the next field belongs
+    to a second, separate threshold, in which case no field is
+    carried and the guard must not release the threshold.
+
+    The scan after the number, which is a "between" span when one
+    starts there:
+
+    - A unit follows the number ("density above 3 g/cm³ and below 5")
+      — skipped. A paren after a range does not terminate the bound
+      ("density above 3 and below 5 (inclusive)"), so an aside after
+      the number, like "(inclusive)" or "in the catalog", ends the
+      check fail-safe: the field after it is taken as the bound's
+      field.
+    - One connective or clause separator (";", ".", or a comma with
+      a space before it) after the number — a second bound follows
+      when the next token, or the token after that connective, is an
+      operator word, a number, or a "no"/"not"/"up"/"to" before one
+      ("more than 3; fewer than 5 moons", "more than 3. Less than 5
+      moons", "more than 3 but no more than 5 moons"). A comma right
+      after the number never reaches this branch: the number match
+      swallows it, so the next word is read as a content word and
+      the check fires ("more than 3, but fewer than 5 moons" still
+      fires, through the connective peek after the swallowed comma).
+      Only one extra bound is ever followed, so a chain of three
+      bounds can still misattribute the third ("more than 3 and
+      fewer than 5 and fewer than 7 moons" reads the third bound as
+      the field; a "between" range counts as the bound, so "between
+      3 and 5, but fewer than 7 moons" can hand both between bounds
+      the earlier field).
+    - A separator not followed by a bound ("density greater than 3;
+      ordered by name") ends the check with the field carried. A
+      range followed by a separate count clause fails safe instead
+      ("less than 5; at least 2 moons", "less than 5. 10 or more
+      moons."): the count reads as a second bound, so the guard
+      stays up.
+    - A content word ends the check: the threshold is carried across
+      the range, so the field after the number is its field ("less
+      than 5 moons" carries "moons" as the field of the following
+      threshold)."""
+    between = _THRESHOLD_BETWEEN_RE.match(question, start)
+    if between is not None:
+        end = between.end()
+        used_lookahead = True
+    else:
+        match = _NUMBER_RE.search(question, start)
+        if match is None:
+            return False
+        end = match.end()
+        used_lookahead = False
+    suffix = _TRAILING_SUFFIX_RE.match(question, end)
+    if suffix is not None:
+        end = suffix.end()
+    index = bisect_left(token_starts, end)
+    while True:
+        # A token straddling end ("5moons", "5kg") contributes its part
+        # after the number: a unit is skipped, anything else ends the
+        # bound's field here.
+        if index > 0:
+            word, word_start, word_end = tokens[index - 1]
+            if word_end > end:
+                if _looks_like_unit(word[end - word_start :].lower()):
+                    end = word_end
+                    index = bisect_left(token_starts, end)
+                else:
+                    return False
+        if index >= len(tokens):
+            return True
+        word, word_start, word_end = tokens[index]
+        gap_has_separator = any(
+            ch in _CLAUSE_SEPARATORS and ch not in "()"
+            for ch in question[end:word_start]
+        )
+        lowered = word.lower()
+        if lowered in _TAIL_CONNECTIVES or gap_has_separator:
+            if used_lookahead:
+                return True
+            # A second bound follows when this token — or the token
+            # after this connective — starts one: an operator word, a
+            # number, or a "no"/"not"/"up"/"to" before one.
+            first = index + 1 if lowered in _TAIL_CONNECTIVES else index
+            if first < len(tokens):
+                first_word = tokens[first][0].lower()
+                if (
+                    _is_operator_word(first_word)
+                    or tokens[first][0].isdigit()
+                    or first_word in _LOOKAHEAD_SKIP
+                ):
+                    used_lookahead = True
+                    skipped = _skip_second_bound(question, tokens, first)
+                    if skipped is None:
+                        return True
+                    end = skipped
+                    index = bisect_left(token_starts, end)
+                    continue
+            return True
+        if _looks_like_unit(lowered):
+            end = word_end
+            index += 1
             continue
-        return word.lower()
+        return False
+
+
+def _field_before_threshold(
+    question: str,
+    tokens: list[tuple[str, int, int]],
+    token_starts: list[int],
+    start: int,
+) -> str | None:
+    """The field one threshold operator at *start* constrains: the
+    first content word walking back from the offset, skipping only
+    plain skip words (_FIELD_SKIP_WORDS); None when no content word
+    precedes the operator — so "planets with density > 3" gives
+    "density", and the entity a question is about ("planets with
+    ...") is never mistaken for the field the threshold constrains.
+
+    A second bound in a range carries across the first bound's tail:
+    walking back from "less" in "density greater than 3 and less than
+    5", the walk crosses one connective, the first bound's units and
+    value, and its operator words, then the shared field — so both
+    bounds give "density". The carry is shape-bound, so the walk stays
+    short however many bounds chain together: a second connective, or
+    a unit or digit after the operator words, breaks the shape and the
+    field is unknown (None); the value phase takes one number only
+    (further digit tokens must join it with "," or "." — "1,000",
+    "3.5") and at most two unit tokens, so a comma-chained run
+    ("> 1, > 2, ...") cannot stretch the walk either. A comma joins
+    bounds the same way "and" does ("greater than 3, less than 5")
+    while a period or semicolon does not: the walk then stops at the
+    first bound's value, which no answer names, so the guard fails
+    safe. A carried field is only trusted when the current bound's
+    number is not followed by its own field word (see
+    _carried_field_allowed): in "mass over 10 and more than 3 moons"
+    the carry reaches "mass", but "moons" follows the number, so the
+    field is None and only a threshold noun releases that threshold.
+    A trailing threshold ("5 or more", "5+") never carries: its field,
+    if any, follows the number, so the walk stops at the first token
+    that is not a plain skip word.
+    """
+    index = bisect_right(token_starts, start - 1) - 1
+    if index < 0:
+        return None
+    trailing = _starts_at_number(question, start)
+    # Walk phases: "plain" until a connective (or comma-joined digit)
+    # opens the tail, then "value" for the previous bound's units and
+    # number, then "operator" for its operator words, then the field.
+    phase = "plain"
+    # The one number the value phase may take, and where its rightmost
+    # digit token starts — a further digit token only joins it when the
+    # gap is exactly "," or "." (one numeral split by \w+, "1,000").
+    number_taken = False
+    last_digit_start = -1
+    units_seen = 0
+    first = True
+    while index >= 0:
+        raw, word_start, word_end = tokens[index]
+        if first and word_end > start:
+            raw = raw[: start - word_start]
+        first = False
+        word = raw.lower()
+        if not word or word in _FIELD_SKIP_WORDS:
+            index -= 1
+            continue
+        if phase == "plain":
+            if trailing:
+                return word
+            if word in _TAIL_CONNECTIVES:
+                phase = "value"
+                index -= 1
+                continue
+            if (
+                word.isdigit()
+                and re.fullmatch(r"[\s,]*", question[word_end:start])
+                and "," in question[word_end:start]
+            ):
+                phase = "value"
+                number_taken = True
+                last_digit_start = word_start
+                index -= 1
+                continue
+            return word
+        if phase == "value":
+            if _looks_like_unit(word):
+                units_seen += 1
+                if units_seen > 2:
+                    return None
+                index -= 1
+                continue
+            if word.isdigit():
+                if number_taken and question[word_end:last_digit_start] not in (
+                    ",",
+                    ".",
+                ):
+                    return None
+                number_taken = True
+                last_digit_start = word_start
+                index -= 1
+                continue
+            if _is_operator_word(word):
+                phase = "operator"
+                index -= 1
+                continue
+            if word in _TAIL_CONNECTIVES:
+                return None
+            return (
+                word
+                if _carried_field_allowed(question, tokens, token_starts, start)
+                else None
+            )
+        # phase == "operator"
+        if _is_operator_word(word):
+            index -= 1
+            continue
+        if word in _TAIL_CONNECTIVES or _looks_like_unit(word) or word.isdigit():
+            return None
+        return (
+            word
+            if _carried_field_allowed(question, tokens, token_starts, start)
+            else None
+        )
     return None
+
+
+def _fields_before_thresholds(
+    previous_question: str, starts: list[int]
+) -> list[str | None]:
+    """The field each threshold operator at *starts* constrains (see
+    _field_before_threshold for the walk, including the range
+    carry-through).
+
+    One tokenization serves every offset: the old per-offset helper
+    re-tokenized the whole question before each operator, so an answer
+    naming no field cost a full scan per lost threshold. A token
+    straddling an offset (a number glued to preceding letters, "abc123
+    or more") contributes only the part before it, so the walk sees
+    exactly the words a per-offset scan of the prefix would see.
+    """
+    tokens = [
+        (match.group(0), match.start(), match.end())
+        for match in re.finditer(r"\w+", previous_question)
+    ]
+    token_starts = [start for _, start, _ in tokens]
+    return [
+        _field_before_threshold(previous_question, tokens, token_starts, start)
+        for start in starts
+    ]
 
 
 _GREATER_COMPARATIVES = frozenset(
@@ -1135,24 +1545,43 @@ def _accepts_any_value(
     """True when *answer* says any value of a field is acceptable.
 
     "Any density is acceptable" removes the constraint on density, but
-    only when the named field is the first content word walking back
-    from a *lost* threshold's operator in *previous_question* — so "any
-    name is fine" does not stand the guard down even when the question
-    mentions a name elsewhere ("List the name of planets with density
-    > 3"). A threshold noun ("value", "cutoff", ...) names the
-    threshold itself, so it counts without the walk-back; a function
-    word ("is", "one", ...) never counts, so "Any is fine." does not
-    stand the guard down. A negated phrase ("I am not saying any
-    density is acceptable") is not permission: the negation in the
-    three words before the phrase keeps the guard up for that phrase —
-    but it does not end the check, because a later phrase can retract
-    it ("I did not say any density is acceptable earlier; any density
-    is acceptable now."). An answer whose only phrase is negated still
-    grants nothing. One negation can also govern a whole list of
-    phrases joined by pure connectives ("...any density is
+    only for the thresholds that field constrains: every lost
+    threshold needs its own permission, so naming density does not
+    cover a distinct lost mass cutoff. A threshold noun ("value",
+    "cutoff", ...) names the threshold itself, so it covers every lost
+    threshold without the walk-back; a function word ("is", "one",
+    ...) never counts, so "Any is fine." does not stand the guard down.
+    A two-bound range on one field needs one permission, not two: the
+    walk carries across the first bound's tail to the shared field (see
+    _field_before_threshold), and a carried field only counts when the
+    bound's own number is not followed by its own field word ("more
+    than 3 moons" keeps the guard up for that threshold).
+    An unrelated phrase ("any name is fine") does not end the scan
+    either: the check keeps looking, and only returns False after all
+    matches fail — so "Any name is fine; any density is acceptable."
+    still removes the density cutoff. A negated phrase ("I am not
+    saying any density is acceptable") is not permission: the negation
+    in the three words before the phrase keeps the guard up for that
+    phrase — but it does not end the check, because a later phrase can
+    retract it ("I did not say any density is acceptable earlier; any
+    density is acceptable now."). An answer whose only phrase is
+    negated still grants nothing. One negation can also govern a whole
+    list of phrases joined by pure connectives ("...any density is
     acceptable, or any value is fine"): it carries forward across such
-    a gap (see _CONNECTIVE_GAP_RE for where the line is drawn).
+    a gap (see _CONNECTIVE_GAP_RE for where the line is drawn). A lost
+    threshold whose field cannot be determined (its operator opens the
+    question, so no content word precedes it) is covered by no named
+    field — only a threshold noun releases it — so the guard fails safe
+    there.
+
+    The fields the lost thresholds constrain are computed once, from a
+    single tokenization of *previous_question* (see
+    _fields_before_thresholds), and only when the answer named at least
+    one field — most answers name none, so the scan is skipped.
     """
+    if not lost:
+        return False
+    covered: set[str] = set()
     negated_chain = False
     previous_end = 0
     for match in _ANY_VALUE_ACCEPTABLE_RE.finditer(answer):
@@ -1166,16 +1595,24 @@ def _accepts_any_value(
             continue
         noun = match.group(1).lower()
         if noun in _FUNCTION_WORDS:
-            return False
+            continue
         if noun in _THRESHOLD_NOUNS:
             return True
-        for op, value, start in _threshold_spans(previous_question):
-            if (op, value) not in lost:
-                continue
-            if _field_before_threshold(previous_question, start) == noun:
-                return True
+        covered.add(noun)
+    if not covered:
         return False
-    return False
+    spans = _threshold_spans(previous_question)
+    fields_by_pair: dict[tuple[str, float], set[str | None]] = {}
+    for (op, value, _), field in zip(
+        spans,
+        _fields_before_thresholds(previous_question, [start for _, _, start in spans]),
+    ):
+        if (op, value) in lost:
+            fields_by_pair.setdefault((op, value), set()).add(field)
+    # Every lost pair has at least one span (lost comes from these same
+    # spans), so fields_by_pair is non-empty here and all() cannot pass
+    # vacuously.
+    return all(fields <= covered for fields in fields_by_pair.values())
 
 
 def _merge_dropped_confirmed_threshold(

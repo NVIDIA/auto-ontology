@@ -12,10 +12,12 @@ from auto_ontology.retrieval.interactive.coordinator import (
     _accepts_any_value,
     _apply_debug_seed,
     _apply_follow_up_seed,
+    _fields_before_thresholds,
     _format_user_clarifications,
     _merge_dropped_confirmed_threshold,
     _numeric_thresholds,
     _run_sql_generation,
+    _threshold_spans,
     apply_user_answer,
     create_session,
     step,
@@ -336,6 +338,47 @@ def test_merge_guard_repeated_negated_candidates_stay_fast() -> None:
     assert time.perf_counter() - start < 2.0
 
 
+def test_merge_guard_many_lost_thresholds_stay_fast() -> None:
+    """Regression (CodeRabbit #996): the field walk-back used to
+    re-tokenize the whole question before every lost threshold, so an
+    answer naming no field cost a full scan per threshold — seconds
+    once a long question dropped hundreds of them. The fields are now
+    computed from a single tokenization; the answer still names no
+    field, so the guard still fires."""
+    question = (
+        "List things "
+        + "filler text " * 12000
+        + "where "
+        + ", ".join(f"field{i} greater than {i}" for i in range(600))
+        + "."
+    )
+    start = time.perf_counter()
+    assert _merge_dropped_confirmed_threshold(
+        question, "List things.", "Any name is fine."
+    )
+    assert time.perf_counter() - start < 2.0
+    # Chained bounds ("density > 1 and > 2 and ...") must stay fast
+    # too: the range carry is shape-bound to one connective and one
+    # previous bound, so no walk crosses the whole chain — and the
+    # chain's elliptical bounds have no attributable field, so the
+    # guard still fires fail-safe.
+    chained = "density " + " and ".join(f"> {i}" for i in range(1, 4001)) + "."
+    start = time.perf_counter()
+    assert _merge_dropped_confirmed_threshold(
+        chained, "List things.", "Any density is acceptable."
+    )
+    assert time.perf_counter() - start < 2.0
+    # The same chain joined by commas ("density > 1, > 2, ..."): symbol
+    # operators are not word tokens, so the value phase must take one
+    # number only — otherwise each walk crosses the whole digit run.
+    comma_chained = "density " + ", ".join(f"> {i}" for i in range(1, 4001)) + "."
+    start = time.perf_counter()
+    assert _merge_dropped_confirmed_threshold(
+        comma_chained, "List things.", "Any density is acceptable."
+    )
+    assert time.perf_counter() - start < 2.0
+
+
 def test_merge_guard_accepts_affirmative_replies_after_clause_punctuation() -> None:
     """A negation in an earlier clause does not negate the phrase that
     follows it: "I don't care, any density is fine." grants the
@@ -590,6 +633,274 @@ def test_merge_guard_keeps_previous_question_for_any_name_when_question_names_it
     )
 
 
+def test_merge_guard_accepts_valid_removal_after_unrelated_phrase() -> None:
+    """Regression (CodeRabbit #996): the any-value scan must not stop
+    at the first phrase that names no lost threshold — "Any name is
+    fine; any density is acceptable." still removes the density cutoff,
+    and a function-word phrase ("Any is fine.") before it does not stop
+    the scan either. The paired control — "Any name is fine." on its
+    own — still fires, as the test above pins."""
+    for answer in (
+        "Any name is fine; any density is acceptable.",
+        "Any is fine; any density is acceptable.",
+    ):
+        sess = _answer_with_stubbed_merge(_DROPPED_MERGE, answer)
+        assert sess.working_question == _DROPPED_MERGE, answer
+
+
+_TWO_THRESHOLD_QUESTION = (
+    "List planets with density greater than 3 g/cm³ and mass greater "
+    "than 10 kg, excluding planets with missing density."
+)
+_TWO_THRESHOLD_DROPPED = "List planets."
+
+
+def test_merge_guard_requires_permission_for_each_lost_threshold() -> None:
+    """Regression (CodeRabbit #996): permission to retract one field's
+    threshold covers only that field — "Any density is acceptable."
+    does not stand the guard down when the merge also drops a confirmed
+    mass cutoff, and the same holds naming mass alone. Naming both
+    fields, or the threshold itself ("Any value is fine."), still
+    accepts the merge."""
+    assert _merge_dropped_confirmed_threshold(
+        _TWO_THRESHOLD_QUESTION,
+        _TWO_THRESHOLD_DROPPED,
+        "Any density is acceptable.",
+    )
+    assert _merge_dropped_confirmed_threshold(
+        _TWO_THRESHOLD_QUESTION,
+        _TWO_THRESHOLD_DROPPED,
+        "Any mass is acceptable.",
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        _TWO_THRESHOLD_QUESTION,
+        _TWO_THRESHOLD_DROPPED,
+        "Any density is acceptable; any mass is acceptable.",
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        _TWO_THRESHOLD_QUESTION,
+        _TWO_THRESHOLD_DROPPED,
+        "Any value is fine.",
+    )
+
+
+def test_merge_guard_accepts_two_bound_range_after_any_value_removal() -> None:
+    """Regression (Opus review of the #996 fix): a two-bound range on
+    one field is one permission, not two — the second bound's operator
+    is preceded by the first bound's tail ("and 3", "and at most"),
+    so the field walk-back must carry through connectives, the first
+    bound's value, and its operator words to the shared field.
+    Naming a different field still fires."""
+    for previous, answer, other in (
+        (
+            "List planets with density greater than 3 and less than 5 g/cm³.",
+            "Any density is acceptable.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "List planets with density > 3 and < 5 g/cm³.",
+            "Any density is acceptable.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "List planets with density at least 3 and at most 5 g/cm³.",
+            "Any density is acceptable.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "List planets with density above 3 but below 5 g/cm³.",
+            "Any density is acceptable.",
+            "Any mass is acceptable.",
+        ),
+        # A unit after the first bound is part of its tail, not the
+        # field: the carry must skip it on the way to the shared field.
+        (
+            "List planets with density greater than 3 g/cm³ and less than 5 g/cm³.",
+            "Any density is acceptable.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "List planets with mass over 10 kg and under 50 kg.",
+            "Any mass is acceptable.",
+            "Any density is acceptable.",
+        ),
+    ):
+        assert not _merge_dropped_confirmed_threshold(
+            previous, "List planets.", answer
+        ), previous
+        assert _merge_dropped_confirmed_threshold(previous, "List planets.", other), (
+            previous
+        )
+
+
+def test_merge_guard_field_less_threshold_needs_threshold_noun() -> None:
+    """Pinned boundary (Opus review of the #996 fix): a lost threshold
+    whose operator opens the question has no field word before it, so
+    no named field covers it — the guard fails safe and only a
+    threshold noun ("Any value is fine.") releases it."""
+    previous = "Greater than 3 g/cm³ is the density cutoff."
+    assert _merge_dropped_confirmed_threshold(
+        previous, "List the planets.", "Any density is acceptable."
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        previous, "List the planets.", "Any value is fine."
+    )
+
+
+def test_merge_guard_mixed_negation_after_affirmative_phrase() -> None:
+    """Regression (Opus review of the #996 fix): an affirmative phrase
+    for one field does not cover a second field whose phrase is
+    negated — "Any density is acceptable, but I am not saying any mass
+    is fine." leaves the mass cutoff unexplained, so the guard fires."""
+    assert _merge_dropped_confirmed_threshold(
+        _TWO_THRESHOLD_QUESTION,
+        _TWO_THRESHOLD_DROPPED,
+        "Any density is acceptable, but I am not saying any mass is fine.",
+    )
+
+
+def test_merge_guard_following_field_threshold_stays_guarded() -> None:
+    """Regression (Opus review of the #996 fix): the range carry must
+    not hand a threshold the previous bound's field when the threshold
+    has a field of its own after its number — "more than 3 moons"
+    constrains moons, not mass or density, however the earlier bound
+    reads. A trailing threshold ("5 or more moons") is the same: its
+    field follows the number, so naming the earlier field must still
+    fire the guard."""
+    for previous, answer in (
+        (
+            "List planets with mass over 10 and more than 3 moons.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "List planets with density greater than 3 and 5 or more moons.",
+            "Any density is acceptable.",
+        ),
+        (
+            "List planets with density above 3 or 5+ moons.",
+            "Any density is acceptable.",
+        ),
+        (
+            "Density above 3. 5 or more moons.",
+            "Any density is acceptable.",
+        ),
+        # A "between" range after another bound: its own field follows
+        # the range's second number, so the earlier field must not
+        # cover it.
+        (
+            "List planets with mass over 10 and between 3 and 5 moons.",
+            "Any mass is acceptable.",
+        ),
+        # A second bound after a connective: its field follows its own
+        # number, so the earlier field must not cover the first bound
+        # either — even when the merge keeps the second bound.
+        (
+            "mass over 10 and more than 3 and fewer than 5 moons.",
+            "Any mass is acceptable.",
+        ),
+        # A row count is a field, not a unit: naming the earlier field
+        # must not release it.
+        (
+            "tables with size over 10 and more than 3 rows",
+            "Any size is acceptable.",
+        ),
+        # A clause separator after the first bound's number does not
+        # end the check either: the second bound after it still has
+        # its own field, so the earlier field must not cover the
+        # first bound.
+        (
+            "mass over 10 and more than 3 , but fewer than 5 moons.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "mass over 10 and more than 3; but fewer than 5 moons.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "mass over 10 and more than 3. Less than 5 moons.",
+            "Any mass is acceptable.",
+        ),
+        # "no"/"not" before the second bound's operator: the second
+        # bound still follows, so its field still belongs to it.
+        (
+            "mass over 10 and more than 3 but no more than 5 moons.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "mass over 10 and more than 3 and not more than 5 moons.",
+            "Any mass is acceptable.",
+        ),
+        # A "$" before the second bound's number, and a trailing
+        # suffix ("5 or fewer"): both still follow the second bound
+        # to its field.
+        (
+            "mass over $10 and more than $3 and less than $5 moons.",
+            "Any mass is acceptable.",
+        ),
+        (
+            "mass over 10 and more than 3 and 5 or fewer moons.",
+            "Any mass is acceptable.",
+        ),
+    ):
+        assert _merge_dropped_confirmed_threshold(previous, "List planets.", answer), (
+            previous
+        )
+    # The second-bound row above, with the merge keeping the second
+    # bound: only the first bound and the mass cutoff are lost, and the
+    # first bound's field is still not mass.
+    assert _merge_dropped_confirmed_threshold(
+        "mass over 10 and more than 3 and fewer than 5 moons",
+        "List planets with fewer than 5 moons.",
+        "Any mass is acceptable.",
+    )
+    # Same, with a comma before the second bound (Opus review of the
+    # #996 fix): the number regex swallows the comma, so the gap after
+    # "3" is a plain space and the connective peek already followed
+    # the second bound — pin that it stays guarded.
+    assert _merge_dropped_confirmed_threshold(
+        "mass over 10 and more than 3, but fewer than 5 moons",
+        "List planets with fewer than 5 moons.",
+        "Any mass is acceptable.",
+    )
+    # Same, with a space before the comma: the separator peek must
+    # follow the second bound to its field.
+    assert _merge_dropped_confirmed_threshold(
+        "mass over 10 and more than 3 , but fewer than 5 moons",
+        "List planets with fewer than 5 moons.",
+        "Any mass is acceptable.",
+    )
+    # Same, for the "$" and "5 or fewer" second bounds.
+    assert _merge_dropped_confirmed_threshold(
+        "mass over $10 and more than $3 and less than $5 moons",
+        "List planets with less than $5 moons.",
+        "Any mass is acceptable.",
+    )
+    assert _merge_dropped_confirmed_threshold(
+        "mass over 10 and more than 3 and 5 or fewer moons",
+        "List planets with 5 or fewer moons.",
+        "Any mass is acceptable.",
+    )
+
+
+def test_merge_guard_degree_field_is_a_known_limit() -> None:
+    """Pinned boundary (Opus review of the #996 fix): "degree" is kept
+    as a unit because temperature ranges ("above 3 degrees and below
+    5") are far more common than a field literally named "degree" — so
+    a degree range still fails safe on "Any degree is acceptable."
+    rather than standing the guard down."""
+    assert _merge_dropped_confirmed_threshold(
+        "nodes with degree above 3 and below 5",
+        "List nodes.",
+        "Any degree is acceptable.",
+    )
+
+
+def test_accepts_any_value_needs_a_lost_threshold() -> None:
+    """With nothing lost there is nothing to permit: a named field
+    does not stand the guard down on an empty lost set."""
+    assert not _accepts_any_value("Any density is acceptable.", "List planets.", set())
+
+
 def test_merge_guard_accepts_between_reworded_as_at_least_at_most() -> None:
     """A merge that rewords "between 3 and 5" as "at least 3 and at most
     5" keeps both bounds, so the guard does not report a lost threshold."""
@@ -630,6 +941,62 @@ def test_numeric_thresholds_pairs_operator_with_value() -> None:
     assert _numeric_thresholds(
         "density at least 3 and at most 5 g/cm³"
     ) == _numeric_thresholds("density between 3 and 5 g/cm³")
+
+
+def test_fields_before_thresholds_walk_back() -> None:
+    """Pins _fields_before_thresholds, the single-tokenization walk-back
+    behind the any-value check: both bounds of a range share the field,
+    a token glued to its number contributes only the part before the
+    offset, an operator at the start of the question has no field, and
+    "between" yields the same field for both bounds."""
+    question = "List planets with density greater than 3 and less than 5 g/cm³."
+    spans = _threshold_spans(question)
+    assert _fields_before_thresholds(question, [s for _, _, s in spans]) == [
+        "density",
+        "density",
+    ]
+    question = "abc123 or more"
+    spans = _threshold_spans(question)
+    assert _fields_before_thresholds(question, [s for _, _, s in spans]) == ["abc"]
+    question = "> 3 is the cutoff"
+    spans = _threshold_spans(question)
+    assert _fields_before_thresholds(question, [s for _, _, s in spans]) == [None]
+    question = "density between 3 and 5 g/cm³"
+    spans = _threshold_spans(question)
+    assert _fields_before_thresholds(question, [s for _, _, s in spans]) == [
+        "density",
+        "density",
+    ]
+    # A "between" range after another bound: the first bound keeps
+    # its field, but the range's own field follows its second number,
+    # so both between bounds are unknown.
+    question = "mass over 10 and between 3 and 5 moons"
+    spans = _threshold_spans(question)
+    assert _fields_before_thresholds(question, [s for _, _, s in spans]) == [
+        "mass",
+        None,
+        None,
+    ]
+
+
+def test_threshold_spans_long_digit_run_stays_fast() -> None:
+    """Regression (CodeRabbit #996): the trailing-threshold matcher
+    re-scanned a digit run from every digit inside it, so a long run
+    of digits with no threshold suffix was quadratic — tens of seconds
+    at 20k digits. The number match now cannot start inside a digit
+    run, so the scan stays linear and finds no threshold."""
+    start = time.perf_counter()
+    assert _threshold_spans("density " + "1" * 20000 + " g/cm³") == []
+    assert time.perf_counter() - start < 2.0
+    start = time.perf_counter()
+    assert _threshold_spans("density " + "1," * 8000 + "1 g/cm³") == []
+    assert time.perf_counter() - start < 2.0
+    # Positive controls: the lookbehind must not stop real trailing
+    # thresholds from being found — grouped and negative numbers, and a
+    # number directly after a comma that follows a word.
+    assert _numeric_thresholds("mass of 1,000 or more") == {(">=", 1000.0)}
+    assert _numeric_thresholds("density -3 or more") == {(">=", -3.0)}
+    assert (">=", 5.0) in _numeric_thresholds("mass >10 kg,5 or more moons")
 
 
 # ── Predicate preservation, piece by piece ───────────────────────────────
