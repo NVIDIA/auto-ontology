@@ -758,6 +758,7 @@ const ownerOption = (owner: Owner): ComposerOwnerOption => ({
 	name: owner.name,
 	kind: owner.kind,
 	color: owner.color,
+	image: owner.image,
 });
 
 /**

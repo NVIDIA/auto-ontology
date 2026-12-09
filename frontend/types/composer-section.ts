@@ -174,6 +174,7 @@ export type ComposerOwnerOption = {
 	name: string;
 	kind: 'user' | 'group';
 	color: string | null;
+	image?: string | null;
 };
 
 export type ComposerOwnerSection = {
