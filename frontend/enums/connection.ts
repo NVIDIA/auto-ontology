@@ -338,7 +338,14 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			key: 'host',
 			label: 'SQL Endpoint',
 			placeholder: '<workspace>.datawarehouse.fabric.microsoft.com',
-			hint: 'The SQL connection string from the warehouse or lakehouse settings. Connects on port 1433 with TLS.',
+			hint: 'The SQL connection string from the warehouse or lakehouse settings. Uses TLS.',
+		},
+		{
+			key: 'port',
+			label: 'Port',
+			placeholder: '1433',
+			optional: true,
+			hint: 'Leave empty to use the port in the SQL endpoint, or 1433 if none is specified.',
 		},
 		{
 			key: 'user',

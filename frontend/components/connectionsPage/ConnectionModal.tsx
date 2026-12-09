@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { connectionsApi } from '@/api/connections';
 import { ModalWithSteps, type StepperFooterAction } from '@/common/modal';
 import { ConnectionConnectStep } from '@/components/connectionsPage/steps/ConnectionConnectStep';
@@ -48,6 +48,7 @@ const defaultFieldValues = (type: ConnectionType): FieldValues =>
 /** The form stores every value as a string; a checkbox is 'true'/''. */
 const toFieldValue = (raw: unknown): string => {
 	if (typeof raw === 'boolean') return raw ? 'true' : '';
+	if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
 	if (Array.isArray(raw)) {
 		return raw.filter((value): value is string => typeof value === 'string').join('\n');
 	}
@@ -107,6 +108,7 @@ export const ConnectionModal = ({
 
 	const [loading, setLoading] = useState(false);
 	const [testingConnection, setTestingConnection] = useState(false);
+	const testRevisionRef = useRef(0);
 	const [isConnectionTested, setIsConnectionTested] = useState(false);
 	const [testSuccessMessage, setTestSuccessMessage] = useState<string | null>(null);
 	const [activeStep, setActiveStep] = useState(0);
@@ -156,8 +158,15 @@ export const ConnectionModal = ({
 	}, [connection]);
 
 	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(
-		() => (editing ? new Set<ConnectionFieldKey>(['database']) : new Set()),
-		[editing],
+		() =>
+			editing
+				? new Set<ConnectionFieldKey>(
+						connectionType === ConnectionType.FABRIC
+							? ['database', 'host', 'port']
+							: ['database'],
+					)
+				: new Set(),
+		[editing, connectionType],
 	);
 
 	const supportsSchemaSelection = SCHEMA_SELECTION_TYPES.has(connectionType);
@@ -248,6 +257,7 @@ export const ConnectionModal = ({
 	}, [initialSchemas]);
 
 	const handleSelectType = (type: ConnectionType): void => {
+		testRevisionRef.current += 1;
 		setConnectionType(type);
 		setValues(defaultFieldValues(type));
 		setAlert(null);
@@ -258,6 +268,7 @@ export const ConnectionModal = ({
 	};
 
 	const handleFieldChange = (key: ConnectionFieldKey, value: string): void => {
+		testRevisionRef.current += 1;
 		setValues((prev) => ({ ...prev, [key]: value }));
 		setIsConnectionTested(false);
 		setTestSuccessMessage(null);
@@ -267,6 +278,7 @@ export const ConnectionModal = ({
 	};
 
 	const handleTestConnection = useCallback(async (): Promise<void> => {
+		const testRevision = testRevisionRef.current;
 		setTestingConnection(true);
 		setAlert(null);
 		setTestSuccessMessage(null);
@@ -276,6 +288,7 @@ export const ConnectionModal = ({
 			connection?.database_name,
 		);
 		setTestingConnection(false);
+		if (testRevision !== testRevisionRef.current) return;
 
 		if ('error' in res && res.error) {
 			setIsConnectionTested(false);
