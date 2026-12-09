@@ -697,6 +697,43 @@ def test_delayed_connection_reset_preserves_a_reused_file(world) -> None:
     )
 
 
+@pytest.mark.parametrize("reuse_name", [True, False], ids=["save", "worker"])
+def test_pending_removal_waits_for_transcript_before_cleanup(world, reuse_name) -> None:
+    from auto_ontology.dal import conversation_uploads, reset
+    from auto_ontology.dal.scope_lock import share_scope
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+
+    name = world.prefix
+    settings = {"type": "sqlite", "database": name, "file_path": "replacement.sqlite"}
+
+    def cleanup():
+        if reuse_name:
+            conn.insert_connection(database_name=name, connection=json.dumps(settings))
+        else:
+            reset.reset_connection_data(name, only_if_detached=True)
+
+    with share_scope(name):
+        old = conversation_uploads.start_upload(
+            database_name=name,
+            conversation_id="before-removal",
+            file_name="example.json",
+            size_bytes=42,
+            uploaded_by=None,
+            replace=False,
+        ).upload
+        conn.clear_connection(database_name=name)
+        with pytest.raises(ConnectionWorkBusy, match="transcript"):
+            cleanup()
+        assert conn.connection_removal_state(name) == "detached"
+        assert conversation_uploads.finish_ingest(old, turns=1) is not None
+
+    cleanup()
+    assert conversation_uploads.get_upload(old["id"]) is None
+    assert conn.connection_removal_state(name) == (
+        "present" if reuse_name else "absent"
+    )
+
+
 def test_manual_network_reset_commits_catalog_deletion_before_vectors(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

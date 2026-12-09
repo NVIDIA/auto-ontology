@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -80,6 +81,7 @@ def store() -> Iterator[dict[str, MagicMock]]:
             side_effect=lambda table_id: (terms.get(table_id, []), []),
         ),
         patch(f"{_MODULE}.merge_column_attribute", return_value="attr") as merge,
+        patch("auto_ontology.semantic.visit_enter.write_transaction", new=nullcontext),
         patch(
             "auto_ontology.semantic.visit_enter.merge_column_attribute",
             return_value="attr",

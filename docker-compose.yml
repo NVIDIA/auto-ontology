@@ -63,6 +63,10 @@ services:
       # `service_started`, so the backend would otherwise always win the race.
       auto-ontology-migrate:
         condition: service_completed_successfully
+      # Chat persistence writes to Prisma's `frontend` tables, so their
+      # columns must exist before the backend takes a request.
+      frontend-migrate:
+        condition: service_completed_successfully
       ingestion-service:
         condition: service_started
 

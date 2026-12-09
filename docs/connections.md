@@ -298,11 +298,11 @@ all pending removals finish. If a removal is waiting for Vault, restore access
 and retry cleanup before decommissioning Vault or downgrading.
 A downgrade stops with an error if connection cleanup is pending or active
 managed file settings would lose their revision tracking. The API and ingestion startup schema checks also require
-their application's revision. When returning to the upstream semantic foreign-key evidence revision `56fca9b01e20`,
+their application's revision. When returning to the upstream conversation upload revision `b5ca55d25e55`,
 run `alembic downgrade d50e546cf84f@93ba8e1ed7a0` after completing these
 checks. This removes only the file-connection migration branch. Confirm that
-`alembic current` reports `56fca9b01e20` before switching images. Existing
-SQL reviews, semantic foreign-key evidence, zone owners and members are preserved. Retained files alone do not block a downgrade. After upgrading again, reuse the retained snapshots, restore their settings, and ingest them again.
+`alembic current` reports `b5ca55d25e55` before switching images. Existing
+Conversation upload records, SQL reviews, semantic foreign-key evidence, zone owners and members are preserved. Retained files alone do not block a downgrade. After upgrading again, reuse the retained snapshots, restore their settings, and ingest them again.
 
 ### BigQuery
 
