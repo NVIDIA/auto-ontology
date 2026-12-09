@@ -509,8 +509,29 @@ class TestBuildDenials:
         assert built[0].turn_indexes == {35}
         assert built[0].verified_turn_indexes == {35}
         assert built[0].kinds == ["fact"]
+        # Written with the claim's description in view, which rests on 16.
         assert built[0].description_sources == [
-            DescriptionSource(built[0].description, (35,))
+            DescriptionSource(built[0].description, (16, 35))
+        ]
+
+    def test_a_denial_is_sourced_from_the_claims_pieces_and_its_turn(
+        self, answer: Answer
+    ) -> None:
+        answer([])
+        claim = statement(
+            "API key obtained",
+            {16, 35},
+            description="Key obtained.",
+            description_sources=[DescriptionSource("Key obtained.", (14, 15, 16))],
+        )
+        self._returns(
+            _Denial("Never obtained an API key", evidence="never actually obtained")
+        )
+
+        built = build_denials(_denies(claim), {35: TURN_35})
+
+        assert built[0].description_sources == [
+            DescriptionSource(built[0].description, (14, 15, 16, 35))
         ]
 
     def test_a_denial_is_dated_by_the_turn_that_made_it(self, answer: Answer) -> None:

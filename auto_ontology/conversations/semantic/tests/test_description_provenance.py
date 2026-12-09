@@ -185,6 +185,33 @@ def test_the_first_description_wins_between_citing_windows(
     ]
 
 
+def test_a_piece_is_sourced_from_every_turn_its_window_showed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window spanning March and April that cites only March still wrote
+    its text with April in view, so the piece rests on both turns and a
+    March cutoff withholds it."""
+    spanning = Window(
+        turn_indexes=[3, 80],
+        texts=[_MARCH.texts[0], _APRIL.texts[0]],
+        anchors=[_MARCH.anchors[0], _APRIL.anchors[0]],
+    )
+    monkeypatch.setattr(
+        extract,
+        "_extract_window",
+        lambda *_: GraphExtractionResult(
+            nodes=[_node("Password hashing with bcrypt, Argon2 since April", [3])]
+        ),
+    )
+
+    graph = extract_graph([spanning])
+
+    assert graph.nodes[0].turn_indexes == {3}
+    assert graph.nodes[0].description_sources == [
+        DescriptionSource("Password hashing with bcrypt, Argon2 since April", (3, 80))
+    ]
+
+
 def test_a_quote_verified_citation_counts_as_provenance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

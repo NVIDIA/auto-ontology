@@ -238,9 +238,9 @@ class GraphExtractionResult(BaseModel):
 class DescriptionSource:
     """One piece of a node's description and the turns it was written from.
 
-    The turns are the ones the writing window cited for the node, not the
-    node's whole turn list: a description is written once and merged ones are
-    joined, so this is the only record of which words rest on which turns.
+    The turns are every turn the writer had in view, not the node's whole turn
+    list: a description is written once and merged ones are joined, so this is
+    the only record of which words can rest on which turns.
     """
 
     text: str
@@ -896,8 +896,11 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
             description = (item.description or "").strip() if turns else ""
             if not description and (item.description or "").strip():
                 dropped_descriptions += 1
+            # Every turn in the window, not just the cited ones: the model
+            # wrote the text with all of them in view, so a window citing a
+            # March turn can still carry an April detail.
             sources = (
-                [DescriptionSource(description, tuple(sorted(turns)))]
+                [DescriptionSource(description, tuple(sorted(window.turn_indexes)))]
                 if description
                 else []
             )
