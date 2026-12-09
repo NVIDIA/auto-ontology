@@ -229,7 +229,7 @@ export const ImportExportView = () => {
 				>
 					<fieldset>
 						<legend className="text-sm font-semibold text-body">Select Format</legend>
-						<div className="mt-3 flex flex-col gap-2">
+						<div className="mt-3 flex flex-col gap-3">
 							{FORMAT_OPTIONS.map(({ value, description }) => (
 								<label
 									key={value}
@@ -295,7 +295,7 @@ export const ImportExportView = () => {
 					) : databases.length === 0 ? (
 						<p className="text-sm text-secondary">No Databases Found.</p>
 					) : (
-						<div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+						<div className="flex max-h-72 flex-col gap-3 overflow-y-auto">
 							{databases.map((db) => (
 								<label
 									key={db.id}
