@@ -99,6 +99,7 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
         if database_name:
             with lock_catalog_publication(lock, database_name):
                 schemas = _refresh_source(database_name, data, connector.dialect, lock)
+                ensure_lock_held(lock, database_name)
         else:
             schemas = populate_tabular_data(
                 data, num_workers=4, dialect=connector.dialect

@@ -14,6 +14,11 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
+from auto_ontology.infra.refresh_fence import (
+    PUBLICATION_WRITE_NAMESPACE,
+    RefreshLockLost,
+    catalog_publication_fence,
+)
 
 _PUBLICATION_LOCK_NAMESPACE = 0x414F4350  # AOCP: Auto-Ontology catalog publication.
 KEY_REVIEW_EXEMPTIONS = "key_review_exemptions"
@@ -36,10 +41,16 @@ def lock_catalog_publication(
     key = (_PUBLICATION_LOCK_NAMESPACE, database_name)
     connection.execute("SELECT pg_advisory_lock(%s, hashtext(%s))", key)
     try:
-        yield
+        with catalog_publication_fence():
+            yield
     finally:
         if not connection.closed:
-            connection.execute("SELECT pg_advisory_unlock(%s, hashtext(%s))", key)
+            try:
+                connection.execute("SELECT pg_advisory_unlock(%s, hashtext(%s))", key)
+            except psycopg.Error as exc:
+                raise RefreshLockLost(
+                    f"Lost the catalog refresh lock for {database_name}"
+                ) from exc
 
 
 def lock_review_sources(database_names: Iterable[str]) -> None:
@@ -56,6 +67,24 @@ def lock_review_sources(database_names: Iterable[str]) -> None:
         "WHERE NOT pg_try_advisory_xact_lock_shared(:namespace, hashtext(name))",
         {"names": names, "namespace": _PUBLICATION_LOCK_NAMESPACE},
     )
+    if not rows:
+        # If the coordinator disconnected, its previously admitted publication
+        # transaction may still be committing. The shared session-lock check
+        # above prevents a new publication from entering while we check this.
+        rows = store().query_read(
+            """
+            SELECT name FROM unnest(CAST(:names AS text[])) AS name
+            WHERE EXISTS (
+                SELECT 1 FROM pg_locks AS l
+                WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 2
+                  AND l.database =
+                      (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND l.classid = CAST(:namespace AS oid)
+                  AND l.objid = CAST((CAST(hashtext(name) AS bigint) & 4294967295) AS oid)
+            )
+            """,
+            {"names": names, "namespace": PUBLICATION_WRITE_NAMESPACE},
+        )
     if rows:
         raise CatalogReviewConflict(
             f"Catalog publication is in progress for {rows[0]['name']!r}. "

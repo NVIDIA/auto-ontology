@@ -12,10 +12,14 @@ scheduler records it as a success.
 from __future__ import annotations
 
 import logging
-from contextlib import nullcontext
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import uuid4
 
+import psycopg
 import pytest
 
 import auto_ontology.semantic.compile as compile_mod
@@ -259,3 +263,56 @@ def test_a_lost_refresh_lock_leaves_the_receipt_and_queue_alone(
 
     report.assert_not_called()
     complete.assert_not_called()
+
+
+def test_table_worker_cannot_write_after_losing_the_refresh_lock(
+    monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
+) -> None:
+    from auto_ontology.dal.catalog_refreshes import lock_refresh
+    from auto_ontology.dal.session import store
+
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    source = f"semantic_fence_{uuid4().hex}"
+    pid: int
+
+    @contextmanager
+    def record_lock(name: str) -> Iterator[psycopg.Connection]:
+        nonlocal pid
+        with lock_refresh(name) as lock:
+            pid = lock.info.backend_pid
+            yield lock
+
+    def compile_table(*_args: Any, **_kwargs: Any) -> ProcessTableResult:
+        [terminated] = store().query_read(
+            "SELECT pg_terminate_backend(:pid, 5000) AS terminated", {"pid": pid}
+        )
+        assert terminated["terminated"]
+        with lock_refresh(source):
+            store().query_write("SELECT 1")
+        # The table worker resumes with its original fence, not the new owner's.
+        store().query_write("SELECT 1")
+        pytest.fail("the old table worker reached the write")
+
+    report = MagicMock()
+    monkeypatch.setattr(compile_mod, "lock_refresh", record_lock)
+    monkeypatch.setattr(compile_mod, "pending_semantic_report", lambda _db: {"id": 7})
+    monkeypatch.setattr(compile_mod, "write_semantic_report", report)
+    monkeypatch.setattr(pipeline, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(pipeline, "is_cancelled", lambda: False)
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_all_tables_without_term",
+        lambda _db: [{"id": "t", "name": "t"}],
+    )
+    monkeypatch.setattr(
+        pipeline, "fetch_table_context", lambda _id: {"columns": ["id"]}
+    )
+    monkeypatch.setattr(pipeline, "process_table", compile_table)
+
+    with pytest.raises(RefreshLockLost):
+        compile_mod.run_semantic_compilation(source)
+
+    report.assert_not_called()
+    stages["resolve_semantic_fks"].assert_not_called()

@@ -20,6 +20,7 @@ from auto_ontology.dal.semantic_reconciliation import prepare_semantic_refresh
 from auto_ontology.infra.feature_flags import (
     is_flag_enabled,
 )
+from auto_ontology.infra.refresh_fence import RefreshLockLost, inherit_refresh_fence
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import SemanticEmbedder
@@ -320,6 +321,8 @@ def compile_semantic_layer(
                 commit_slot=commit_slot,
                 **reconciliation,
             )
+        except RefreshLockLost:
+            raise
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)
             return _FAILED
@@ -334,8 +337,9 @@ def compile_semantic_layer(
         embedder.vdb.create_index()
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        process = inherit_refresh_fence(_process)
         futures = {
-            pool.submit(_process, table, position, position + 1): table
+            pool.submit(process, table, position, position + 1): table
             for position, table in enumerate(tables)
         }
         for future in as_completed(futures):

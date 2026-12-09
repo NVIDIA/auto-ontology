@@ -84,6 +84,7 @@ from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_flag_enabled
+from auto_ontology.infra.refresh_fence import RefreshLockLost, inherit_refresh_fence
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
@@ -378,6 +379,8 @@ def _resolve_semantic_fks(
                     attr_id,
                 )
                 return True
+        except RefreshLockLost:
+            raise
         except Exception:
             logger.exception(
                 "resolve_semantic_fks [llm]: unexpected error for column %s",
@@ -386,8 +389,9 @@ def _resolve_semantic_fks(
         return False
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        resolve_one = inherit_refresh_fence(_resolve_one)
         futures = {
-            pool.submit(_resolve_one, index, col): col for index, col in llm_queue
+            pool.submit(resolve_one, index, col): col for index, col in llm_queue
         }
         for future in as_completed(futures):
             if future.result():

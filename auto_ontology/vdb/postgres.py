@@ -25,6 +25,15 @@ from psycopg import sql
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
+from sqlalchemy import Connection as SQLAlchemyConnection, event
+from sqlalchemy.sql.elements import TextClause
+
+from auto_ontology.infra.refresh_fence import (
+    FENCE_QUERY_OPTION,
+    guard_psycopg_write,
+    guard_sqlalchemy_write,
+    refresh_fence_active,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +164,25 @@ def _pool_status(engine: PGEngine) -> str:
         return "?"
 
 
+def _guard_vector_write(
+    connection: SQLAlchemyConnection,
+    statement: Any,
+    _multiparams: Any,
+    _params: Any,
+    execution_options: Any,
+) -> None:
+    # LangChain owns the async connection/transaction. Guard its actual
+    # statement, not the caller's thread or an unrelated database session.
+    if not refresh_fence_active() or execution_options.get(FENCE_QUERY_OPTION):
+        return
+    if statement.is_select or (
+        isinstance(statement, TextClause)
+        and statement.text.lstrip().upper().startswith("SELECT ")
+    ):
+        return
+    guard_sqlalchemy_write(connection)
+
+
 class PostgresVDB:
     """Vector store backed by Postgres + pgvector via LangChain v2.
 
@@ -220,6 +248,9 @@ class PostgresVDB:
                 ),
                 pool_pre_ping=True,
             )
+            event.listen(
+                self._engine._pool.sync_engine, "before_execute", _guard_vector_write
+            )
             _instrument_engine(self._engine)
         return self._engine
 
@@ -243,6 +274,7 @@ class PostgresVDB:
         extension) but not its containing schema, so it must exist first.
         """
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 # `schema_name` is internal config (defaults to 'public');
                 # psycopg can't parameterise identifiers, so it's interpolated
@@ -317,6 +349,7 @@ class PostgresVDB:
         index_name = sql.Identifier(f"ix_hnsw_{self.collection_name}_embedding")
         try:
             with psycopg.connect(self.connection_string) as conn:
+                guard_psycopg_write(conn)
                 with conn.cursor() as cur:
                     cur.execute(
                         sql.SQL(
@@ -460,6 +493,7 @@ class PostgresVDB:
             return 0
 
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 # `schema_name`/`collection_name` are internal config; psycopg
                 # can't parameterise identifiers, so they're composed via the
@@ -500,6 +534,7 @@ class PostgresVDB:
             return 0
 
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 # `schema_name`/`collection_name` are internal config; psycopg
                 # can't parameterise identifiers, so they're composed via the
@@ -607,6 +642,7 @@ class PostgresVDB:
 
         deleted = 0
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 for start in range(0, len(node_ids), batch_size):
                     cur.execute(
@@ -656,6 +692,7 @@ class PostgresVDB:
 
         deleted = 0
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 for start in range(0, len(pairs), batch_size):
                     batch = pairs[start : start + batch_size]
@@ -695,6 +732,7 @@ class PostgresVDB:
         if not self._table_exists():
             return 0
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 cur.execute(
                     sql.SQL(

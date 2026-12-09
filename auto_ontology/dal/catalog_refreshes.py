@@ -26,6 +26,13 @@ from auto_ontology.dal.semantic_reconciliation import (
 )
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.infra.postgres import get_postgres_connection_string
+from auto_ontology.infra.refresh_fence import (
+    REFRESH_LOCK_NAMESPACE,
+    WRITE_BARRIER_NAMESPACE,
+    RefreshFence,
+    RefreshLockLost,
+    refresh_fence,
+)
 
 _database = s.catalog_database
 _schema = s.catalog_schema
@@ -34,7 +41,6 @@ _column = s.catalog_column
 _fk = s.column__foreign_key
 _refresh = s.catalog_refresh
 _checkpoint = s.catalog_refresh_checkpoint
-_REFRESH_LOCK_NAMESPACE = 0x414F4352  # AOCR: Auto-Ontology catalog refresh.
 # The lock session idles through extraction and compilation. Probe it often
 # enough to outlive NAT, load balancer and firewall idle timeouts.
 _LOCK_KEEPALIVES = {
@@ -43,10 +49,6 @@ _LOCK_KEEPALIVES = {
     "keepalives_interval": 10,
     "keepalives_count": 3,
 }
-
-
-class RefreshLockLost(RuntimeError):
-    """The session holding a source's refresh lock ended before its work did."""
 
 
 @contextmanager
@@ -69,20 +71,26 @@ def lock_refresh(database_name: str) -> Iterator[psycopg.Connection]:
             connection.execute("SET idle_session_timeout = 0")
         acquired = connection.execute(
             "SELECT pg_try_advisory_lock(%s, hashtext(%s))",
-            (_REFRESH_LOCK_NAMESPACE, database_name),
+            (REFRESH_LOCK_NAMESPACE, database_name),
         ).fetchone()
         if not acquired or not acquired[0]:
             raise RuntimeError(f"Catalog refresh already running for {database_name}")
-        yield connection
+        # Transactions already admitted by a dead coordinator may still commit.
+        # Drain them before the replacement coordinator reads or writes anything.
+        barrier = (WRITE_BARRIER_NAMESPACE, database_name)
+        connection.execute("SELECT pg_advisory_lock(%s, hashtext(%s))", barrier)
+        connection.execute("SELECT pg_advisory_unlock(%s, hashtext(%s))", barrier)
+        [identity] = connection.execute(
+            "SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()"
+        ).fetchall()
+        with refresh_fence(
+            RefreshFence(database_name, connection.info.backend_pid, identity[0])
+        ):
+            yield connection
 
 
 def ensure_lock_held(connection: psycopg.Connection, database_name: str) -> None:
-    """Raise :class:`RefreshLockLost` if *connection*'s session has ended.
-
-    The lock lives exactly as long as its session, and psycopg never reconnects
-    one, so a session that still answers still holds the lock. Call this before
-    committing work that relies on the lock.
-    """
+    """Surface a lost session even if a phase did not attempt any writes."""
     try:
         connection.execute("SELECT 1")
     except psycopg.Error as exc:

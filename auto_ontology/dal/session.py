@@ -41,6 +41,10 @@ from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.engine import Engine
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
+from auto_ontology.infra.refresh_fence import (
+    guard_sqlalchemy_write,
+    refresh_fence_active,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -167,12 +171,13 @@ def _rows(result: Any) -> list[dict[str, Any]]:
 class StoreConn:
     """A thin handle over a SQLAlchemy connection.
 
-    The ``query_read`` / ``query_write`` split is naming only: it documents
-    intent at the call site, and Postgres needs no routing hint.
+    ``query_write`` also fences mutations when running a catalog refresh or
+    semantic compile. Ordinary callers keep the same transaction behavior.
     """
 
     def __init__(self, connection: Connection | None = None) -> None:
         self._connection = connection
+        self._write_guarded = False
 
     def query(
         self, statement: Any, parameters: dict[str, Any] | None = None, **_: Any
@@ -198,6 +203,15 @@ class StoreConn:
     def query_write(
         self, statement: Any, parameters: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        if refresh_fence_active():
+            if self._connection is None:
+                # The barrier must live until the statement commits; an
+                # autocommitted guard would release it before the write.
+                with write_transaction():
+                    return store().query_write(statement, parameters)
+            if not self._write_guarded:
+                guard_sqlalchemy_write(self._connection)
+                self._write_guarded = True
         return self.query(statement, parameters)
 
 

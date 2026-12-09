@@ -28,6 +28,7 @@ from auto_ontology.catalog.store.schemas import (
 )
 from auto_ontology.catalog.services.schema import add_schema
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.infra.refresh_fence import inherit_refresh_fence
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,9 @@ def populate_db(tables_df, columns_df, database, num_workers):
         # diff could raise on every single re-ingest without anyone noticing.
         list(
             executor.map(
-                lambda schema: _update_schema(schema, latest_timestamp),
+                inherit_refresh_fence(
+                    lambda schema: _update_schema(schema, latest_timestamp)
+                ),
                 schemas_to_update,
             )
         )

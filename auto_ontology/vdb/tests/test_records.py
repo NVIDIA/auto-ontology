@@ -173,6 +173,38 @@ def test_written_rows_come_back_from_a_search(
     )
 
 
+def test_stale_refresh_cannot_replace_or_delete_the_new_vectors(
+    vdb: PostgresVDB,
+) -> None:
+    from auto_ontology.dal.catalog_refreshes import RefreshLockLost, lock_refresh
+
+    source = f"fence_{uuid.uuid4().hex}"
+    node_id = "orders"
+
+    def write(content: str) -> int:
+        row = _row(node_id, _unit(0), text=content)
+        row["metadata"]["database_name"] = source
+        return vdb.write_to_index(to_vdb_records([row]), upsert=True)
+
+    with lock_refresh(source) as stale:
+        assert write("original") == 1
+        with psycopg.connect(vdb.connection_string) as connection:
+            assert connection.execute(
+                "SELECT pg_terminate_backend(%s, 5000)", (stale.info.backend_pid,)
+            ).fetchone() == (True,)
+        with lock_refresh(source):
+            assert write("replacement") == 1
+
+        # Check LangChain's async insert transaction as well as direct deletes.
+        with pytest.raises(RefreshLockLost):
+            write("stale")
+        with pytest.raises(RefreshLockLost):
+            vdb.delete_by_ids([node_id])
+
+    [(content, _, _)] = vdb.fetch_rows_for_diff(source, ["Table"])[node_id]
+    assert content == "replacement"
+
+
 def _turn(node_id: str, conversation_id: str, axis: int) -> dict:
     row = build_embed_row(
         text=f"turn {node_id}",

@@ -28,7 +28,9 @@ from __future__ import annotations
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from threading import Event
+from time import monotonic
 
 import pytest
 
@@ -226,6 +228,110 @@ def test_the_refresh_lock_session_outlives_idle_timeouts(source_db: str) -> None
     assert timeout == "0"
     assert parameters["keepalives"] == "1"
     assert parameters["keepalives_idle"] == "30"
+
+
+def test_a_lost_refresh_cannot_overwrite_its_replacement(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.catalog import ingest
+    from auto_ontology.dal.catalog_refreshes import RefreshLockLost, key_checkpoint
+    from auto_ontology.dal.session import store
+
+    _ingest(source_db)
+    sessions: list[int] = []
+    publish = ingest.lock_catalog_publication
+    write_catalog = ingest.populate_tabular_data
+
+    def remember_session(
+        connection: psycopg.Connection, name: str
+    ) -> AbstractContextManager[None]:
+        sessions.append(connection.info.backend_pid)
+        return publish(connection, name)
+
+    def replace_before_write(data: dict, num_workers: int, dialect: str) -> dict:
+        if len(sessions) == 1:
+            [terminated] = store().query_read(
+                "SELECT pg_terminate_backend(:pid, 5000) AS terminated",
+                {"pid": sessions[0]},
+            )
+            assert terminated["terminated"]
+            _mutate(source_db, "CREATE TABLE shop.later (id integer)")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(_ingest, source_db).result(timeout=10)
+        return write_catalog(data, num_workers=num_workers, dialect=dialect)
+
+    monkeypatch.setattr(ingest, "lock_catalog_publication", remember_session)
+    monkeypatch.setattr(ingest, "populate_tabular_data", replace_before_write)
+    with pytest.raises(RefreshLockLost):
+        _ingest(source_db)
+
+    assert catalog.tables(source_db) == {"customer", "orders", "later"}
+    assert key_checkpoint(source_db) is None
+
+
+def test_replacement_waits_for_admitted_catalog_transactions(source_db: str) -> None:
+    from auto_ontology.dal.catalog_refreshes import lock_refresh
+    from auto_ontology.dal.catalog_review_lock import (
+        CatalogReviewConflict,
+        lock_catalog_publication,
+        lock_review_sources,
+    )
+    from auto_ontology.dal.session import store, write_transaction
+    from auto_ontology.infra.refresh_fence import (
+        WRITE_BARRIER_NAMESPACE,
+        inherit_refresh_fence,
+    )
+
+    admitted, finish_write, replacement_entered = Event(), Event(), Event()
+
+    def write() -> None:
+        with write_transaction():
+            store().query_write("SELECT 1")
+            admitted.set()
+            assert finish_write.wait(10)
+
+    def replace() -> None:
+        with lock_refresh(source_db):
+            replacement_entered.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with lock_refresh(source_db) as lock:
+            with lock_catalog_publication(lock, source_db):
+                writer = pool.submit(inherit_refresh_fence(write))
+                try:
+                    assert admitted.wait(10)
+                    [terminated] = store().query_read(
+                        "SELECT pg_terminate_backend(:pid, 5000) AS terminated",
+                        {"pid": lock.info.backend_pid},
+                    )
+                    assert terminated["terminated"]
+                    lock.close()
+                    with pytest.raises(CatalogReviewConflict), write_transaction():
+                        lock_review_sources([source_db])
+
+                    replacement = pool.submit(replace)
+                    deadline = monotonic() + 5
+                    while monotonic() < deadline:
+                        if store().query_read(
+                            """
+                            SELECT 1 FROM pg_locks WHERE NOT granted
+                              AND locktype = 'advisory' AND objsubid = 2
+                              AND classid = CAST(:namespace AS oid)
+                              AND objid = CAST(
+                                  (CAST(hashtext(:name) AS bigint) & 4294967295) AS oid
+                              )
+                            """,
+                            {"namespace": WRITE_BARRIER_NAMESPACE, "name": source_db},
+                        ):
+                            break
+                        assert not replacement_entered.wait(0.02)
+                    else:
+                        pytest.fail("replacement did not wait for the admitted writer")
+                finally:
+                    finish_write.set()
+        writer.result(timeout=5)
+        replacement.result(timeout=5)
+    assert replacement_entered.is_set()
 
 
 def test_a_lost_refresh_lock_stops_the_refresh_before_reconciling(

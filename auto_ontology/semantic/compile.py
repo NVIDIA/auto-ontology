@@ -143,6 +143,8 @@ def run_semantic_compilation(
                     )
             return count
         except Exception as exc:
+            if not isinstance(exc, RefreshLockLost):
+                ensure_lock_held(lock, database_name)
             if receipt is not None and not isinstance(exc, RefreshLockLost):
                 failure: dict[str, Any] = {
                     "status": "failed",
@@ -152,6 +154,8 @@ def run_semantic_compilation(
                     failure["failed_tables"] = exc.failed_tables
                 try:
                     write_semantic_report(receipt, failure)
+                except RefreshLockLost:
+                    raise
                 except Exception:
                     logger.exception(
                         "Could not record reconciliation failure for %s", database_name
@@ -315,6 +319,8 @@ def _run_semantic_compilation(
                 "Skipping ColumnAttribute descriptions — "
                 "description_generation_enabled is off"
             )
+    except RefreshLockLost:
+        raise
     except Exception as later_error:
         if table_failure is not None:
             logger.exception(
