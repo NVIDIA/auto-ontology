@@ -244,6 +244,11 @@ catalog_table = Table(
     # rather than a join table -- nothing ever queries "which tables have this
     # pk column", and a join table would make every read a second query.
     Column("pk", ARRAY(Text), nullable=True),
+    # Partition column names, as catalog ingestion last read them from the
+    # warehouse. NULL is "not settled" and an empty array "settled, not
+    # partitioned"; the two are kept apart on purpose. A text[] for the same
+    # reason as `pk`.
+    Column("partition_columns", ARRAY(Text), nullable=True),
     Column("table_type", Text, nullable=True),
     # Promoted by semantic compilation when a table's row grain is an
     # association between entity roles. Compilation deliberately never clears
