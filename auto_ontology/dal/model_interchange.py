@@ -30,6 +30,9 @@ from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.dal import schema as s
 from auto_ontology.dal import session
+from auto_ontology.dal.column_attribute_reviews import (
+    mark_column_reviews_of_attributes,
+)
 from auto_ontology.dal.custom_analyses import (
     detach_existing_sql_edges as detach_ca_sql_edges,
 )
@@ -2605,6 +2608,8 @@ def _import_column_attributes(
 
     _link(s.column__has_attribute, has_attribute_rows)
     _link(s.column_attribute__term, property_of_rows)
+    # A refresh would not reach a relinked attribute: its catalog is unchanged.
+    mark_column_reviews_of_attributes(changed)
 
 
 _SEMANTIC_FK_EVIDENCE = (
