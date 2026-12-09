@@ -816,6 +816,39 @@ def test_network_credentials_and_sso_can_change_during_ingestion(
     assert {**settings, "sso_federation": True} in conn.list_connections()
 
 
+def test_oracle_default_owner_change_waits_for_active_ingest(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.infra.connection_work import (
+        ConnectionWorkBusy,
+        try_connection_work_lock,
+    )
+    from auto_ontology.server.connections import service
+
+    settings = {
+        "type": "oracle",
+        "database": world.prefix,
+        "user": "HR",
+        "password": "initial",
+    }
+    conn.insert_connection(database_name=world.prefix, connection=json.dumps(settings))
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    ingest = Mock()
+    monkeypatch.setattr(service, "trigger_ingest", ingest)
+    rotated = {**settings, "password": "rotated"}
+    new_owner = {**rotated, "user": "SALES"}
+    with try_connection_work_lock(world.prefix) as acquired:
+        assert acquired
+        service.update_connection(database_name=world.prefix, connection=rotated)
+        with pytest.raises(ConnectionWorkBusy):
+            service.update_connection(database_name=world.prefix, connection=new_owner)
+        assert rotated in conn.list_connections()
+        ingest.assert_not_called()
+    service.update_connection(database_name=world.prefix, connection=new_owner)
+    ingest.assert_called_once_with(new_owner)
+
+
 def test_interrupted_vault_removal_is_completed_before_name_reuse(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1206,6 +1239,53 @@ def test_chat_catalog_requires_the_admitted_managed_revision(world: World) -> No
     assert ds.count_columns_for_table(tid) == 0
     assert world.schema not in ds.fetch_all_schema_ids()
     assert not ds.fetch_table_column_names(world.prefix)
+
+
+def test_case_variant_creates_share_a_reservation_across_transactions(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from auto_ontology.infra.connection_work import ConnectionWorkBusy
+
+    publishing, release = Event(), Event()
+    network = {"database": world.prefix, "type": "postgresql"}
+    alias = world.prefix.upper()
+    file = {"database": alias, "type": "sqlite", "file_path": f"{alias}.sqlite"}
+    vault = {}
+    monkeypatch.setattr(conn, "read_secret", lambda name, **_: vault.get(name))
+
+    def publish() -> None:
+        publishing.set()
+        assert release.wait(15)
+        vault[world.prefix] = network
+
+    def save_file() -> None:
+        conn.insert_connection(
+            database_name=alias, connection=json.dumps(file), create_only=True
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writer = pool.submit(
+            conn.insert_connection,
+            database_name=world.prefix,
+            connection="",
+            write_credentials=publish,
+            create_only=True,
+        )
+        try:
+            assert publishing.wait(15)
+            with pytest.raises(ConnectionWorkBusy, match="being saved"):
+                save_file()
+        finally:
+            release.set()
+        writer.result()
+    with pytest.raises(ConnectionWorkBusy, match="already exists"):
+        save_file()
+    assert network in conn.list_connections()
+    assert not store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == alias)
+    )
 
 
 def test_stale_network_update_cannot_overwrite_a_managed_replacement(

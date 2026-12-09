@@ -96,6 +96,35 @@ def test_detached_file_does_not_join_operator_databricks_fallback(
         result[0].close()
 
 
+def test_file_is_withheld_when_query_cannot_recheck_settings(
+    file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    from auto_ontology.connectors.databricks_oauth import DatabricksOAuthError
+    from auto_ontology.dal import connections
+
+    contents = (tmp_path / "sources" / file_source["file_path"]).read_bytes()
+    revision = "published:" + hashlib.sha256(contents).hexdigest()
+    settings = dict(file_source, database="orders", _file_revision=revision)
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(connections, "list_connections", lambda: [settings])
+    monkeypatch.setattr(
+        connections,
+        "file_ingestion_revisions",
+        lambda: {"orders": (revision, revision)},
+    )
+    (cached,) = registry.get_connectors(target_db="orders")
+    assert cached.file_revision == revision
+
+    def unavailable() -> list[dict]:
+        raise RuntimeError("settings unavailable")
+
+    monkeypatch.setattr(connections, "list_connections", unavailable)
+    # Another replica can replace the source while its old path stays readable.
+    with pytest.raises(DatabricksOAuthError, match="settings"):
+        registry.get_connectors_for_subject_token(None, target_db="orders")
+
+
 def test_borrowed_file_survives_cache_refresh_until_released(
     file_source: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -258,6 +287,12 @@ def test_test_save_reopen_and_edit_file(
     with pytest.raises(ValueError, match="already exists"):
         service.test_connection(file_source)
     assert service.test_connection(file_source, replacing="orders") == []
+    assert (
+        service.test_connection(
+            {"file_path": stored["file_path"], "database": "orders"}, replacing="orders"
+        )
+        == []
+    )
     updated = service.update_connection(
         database_name="orders", connection={**file_source, "table_allow_regex": "^ord"}
     )

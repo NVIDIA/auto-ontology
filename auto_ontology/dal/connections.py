@@ -185,6 +185,41 @@ def connection_for_removal(
         yield rows[0] if rows else None
 
 
+def _reserve_create_name(database_name: str) -> None:
+    """Serialize Settings creates across case variants, including Vault-only rows."""
+    normalized = database_name.strip().lower()
+    reserved = store().query_read(
+        select(
+            func.pg_try_advisory_xact_lock(
+                func.hashtext("auto-ontology:connection-create"),
+                func.hashtext(normalized),
+            ).label("acquired")
+        )
+    )
+    if not reserved[0]["acquired"]:
+        raise ConnectionWorkBusy(
+            f"Connection {database_name!r} is being saved. Please retry."
+        )
+    # Match the UI's Unicode normalization independent of the catalog's locale.
+    # Only matching catalog names need a credential read, and a bare catalog
+    # row can still acquire its first Settings connection.
+    table = s.catalog_database
+    for row in store().query_read(
+        select(table.c.name, table.c.connection_reset_pending)
+    ):
+        name = row["name"]
+        if name.strip().lower() != normalized:
+            continue
+        if name != database_name and row["connection_reset_pending"]:
+            raise ConnectionWorkBusy(
+                f"Connection {name!r} is being cleaned up. Please retry."
+            )
+        if _resolved_connections(partial(read_secret, strict=True), lock_name=name):
+            raise ConnectionWorkBusy(
+                f"A connection for database {name!r} already exists."
+            )
+
+
 def insert_connection(
     *,
     connection: str,
@@ -254,27 +289,24 @@ def insert_connection(
                 raise ConnectionWorkBusy(
                     f"Connection {database_name!r} is being ingested or cleaned up. Please retry the save."
                 )
-        if create_only or expected_connection is not None:
+        if create_only:
+            _reserve_create_name(database_name)
+        if expected_connection is not None:
             live = _resolved_connections(
                 partial(read_secret, strict=True), lock_name=database_name
             )
-            if create_only and live:
+            # The acknowledgment can change while the form is being saved.
+            # All other settings, including a file's unique saved revision,
+            # must still match what the service authorized and validated.
+            current = live[0] if live else {}
+            if {k: v for k, v in current.items() if k != "file_ingest_pending"} != {
+                k: v
+                for k, v in expected_connection.items()
+                if k != "file_ingest_pending"
+            }:
                 raise ConnectionWorkBusy(
-                    f"A connection for database {database_name!r} already exists."
+                    "Connection settings changed. Reload the connection before saving."
                 )
-            if expected_connection is not None:
-                # The acknowledgment can change while the form is being saved.
-                # All other settings, including a file's unique saved revision,
-                # must still match what the service authorized and validated.
-                current = live[0] if live else {}
-                if {k: v for k, v in current.items() if k != "file_ingest_pending"} != {
-                    k: v
-                    for k, v in expected_connection.items()
-                    if k != "file_ingest_pending"
-                }:
-                    raise ConnectionWorkBusy(
-                        "Connection settings changed. Reload the connection before saving."
-                    )
         # Complete any interrupted removal before reusing the name. The
         # previous connection's semantic and conversation data must not
         # become part of an unrelated replacement.

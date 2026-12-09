@@ -313,8 +313,9 @@ save the file in Settings using **Shared directory path** or **Upload database f
 
 1. Back up the catalog, saved settings (including Vault if configured), and the shared file volume.
 2. On the current version, remove each UI-managed DuckDB or SQLite connection in Settings. If Settings is read-only, record the original `CONNECTION_STRINGS` in your deployment configuration, temporarily unset it, and restart the services. A connection manager can also use the authenticated versioned DELETE described above. Keep the uploaded files when prompted and wait for catalog cleanup to finish.
-3. Restore the original `CONNECTION_STRINGS` with the managed `duckdb+file:///` and `sqlite+file:///` URLs removed. Keep the other entries and restart the services with this configuration. Check that unrelated connections are listed.
-4. Run the Alembic downgrade with the newer release before starting older images.
+3. Choose one source for the connections you are keeping. If any saved network connections remain, leave `CONNECTION_STRINGS` unset and configure any additional network sources in Settings. If no saved connections remain, restore the original `CONNECTION_STRINGS` after removing the managed `duckdb+file:///` and `sqlite+file:///` URLs. Apply the chosen configuration to both the API and ingestion, including any externally managed Secret, and restart both services.
+4. Through the application's query interface, select each connection you intend to keep and read a known table. Verify the expected source and result for each one. An environment URL can appear in Settings even when saved connections take precedence for queries.
+5. Run the Alembic downgrade with the newer release before starting older images. Repeat the read checks after the older services are ready.
 
 Keep Vault configured with permission to delete the connection credential until
 all pending removals finish. If a removal is waiting for Vault, restore access

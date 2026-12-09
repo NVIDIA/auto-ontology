@@ -310,13 +310,16 @@ def get_connectors_for_subject_token(
     databricks_names = {
         c.database_name.lower() for c in cached if isinstance(c, DatabricksDatabase)
     }
+    has_managed_file = any(
+        isinstance(getattr(c, "shared_file", None), SharedFile)
+        or isinstance(getattr(c, "file_revision", None), str)
+        for c in cached
+    )
     if (
         not target
         and subject_token is None
         and not databricks_names
-        and not any(
-            isinstance(getattr(c, "shared_file", None), SharedFile) for c in cached
-        )
+        and not has_managed_file
     ):
         return cached
 
@@ -333,9 +336,10 @@ def get_connectors_for_subject_token(
             or not target
             or not cached
             or target in databricks_names
+            or has_managed_file
         ):
             raise DatabricksOAuthError(
-                "Could not verify Databricks connection settings"
+                "Could not verify connection settings for this query"
             ) from exc
         logger.warning(
             "Databricks settings unavailable; using the requested independent connector",

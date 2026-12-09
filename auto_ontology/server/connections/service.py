@@ -89,7 +89,7 @@ SECRET_FIELDS = frozenset(
 def _database_already_connected(database_name: str) -> bool:
     """True if a UI-managed connection already exists for this database."""
     return any(
-        str(conn.get("database") or "").strip().lower() == database_name.lower()
+        str(conn.get("database") or "").strip().lower() == database_name.strip().lower()
         for conn in list_connections()
     )
 
@@ -119,6 +119,7 @@ def _save_settings(
     credentials_only = (
         previous is not None
         and not is_file_database(settings.get("type"))
+        and _ingest_scope(settings) == _ingest_scope(previous)
         and all(
             settings.get(key) == previous.get(key)
             for key in (settings.keys() | previous.keys())
@@ -266,31 +267,32 @@ def test_connection(
     itself, and blank credentials are filled from the stored ones so the test
     exercises exactly what the update would save.
     """
+    if replacing is not None:
+        stored = _stored_connection(replacing)
+        if stored is None:
+            raise LookupError(f"No connection found for database {replacing!r}")
+        stored_type = str(stored.get("type") or "").strip()
+        incoming_type = str(connection.get("type") or "").strip()
+        if (
+            incoming_type
+            and stored_type
+            and incoming_type.lower() != stored_type.lower()
+        ):
+            raise ValueError("A connection's type cannot be changed")
+        connection = _with_stored_secrets(
+            {**connection, "type": stored_type or incoming_type}, stored
+        )
+
     file_database = is_file_database(connection.get("type"))
     if file_database:
         connection = validate_file_connection(connection)
     database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
-
-    if replacing is None:
-        if _database_already_connected(database_name):
-            raise ValueError(
-                f"A connection for database {database_name!r} already exists"
-            )
-    else:
-        stored = _stored_connection(replacing)
-        if stored is None:
-            raise LookupError(f"No connection found for database {replacing!r}")
-        if database_name != replacing:
-            raise ValueError("A connection's database name cannot be changed")
-        stored_type = str(stored.get("type") or "").strip()
-        incoming_type = str(connection.get("type") or "").strip()
-        if incoming_type and stored_type and incoming_type != stored_type:
-            raise ValueError("A connection's type cannot be changed")
-        connection = _with_stored_secrets(
-            {**connection, "type": stored_type or incoming_type}, stored
-        )
+    if replacing is not None and database_name != replacing:
+        raise ValueError("A connection's database name cannot be changed")
+    if replacing is None and _database_already_connected(database_name):
+        raise ValueError(f"A connection for database {database_name!r} already exists")
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -397,7 +399,7 @@ def update_connection(
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
-    if incoming_type and stored_type and incoming_type != stored_type:
+    if incoming_type and stored_type and incoming_type.lower() != stored_type.lower():
         raise ValueError("A connection's type cannot be changed")
 
     updated = _with_stored_secrets(
