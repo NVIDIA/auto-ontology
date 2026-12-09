@@ -201,6 +201,38 @@ def test_a_missed_heartbeat_does_not_fail_the_build(
     assert queue.events[-1] == ("ready", "c1")
 
 
+def test_an_upload_queued_during_a_build_starts_in_an_idle_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+    second_started = threading.Event()
+
+    def build(upload: Mapping[str, Any]) -> None:
+        if upload["conversation_id"] == "c1":
+            assert second_started.wait(5), "c2 waited for c1 to end"
+        else:
+            second_started.set()
+
+    async def scenario() -> None:
+        scheduler = mod.ConversationGraphScheduler(build=build, builds=2)
+        run = asyncio.create_task(scheduler._run_once())
+        while ("claim", "c1") not in queue.events:
+            await asyncio.sleep(0.01)
+        queue.waiting.append(
+            {"id": "u1", "database_name": "scope", "conversation_id": "c2"}
+        )
+        scheduler.trigger()
+        await asyncio.wait_for(run, 10)
+
+    asyncio.run(scenario())
+
+    assert [e for e in queue.events if e[0] != "claim"] == [
+        ("ready", "c2"),
+        ("ready", "c1"),
+    ]
+
+
 def test_an_empty_queue_builds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     queue = _Queue()
     queue.install(monkeypatch)

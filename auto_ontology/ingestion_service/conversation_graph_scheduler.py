@@ -9,7 +9,9 @@ model calls and tens of minutes, so it is built here instead. The queue is the
 ``conversation_upload`` table (see :mod:`auto_ontology.dal.conversation_uploads`):
 an ``ingested`` row is waiting, and a pass takes them oldest first until none
 is left. A pass runs at startup, on a trigger from the API server after each
-upload or rebuild, and on a timer, so a missed trigger only delays a build.
+upload or rebuild, and on a timer, so a missed trigger only delays a build. A
+trigger during a pass is taken by a lane left idle, so an upload that lands
+while another builds does not wait for that build to end.
 
 **A few builds at once, one budget of model calls.** Up to
 :data:`GRAPH_BUILDS` builds run side by side, and all of them share
@@ -99,6 +101,8 @@ class ConversationGraphScheduler(IntervalScheduler):
         self._build = build
         self._builds = max(1, builds)
         self._max_inflight = max_inflight
+        self._idle = 0
+        self._drained = asyncio.Event()
 
     async def stop(self) -> None:
         """Stop without waiting for a build in flight.
@@ -115,6 +119,8 @@ class ConversationGraphScheduler(IntervalScheduler):
 
     async def _run_once(self) -> None:
         started = time.monotonic()
+        self._idle = 0
+        self._drained = asyncio.Event()
         # Each lane claims its next build when its last one ends; the claim's
         # row lock is what keeps two lanes off the same upload.
         with limit_inflight(self._max_inflight):
@@ -131,17 +137,43 @@ class ConversationGraphScheduler(IntervalScheduler):
             )
 
     async def _drain(self) -> tuple[int, int]:
-        """Build until nothing is waiting. Returns how many built and failed."""
+        """Build until nothing is waiting. Returns how many built and failed.
+
+        A lane with nothing to claim waits while another still builds, and
+        claims again on the next trigger: an upload finishing mid-pass is built
+        then, not after the longest build of the pass. The pass ends once every
+        lane is idle at the same time.
+        """
         built = failed = 0
-        while not self.aborting and not self._stop.is_set():
+        while not (self.aborting or self._stop.is_set() or self._drained.is_set()):
+            # Cleared before the claim, so a trigger after it wakes this lane.
+            self._trigger.clear()
             upload = await asyncio.to_thread(uploads_dal.claim_next_build)
             if upload is None:
-                break
+                if self._idle + 1 == self._builds:
+                    self._drained.set()
+                    break
+                self._idle += 1
+                try:
+                    await self._wait_for_work()
+                finally:
+                    self._idle -= 1
+                continue
             if await self._build_one(upload):
                 built += 1
             else:
                 failed += 1
         return built, failed
+
+    async def _wait_for_work(self) -> None:
+        """Wait for a trigger, the end of the pass, a stop or an abort."""
+        events = (self._trigger, self._drained, self._stop, self._abort)
+        waiters = [asyncio.create_task(event.wait()) for event in events]
+        try:
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
 
     async def _build_one(self, upload: Mapping[str, Any]) -> bool:
         """Build *upload*'s graph and record how it went. Returns whether it did."""
