@@ -115,10 +115,7 @@ export const FileUpload = ({
 				{value ? (
 					<div className="flex items-center gap-1 text-sm text-link">
 						<span>{value.name}</span>
-						<Button
-							theme={ButtonTheme.IconNeutral}
-							size={Size.SMALL}
-							iconOnly
+						<button
 							type="button"
 							disabled={disabled}
 							onClick={(event) => {
@@ -126,9 +123,10 @@ export const FileUpload = ({
 								handleClear();
 							}}
 							aria-label="Remove selected file"
+							className="cursor-pointer text-link transition-colors hover:text-link-hover disabled:cursor-default disabled:hover:text-link"
 						>
 							<Icon name={IconName.Trash} className="h-6 w-6" />
-						</Button>
+						</button>
 					</div>
 				) : (
 					<>
