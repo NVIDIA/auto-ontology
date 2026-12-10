@@ -122,8 +122,15 @@ def build_auto_ontology_auth(settings: Settings) -> RemoteAuthProvider:
         token_verifier=AutoOntologyTokenVerifier(
             settings.api_url, timeout_s=settings.timeout_s
         ),
-        authorization_servers=[AnyHttpUrl(settings.api_url)],
+        authorization_servers=[
+            AnyHttpUrl(settings.authorization_server or settings.api_url)
+        ],
         base_url=settings.public_url,
+        # An empty list is not "no preference". Current MCP clients replace the
+        # requested scope with this list, and joining nothing asks for a blank
+        # scope that Auto Ontology then rejects. These are the scopes the
+        # sign-in server grants.
+        scopes_supported=["openid", "profile", "email", "offline_access"],
         resource_name="Auto Ontology",
     )
 

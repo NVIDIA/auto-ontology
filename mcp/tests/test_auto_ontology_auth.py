@@ -96,3 +96,30 @@ def test_an_unreachable_auto_ontology_is_not_reported_as_a_bad_token() -> None:
 
     with pytest.raises(httpx.HTTPStatusError):
         _verify(handler)
+
+
+def test_protected_resource_names_the_scopes_sign_in_grants() -> None:
+    from pathlib import Path
+
+    from auto_ontology_mcp.auto_ontology_auth import build_auto_ontology_auth
+    from auto_ontology_mcp.config import Settings
+
+    provider = build_auto_ontology_auth(
+        Settings(
+            api_url="http://auto_ontology.example",
+            authorization_server="https://auto_ontology.example/api/auth",
+            spec_path=Path("openapi.json"),
+            host="127.0.0.1",
+            port=3003,
+            timeout_s=5,
+            chat_timeout_s=5,
+            public_url="https://auto_ontology.example:3003",
+        )
+    )
+
+    assert provider._scopes_supported == [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+    ]

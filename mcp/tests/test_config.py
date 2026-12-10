@@ -71,6 +71,24 @@ def test_strips_trailing_slash_from_api_url(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("AUTO_ONTOLOGY_API_URL", "https://auto_ontology.example.com/")
 
     assert load_settings().api_url == "https://auto_ontology.example.com"
+    assert load_settings().authorization_server == "https://auto_ontology.example.com"
+
+
+def test_authorization_server_can_name_the_published_issuer(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # MCP clients require this string to equal the issuer in OAuth discovery.
+    # Better Auth's issuer is the auth mount, not the site origin the API uses.
+    monkeypatch.setenv("AUTO_ONTOLOGY_API_URL", "http://auto_ontology.example")
+    monkeypatch.setenv(
+        "AUTO_ONTOLOGY_AUTHORIZATION_SERVER",
+        "https://auto_ontology.example/api/auth/",
+    )
+
+    settings = load_settings()
+
+    assert settings.api_url == "http://auto_ontology.example"
+    assert settings.authorization_server == "https://auto_ontology.example/api/auth"
 
 
 def test_rejects_missing_spec(monkeypatch: MonkeyPatch, tmp_path) -> None:
