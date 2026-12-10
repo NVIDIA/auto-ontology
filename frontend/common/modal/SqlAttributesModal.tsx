@@ -8,14 +8,13 @@ import { useCallback } from 'react';
 
 import { termsApi } from '@/api/terms';
 import { Icon, IconName } from '@/common/icons';
-import { Button } from '@/common/Button';
+import { Button, CopyButton } from '@/common/Button';
 import { EmptyState } from '@/common/EmptyState';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
 import { Size, ButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { useInfiniteList } from '@/hooks/useInfiniteList';
 import { SkeletonSqlBlocks } from '@/common/Skeleton';
-import { SqlBlock } from '@/common/SqlBlock';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { Modal } from './Modal';
@@ -121,15 +120,21 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 								key={attr.id}
 								className="rounded-lg border border-divider bg-surface-default p-3"
 							>
-								<Text as="h3" text={attr.name} variant={TextVariant.Heading} />
+								<div className="flex items-center justify-between gap-2">
+									<Text
+										as="h3"
+										text={attr.name}
+										variant={TextVariant.Heading}
+										fill
+									/>
+									<CopyButton text={attr.expression || attr.sql || ''} />
+								</div>
 								<div className="mt-1 max-w-md text-xs text-secondary">
 									<TruncatedDescription text={attr.description} />
 								</div>
-								<SqlBlock
-									className="mt-2"
-									sql={attr.expression || attr.sql || ''}
-									label="SQL"
-								/>
+								<pre className="mt-2 rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
+									<code>{attr.expression || attr.sql || ''}</code>
+								</pre>
 							</li>
 						))}
 					</ul>
