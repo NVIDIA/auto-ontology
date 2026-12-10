@@ -312,7 +312,7 @@ const ZoneCard = ({
 							{members.slice(0, MEMBER_STACK_LIMIT).map((member, index) => (
 								<span
 									key={member.id}
-									className={`rounded-full bg-surface-default p-0.5 ${index > 0 ? '-ml-1.5' : ''}`}
+									className={`rounded-full ring-2 ring-surface-default ${index > 0 ? '-ml-1' : ''}`}
 								>
 									<OwnerAvatar owner={member} />
 								</span>

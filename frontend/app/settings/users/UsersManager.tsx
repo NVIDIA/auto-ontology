@@ -295,7 +295,16 @@ export const UsersManager = () => {
 			header: 'Status',
 			width: 'w-28',
 			nowrap: true,
-			cell: (invitation) => invitationStatusLabel[invitation.status],
+			cell: (invitation) =>
+				invitation.status === InvitationStatus.Expired ? (
+					// Greyed out, with an exclamation mark beside the word.
+					<span className="inline-flex items-center gap-1 text-secondary">
+						<Icon name={IconName.Exclamation} className="h-5 w-5 shrink-0" />
+						{invitationStatusLabel[invitation.status]}
+					</span>
+				) : (
+					invitationStatusLabel[invitation.status]
+				),
 		},
 		{
 			key: 'expires',
@@ -364,17 +373,17 @@ export const UsersManager = () => {
 	// empty tables do not flash before the data replaces them.
 	if (loading) {
 		return (
-			<div className="flex h-full flex-col overflow-auto p-10">
-				<div className="mx-auto flex w-full max-w-[1200px] flex-1 items-center justify-center">
+			<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+				<div className="flex w-full flex-1 items-center justify-center">
 					<ProductSpinner aria-label="Loading users" />
 				</div>
-			</div>
+			</main>
 		);
 	}
 
 	return (
-		<div className="h-full overflow-auto p-10">
-			<div className="mx-auto max-w-[1200px]">
+		<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+			<div className="w-full">
 				<div className="mb-5">
 					<div className="flex items-center gap-2">
 						<Icon
@@ -483,6 +492,6 @@ export const UsersManager = () => {
 				variant={ToastVariant.Error}
 				onClose={() => setError(null)}
 			/>
-		</div>
+		</main>
 	);
 };

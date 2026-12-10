@@ -34,7 +34,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
 			error = false,
 			size = 'regular',
 			autoGrow = false,
-			fieldClassName = 'resize-y',
+			fieldClassName = 'resize-none',
 			className = '',
 			...props
 		},
