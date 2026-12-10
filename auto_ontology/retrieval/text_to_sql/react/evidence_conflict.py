@@ -20,9 +20,10 @@ formula by the other) and a population conflict (the two restrict the
 calculation to sets of rows that cannot both be the population). A
 conflict is kept only when each side's phrase is verbatim in the text it
 came from and long enough to state a side, and, for a denominator, the two
-bases differ and the evidence's own wording states the basis it is
-labelled with — a formula at its denominator, which is where its basis
-is stated — so the call cannot invent a conflict neither input states.
+bases differ and each side's own wording states the basis it is labelled
+with — a formula at its denominator, which is where its basis is stated,
+and on whole words, so a column called ``discount`` states no count — so
+the call cannot invent a conflict neither input states.
 A stored-code mapping, a term's definition, or a formula that computes
 what the question asks states no conflict, and such evidence is honored
 as before.
@@ -30,7 +31,8 @@ as before.
 Whether a query applies the evidence's denominator is checked
 deterministically, ratio by ratio, over the ratios the statement itself
 computes, in its own clauses and in the bodies of its CTEs and derived
-tables, whose results the statement is built from; a subquery in
+tables — a set operation's CTEs included — whose results the statement is
+built from; a subquery in
 expression position is a scope of its own, and the ratios inside one are
 not the statement's. Each division's denominator is classified by
 what it states — a COUNT the count basis, a SUM the total basis, a
@@ -39,7 +41,9 @@ COALESCE) the basis of the argument it guards, a windowed aggregate its
 function's basis (a window over a function that is not an aggregate
 states none the check can name), a column followed back to the
 projection its CTE or
-derived table gives it, a scalar subquery by the expression it
+derived table gives it, by name — or by position when the source
+declares a column list — through a renamed alias as well as its own
+name, a scalar subquery by the expression it
 projects — and an average, which is a numerator over a count of rows,
 applies the count basis with no division written. A denominator the
 check cannot classify soundly (one built from an expression it does not
@@ -49,11 +53,10 @@ one this select does not read from, so a name an unread CTE projects can
 lend a plain table's column that CTE's basis; a qualified reference is
 read exactly, and a plain table's alias shadows an inherited name. A query
 with a ratio on the evidence's basis under a denominator conflict is
-held back, with the conflict named: once per query text when every
-ratio in it agrees on that basis, and once per conflict when only one
-ratio states it — a hold-back is cheap and states its own reason, so
+held back, with the conflict named, once per conflict per episode — a
+hold-back is cheap and states its own reason, so
 one unreadable ratio elsewhere in the query does not hide it, and a
-rewrite is not bounced twice for the same single ratio. A query is
+rewrite is not bounced twice for the same conflict. A query is
 recorded as applying the
 evidence's basis — the stronger claim the answer's note makes — only
 when every ratio in it is classified and they all agree on that basis: a
@@ -78,7 +81,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import sqlglot
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -172,21 +175,20 @@ def conflict_rejection(
     conflicts = episode_conflicts(ctx)
     if not conflicts:
         return None
-    query = statement.sql()
     blocking: list[tuple[int, EvidenceConflict]] = []
     for index, conflict in enumerate(conflicts):
         if conflict.kind == "denominator":
+            if index in ctx.evidence_denominator_refused:
+                continue
             if _applies_evidence_basis(conflict, statement):
                 # Every ratio agrees: the query applies the evidence's
-                # formula outright, so it is held back once per query
-                # text — the resubmission is the one the answer's note
-                # is recorded from.
-                if query not in ctx.evidence_conflict_refused:
-                    blocking.append((index, conflict))
-            elif (
-                index not in ctx.evidence_denominator_refused
-                and _any_ratio_applies_evidence_basis(conflict, statement)
-            ):
+                # formula outright. One hold-back per conflict per
+                # episode, as for a single ratio: a resubmission under
+                # a changed alias is the same conflict, and the
+                # resubmission is the one the answer's note is recorded
+                # from.
+                blocking.append((index, conflict))
+            elif _any_ratio_applies_evidence_basis(conflict, statement):
                 # One ratio on the evidence's basis earns one hold-back
                 # per conflict per episode, as a population conflict
                 # gets: a rewrite that keeps an extra column on that
@@ -201,10 +203,7 @@ def conflict_rejection(
         return None
     for index, conflict in blocking:
         if conflict.kind == "denominator":
-            if _applies_evidence_basis(conflict, statement):
-                ctx.evidence_conflict_refused.add(query)
-            else:
-                ctx.evidence_denominator_refused.add(index)
+            ctx.evidence_denominator_refused.add(index)
         else:
             ctx.evidence_population_refused.add(index)
     # The closing can promise the answer will name the conflict only
@@ -356,9 +355,9 @@ def _states_a_side(phrase: str) -> bool:
     )
 
 
-# The words that state a denominator's basis, checked against the
-# evidence's own phrase: the basis labels are the extraction's own, so a
-# denominator conflict survives only when the evidence's wording states
+# The words that state a denominator's basis, checked against each
+# side's own phrase: the basis labels are the extraction's own, so a
+# denominator conflict survives only when each side's wording states
 # the basis it is labelled with.
 _BASIS_MARKERS = {
     "count": ("count", "number of", "how many"),
@@ -389,40 +388,72 @@ def _grounded(conflict: EvidenceConflict, question: str, evidence: str) -> bool:
             or conflict.question_basis == conflict.evidence_basis
         ):
             return False
-        return _evidence_states_basis(evidence_phrase, conflict.evidence_basis)
+        return _phrase_states_basis(
+            question_phrase, conflict.question_basis
+        ) and _phrase_states_basis(evidence_phrase, conflict.evidence_basis)
     return question_phrase != evidence_phrase
 
 
-def _evidence_states_basis(phrase: str, basis: Basis) -> bool:
-    """Whether the evidence's own phrase states *basis* for its denominator.
+def _phrase_states_basis(phrase: str, basis: Basis) -> bool:
+    """Whether *phrase* states *basis* for its denominator.
 
     The basis labels are the extraction's own, so a denominator conflict
-    survives only when the evidence's wording states the basis it is
-    labelled with. A prose phrase is read whole. A formula is read at
-    its denominator alone: ``DIVIDE(SUM(amount), COUNT(event))`` names a
-    sum and a count, so read whole it passes under either label, and a
-    mislabelled conflict grounds on words that state the opposite basis.
+    survives only when each side's wording states the basis it is
+    labelled with. A prose phrase is read whole, on whole words: a
+    column called ``discount`` states no count, and neither does
+    ``discount rate``. A formula is read at its denominator alone:
+    ``DIVIDE(SUM(amount), COUNT(event))`` names a sum and a count, so
+    read whole it passes under either label, and a mislabelled conflict
+    grounds on words that state the opposite basis. A formula whose
+    denominator parses states its basis through the aggregate it
+    divides by — a COUNT for count, a SUM for sum, a SUM of 1s and 0s
+    for count — not through a column's name; one that does not parse
+    falls back to whole words in the denominator's text.
     """
-    markers = _BASIS_MARKERS[basis]
     if _FUNCTION_CALL.search(phrase):
-        phrase = _formula_denominator_text(phrase)
-    return any(marker in phrase for marker in markers)
+        denominator = _parsed_denominator(phrase)
+        if denominator is not None:
+            return basis in _denominator_aggregate_bases(denominator)
+        phrase = _text_denominator_fallback(phrase)
+    return _markers_match(phrase, _BASIS_MARKERS[basis])
 
 
-def _formula_denominator_text(phrase: str) -> str:
-    """The denominator portion of a formula-shaped phrase.
+def _denominator_aggregate_bases(node: exp.Expression) -> set[str]:
+    """The bases the aggregates in a formula denominator state."""
+    bases: set[str] = set()
+    for part in node.walk(bfs=True):
+        if isinstance(part, exp.Count):
+            bases.add("count")
+        elif isinstance(part, exp.Sum):
+            bases.add("count" if _is_count_idiom(part) else "sum")
+    return bases
 
-    The phrase is parsed and the denominator the grammar names is read
-    back: parsing, not a search over the text, says where the denominator
-    sits, so a numerator's wording cannot leak into the check. A phrase
-    that does not parse, or whose denominator the grammar does not name
-    — a reciprocal power, a bare aggregate — falls back to the text
-    after the last division sign or a DIVIDE call's last argument, and
-    to the whole phrase when it has neither.
+
+def _markers_match(phrase: str, markers: tuple[str, ...]) -> bool:
+    """Whether any of *markers* occurs in *phrase* as a whole word.
+
+    A marker inside a longer word states nothing: ``discount`` is not
+    a count. A trailing ``s`` is allowed — ``counts`` states a count —
+    but nothing longer.
     """
-    denominator = _parsed_denominator(phrase)
-    if denominator is not None:
-        return _normalized(denominator.sql())
+    for marker in markers:
+        pattern = r"\b" + re.escape(marker)
+        if " " not in marker:
+            pattern += r"s?"
+        pattern += r"\b"
+        if re.search(pattern, phrase):
+            return True
+    return False
+
+
+def _text_denominator_fallback(phrase: str) -> str:
+    """The denominator portion of a formula-shaped phrase, by text alone.
+
+    The text after the last division sign, or a DIVIDE call's last
+    argument, and the whole phrase when it has neither. Kept apart
+    from the parse so a phrase is parsed once: parsing it again here
+    would log a genuine parser failure twice.
+    """
     if "/" in phrase:
         return phrase.rsplit("/", 1)[1]
     match = re.search(r"divide\s*\(", phrase)
@@ -437,7 +468,16 @@ def _parsed_denominator(phrase: str) -> exp.Expression | None:
     """The denominator a formula-shaped phrase divides by, or ``None``."""
     try:
         node = sqlglot.parse_one(phrase)
-    except Exception:  # a phrase that is not SQL states nothing to parse
+    except sqlglot.errors.SqlglotError:
+        # A phrase that is not SQL states nothing to parse: a parse
+        # rejection and a tokeniser rejection (an apostrophe in ordinary
+        # prose, which the tokenizer reads as an unterminated quote)
+        # are both that, not a parser failure.
+        return None
+    except Exception:
+        # An unexpected parser failure is not a rejection: fail open,
+        # but say so, so it is not mistaken for unsupported prose.
+        logger.warning("Evidence formula could not be parsed: %r", phrase)
         return None
     if node is None:
         return None
@@ -459,11 +499,28 @@ def _parsed_denominator(phrase: str) -> exp.Expression | None:
 
 def _split_arguments(text: str) -> list[str]:
     """The top-level arguments in *text*, which starts inside a call's
-    parentheses: split at the commas the call's own nesting does not own."""
+    parentheses: split at the commas the call's own nesting does not own.
+
+    Quoted content is skipped: a delimiter inside quotes — a ``)`` in
+    ``"amount)"`` — is data, not structure, and a doubled quote inside
+    quotes is an escaped quote, not the end of them. A quote that
+    never closes is treated as a literal, not a delimiter: a stray
+    opening quote (``'90s``) would otherwise swallow the rest of the
+    text.
+    """
     args: list[str] = []
     depth = 1
     start = 0
-    for index, char in enumerate(text):
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in ("'", '"', "`") and _opens_quoted(text, index):
+            end = _after_quoted(text, index)
+            if end < 0:
+                index += 1
+                continue
+            index = end
+            continue
         if char == "(":
             depth += 1
         elif char == ")":
@@ -474,8 +531,120 @@ def _split_arguments(text: str) -> list[str]:
         elif char == "," and depth == 1:
             args.append(text[start:index])
             start = index + 1
+        index += 1
     args.append(text[start:])
     return args
+
+
+def _opens_quoted(text: str, index: int) -> bool:
+    """Whether the quote at *index* opens a quoted section.
+
+    A prefixed string literal (``N'...'``, ``E'...'``, ``X'...'``)
+    opens one even though its quote sits after a word character. Any
+    other quote at the end of a word is an apostrophe, not a delimiter:
+    a delimiter that opens a quoted section follows ``(``, a space, a
+    comma, ``=`` and so on, never the end of a word — so a second
+    plural possessive cannot close the section the first one opened.
+    """
+    if text[index] == "'" and _is_string_prefix(text, index):
+        return True
+    before = index > 0 and (text[index - 1].isalnum() or text[index - 1] == "_")
+    return not before
+
+
+_STRING_PREFIXES = frozenset(
+    {
+        "n",
+        "e",
+        "x",
+        "b",
+        "r",
+        "rb",
+        "br",
+        "q",
+        "nq",
+        "date",
+        "time",
+        "timestamp",
+        "interval",
+        "json",
+    }
+)
+
+
+def _is_string_prefix(text: str, index: int) -> bool:
+    """Whether the quote at *index* opens a prefixed string literal.
+
+    The word run before the quote must be a prefix on its own —
+    ``N'a,b'``, ``DATE'2020-01-01'``, ``q'[x]'`` — not the tail of a
+    longer word, so the ``'`` in ``the fox's`` is an apostrophe. A
+    possessive is prose, not a literal: ``the date's cost`` opens no
+    string, even though ``date`` is a prefix word. A MySQL
+    character-set introducer (``_utf8'...'``) counts as one.
+    """
+    # A possessive ("date's ", "date's,") is prose; a one-character
+    # payload ("DATE's'") still opens, since the character after the
+    # "s" is the closing quote. A prefixed literal whose content
+    # starts with "s" followed by a non-word character ("N's, x'")
+    # is read as a possessive instead; that only affects the text
+    # fallback, which runs when the parse names no denominator (a
+    # parse failure, or a formula such as "DIVIDE(...) * 100" that
+    # the parse does not read a denominator from), and only when
+    # such a literal holds a delimiter the split reads — a comma
+    # when it is one of DIVIDE's top-level arguments, or a
+    # parenthesis at any depth.
+    after = text[index + 1 : index + 3]
+    if after[:1].lower() == "s" and (
+        len(after) == 1
+        or (
+            not (after[1].isalnum() or after[1] == "_")
+            and after[1] not in ("'", '"', "`")
+        )
+    ):
+        return False
+    run = index
+    while run > 0 and (text[run - 1].isalnum() or text[run - 1] == "_"):
+        run -= 1
+    word = text[run:index].lower()
+    return bool(word) and (word in _STRING_PREFIXES or word.startswith("_"))
+
+
+def _is_apostrophe(text: str, index: int) -> bool:
+    """Whether the quote at *index* is an apostrophe inside a word.
+
+    A quote between two word characters — the ``'`` in ``event's`` —
+    is prose, not a string or identifier delimiter; a delimiter that
+    opens or closes a quoted section never sits between two word
+    characters.
+    """
+    before = index > 0 and (text[index - 1].isalnum() or text[index - 1] == "_")
+    after = index + 1 < len(text) and (
+        text[index + 1].isalnum() or text[index + 1] == "_"
+    )
+    return before and after
+
+
+def _after_quoted(text: str, start: int) -> int:
+    """The index just past the quoted section starting at *start*, or
+    ``-1`` when it never closes.
+
+    The quote at *start* opens it; a doubled quote inside is an
+    escaped quote, not the close, and an apostrophe inside a word is
+    prose, not the close either.
+    """
+    quote = text[start]
+    index = start + 1
+    while index < len(text):
+        if text[index] == quote:
+            if index + 1 < len(text) and text[index + 1] == quote:
+                index += 2
+                continue
+            if _is_apostrophe(text, index):
+                index += 1
+                continue
+            return index + 1
+        index += 1
+    return -1
 
 
 def _applies_evidence_basis(
@@ -540,7 +709,7 @@ def _ratio_bases(statement: exp.Expression) -> list[str | None]:
 
 
 def _collect_ratios(
-    node: exp.Expression, env: dict[str, exp.Expression], out: list[str | None]
+    node: exp.Expression, env: dict[str, _NamedSource], out: list[str | None]
 ) -> None:
     if isinstance(node, exp.Select):
         env = _scope_env(node, env)
@@ -548,6 +717,17 @@ def _collect_ratios(
         # Each side of a set operation is a scope of its own, but both
         # are this submission's ratios. (UNION, EXCEPT and INTERSECT are
         # sibling SetOperation subclasses; only UNION is an exp.Union.)
+        # sqlglot puts the WITH on the set-operation node, so its CTEs
+        # are bound here: a branch that reads one contributes its
+        # ratios, and the CTE bodies contribute theirs, as they do for
+        # a plain select — without them a branch's share is missed and
+        # the ratios that are seen look unanimous.
+        env = _scope_env(node, env)
+        with_clause = node.args.get("with_") or node.args.get("with")
+        if with_clause is not None:
+            for cte in with_clause.expressions:
+                if cte.this is not None:
+                    _collect_ratios(cte.this, env, out)
         for side in (node.this, node.args.get("expression")):
             if side is not None:
                 _collect_ratios(side, env, out)
@@ -605,29 +785,64 @@ def _child_expressions(node: exp.Expression) -> list[exp.Expression]:
     return children
 
 
+class _NamedSource(NamedTuple):
+    """A select a name in scope reads from, with its declared outputs.
+
+    ``columns`` is the CTE or derived table's declared column list, in
+    order — ``WITH t(p, n) AS (...)`` declares ``("p", "n")`` — and is
+    empty when the source declares none, in which case its projections
+    are found by name. ``cte_name`` is the CTE's own name when the
+    source is one: only a CTE's own name can name it in a FROM clause,
+    so a derived table's alias, or an alias copy made earlier in the
+    same FROM, never binds through it.
+    """
+
+    select: exp.Expression
+    columns: tuple[str, ...] = ()
+    cte_name: str | None = None
+
+
 def _scope_env(
-    select: exp.Expression, parent: dict[str, exp.Expression]
-) -> dict[str, exp.Expression]:
+    select: exp.Expression, parent: dict[str, _NamedSource]
+) -> dict[str, _NamedSource]:
     """The named sources a *select* reads: its CTEs and derived tables.
 
     Maps each alias to the select that produces it, over *parent* — the
-    enclosing scopes, whose CTEs a subquery can also read. Plain tables
-    are absent: a column of one states nothing the check can follow.
-    But a plain table's alias shadows an inherited name it collides
-    with: inside this select the alias is the table, so a reference
-    qualified by it is not read as the outer CTE or derived table of
-    that name. (A name this select defines itself — its own CTE or
-    derived table — is never shadowed by an alias.)
+    enclosing scopes, whose CTEs a subquery can also read. A set
+    operation is accepted too: sqlglot puts the WITH for its branches
+    on it, and it has no FROM of its own. Plain tables are absent: a
+    column of one states nothing the check can follow. But a plain
+    table's alias shadows an inherited name it collides with: inside
+    this select the alias is the table, so a reference qualified by it
+    is not read as the outer CTE or derived table of that name. A
+    table alias can shadow a CTE name the same way — only a derived
+    table's own alias is never shadowed, since a duplicate alias in
+    one FROM is a SQL error. And a table that names a CTE in scope is
+    that CTE under a new alias — ``FROM totals AS t`` reads the CTE,
+    not a physical table of the same name — so the alias is bound to
+    it, but only under the CTE's own name, looked up in the CTEs
+    visible here rather than in the map the FROM itself is changing:
+    a derived table's alias, or an alias copy made earlier in the
+    same FROM, is not a table name, so neither binds. A derived
+    table's alias does not hide a same-named CTE from a later table
+    reference — table-name resolution never sees aliases — though it
+    does shadow the name for column qualifiers.
     """
     env = dict(parent)
     defined: set[str] = set()
+    ctes: dict[str, _NamedSource] = {
+        name: binding for name, binding in parent.items() if binding.cte_name == name
+    }
     with_clause = select.args.get("with_") or select.args.get("with")
     if with_clause is not None:
         for cte in with_clause.expressions:
             alias = cte.args.get("alias")
             if alias is not None and cte.this is not None:
-                env[alias.name.lower()] = cte.this
-                defined.add(alias.name.lower())
+                binding = _NamedSource(
+                    cte.this, _alias_columns(alias), alias.name.lower()
+                )
+                env[alias.name.lower()] = binding
+                ctes[alias.name.lower()] = binding
     sources: list[exp.Expression | None] = []
     from_clause = select.args.get("from_") or select.args.get("from")
     if from_clause is not None:
@@ -637,7 +852,9 @@ def _scope_env(
         if isinstance(source, exp.Subquery):
             alias = source.args.get("alias")
             if alias is not None:
-                env[alias.name.lower()] = source.this
+                env[alias.name.lower()] = _NamedSource(
+                    source.this, _alias_columns(alias)
+                )
                 defined.add(alias.name.lower())
     for source in sources:
         if isinstance(source, exp.Table):
@@ -648,12 +865,63 @@ def _scope_env(
             # An alias that merely restates the table's own name (FROM t
             # AS t) is a reference to that source, not a shadowing.
             if name != source.name.lower() and name not in defined:
-                env.pop(name, None)
+                target = ctes.get(source.name.lower())
+                if (
+                    target is not None
+                    and source.args.get("db") is None
+                    and source.args.get("catalog") is None
+                ):
+                    # FROM <cte> AS <alias>: the table names a CTE in
+                    # scope, so the alias reads that CTE. A CTE cannot
+                    # be schema-qualified, so a qualified name is a
+                    # physical table, not the CTE.
+                    env[name] = target
+                else:
+                    env.pop(name, None)
     return env
 
 
-def _projection(select: exp.Expression, name: str) -> exp.Expression | None:
-    """The expression a *select* projects under *name*, or ``None``."""
+def _is_star(projection: exp.Expression) -> bool:
+    """Whether *projection* is a star expansion, ``*`` or ``t.*``."""
+    if isinstance(projection, exp.Star):
+        return True
+    return isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star)
+
+
+def _alias_columns(alias: exp.Expression | None) -> tuple[str, ...]:
+    """The column names an alias declares, in order, or ``()``.
+
+    ``WITH t(p, n) AS (...)`` and ``FROM (...) AS t(p, n)`` both carry
+    the list on the alias; a plain ``AS t`` declares none.
+    """
+    if alias is None:
+        return ()
+    return tuple(column.name.lower() for column in alias.args.get("columns") or [])
+
+
+def _projection(
+    select: exp.Expression, name: str, columns: tuple[str, ...] = ()
+) -> exp.Expression | None:
+    """The expression a *select* projects under *name*, or ``None``.
+
+    With a declared column list the name is resolved by position: the
+    list's names are the source's outputs in order, so the ``n`` of
+    ``WITH totals(p, n) AS (SELECT SUM(amount), COUNT(*))`` is the
+    second projection, which no name inside the body carries. A name
+    the list does not declare is not one of the source's outputs.
+    Without a list, the body's own alias or column name is read. A star
+    anywhere in the body voids the positional read: it expands to
+    columns the check cannot count, so the positions shift and a name
+    can land on the star itself, which states no basis.
+    """
+    if columns:
+        if any(_is_star(projection) for projection in select.expressions):
+            return None
+        if name in columns:
+            index = columns.index(name)
+            if index < len(select.expressions):
+                return select.expressions[index]
+        return None
     for projection in select.expressions:
         if isinstance(projection, exp.Alias):
             alias = projection.args.get("alias")
@@ -665,7 +933,7 @@ def _projection(select: exp.Expression, name: str) -> exp.Expression | None:
 
 
 def _basis_of_expression(
-    node: exp.Expression | None, env: dict[str, exp.Expression], depth: int = 0
+    node: exp.Expression | None, env: dict[str, _NamedSource], depth: int = 0
 ) -> str:
     """The basis *node* states as a denominator: ``sum``, ``count``,
     ``_NO_BASIS`` or ``_UNKNOWN``.
@@ -748,25 +1016,31 @@ def _basis_of_expression(
     return _NO_BASIS
 
 
-def _column_basis(
-    column: exp.Column, env: dict[str, exp.Expression], depth: int
-) -> str:
+def _column_basis(column: exp.Column, env: dict[str, _NamedSource], depth: int) -> str:
     """The basis of the projection a CTE or derived table gives *column*."""
     name = column.name.lower()
     table = column.args.get("table")
     if table:
-        select = env.get(str(table).lower())
-        if select is None:
+        binding = env.get(str(table).lower())
+        if binding is None:
             return _UNKNOWN
-        projection = _projection(select, name)
+        projection = _projection(binding.select, name, binding.columns)
         if projection is None:
             return _UNKNOWN
-        return _basis_of_expression(projection, _scope_env(select, env), depth + 1)
+        return _basis_of_expression(
+            projection, _scope_env(binding.select, env), depth + 1
+        )
     found: list[tuple[exp.Expression, exp.Expression]] = []
-    for select in env.values():
-        projection = _projection(select, name)
+    seen: set[int] = set()
+    for binding in env.values():
+        # One source under two names — a CTE and its renamed alias — is
+        # the same projection, not two candidates.
+        if id(binding.select) in seen:
+            continue
+        seen.add(id(binding.select))
+        projection = _projection(binding.select, name, binding.columns)
         if projection is not None:
-            found.append((select, projection))
+            found.append((binding.select, projection))
     if len(found) != 1:
         # Absent from every named source, or named by two of them: either
         # way the column's basis is not the check's to state.

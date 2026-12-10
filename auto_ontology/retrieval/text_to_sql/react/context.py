@@ -178,16 +178,15 @@ class ToolContext:
 
     ``evidence_conflicts`` is where the question and the supplied evidence
     cannot both hold, read once on the first SQL submission (``None`` until
-    then); ``evidence_conflict_refused`` holds the queries ``submit`` held
-    back once for applying a denominator conflict outright — every ratio
-    classified and in agreement — and ``evidence_denominator_refused`` the
-    indexes of the denominator conflicts it has held a query back for on a
-    single ratio's say-so, which is once per conflict per episode: a rewrite
-    that keeps an extra column on the evidence's basis is not bounced again
-    for it. ``evidence_population_refused`` likewise holds the indexes of
-    the population conflicts it has already held a query back for — that
-    kind is held back once per episode rather than once per query text,
-    since no check can read which population a rewrite uses.
+    then); ``evidence_denominator_refused`` holds the indexes of the
+    denominator conflicts it has held a query back for, once per conflict
+    per episode whether every ratio agrees or a single ratio states it: a
+    rewrite that keeps an extra column on the evidence's basis is not
+    bounced again for it. ``evidence_population_refused`` likewise holds
+    the indexes of the population conflicts it has already held a query
+    back for — that kind is held back once per episode rather than once
+    per query text, since no check can read which population a rewrite
+    uses.
     ``evidence_conflicts_applied`` holds the denominator conflicts the
     accepted query still applies, which the answer names
     (:mod:`.evidence_conflict`).
@@ -281,7 +280,6 @@ class ToolContext:
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
     evidence_conflicts: list[Any] | None = None
-    evidence_conflict_refused: set[str] = field(default_factory=set)
     evidence_denominator_refused: set[int] = field(default_factory=set)
     evidence_population_refused: set[int] = field(default_factory=set)
     evidence_conflicts_applied: list[Any] = field(default_factory=list)

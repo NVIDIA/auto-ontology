@@ -425,7 +425,6 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.requirements = None
     ctx.requirements_checked.clear()
     ctx.evidence_conflicts = None
-    ctx.evidence_conflict_refused.clear()
     ctx.evidence_denominator_refused.clear()
     ctx.evidence_population_refused.clear()
     ctx.evidence_conflicts_applied.clear()
