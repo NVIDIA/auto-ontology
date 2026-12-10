@@ -761,13 +761,14 @@ def test_evidence_passed_as_an_argument_reaches_the_conflict_check(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
     # A caller that passes evidence only as run_episode's argument —
-    # the context's evidence left unset — still gets its conflicts
-    # read: the argument is the episode's evidence, so it is stored on
-    # the context at entry and the submit-time check sees it. The first
-    # submit of the count-based query is held back, and the resubmitted
-    # question-based query is accepted.
+    # the context's evidence and question both left unset — still gets
+    # its conflicts read: the argument is the episode's evidence, so
+    # it is stored on the context at entry, and the episode question
+    # stands as the context's question, so the submit-time check reads
+    # it. The first submit of the count-based query is held back, and
+    # the resubmitted question-based query is accepted.
     extracted[0] = [_denominator_conflict()]
-    ctx = _ctx(monkeypatch, QUESTION_DEN, "")
+    ctx = _ctx(monkeypatch, "", "")
     model = ScriptedModel(
         [
             _reply(call("submit", "1", sql=SQL_EVIDENCE_DEN, response="x")),
@@ -779,6 +780,7 @@ def test_evidence_passed_as_an_argument_reaches_the_conflict_check(
 
     assert "EVIDENCE\n" + EVIDENCE_DEN in model.seen[0][1].content
     assert ctx.evidence == EVIDENCE_DEN
+    assert ctx.question == QUESTION_DEN
     assert result.reason == "submitted"
     assert result.submission.sql == SQL_QUESTION_DEN
 
@@ -1794,6 +1796,37 @@ def test_a_bare_derived_table_ratio_uses_its_definition_scope() -> None:
     assert evidence_conflict._ratio_bases(statement) == ["count"]
 
 
+def test_an_unaliased_derived_table_is_a_row_source() -> None:
+    # SQLite accepts an unaliased derived table in FROM and its columns
+    # are readable unqualified, so the check reads them: the share here
+    # is a sum, not unknown. The same table aliased reads the same.
+    statement = sqlglot.parse_one(
+        "SELECT 5.0 / n FROM (SELECT SUM(amount) AS n FROM budget)",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["sum"]
+    statement = sqlglot.parse_one(
+        "SELECT 5.0 / n FROM (SELECT SUM(amount) AS n FROM budget) AS d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["sum"]
+
+
+def test_an_unaliased_local_column_is_not_read_from_the_enclosing_scope() -> None:
+    # SQLite binds the scalar subquery's unqualified n to its own
+    # unaliased source, the sum (5/60), not to the outer count. The
+    # check now reads that source too, so with both naming n the
+    # column is unreadable rather than wrongly read as the count:
+    # resolving the local source first needs scope-depth tracking,
+    # the same work R6/R7 need.
+    statement = sqlglot.parse_one(
+        "SELECT (SELECT 5.0 / n FROM (SELECT SUM(amount) AS n FROM budget)) "
+        "FROM (SELECT COUNT(*) AS n FROM budget) AS t",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == [None]
+
+
 def test_a_scalar_projection_ratio_is_the_statements() -> None:
     # The share is computed by a scalar subquery in the projection
     # list and the whole by the outer projection: both ratios are the
@@ -2169,6 +2202,32 @@ def test_a_quoted_slash_does_not_override_a_divide_call() -> None:
     )
 
 
+def test_a_divide_call_inside_quotes_is_not_the_formula() -> None:
+    # A DIVIDE call named inside a quoted value is data, not the
+    # formula's call: the fallback finds the real call after the
+    # string, so the denominator is the count. With only a plain
+    # string value the same call is found, as before.
+    phrase = "case when name = 'divide(x, sum(amount))' then divide(x, count(*)) end"
+    assert evidence_conflict._text_denominator_fallback(phrase) == " count(*)"
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert (
+        evidence_conflict._text_denominator_fallback(
+            "case when name = 'plain' then divide(x, count(*)) end"
+        )
+        == " count(*)"
+    )
+    # A quoted word between DIVIDE and its parenthesis is prose, not a
+    # call: the fallback does not take the false call's last argument,
+    # and reads the real division's denominator instead.
+    assert (
+        evidence_conflict._text_denominator_fallback(
+            "divide 'share' (x / count(*), total)"
+        )
+        == " count(*), total)"
+    )
+
+
 def test_an_aggregate_name_inside_quotes_states_nothing() -> None:
     # A 'sum(' inside a quoted value is data, not a call: the fallback
     # isolates the COUNT argument and reads it alone, so the denominator
@@ -2176,6 +2235,19 @@ def test_an_aggregate_name_inside_quotes_states_nothing() -> None:
     phrase = "divide(x, count(case when name = 'sum(' then 1 end)) * 100"
     assert evidence_conflict._text_denominator_fallback(phrase) == (
         " count(case when name = 'sum(' then 1 end)"
+    )
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+
+
+def test_a_quoted_token_does_not_join_a_call_across_quotes() -> None:
+    # Blanking a quoted value must not join a keyword to a parenthesis
+    # that was never its own: in ``sum 'subtotal' (amount)`` the sum is
+    # a comment's word, not a call, so the denominator states the count
+    # alone and a count conflict grounds on it.
+    phrase = "divide(x, count(*) /* sum 'subtotal' (amount) */) * 100"
+    assert evidence_conflict._text_denominator_fallback(phrase) == (
+        " count(*) /* sum 'subtotal' (amount) */"
     )
     assert evidence_conflict._phrase_states_basis(phrase, "count")
     assert not evidence_conflict._phrase_states_basis(phrase, "sum")
@@ -2337,6 +2409,30 @@ def test_an_unexpected_parser_failure_is_logged_not_swallowed(
         monkeypatch.setattr(sqlglot, "parse_one", _boom)
         assert evidence_conflict._parsed_denominator("sum(amount) / count(*)") is None
     assert "could not be parsed" in caplog.text
+
+
+def test_an_unexpected_sum_argument_parser_failure_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The SUM-argument parse fails open like the denominator parse,
+    # but an unexpected failure is logged so it is not mistaken for
+    # unsupported syntax — without the argument itself, which is
+    # evidence text. A parse rejection stays silent.
+    assert not evidence_conflict._sum_argument_is_count_idiom("(((")
+    with caplog.at_level(
+        "WARNING",
+        logger="auto_ontology.retrieval.text_to_sql.react.evidence_conflict",
+    ):
+        assert not evidence_conflict._sum_argument_is_count_idiom("(((")
+        assert "could not be parsed" not in caplog.text
+
+        def _boom(*_a: object, **_k: object) -> object:
+            raise ValueError("boom")
+
+        monkeypatch.setattr(sqlglot, "parse_one", _boom)
+        assert not evidence_conflict._sum_argument_is_count_idiom("amount + 1")
+    assert "could not be parsed" in caplog.text
+    assert "amount + 1" not in caplog.text
 
 
 def test_an_any_ratio_hold_back_fires_once_per_conflict(

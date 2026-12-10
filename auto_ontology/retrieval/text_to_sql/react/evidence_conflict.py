@@ -509,6 +509,12 @@ def _fallback_aggregate_bases(phrase: str) -> set[str]:
     bases: set[str] = set()
     blanked = _blank_quoted(phrase)
     for match in re.finditer(r"\b(sum|count)\s*\(", blanked):
+        if any(char in phrase[match.start() : match.end()] for char in ("'", '"', "`")):
+            # The call pattern crossed a quoted span _blank_quoted turned
+            # into spaces: ``sum 'subtotal' (amount)`` is data, not a
+            # call — the blanked text joins a keyword to a parenthesis
+            # that was never its own.
+            continue
         if match.group(1).lower() == "count":
             bases.add("count")
             continue
@@ -532,7 +538,16 @@ def _sum_argument_is_count_idiom(argument: str) -> bool:
         return False
     try:
         node = sqlglot.parse_one(argument)
+    except sqlglot.errors.SqlglotError:
+        # Not SQL: not an idiom, as before.
+        return False
     except Exception:
+        # An unexpected parser failure is not a rejection: fail open,
+        # but say so, so it is not mistaken for unsupported syntax. The
+        # argument is evidence text, so it is not logged with it.
+        logger.warning(
+            "Evidence formula SUM argument could not be parsed", exc_info=True
+        )
         return False
     if node is None:
         return False
@@ -608,7 +623,24 @@ def _text_denominator_fallback(phrase: str) -> str:
     again here would log a genuine parser failure twice.
     """
     slash = _last_unquoted_slash(phrase)
-    match = re.search(r"divide\s*\(", phrase)
+    # The DIVIDE call is found on the quote-blanked text, so a call
+    # named inside a quoted value — ``'divide(x, sum(amount))'`` — is
+    # data, not the formula's call. The blanked text keeps the phrase's
+    # length, so the match still indexes the original text for the
+    # call's end and its arguments, which stay quoted. A candidate
+    # whose span holds a quote crossed a quoted span the blanking
+    # turned into spaces — ``divide 'share' (`` is prose, not a call —
+    # so it is skipped for the next candidate, as the aggregate scan
+    # skips its own crossed matches.
+    match = None
+    for candidate in re.finditer(r"divide\s*\(", _blank_quoted(phrase)):
+        if any(
+            char in phrase[candidate.start() : candidate.end()]
+            for char in ("'", '"', "`")
+        ):
+            continue
+        match = candidate
+        break
     call_end = _after_call(phrase, match.end() - 1) if match else -1
     if slash is not None and not (
         match is not None and match.end() <= slash < call_end
@@ -1446,6 +1478,30 @@ def _scope_env(
                     row_source=True,
                 )
                 defined.add(alias.name.lower())
+            else:
+                # An unaliased derived table is still a row source:
+                # its columns are readable unqualified, and leaving
+                # it out lets an enclosing source answer for them
+                # instead. It names nothing, so it is keyed under a
+                # name no SQL can write and defines no name — it only
+                # stands as a candidate for an unqualified column,
+                # which makes a clash with an enclosing source
+                # unreadable rather than wrongly read. The key uses
+                # the node's identity, not the scope's size: a later
+                # pop in the same scope can shrink the scope, so a
+                # size-based key could collide with an inherited one
+                # in a nested scope and overwrite it. Resolving the
+                # local source first needs scope-depth tracking (the
+                # same work R6/R7 need), so this keeps the check
+                # honest rather than complete.
+                env[f"\x00unaliased_{id(source)}"] = _NamedSource(
+                    source.this,
+                    (),
+                    None,
+                    base_env,
+                    base_ctes,
+                    row_source=True,
+                )
     for source in sources:
         if isinstance(source, exp.Table):
             alias = source.args.get("alias")

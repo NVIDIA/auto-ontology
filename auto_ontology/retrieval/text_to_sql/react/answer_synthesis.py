@@ -14,6 +14,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import Field
 
+from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.answer_numbers import (
     contradicted_numbers,
@@ -229,7 +230,15 @@ def _write(llm: Any, messages: list[BaseMessage]) -> str | None:
     answer = invoke_with_structured_output(llm, messages, GroundedAnswer)
     if answer is None:
         return None
-    return answer.response.strip() or None
+    response = answer.response.strip()
+    if not response or is_placeholder_string(response):
+        # A stub is no answer at all: the model returning "..." is the
+        # same failure as returning nothing, and the result-based
+        # fallback is the answer — otherwise the ellipsis reaches the
+        # user as the answer, and a conflict note appended later would
+        # make the combined string pass validation.
+        return None
+    return response
 
 
 def _correction(previous: str, contradicted: list[str]) -> list[BaseMessage]:
