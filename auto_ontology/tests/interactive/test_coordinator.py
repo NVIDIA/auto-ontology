@@ -12,8 +12,10 @@ from auto_ontology.retrieval.interactive.coordinator import (
     _accepts_any_value,
     _apply_debug_seed,
     _apply_follow_up_seed,
+    _currency_before,
     _fields_before_thresholds,
     _format_user_clarifications,
+    _lost_thresholds,
     _merge_dropped_confirmed_threshold,
     _numeric_thresholds,
     _run_sql_generation,
@@ -269,22 +271,19 @@ def test_accepts_any_value_negation_governs_or_joined_list() -> None:
     connectives: the semicolon retraction pinned above ("...acceptable
     earlier; any density is acceptable now") starts a fresh statement
     and counts."""
-    lost = _numeric_thresholds(_DENSITY_QUESTION) - _numeric_thresholds(_DROPPED_MERGE)
+    lost = _lost_thresholds(_DENSITY_QUESTION, _DROPPED_MERGE)
     assert not _accepts_any_value(
         "I'm not saying any density is acceptable, or any value is fine",
-        _DENSITY_QUESTION,
         lost,
     )
     assert not _accepts_any_value(
         "I'm not saying any density is acceptable or any value is fine",
-        _DENSITY_QUESTION,
         lost,
     )
     # A third phrase chained onto the same list is governed too.
     assert not _accepts_any_value(
         "I'm not saying any density is acceptable, or any value is "
         "fine, or any cutoff is ok",
-        _DENSITY_QUESTION,
         lost,
     )
 
@@ -895,10 +894,249 @@ def test_merge_guard_degree_field_is_a_known_limit() -> None:
     )
 
 
+def test_merge_guard_accepts_range_before_sort_clause_after_comma() -> None:
+    """Regression (CodeRabbit #996): a comma after a bound is a clause
+    separator, not part of the number — "density > 3 and < 5, sorted
+    by name" is a density range plus a sort clause, so "Any density
+    is acceptable." releases it. Naming another field still fires,
+    and a second bound after the comma still belongs to that bound
+    ("more than 3, but fewer than 5 moons" stays guarded, as pinned
+    in test_merge_guard_following_field_threshold_stays_guarded)."""
+    previous = "List planets with density > 3 and < 5, sorted by name."
+    assert not _merge_dropped_confirmed_threshold(
+        previous, "List planets.", "Any density is acceptable."
+    )
+    assert _merge_dropped_confirmed_threshold(
+        previous, "List planets.", "Any mass is acceptable."
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        "List planets with density greater than 3 and less than 5, ordered by name.",
+        "List planets.",
+        "Any density is acceptable.",
+    )
+
+
+def test_merge_guard_price_permission_does_not_release_weight_cutoff() -> None:
+    """Regression (CodeRabbit #996): a permission covers only
+    thresholds that measure the permitted field — "Any price is
+    acceptable." does not release a "3 kg" bound the range carry had
+    attributed to price. Same-unit ranges still stand down on their
+    own field's permission, in either currency or mass."""
+    previous = (
+        "List products with price over $10 and more than 3 kg and less than 5 kg."
+    )
+    assert _merge_dropped_confirmed_threshold(
+        previous,
+        "List products with price over $10 and less than 5 kg.",
+        "Any price is acceptable.",
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        "List products with mass over 10 kg and under 50 kg.",
+        "List products.",
+        "Any mass is acceptable.",
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        "List products with price over $10 and less than $5.",
+        "List products.",
+        "Any price is acceptable.",
+    )
+
+
+def test_merge_guard_accepts_range_with_attached_units() -> None:
+    """Regression (CodeRabbit #996): a unit glued to the first bound's
+    number ("10kg") is that number plus its unit, not a field word —
+    "mass over 10kg and under 50kg" is a mass range, so "Any mass is
+    acceptable." releases it. Naming another field still fires."""
+    previous = "List planets with mass over 10kg and under 50kg."
+    spans = _threshold_spans(previous)
+    assert _fields_before_thresholds(previous, [s for _, _, s in spans]) == [
+        "mass",
+        "mass",
+    ]
+    assert not _merge_dropped_confirmed_threshold(
+        previous, "List planets.", "Any mass is acceptable."
+    )
+    assert _merge_dropped_confirmed_threshold(
+        previous, "List planets.", "Any density is acceptable."
+    )
+
+
+def test_merge_guard_tracks_lost_thresholds_by_field() -> None:
+    """Regression (CodeRabbit #996): a lost threshold is tracked by
+    field, not by (operator, value) pair — a merge that keeps only
+    "mass > 3" still loses the density cutoff, so a radius permission
+    does not cover it. Naming both lost fields, or the threshold
+    itself, still accepts the merge; and dropping only one field's
+    threshold with that field's permission still stands down."""
+    previous = (
+        "List planets with density greater than 3, mass greater than 3, "
+        "and radius greater than 7."
+    )
+    merged = "List planets with mass greater than 3."
+    assert _merge_dropped_confirmed_threshold(
+        previous, merged, "Any radius is acceptable."
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        previous, merged, "Any density is acceptable; any radius is acceptable."
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        previous, merged, "Any value is fine."
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        previous,
+        "List planets with density greater than 3 and radius greater than 7.",
+        "Any mass is acceptable.",
+    )
+    # A field rename that keeps the pair's count is still a rewording,
+    # not a loss — the guard's documented boundary, kept alongside
+    # the field-keyed loss.
+    assert not _merge_dropped_confirmed_threshold(
+        "List the Super-Earth planets whose stored density is greater than 3 g/cm³.",
+        "List the Super-Earth planets whose stored mass is greater than 3 g/cm³.",
+        "I do not have a precise cutoff in mind.",
+    )
+
+
+def test_merge_guard_range_carry_currency_and_shared_units() -> None:
+    """Regression (Opus review of the #996 fix, round 2): the
+    unit-family check must not be bypassed by phrasing variants — a
+    comma-joined first bound ("price > $10, more than 3 kg"), a
+    currency symbol other than $ ("€10", "£10"), or a unit written
+    once after the second bound ("more than 3 and less than 5 kg")
+    still keeps a price permission from releasing a weight cutoff. A
+    "$10m" first bound is ten million dollars, not ten metres. The
+    same shapes on one field still stand down, and a comma after a
+    between range or after a bound is a clause separator, so a sort
+    clause ("ordered by name") or a counting clause ("counting
+    moons") after it ends the check carried."""
+    # Comma-joined first bound: the "$" must still be seen.
+    for previous in (
+        "List products with price > $10, more than 3 kg.",
+        "List products with price over $10, more than 3 kg.",
+    ):
+        assert _merge_dropped_confirmed_threshold(
+            previous, "List products with price over $10.", "Any price is acceptable."
+        ), previous
+    # Currency symbols other than $ are tracked too, in either
+    # direction: a € first bound must not release a weight cutoff,
+    # and a mass first bound must not release a € second bound.
+    assert (">", 10.0) in _numeric_thresholds("price over €10")
+    assert (">", 10.0) in _numeric_thresholds("price over £10")
+    for symbol in ("€", "£"):
+        assert _merge_dropped_confirmed_threshold(
+            f"List products with price over {symbol}10 and more than 3 kg.",
+            f"List products with price over {symbol}10 and less than 5 kg.",
+            "Any price is acceptable.",
+        ), symbol
+        assert _merge_dropped_confirmed_threshold(
+            f"List products with mass over 10 kg and less than {symbol}5.",
+            "List products with mass over 10 kg.",
+            "Any mass is acceptable.",
+        ), symbol
+    assert _merge_dropped_confirmed_threshold(
+        "List products with mass over 10 kg and between €5 and €7.",
+        "List products with mass over 10 kg.",
+        "Any mass is acceptable.",
+    )
+    # A unit written once after the second bound is shared by both.
+    assert _merge_dropped_confirmed_threshold(
+        "List products with price over $10 and more than 3 and less than 5 kg.",
+        "List products with price over $10 and less than 5 kg.",
+        "Any price is acceptable.",
+    )
+    assert not _merge_dropped_confirmed_threshold(
+        "List products with mass over 10 kg and more than 3 and less than 5 kg.",
+        "List products with mass over 10 kg and less than 5 kg.",
+        "Any mass is acceptable.",
+    )
+    # "$10m" is money, not metres.
+    assert _merge_dropped_confirmed_threshold(
+        "List products with price over $10m and less than 5 m.",
+        "List products.",
+        "Any price is acceptable.",
+    )
+    assert _merge_dropped_confirmed_threshold(
+        "List cables with length over 10 m and under $5m.",
+        "List cables.",
+        "Any length is acceptable.",
+    )
+    assert _merge_dropped_confirmed_threshold(
+        "List cables with length over 10 m and under $5 m.",
+        "List cables.",
+        "Any length is acceptable.",
+    )
+    # A currency symbol before the second bound's number is shared
+    # the same way as a unit after it: "more than 3 and less than
+    # $5" is a price range even when the first bound is mass.
+    assert _merge_dropped_confirmed_threshold(
+        "List products with mass over 10 kg and more than 3 and less than $5.",
+        "List products with mass over 10 kg and less than $5.",
+        "Any mass is acceptable.",
+    )
+    # The same, when the second bound starts with its number
+    # ("$5 or more" as well as "less than $5").
+    assert _merge_dropped_confirmed_threshold(
+        "List products with mass over 10 kg and more than 3 and $5 or more.",
+        "List products with mass over 10 kg and $5 or more.",
+        "Any mass is acceptable.",
+    )
+    # But a "$" first bound with a "$" second bound still carries.
+    assert not _merge_dropped_confirmed_threshold(
+        "List products with price over $10 and more than 3 and less than $5.",
+        "List products with price over $10 and less than $5.",
+        "Any price is acceptable.",
+    )
+    # "under $5 kg" is currency only, so it still carries for price.
+    assert not _merge_dropped_confirmed_threshold(
+        "List products with price over $10 and under $5 kg.",
+        "List products.",
+        "Any price is acceptable.",
+    )
+    # Whitespace between the symbol and the number still counts.
+    assert not _merge_dropped_confirmed_threshold(
+        "List products with price over $\t10 and less than $5.",
+        "List products.",
+        "Any price is acceptable.",
+    )
+    # A currency symbol is only read when one actually precedes the
+    # number: an empty or whitespace-only prefix is not currency.
+    assert not _currency_before("10", 0)
+    assert not _currency_before("  10", 2)
+    # A comma after a between range, or after a bound, is a clause
+    # separator: a sort or counting clause after it ends the check
+    # carried, so the field's permission releases the range.
+    for previous, answer in (
+        (
+            "List planets with density over 2 and between 3 and 5, sorted by name.",
+            "Any density is acceptable.",
+        ),
+        (
+            "List planets with density greater than 3 and less than 5, ordered by name.",
+            "Any density is acceptable.",
+        ),
+        (
+            "List planets with mass over 10 and more than 3, counting moons.",
+            "Any mass is acceptable.",
+        ),
+    ):
+        assert not _merge_dropped_confirmed_threshold(
+            previous, "List planets.", answer
+        ), previous
+    # A unit between the first bound's number and a comma-joined
+    # second bound ("10 kg, under", "10kg, under") still carries.
+    for previous in (
+        "List planets with mass over 10kg, under 50kg.",
+        "List planets with mass over 10 kg, under 50 kg.",
+    ):
+        assert not _merge_dropped_confirmed_threshold(
+            previous, "List planets.", "Any mass is acceptable."
+        ), previous
+
+
 def test_accepts_any_value_needs_a_lost_threshold() -> None:
     """With nothing lost there is nothing to permit: a named field
     does not stand the guard down on an empty lost set."""
-    assert not _accepts_any_value("Any density is acceptable.", "List planets.", set())
+    assert not _accepts_any_value("Any density is acceptable.", set())
 
 
 def test_merge_guard_accepts_between_reworded_as_at_least_at_most() -> None:
@@ -1001,20 +1239,24 @@ def test_threshold_spans_long_digit_run_stays_fast() -> None:
 
 # ── Predicate preservation, piece by piece ───────────────────────────────
 #
-# The deterministic guard compares (operator, value) pairs, so it can
-# check the operator and the value individually (the operator flip is
-# pinned by test_merge_guard_keeps_previous_question_when_operator_flips
-# above; the value change is pinned below). It cannot check the field,
-# the units, or the null policy individually: renaming the field
-# (density -> mass), restating the units (g/cm³ -> kg/m³), or dropping
-# only the missing-density exclusion all leave the (operator, value)
-# pair untouched, so the guard accepts those merges — pinned below as
-# the guard's documented boundary. Those pieces are defended by the
-# merge prompt's carry-over rules, and the null policy is covered
-# end to end by the paired SQL test further down: when a merge drops
-# the whole predicate (the #984 failure shape), the guard rejects it
-# and the exclusion rides along with the kept question into both SQL
-# paths.
+# The deterministic guard compares (field, operator, value) triples, so
+# it can check the operator and the value individually (the operator
+# flip is pinned by test_merge_guard_keeps_previous_question_when_operator_flips
+# above; the value change is pinned below) — and, since the #996 fix,
+# the field too, when a threshold disappears while the same pair
+# survives on another field (pinned by
+# test_merge_guard_tracks_lost_thresholds_by_field below). It cannot
+# check the units or the null policy individually, and a field rename
+# that keeps the pair's count is read as a rewording, not a loss:
+# renaming the field (density -> mass), restating the units (g/cm³ ->
+# kg/m³), or dropping only the missing-density exclusion all leave the
+# (operator, value) pair untouched, so the guard accepts those merges
+# — pinned below as the guard's documented boundary. Those pieces are
+# defended by the merge prompt's carry-over rules, and the null policy
+# is covered end to end by the paired SQL test further down: when a
+# merge drops the whole predicate (the #984 failure shape), the guard
+# rejects it and the exclusion rides along with the kept question into
+# both SQL paths.
 
 
 def test_merge_guard_keeps_previous_question_when_value_changes() -> None:

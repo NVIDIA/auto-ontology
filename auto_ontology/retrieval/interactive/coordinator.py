@@ -771,7 +771,7 @@ _THRESHOLD_RE = re.compile(
     r"|\bmore than\b|\bfewer than\b|\bexceed\w*"
     r"|\babove\b|\bbelow\b|\bover\b|\bunder\b"
     r"|\b\w+er than\b"
-    r")\s*\$?\s*(-?\d[\d,]*(?:\.\d+)?)",
+    r")\s*[$€£¥]?\s*(-?\d[\d,]*(?:\.\d+)?)",
     re.IGNORECASE,
 )
 # The lookbehinds keep the number from starting inside a digit run:
@@ -796,8 +796,8 @@ _TRAILING_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _THRESHOLD_BETWEEN_RE = re.compile(
-    r"\bbetween\s*\$?\s*(-?\d[\d,]*(?:\.\d+)?)"
-    r"\s+and\s+\$?\s*(-?\d[\d,]*(?:\.\d+)?)",
+    r"\bbetween\s*[$€£¥]?\s*(-?\d(?:\d|,(?=\d))*(?:\.\d+)?)"
+    r"\s+and\s+[$€£¥]?\s*(-?\d(?:\d|,(?=\d))*(?:\.\d+)?)",
     re.IGNORECASE,
 )
 # Keyword stems, not whole words: "removing", "dropped", and "deleted" are
@@ -1008,14 +1008,124 @@ _UNIT_WORDS = frozenset(
     }
 )
 # The numeric part of a threshold, reused to find where a bound's
-# number ends (so the guard can check what follows it).
-_NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+# number ends (so the guard can check what follows it). A comma only
+# joins digits inside a number ("1,000"): a comma after a bound
+# ("< 5, sorted by name") is a clause separator, so the match stops
+# before it and the separator stays visible to the carried-field
+# check instead of being swallowed with the number.
+_NUMBER_RE = re.compile(r"-?\d(?:\d|,(?=\d))*(?:\.\d+)?")
 
 
 def _looks_like_unit(word: str) -> bool:
     """True when *word* (already lowercased) is a known unit, allowing
     a superscript or digit suffix ("cm³", "m2")."""
     return word in _UNIT_WORDS or word.rstrip("²³0123456789") in _UNIT_WORDS
+
+
+# Currency symbols a threshold number may carry ("$10", "€10", "£10",
+# "¥10"): _THRESHOLD_RE only tracks the number when one of these
+# precedes it, and the range carry reads the same set when it decides
+# what quantity a bound measures.
+_CURRENCY_SYMBOLS = "$€£¥"
+
+
+def _currency_before(question: str, word_start: int) -> bool:
+    """True when a currency symbol stands just before the number at
+    *word_start*, with only whitespace between them ("$10", "$ 10",
+    "$  10", "US$10", "€10"): the check looks at the last
+    non-whitespace character before the number, so any amount of
+    space between the symbol and the number still counts, while a
+    symbol belonging to an earlier number cannot leak in — the
+    character right before the gap would be that number's digit."""
+    prefix = question[:word_start].rstrip()
+    return bool(prefix) and prefix[-1] in _CURRENCY_SYMBOLS
+
+
+# Quantity families for the units in _UNIT_WORDS, used only to decide
+# whether a range carry may attribute a bound to the field before the
+# range's first bound (see _carried_field_allowed): two bounds of one
+# range share a field only when their units measure the same kind of
+# quantity. "pound"/"pounds" count as currency, not mass — a currency
+# read fails safe when the word really meant mass, while a mass read
+# would let a price permission release a weight cutoff. A currency
+# symbol is not a word token, so it is detected separately where
+# numbers are read and added as "currency" to the same sets.
+_UNIT_FAMILIES = {
+    "currency": frozenset({"dollar", "dollars", "euro", "euros", "pound", "pounds"}),
+    "mass": frozenset(
+        {
+            "gram",
+            "grams",
+            "kilogram",
+            "kilograms",
+            "milligram",
+            "milligrams",
+            "tonne",
+            "tonnes",
+            "ton",
+            "tons",
+            "g",
+            "kg",
+        }
+    ),
+    "length": frozenset(
+        {
+            "metre",
+            "metres",
+            "meter",
+            "meters",
+            "centimetre",
+            "centimetres",
+            "centimeter",
+            "centimeters",
+            "millimetre",
+            "millimetres",
+            "millimeter",
+            "millimeters",
+            "cm",
+            "mm",
+            "m",
+        }
+    ),
+    "volume": frozenset({"litre", "litres", "liter", "liters"}),
+    "percent": frozenset({"percent"}),
+    "degree": frozenset({"degree", "degrees"}),
+}
+
+
+def _unit_family(word: str) -> str | None:
+    """The quantity family of a unit *word* (already lowercased), or
+    None when it names no known family. A superscript or digit suffix
+    is stripped first, as in _looks_like_unit ("cm³" is length, and
+    "g/cm³" splits into "g" and "cm³", so a density bound carries both
+    the mass and the length family)."""
+    normalized = word.rstrip("²³0123456789")
+    for family, words in _UNIT_FAMILIES.items():
+        if normalized in words:
+            return family
+    return None
+
+
+def _unit_families_compatible(first: frozenset[str], current: frozenset[str]) -> bool:
+    """True when a range carry may attribute the current bound to the
+    field before the first bound: the two bounds' units must not
+    measure different quantities (a currency bound and a "kg" bound never
+    share a field). Either side unknown — no unit on that bound — means
+    the check cannot judge, so the carry stands as before."""
+    return not first or not current or not first.isdisjoint(current)
+
+
+def _attached_unit(word: str) -> tuple[str, str] | None:
+    """(number, unit) when *word* is a number with a unit glued to it
+    ("10kg", "1,000kg"), else None — so the walk-back can treat it as
+    that number plus its unit instead of a field word."""
+    match = _NUMBER_RE.match(word)
+    if match is None:
+        return None
+    rest = word[match.end() :]
+    if rest and _looks_like_unit(rest.lower()):
+        return match.group(0), rest
+    return None
 
 
 def _is_operator_word(word: str) -> bool:
@@ -1046,15 +1156,16 @@ def _skip_second_bound(
     question: str,
     tokens: list[tuple[str, int, int]],
     first: int,
-) -> int | None:
+) -> tuple[int, int] | None:
     """Skip one bound starting at token *first* (an operator word, a
-    number, or a "no"/"not"/"up"/"to" before one): its operator words,
-    its number (a "$" may precede it, as in "less than $5"), and a
-    trailing threshold suffix ("or fewer"), but not its units — the
-    caller keeps scanning and finds the bound's field after them.
-    Returns the offset just after the bound, or None when the bound
-    does not scan, so the caller treats the connective/separator as
-    ending the carried-field check."""
+    number, or a "no"/"not"/"up"/"to" before one): its operator
+    words, its number (a currency symbol may precede it, as in
+    "less than $5"), and a trailing threshold suffix ("or fewer"),
+    but not its units — the caller keeps scanning and finds the
+    bound's field after them. Returns the offset just after the
+    bound and the offset where its number starts, or None when the
+    bound does not scan, so the caller treats the
+    connective/separator as ending the carried-field check."""
     j = first
     while j < len(tokens) and (
         _is_operator_word(tokens[j][0].lower())
@@ -1063,13 +1174,13 @@ def _skip_second_bound(
         j += 1
     anchor = tokens[j - 1][2] if j > first else tokens[first][1]
     num = _NUMBER_RE.search(question, anchor)
-    if num is None or question[anchor : num.start()].strip(" $") != "":
+    if num is None or question[anchor : num.start()].strip(" $€£¥") != "":
         return None
     end = num.end()
     suffix = _TRAILING_SUFFIX_RE.match(question, end)
     if suffix is not None:
         end = suffix.end()
-    return end
+    return end, num.start()
 
 
 def _carried_field_allowed(
@@ -1077,6 +1188,7 @@ def _carried_field_allowed(
     tokens: list[tuple[str, int, int]],
     token_starts: list[int],
     start: int,
+    first_unit_families: frozenset[str] = frozenset(),
 ) -> bool:
     """Decide whether a threshold whose field the walk-back carried
     across a range keeps a carried field ("density greater than 3 and
@@ -1093,23 +1205,20 @@ def _carried_field_allowed(
       the number, like "(inclusive)" or "in the catalog", ends the
       check fail-safe: the field after it is taken as the bound's
       field.
-    - One connective or clause separator (";", ".", or a comma with
-      a space before it) after the number — a second bound follows
-      when the next token, or the token after that connective, is an
-      operator word, a number, or a "no"/"not"/"up"/"to" before one
-      ("more than 3; fewer than 5 moons", "more than 3. Less than 5
-      moons", "more than 3 but no more than 5 moons"). A comma right
-      after the number never reaches this branch: the number match
-      swallows it, so the next word is read as a content word and
-      the check fires ("more than 3, but fewer than 5 moons" still
-      fires, through the connective peek after the swallowed comma).
-      Only one extra bound is ever followed, so a chain of three
-      bounds can still misattribute the third ("more than 3 and
-      fewer than 5 and fewer than 7 moons" reads the third bound as
-      the field; a "between" range counts as the bound, so "between
-      3 and 5, but fewer than 7 moons" can hand both between bounds
-      the earlier field).
+    - One connective or clause separator (";", ".", or a comma after
+      the number) after the number — a second bound follows when the
+      next token, or the token after that connective, is an operator
+      word, a number, or a "no"/"not"/"up"/"to" before one ("more
+      than 3; fewer than 5 moons", "more than 3. Less than 5 moons",
+      "more than 3 but no more than 5 moons", "more than 3, but
+      fewer than 5 moons"). Only one extra bound is ever followed, so
+      a chain of three bounds can still misattribute the third ("more
+      than 3 and fewer than 5 and fewer than 7 moons" reads the third
+      bound as the field; a "between" range counts as the bound, so
+      "between 3 and 5, but fewer than 7 moons" can hand both between
+      bounds the earlier field).
     - A separator not followed by a bound ("density greater than 3;
+      ordered by name", "density greater than 3 and less than 5,
       ordered by name") ends the check with the field carried. A
       range followed by a separate count clause fails safe instead
       ("less than 5; at least 2 moons", "less than 5. 10 or more
@@ -1118,20 +1227,44 @@ def _carried_field_allowed(
     - A content word ends the check: the threshold is carried across
       the range, so the field after the number is its field ("less
       than 5 moons" carries "moons" as the field of the following
-      threshold)."""
+      threshold).
+    - Units: the units after this bound's number — and a currency
+      symbol before it — are the quantity it measures, and the carry
+      only stands when they are compatible with *first_unit_families*,
+      the quantities of the first bound the walk crossed (see
+      _unit_families_compatible). A price range ("over $10 ... less
+      than $5") still carries, but a currency first bound and a "kg"
+      second bound do not, so a price permission cannot release a
+      weight cutoff. A unit written once after the second bound
+      counts for both bounds when the current bound has none of its
+      own ("more than 3 and less than 5 kg" is one range in kg), so
+      a price permission still cannot release it that way either. A
+      currency symbol before the second bound's number counts the
+      same way, however the bound starts, so "more than 3 and less
+      than $5" is a price range even when the first bound is mass.
+      Either side without a unit carries as before."""
     between = _THRESHOLD_BETWEEN_RE.match(question, start)
+    current_unit_families: set[str] = set()
     if between is not None:
         end = between.end()
         used_lookahead = True
+        if any(ch in _CURRENCY_SYMBOLS for ch in question[start : between.end()]):
+            current_unit_families.add("currency")
     else:
         match = _NUMBER_RE.search(question, start)
         if match is None:
             return False
         end = match.end()
         used_lookahead = False
+        if any(ch in _CURRENCY_SYMBOLS for ch in question[start : match.start()]):
+            current_unit_families.add("currency")
     suffix = _TRAILING_SUFFIX_RE.match(question, end)
     if suffix is not None:
         end = suffix.end()
+    # Units are only collected until a connective or separator is hit:
+    # anything after that belongs to a second bound or a later clause,
+    # not to this bound.
+    collect_units = True
     index = bisect_left(token_starts, end)
     while True:
         # A token straddling end ("5moons", "5kg") contributes its part
@@ -1140,13 +1273,24 @@ def _carried_field_allowed(
         if index > 0:
             word, word_start, word_end = tokens[index - 1]
             if word_end > end:
-                if _looks_like_unit(word[end - word_start :].lower()):
+                remainder = word[end - word_start :].lower()
+                if _looks_like_unit(remainder):
+                    if collect_units and "currency" not in current_unit_families:
+                        # Once currency is recorded, a following unit
+                        # word is not this bound's unit — it is the
+                        # "m" in "$5m", a rate denominator, or
+                        # similar — so it must not add a second family.
+                        family = _unit_family(remainder)
+                        if family is not None:
+                            current_unit_families.add(family)
                     end = word_end
                     index = bisect_left(token_starts, end)
                 else:
                     return False
         if index >= len(tokens):
-            return True
+            return _unit_families_compatible(
+                first_unit_families, frozenset(current_unit_families)
+            )
         word, word_start, word_end = tokens[index]
         gap_has_separator = any(
             ch in _CLAUSE_SEPARATORS and ch not in "()"
@@ -1154,8 +1298,11 @@ def _carried_field_allowed(
         )
         lowered = word.lower()
         if lowered in _TAIL_CONNECTIVES or gap_has_separator:
+            collect_units = False
             if used_lookahead:
-                return True
+                return _unit_families_compatible(
+                    first_unit_families, frozenset(current_unit_families)
+                )
             # A second bound follows when this token — or the token
             # after this connective — starts one: an operator word, a
             # number, or a "no"/"not"/"up"/"to" before one.
@@ -1170,12 +1317,38 @@ def _carried_field_allowed(
                     used_lookahead = True
                     skipped = _skip_second_bound(question, tokens, first)
                     if skipped is None:
-                        return True
-                    end = skipped
+                        return _unit_families_compatible(
+                            first_unit_families, frozenset(current_unit_families)
+                        )
+                    end, num_start = skipped
                     index = bisect_left(token_starts, end)
+                    # A unit after the second bound may be the shared
+                    # unit of both bounds ("more than 3 and less than
+                    # 5 kg"): keep collecting it, but only while this
+                    # bound still has none of its own, so a second
+                    # bound's unit never overrides one already seen.
+                    collect_units = not current_unit_families
+                    if not current_unit_families and _currency_before(
+                        question, num_start
+                    ):
+                        # A currency symbol before the second bound's
+                        # number is shared the same way ("more than 3
+                        # and less than $5" is a price range even when
+                        # the first bound is mass), however the bound
+                        # starts ("$5 or more" as well as "less than
+                        # $5"): the symbol sits right before the
+                        # number, so it is checked there rather than
+                        # in the span from the bound's first token.
+                        current_unit_families.add("currency")
                     continue
-            return True
+            return _unit_families_compatible(
+                first_unit_families, frozenset(current_unit_families)
+            )
         if _looks_like_unit(lowered):
+            if collect_units and "currency" not in current_unit_families:
+                family = _unit_family(lowered)
+                if family is not None:
+                    current_unit_families.add(family)
             end = word_end
             index += 1
             continue
@@ -1206,17 +1379,27 @@ def _field_before_threshold(
     (further digit tokens must join it with "," or "." — "1,000",
     "3.5") and at most two unit tokens, so a comma-chained run
     ("> 1, > 2, ...") cannot stretch the walk either. A comma joins
-    bounds the same way "and" does ("greater than 3, less than 5")
-    while a period or semicolon does not: the walk then stops at the
-    first bound's value, which no answer names, so the guard fails
-    safe. A carried field is only trusted when the current bound's
+    bounds the same way "and" does ("greater than 3, less than 5"),
+    including when a unit sits between the first bound's number and
+    the comma ("mass over 10 kg, under 50 kg", "mass over 10kg,
+    under 50kg"), while a period or semicolon does not: the walk then
+    stops at the first bound's value, which no answer names, so the
+    guard fails safe. A unit glued to the first bound's number
+    ("10kg") counts as that number plus its unit, so the walk still
+    reaches the shared field instead of returning "10kg" as the
+    field. A carried field is only trusted when the current bound's
     number is not followed by its own field word (see
     _carried_field_allowed): in "mass over 10 and more than 3 moons"
     the carry reaches "mass", but "moons" follows the number, so the
     field is None and only a threshold noun releases that threshold.
-    A trailing threshold ("5 or more", "5+") never carries: its field,
-    if any, follows the number, so the walk stops at the first token
-    that is not a plain skip word.
+    The carry is also only trusted when the two bounds measure the
+    same quantity: the units (and a currency symbol) seen on the
+    first bound's tail are compared with the current bound's in
+    _carried_field_allowed, so a price range cannot lend its field
+    to a weight bound ("price over $10 and more than 3 kg" gives the
+    "3 kg" bound no field). A trailing threshold ("5 or more", "5+")
+    never carries: its field, if any, follows the number, so the
+    walk stops at the first token that is not a plain skip word.
     """
     index = bisect_right(token_starts, start - 1) - 1
     if index < 0:
@@ -1232,6 +1415,10 @@ def _field_before_threshold(
     number_taken = False
     last_digit_start = -1
     units_seen = 0
+    # Quantity families of the first bound's units (and "currency"
+    # when a currency symbol precedes its number), for the
+    # carried-field check.
+    first_unit_families: set[str] = set()
     first = True
     while index >= 0:
         raw, word_start, word_end = tokens[index]
@@ -1249,22 +1436,59 @@ def _field_before_threshold(
                 phase = "value"
                 index -= 1
                 continue
-            if (
-                word.isdigit()
-                and re.fullmatch(r"[\s,]*", question[word_end:start])
-                and "," in question[word_end:start]
-            ):
-                phase = "value"
-                number_taken = True
-                last_digit_start = word_start
-                index -= 1
-                continue
+            gap = question[word_end:start]
+            if "," in gap and re.fullmatch(r"[\s,]*", gap):
+                if word.isdigit():
+                    phase = "value"
+                    number_taken = True
+                    last_digit_start = word_start
+                    if _currency_before(question, word_start):
+                        first_unit_families.add("currency")
+                    index -= 1
+                    continue
+                if _looks_like_unit(word):
+                    # A unit between the first bound's number and the
+                    # comma ("mass over 10 kg, under 50 kg"): the
+                    # number itself is still to the left, so the value
+                    # phase starts with the unit recorded and the
+                    # number untaken.
+                    phase = "value"
+                    units_seen += 1
+                    if units_seen > 2:
+                        return None
+                    family = _unit_family(word)
+                    if family is not None:
+                        first_unit_families.add(family)
+                    index -= 1
+                    continue
+                attached = _attached_unit(word)
+                if attached is not None:
+                    # A unit glued to the first bound's number
+                    # ("mass over 10kg, under 50kg").
+                    phase = "value"
+                    number_taken = True
+                    last_digit_start = word_start
+                    _, unit = attached
+                    if _currency_before(question, word_start):
+                        # "$10m" is ten million dollars, not ten
+                        # metres: the currency read replaces the
+                        # unit's family.
+                        first_unit_families.add("currency")
+                    else:
+                        family = _unit_family(unit)
+                        if family is not None:
+                            first_unit_families.add(family)
+                    index -= 1
+                    continue
             return word
         if phase == "value":
             if _looks_like_unit(word):
                 units_seen += 1
                 if units_seen > 2:
                     return None
+                family = _unit_family(word)
+                if family is not None:
+                    first_unit_families.add(family)
                 index -= 1
                 continue
             if word.isdigit():
@@ -1275,6 +1499,28 @@ def _field_before_threshold(
                     return None
                 number_taken = True
                 last_digit_start = word_start
+                if _currency_before(question, word_start):
+                    first_unit_families.add("currency")
+                index -= 1
+                continue
+            attached = _attached_unit(word)
+            if attached is not None:
+                _, unit = attached
+                if number_taken and question[word_end:last_digit_start] not in (
+                    ",",
+                    ".",
+                ):
+                    return None
+                number_taken = True
+                last_digit_start = word_start
+                if _currency_before(question, word_start):
+                    # "$10m" is ten million dollars, not ten metres:
+                    # the currency read replaces the unit's family.
+                    first_unit_families.add("currency")
+                else:
+                    family = _unit_family(unit)
+                    if family is not None:
+                        first_unit_families.add(family)
                 index -= 1
                 continue
             if _is_operator_word(word):
@@ -1285,7 +1531,13 @@ def _field_before_threshold(
                 return None
             return (
                 word
-                if _carried_field_allowed(question, tokens, token_starts, start)
+                if _carried_field_allowed(
+                    question,
+                    tokens,
+                    token_starts,
+                    start,
+                    frozenset(first_unit_families),
+                )
                 else None
             )
         # phase == "operator"
@@ -1296,7 +1548,13 @@ def _field_before_threshold(
             return None
         return (
             word
-            if _carried_field_allowed(question, tokens, token_starts, start)
+            if _carried_field_allowed(
+                question,
+                tokens,
+                token_starts,
+                start,
+                frozenset(first_unit_families),
+            )
             else None
         )
     return None
@@ -1436,6 +1694,76 @@ def _numeric_thresholds(text: str) -> set[tuple[str, float]]:
     return {(op, value) for op, value, _ in _threshold_spans(text)}
 
 
+def _lost_thresholds(
+    previous_question: str, merged_question: str
+) -> set[tuple[str | None, str, float]]:
+    """(field, operator, value) for each confirmed threshold in
+    *previous_question* that *merged_question* no longer states.
+
+    The loss is tracked per field, not per (operator, value) pair: a
+    pair that survives on another field does not cover a threshold
+    that disappeared from its own field ("density > 3, mass > 3"
+    losing the density cutoff still loses it when the merge keeps
+    "mass > 3"). Per pair, the previous question's fields are matched
+    against the merged question's: copies that kept their field
+    cancel, and the rest are lost. One exception keeps the guard's
+    documented boundary: when the pair survives in the same count,
+    the loss is none at all — a field rename ("density > 3" becoming
+    "mass > 3") is a rewording, not a loss, and neither are a units
+    restatement or a dropped null policy, which leave the pair and
+    its field untouched. Rewording an operator ("exceeding 3" for
+    ">3", "at least 3" for a "between" bound) is not a loss either,
+    because the operator is canonicalised. A threshold whose field
+    cannot be determined (None) matches only another field-less
+    threshold with the same pair, so a merge that moves a threshold
+    onto a different field while dropping a copy still counts the
+    dropped copy as lost. The fields are walked only when some pair's
+    count dropped; when every pair survives in the same count, there
+    is nothing to lose and no walk happens."""
+    previous_spans = _threshold_spans(previous_question)
+    merged_spans = _threshold_spans(merged_question)
+    previous_counts: dict[tuple[str, float], int] = {}
+    for op, value, _ in previous_spans:
+        previous_counts[(op, value)] = previous_counts.get((op, value), 0) + 1
+    merged_counts: dict[tuple[str, float], int] = {}
+    for op, value, _ in merged_spans:
+        merged_counts[(op, value)] = merged_counts.get((op, value), 0) + 1
+    if all(
+        previous_counts[pair] <= merged_counts.get(pair, 0) for pair in previous_counts
+    ):
+        return set()
+    previous_fields = _fields_before_thresholds(
+        previous_question, [start for _, _, start in previous_spans]
+    )
+    merged_fields = _fields_before_thresholds(
+        merged_question, [start for _, _, start in merged_spans]
+    )
+    previous_by_pair: dict[tuple[str, float], list[str | None]] = {}
+    for (op, value, _), field in zip(previous_spans, previous_fields):
+        previous_by_pair.setdefault((op, value), []).append(field)
+    merged_by_pair: dict[tuple[str, float], list[str | None]] = {}
+    for (op, value, _), field in zip(merged_spans, merged_fields):
+        merged_by_pair.setdefault((op, value), []).append(field)
+    lost: set[tuple[str | None, str, float]] = set()
+    for (op, value), prev_fields in previous_by_pair.items():
+        merged_fields_for_pair = merged_by_pair.get((op, value), [])
+        if len(prev_fields) == len(merged_fields_for_pair):
+            # Same count: the pair survives, possibly reworded onto
+            # another field — a rename, not a loss.
+            continue
+        if len(prev_fields) < len(merged_fields_for_pair):
+            continue
+        # Fewer copies survive: cancel the ones that kept their
+        # field and report the rest as lost.
+        remaining = list(merged_fields_for_pair)
+        for field in prev_fields:
+            if field in remaining:
+                remaining.remove(field)
+            else:
+                lost.add((field, op, value))
+    return lost
+
+
 # A negation turns a candidate value into a rejected one: "the cutoff
 # is not four" rejects four, it does not supply it. Contractions count
 # via the n't tail — the apostrophe is required, so "went" does not.
@@ -1539,18 +1867,21 @@ def _supplies_number_word_value(answer: str) -> bool:
 _CONNECTIVE_GAP_RE = re.compile(r"(?:\s|,|\b(?:or|and|nor|that)\b)*", re.IGNORECASE)
 
 
-def _accepts_any_value(
-    answer: str, previous_question: str, lost: set[tuple[str, float]]
-) -> bool:
+def _accepts_any_value(answer: str, lost: set[tuple[str | None, str, float]]) -> bool:
     """True when *answer* says any value of a field is acceptable.
 
     "Any density is acceptable" removes the constraint on density, but
     only for the thresholds that field constrains: every lost
-    threshold needs its own permission, so naming density does not
-    cover a distinct lost mass cutoff. A threshold noun ("value",
-    "cutoff", ...) names the threshold itself, so it covers every lost
-    threshold without the walk-back; a function word ("is", "one",
-    ...) never counts, so "Any is fine." does not stand the guard down.
+    threshold needs its own field's permission, so naming density
+    does not cover a distinct lost mass cutoff — *lost* carries each
+    threshold with its field (see _lost_thresholds), and a pair that
+    survives on another field never covers the threshold that
+    disappeared from its own field, unless the pair survives in the
+    same count, which _lost_thresholds reads as a rename (see there).
+    A threshold noun ("value", "cutoff", ...) names the threshold
+    itself, so it covers every lost threshold without the walk-back;
+    a function word ("is", "one", ...) never counts, so "Any is
+    fine." does not stand the guard down.
     A two-bound range on one field needs one permission, not two: the
     walk carries across the first bound's tail to the shared field (see
     _field_before_threshold), and a carried field only counts when the
@@ -1574,10 +1905,10 @@ def _accepts_any_value(
     field — only a threshold noun releases it — so the guard fails safe
     there.
 
-    The fields the lost thresholds constrain are computed once, from a
-    single tokenization of *previous_question* (see
-    _fields_before_thresholds), and only when the answer named at least
-    one field — most answers name none, so the scan is skipped.
+    The lost thresholds arrive with their fields (see
+    _lost_thresholds), which walks the fields only when some pair's
+    count dropped — when nothing can be lost, no walk happens. Most
+    answers name no field, so the scan itself is skipped.
     """
     if not lost:
         return False
@@ -1601,18 +1932,9 @@ def _accepts_any_value(
         covered.add(noun)
     if not covered:
         return False
-    spans = _threshold_spans(previous_question)
-    fields_by_pair: dict[tuple[str, float], set[str | None]] = {}
-    for (op, value, _), field in zip(
-        spans,
-        _fields_before_thresholds(previous_question, [start for _, _, start in spans]),
-    ):
-        if (op, value) in lost:
-            fields_by_pair.setdefault((op, value), set()).add(field)
-    # Every lost pair has at least one span (lost comes from these same
-    # spans), so fields_by_pair is non-empty here and all() cannot pass
-    # vacuously.
-    return all(fields <= covered for fields in fields_by_pair.values())
+    # Every lost threshold needs its own field's permission; a
+    # field-less threshold is covered by no named field.
+    return all(field in covered for field, _, _ in lost)
 
 
 def _merge_dropped_confirmed_threshold(
@@ -1620,19 +1942,24 @@ def _merge_dropped_confirmed_threshold(
 ) -> bool:
     """True when *merged_question* silently lost a confirmed numeric threshold.
 
-    A threshold from *previous_question* counts as lost when its
-    (operator, value) pair no longer appears in *merged_question* — so
-    rewording ">3" as "exceeding 3" is fine, but flipping it to "<3" is a
-    loss. The loss is only treated as silent — i.e. a merge error — when
-    *answer* neither supplies a number (digits, or a number word in a
-    value-supplying position) nor uses replacement/retraction language
-    (keyword stems, a negation pattern such as "no density cutoff", or
-    "any <field> is acceptable" for a field the lost threshold
-    constrains); otherwise the change is the user's own and the merge
-    stands. A negated candidate value or a negated any-value phrase
-    does not count as supplying or permitting anything.
+    A threshold from *previous_question* counts as lost when the merged
+    question no longer states it for the same field (see
+    _lost_thresholds) — so rewording ">3" as "exceeding 3" is fine, but
+    flipping it to "<3" is a loss, and a pair surviving on another
+    field does not save the threshold that disappeared from its own
+    field. One exception: when a pair survives in the same count, a
+    field rename is read as a rewording, not a loss — the guard's
+    documented boundary. The loss is only treated as silent — i.e. a
+    merge error — when *answer* neither supplies a number (digits,
+    or a number word in a value-supplying position) nor uses
+    replacement/retraction language (keyword stems, a negation
+    pattern such as "no density cutoff", or "any <field> is
+    acceptable" for a field the lost threshold constrains); otherwise
+    the change is the user's own and the merge stands. A negated
+    candidate value or a negated any-value phrase does not count as
+    supplying or permitting anything.
     """
-    lost = _numeric_thresholds(previous_question) - _numeric_thresholds(merged_question)
+    lost = _lost_thresholds(previous_question, merged_question)
     if not lost:
         return False
     if re.search(r"\d", answer):
@@ -1641,7 +1968,7 @@ def _merge_dropped_confirmed_threshold(
         return False
     if _REPLACEMENT_LANGUAGE_RE.search(answer):
         return False
-    if _accepts_any_value(answer, previous_question, lost):
+    if _accepts_any_value(answer, lost):
         return False
     return _RETRACTION_NEGATION_RE.search(answer) is None
 
