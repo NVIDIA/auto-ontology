@@ -34,6 +34,8 @@ export type ExplorationDataNode = {
 	sqlCount: number;
 	termsCount: number;
 	zones: TermZone[];
+	/** Ids of the tags on this table, for the Tags filter; absent on nodes read for a pop-up. */
+	tagIds?: string[];
 };
 
 export type ExplorationNode = ExplorationTermNode | ExplorationDataNode;
@@ -97,6 +99,7 @@ export type DataGraphNodeDto = {
 	terms_count: number;
 	relationship_count: number;
 	zones: TermZone[];
+	tag_ids?: string[];
 };
 
 export type RelatedExplorationNodeDto = {
@@ -413,6 +416,8 @@ export type ExpansionEntity = {
 	kind: ExpansionEntityKind;
 	name: string;
 	description: string | null;
+	/** Ids of a table's tags, when the expansion that added it knows them (for the Tags filter). */
+	tagIds?: string[];
 	/** Deep link to the entity's full page (Data catalog or Terms). */
 	viewHref: string;
 	/**

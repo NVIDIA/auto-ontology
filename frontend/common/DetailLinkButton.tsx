@@ -7,6 +7,7 @@
 import { Icon, IconName } from '@/common/icons';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
+import { Hint } from '@/common/Hint';
 
 /** Small link-style icon button shown next to a count, only rendered when count > 0. */
 export const DetailLinkButton = ({
@@ -19,15 +20,18 @@ export const DetailLinkButton = ({
 	label: string;
 }) =>
 	count > 0 ? (
-		<Button
-			theme={ButtonTheme.Icon}
-			size={Size.SMALL}
-			iconOnly
-			type="button"
-			onClick={onClick}
-			aria-label={label}
-			title={label}
-		>
-			<Icon name={IconName.Link} className="h-6 w-6" />
-		</Button>
+		<Hint text={label}>
+			<span className="inline-flex">
+				<Button
+					theme={ButtonTheme.Icon}
+					size={Size.SMALL}
+					iconOnly
+					type="button"
+					onClick={onClick}
+					aria-label={label}
+				>
+					<Icon name={IconName.Link} className="h-6 w-6" />
+				</Button>
+			</span>
+		</Hint>
 	) : null;

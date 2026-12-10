@@ -337,7 +337,7 @@ export const LogoGame = ({ onClose, returnFocusRef }: LogoGameProps) => {
 			aria-modal="true"
 			aria-label="Tower Blocks"
 			tabIndex={-1}
-			className="fixed inset-0 z-[10000] bg-surface-popup outline-none"
+			className="fixed inset-0 z-[10000] bg-overlay-popup outline-none"
 		>
 			{/* A canvas has no keyboard role of its own: Space and Enter drive the game from the window. */}
 			<canvas

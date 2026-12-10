@@ -4,14 +4,23 @@
 
 'use client';
 
-import { forwardRef, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import {
+	forwardRef,
+	useCallback,
+	useLayoutEffect,
+	useRef,
+	type ReactNode,
+	type TextareaHTMLAttributes,
+} from 'react';
 import { FIELD_BASE, FIELD_LABEL, FIELD_SIZE, fieldBorder, type FieldSize } from './fieldStyles';
 
 export type TextareaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'className'> & {
 	label?: ReactNode;
 	error?: boolean;
 	size?: FieldSize;
-	/** Extra classes for the field itself, such as `font-mono` or `resize-none`. */
+	/** Grows with its text, a row at a time as the text wraps or breaks, instead of scrolling. */
+	autoGrow?: boolean;
+	/** Extra classes for the field itself, such as `` or `resize-none`. */
 	fieldClassName?: string;
 	/** Extra layout classes for the wrapper. */
 	className?: string;
@@ -24,16 +33,33 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
 			label,
 			error = false,
 			size = 'regular',
-			fieldClassName = 'resize-y',
+			autoGrow = false,
+			fieldClassName = 'resize-none',
 			className = '',
 			...props
 		},
 		ref,
 	) => {
+		const innerRef = useRef<HTMLTextAreaElement | null>(null);
+		const setRef = useCallback(
+			(node: HTMLTextAreaElement | null) => {
+				innerRef.current = node;
+				if (typeof ref === 'function') ref(node);
+				else if (ref) ref.current = node;
+			},
+			[ref],
+		);
+		// Fit the height to the text after every change of value.
+		useLayoutEffect(() => {
+			const node = innerRef.current;
+			if (!autoGrow || node == null) return;
+			node.style.height = 'auto';
+			node.style.height = `${node.scrollHeight}px`;
+		}, [autoGrow, props.value]);
 		const field = (
 			<textarea
 				{...props}
-				ref={ref}
+				ref={setRef}
 				aria-invalid={error || undefined}
 				className={`${FIELD_BASE} ${FIELD_SIZE[size]} ${fieldBorder(error)} ${fieldClassName}`}
 			/>

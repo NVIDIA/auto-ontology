@@ -21,10 +21,10 @@ export const GroupsManager = () => {
 	}, []);
 
 	return (
-		<div className="flex h-full flex-col overflow-auto p-10">
-			<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col">
+		<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+			<div className="flex w-full flex-1 flex-col">
 				<GroupsSection users={users} usersLoading={usersLoading} refreshToken={0} />
 			</div>
-		</div>
+		</main>
 	);
 };

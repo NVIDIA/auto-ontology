@@ -3,6 +3,7 @@
 
 'use client';
 
+import { Hint } from '@/common/Hint';
 import type { FC } from 'react';
 import { Button } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -34,16 +35,17 @@ export const ChartToolbar: FC<{
 			{dataOpen ? 'Hide Data' : 'Show Data'}
 		</Button>
 		<div className="ml-auto">
-			<Button
-				theme={ButtonTheme.Secondary}
-				size={Size.SMALL}
-				iconPosition="left"
-				title="Download the Chart Data as CSV"
-				onClick={() => downloadCsv(spec)}
-			>
-				<Icon name={IconName.Download} className="h-6 w-6" />
-				CSV
-			</Button>
+			<Hint text="Download the Chart Data as CSV">
+				<Button
+					theme={ButtonTheme.Secondary}
+					size={Size.SMALL}
+					iconPosition="left"
+					onClick={() => downloadCsv(spec)}
+				>
+					<Icon name={IconName.Download} className="h-6 w-6" />
+					CSV
+				</Button>
+			</Hint>
 		</div>
 	</div>
 );

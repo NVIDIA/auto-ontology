@@ -98,18 +98,19 @@ export const TermEditCard = ({
 	const tags = draft.tags ?? term.tags ?? [];
 	return (
 		<li
-			className="rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
+			className="rounded-lg border border-divider bg-surface-default p-5  "
 			data-testid={`term-edit-card-${term.id}`}
 		>
 			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
 				<div className="flex min-w-0 items-center gap-1">
-					<Icon
-						name={IconName.Terms}
-						className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]"
-					/>
-					<span className="truncate text-xl leading-7 font-semibold text-[#252a30] dark:text-white">
-						{term.name}
-					</span>
+					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
+					{/* The name is not edited on the card: it is the same read-only title as the card shows. */}
+					<h2
+						className="min-w-0 truncate text-xl font-semibold text-body"
+						title={draft.name ?? term.name}
+					>
+						{draft.name ?? term.name}
+					</h2>
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
 				</div>
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
@@ -134,15 +135,17 @@ export const TermEditCard = ({
 				</div>
 			</div>
 
-			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
-			<div className="mt-1 rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
+			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
+			<div className="mt-1 flex min-h-[38px] items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 focus-within:ring-1 focus-within:ring-link">
 				<Textarea
+					fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
+					autoGrow
 					value={description}
 					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
-					aria-label={`Description of ${term.name}`}
+					aria-label={`Description of ${draft.name ?? term.name}`}
 				/>
 			</div>
 

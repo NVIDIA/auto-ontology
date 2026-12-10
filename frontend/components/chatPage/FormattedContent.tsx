@@ -20,7 +20,7 @@ type FormattedContentProps = {
 const renderCodeFallback = (text: string, key: number) => (
 	<pre
 		key={key}
-		className="my-2 overflow-x-auto rounded-lg bg-zinc-900 p-3 text-xs text-action-text dark:bg-zinc-950"
+		className="my-2 overflow-x-auto rounded-lg bg-surface-code p-3 text-xs text-action-text"
 	>
 		<code>{text}</code>
 	</pre>
@@ -71,7 +71,7 @@ const renderSegment = (segment: ContentSegment, key: number) => {
 					<ChartBlock
 						raw={segment.text}
 						fallback={
-							<pre className="my-2 overflow-x-auto rounded-lg bg-zinc-900 p-3 text-xs text-action-text dark:bg-zinc-950">
+							<pre className="my-2 overflow-x-auto rounded-lg bg-surface-code p-3 text-xs text-action-text">
 								<code>{segment.text}</code>
 							</pre>
 						}

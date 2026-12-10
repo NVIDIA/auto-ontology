@@ -28,7 +28,7 @@ export const SettingsSection = ({
 	children,
 	bodyClassName,
 }: SettingsSectionProps) => (
-	<section className="rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]">
+	<section className="rounded-lg border border-divider bg-surface-default p-5  ">
 		<div className="mb-3 flex min-h-9 items-center justify-between gap-4">
 			<div className="flex min-w-0 items-center gap-1">
 				<h2 className="text-base font-semibold text-heading">{title}</h2>

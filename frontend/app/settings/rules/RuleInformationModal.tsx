@@ -10,6 +10,8 @@ import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
 import { Tag } from '@/common/Tag';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { Modal } from '@/common/modal';
 import { SEARCH_TYPE_TAB_LABEL } from '@/common/globalSearchMeta';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -67,9 +69,7 @@ export const RuleInformationModal = ({
 		<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 			<div className="flex min-w-0 items-center gap-2">
 				<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0 text-body" />
-				<h2 className="min-w-0 truncate text-base leading-6 font-semibold text-heading">
-					{rule?.name}
-				</h2>
+				<Text as="h2" variant={TextVariant.Heading} text={rule?.name} />
 			</div>
 			<Button
 				theme={ButtonTheme.Icon}

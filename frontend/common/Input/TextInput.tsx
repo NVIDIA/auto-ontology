@@ -30,7 +30,7 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(
 				{...props}
 				ref={ref}
 				aria-invalid={error || undefined}
-				className={`${FIELD_BASE} ${FIELD_SIZE[size]} ${fieldBorder(error)} ${fieldClassName}`}
+				className={`${FIELD_BASE} ${FIELD_SIZE[size]} ${size === 'regular' ? 'h-9 py-1.5!' : ''} ${fieldBorder(error)} ${fieldClassName}`}
 			/>
 		);
 		if (label == null) return className ? <div className={className}>{field}</div> : field;

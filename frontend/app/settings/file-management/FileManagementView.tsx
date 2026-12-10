@@ -17,7 +17,7 @@ import { InputsSearch } from '@/common/InputsSearch';
 import { ConfirmModal } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { SortMenu } from '@/common/SortMenu';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { Toast } from '@/common/Toast';
@@ -171,7 +171,7 @@ export const FileManagementView = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs the menu button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (file) => (
 				<span className="flex justify-end">
@@ -312,7 +312,6 @@ export const FileManagementView = () => {
 								layout="auto"
 								rows={pageRows}
 								rowKey={(file) => file.id}
-								containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 								pagination={
 									visible.length > PAGE_SIZE
 										? {

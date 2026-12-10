@@ -37,7 +37,7 @@ export const AppTopBar = ({ version }: { version?: string }) => {
 	};
 
 	return (
-		<header className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#e9eaea] bg-surface-default pl-3 pr-5 dark:border-[#3a3a43] dark:bg-[#202026]">
+		<header className="flex h-[52px] shrink-0 items-center justify-between border-b border-divider bg-surface-default pl-3 pr-5">
 			<div className="flex min-w-0 items-center gap-3">
 				<button
 					ref={logoRef}

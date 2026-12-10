@@ -8,8 +8,6 @@ import { CertificationBadge } from '@/common/CertificationBadge';
 import { CARD_SURFACE, TagsRow } from '@/components/dataPage/CatalogListParts';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
 import { findOwner } from '@/lib/owners';
 import type { Owner } from '@/types/owners';
 import type { Term } from '@/types/terms';
@@ -40,11 +38,13 @@ export const TermCard = ({ term, owners, stats, onClick }: TermCardProps) => {
 		>
 			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
 				<div className="flex min-w-0 items-center gap-1">
-					<Icon
-						name={IconName.Terms}
-						className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]"
-					/>
-					<Text as="h2" text={term.name} variant={TextVariant.CardTitle} fill />
+					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
+					<h2
+						className="min-w-0 truncate text-xl font-semibold text-body"
+						title={term.name}
+					>
+						{term.name}
+					</h2>
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
 				</div>
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
@@ -55,11 +55,11 @@ export const TermCard = ({ term, owners, stats, onClick }: TermCardProps) => {
 
 			<div className="py-1">
 				{term.description != null && term.description.trim() !== '' ? (
-					<Text as="p" text={term.description} lines={3} variant={TextVariant.Body} />
-				) : (
-					<p className="text-sm italic text-[#5a5e64] dark:text-zinc-500">
-						No Description Available
+					<p className="text-sm whitespace-pre-wrap wrap-anywhere text-body">
+						{term.description}
 					</p>
+				) : (
+					<p className="text-sm italic text-secondary">No Description Available</p>
 				)}
 			</div>
 
