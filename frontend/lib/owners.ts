@@ -2,6 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { CSSProperties } from 'react';
 import { userCan, type PermissionRequest } from '@/auth/permissions';
 import type { ResolvedUser } from '@/auth/resolve-user';
 import { Role } from '@/enums/auth';
@@ -56,6 +57,15 @@ const GROUP_COLOR_CLASS: Record<string, string> = {
 /** Tailwind background for a group's stored hex, or a neutral swatch. */
 export const groupColorClass = (color: string | null | undefined): string =>
 	(color != null && GROUP_COLOR_CLASS[color]) || 'bg-divider-strong';
+
+/** The Groups page's avatar: the group's colour as a 16% tint behind a glyph in the full colour. */
+export const groupAvatarStyle = (color: string | null | undefined): CSSProperties => {
+	const base = color ?? 'var(--color-divider-strong)';
+	return {
+		backgroundColor: `color-mix(in srgb, ${base} 16%, transparent)`,
+		color: base,
+	};
+};
 
 export const filterOwnersByPermission = (owners: Owner[], permission: string): Owner[] =>
 	owners.filter((owner) => owner.permissions.includes(permission));

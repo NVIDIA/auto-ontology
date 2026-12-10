@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Hint } from '@/common/Hint';
 import { useMemo } from 'react';
 import type { ChatMessage } from '@/types/chat';
 import { Button, CopyButton } from '@/common/Button';
@@ -45,16 +46,17 @@ const QueryResultsSection = ({
 		<div className="mb-1 flex items-center justify-between">
 			<span className="text-xs font-semibold text-secondary">Query results</span>
 			{parsedTable && (
-				<Button
-					theme={ButtonTheme.Secondary}
-					size={Size.SMALL}
-					iconPosition="left"
-					title="Download the Query Results as CSV"
-					onClick={() => exportTable(parsedTable, timestamp)}
-				>
-					<Icon name={IconName.Download} className="h-6 w-6" />
-					CSV
-				</Button>
+				<Hint text="Download the Query Results as CSV">
+					<Button
+						theme={ButtonTheme.Secondary}
+						size={Size.SMALL}
+						iconPosition="left"
+						onClick={() => exportTable(parsedTable, timestamp)}
+					>
+						<Icon name={IconName.Download} className="h-6 w-6" />
+						CSV
+					</Button>
+				</Hint>
 			)}
 		</div>
 		{!sqlResponse && <p className="text-xs italic text-secondary">null</p>}

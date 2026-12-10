@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Hint } from '@/common/Hint';
 import { useEffect, useState } from 'react';
 import type { GraphController } from '@/components/explorationPage/graph/GraphCanvas';
 import { Icon, IconName } from '@/common/icons';
@@ -73,15 +74,16 @@ export const ZoomControls = ({ controller }: ZoomControlsProps) => {
 					<span className="absolute h-[13px] w-px rounded-[1px] bg-current" aria-hidden />
 				</button>
 			</div>
-			<button
-				type="button"
-				onClick={resetView}
-				aria-label="Reset View to Initial Position"
-				title="Reset View to Initial Position"
-				className={`${panelClass} w-10 border border-transparent transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text`}
-			>
-				<Icon name={IconName.MaximizeView} className="h-6 w-6" aria-hidden />
-			</button>
+			<Hint text="Reset View to Initial Position">
+				<button
+					type="button"
+					onClick={resetView}
+					aria-label="Reset View to Initial Position"
+					className={`${panelClass} w-10 border border-transparent transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text`}
+				>
+					<Icon name={IconName.MaximizeView} className="h-6 w-6" aria-hidden />
+				</button>
+			</Hint>
 		</div>
 	);
 };

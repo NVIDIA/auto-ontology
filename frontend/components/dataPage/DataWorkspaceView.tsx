@@ -570,7 +570,19 @@ export function DataWorkspaceView() {
 		>
 			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system">
 				{treeFocusId == null ? (
-					<DataConnectorCards databases={treeDatabases} owners={owners} />
+					<DataConnectorCards
+						databases={treeDatabases}
+						owners={owners}
+						onSaveDatabase={handleSaveSchema}
+						canEditDatabase={(database) =>
+							canEditEntity({
+								user: catalogActor,
+								permission: { catalog: ['edit'] },
+								ownerId: database.owner_id,
+								owners,
+							})
+						}
+					/>
 				) : focusedDatabase != null ? (
 					<DatabaseSchemas
 						key={focusedDatabase.id}

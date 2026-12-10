@@ -7,6 +7,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Icon, IconName } from '@/common/icons';
+import { Hint } from '@/common/Hint';
 type NavItem = { label: string; href: string; icon: IconName };
 type NavSection = { title: string; items: NavItem[] };
 
@@ -110,20 +111,20 @@ export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 							<div className="h-px w-full bg-[var(--color-menu-divider)]" />
 						)}
 						{section.items.map((item) => (
-							<Link
-								key={item.href}
-								href={item.href}
-								aria-label={item.label}
-								title={item.label}
-								aria-current={isSelected(item) ? 'page' : undefined}
-								className={`flex h-6 w-6 items-center justify-center rounded ${
-									isSelected(item)
-										? 'bg-action-selected text-action-text'
-										: 'text-body hover:bg-action-light-hover hover:text-action-text'
-								}`}
-							>
-								<Icon name={item.icon} className="h-6 w-6" aria-hidden />
-							</Link>
+							<Hint key={item.href} text={item.label}>
+								<Link
+									href={item.href}
+									aria-label={item.label}
+									aria-current={isSelected(item) ? 'page' : undefined}
+									className={`flex h-6 w-6 items-center justify-center rounded ${
+										isSelected(item)
+											? 'bg-action-selected text-action-text'
+											: 'text-body hover:bg-action-light-hover hover:text-action-text'
+									}`}
+								>
+									<Icon name={item.icon} className="h-6 w-6" aria-hidden />
+								</Link>
+							</Hint>
 						))}
 					</div>
 				))}

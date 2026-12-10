@@ -47,6 +47,7 @@ import {
 	TAGS_PATH,
 } from './tags-path';
 import { initials } from '@/lib/initials';
+import { Hint } from '@/common/Hint';
 
 const TYPE_LABELS: Record<TagItemType, string> = {
 	[TagItemType.Term]: 'Term',
@@ -88,10 +89,12 @@ const TYPE_ICONS: Record<TagItemType, IconName> = {
 const TaggedByCell = ({ item }: { item: TagItem }) => {
 	if (item.rule != null) {
 		return (
-			<span className="flex min-w-0 items-center gap-1.5" title={item.rule.name}>
-				<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0" />
-				<span className="min-w-0 truncate">{item.rule.name}</span>
-			</span>
+			<Hint text={item.rule.name}>
+				<span className="flex min-w-0 items-center gap-1.5">
+					<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0" />
+					<span className="min-w-0 truncate">{item.rule.name}</span>
+				</span>
+			</Hint>
 		);
 	}
 
@@ -100,12 +103,14 @@ const TaggedByCell = ({ item }: { item: TagItem }) => {
 	const label = known ? name : AUTO_GENERATED_LABEL;
 
 	return (
-		<span className="flex min-w-0 items-center gap-2" title={label}>
-			<UserAvatar size="sm" image={item.tagged_by_user?.image} muted={!known}>
-				{initials(label)}
-			</UserAvatar>
-			<span className="min-w-0 truncate">{label}</span>
-		</span>
+		<Hint text={label}>
+			<span className="flex min-w-0 items-center gap-2">
+				<UserAvatar size="sm" image={item.tagged_by_user?.image} muted={!known}>
+					{initials(label)}
+				</UserAvatar>
+				<span className="min-w-0 truncate">{label}</span>
+			</span>
+		</Hint>
 	);
 };
 
@@ -117,13 +122,15 @@ const COLUMNS: TableColumn<TagItem>[] = [
 		nowrap: true,
 		// Icon only, as in the legacy list; the kind is still named for assistive tech.
 		cell: (item) => (
-			<span title={TYPE_LABELS[item.type]}>
-				<Icon
-					name={TYPE_ICONS[item.type]}
-					className="h-6 w-6 shrink-0 text-secondary [tr:hover_&]:text-action-text"
-				/>
-				<span className="sr-only">{TYPE_LABELS[item.type]}</span>
-			</span>
+			<Hint text={TYPE_LABELS[item.type]}>
+				<span>
+					<Icon
+						name={TYPE_ICONS[item.type]}
+						className="h-6 w-6 shrink-0 text-secondary [tr:hover_&]:text-action-text"
+					/>
+					<span className="sr-only">{TYPE_LABELS[item.type]}</span>
+				</span>
+			</Hint>
 		),
 	},
 	{

@@ -12,6 +12,7 @@ import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
+import { Hint } from '@/common/Hint';
 
 /**
  * What goes with the `semantic_compilation_enabled` toggle: whether a run is
@@ -106,9 +107,11 @@ export const SemanticCompilationPanel = ({
 						</span>
 					</div>
 					{running ? (
-						<span title="Semantic Compilation Is Running">
-							<Spinner className="h-6 w-6 shrink-0 text-action-text" />
-						</span>
+						<Hint text="Semantic Compilation Is Running">
+							<span>
+								<Spinner className="h-6 w-6 shrink-0 text-action-text" />
+							</span>
+						</Hint>
 					) : failed ? (
 						<span
 							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-error-bg text-error-text"

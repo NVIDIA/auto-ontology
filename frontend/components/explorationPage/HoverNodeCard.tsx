@@ -10,6 +10,7 @@ import { Tag } from '@/common/Tag';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { ExplorationLayer } from '@/enums/exploration';
 import type { ExplorationNode } from '@/types/exploration';
+import { Hint } from '@/common/Hint';
 
 type HoverNodeCardProps = {
 	node: ExplorationNode;
@@ -21,13 +22,12 @@ type StatChip = { icon: IconName; label: string; value: number };
 
 /** One bordered count: a 24px icon and the number (Figma "Exploration / Tooltips"). */
 const StatBox = ({ icon, label, value }: StatChip) => (
-	<div
-		className="flex h-8 min-w-0 flex-1 items-center gap-0.5 rounded-lg border border-divider px-2 text-xs text-body"
-		title={label}
-	>
-		<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
-		<span aria-label={label}>{value}</span>
-	</div>
+	<Hint text={label}>
+		<div className="flex h-8 min-w-0 flex-1 items-center gap-0.5 rounded-lg border border-divider px-2 text-xs text-body">
+			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
+			<span aria-label={label}>{value}</span>
+		</div>
+	</Hint>
 );
 
 /**

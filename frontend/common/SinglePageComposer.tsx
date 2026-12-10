@@ -70,6 +70,7 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { TextVariant } from '@/enums/text';
 import { ToastVariant } from '@/enums/toast';
+import { Hint } from '@/common/Hint';
 
 export type ComposerEditValue = string | string[];
 
@@ -1230,18 +1231,17 @@ function renderComposerSection(
 									const typeName = typeof value === 'string' ? value : '';
 									return (
 										// The type stays as text beside its icon, so keyboard users can read it too.
-										<span
-											title={typeName}
-											className="flex min-w-0 items-center gap-1"
-										>
-											<Icon
-												name={columnTypeIcon(typeName)}
-												className="h-6 w-6 shrink-0"
-											/>
-											<span className="truncate">
-												{typeName || 'Unknown type'}
+										<Hint text={typeName}>
+											<span className="flex min-w-0 items-center gap-1">
+												<Icon
+													name={columnTypeIcon(typeName)}
+													className="h-6 w-6 shrink-0"
+												/>
+												<span className="truncate">
+													{typeName || 'Unknown type'}
+												</span>
 											</span>
-										</span>
+										</Hint>
 									);
 								}
 								if (col.type === ComposerColumnType.CERTIFICATION) {

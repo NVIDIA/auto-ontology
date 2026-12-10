@@ -71,10 +71,13 @@ const MEMBER_STACK_LIMIT = 3;
 // "Zone Card" in the design: Background/Default, a Grey 200 border, 12px corners and 20px padding.
 const GroupCard = ({
 	group,
+	imageById,
 	onEdit,
 	onDelete,
 }: {
 	group: Group;
+	/** Each account's photo, by id: a group's member list carries only names. */
+	imageById: Map<string, string | null | undefined>;
 	onEdit: (group: Group) => void;
 	onDelete: (group: Group) => void;
 }) => {
@@ -143,7 +146,7 @@ const GroupCard = ({
 								key={user.id}
 								className={`rounded-full ring-2 ring-surface-default ${index > 0 ? '-ml-1' : ''}`}
 							>
-								<UserAvatar size="md">
+								<UserAvatar size="md" image={imageById.get(user.id)}>
 									{initials(user.name || user.email)}
 								</UserAvatar>
 							</span>
@@ -215,6 +218,11 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 	);
 
 	// The accounts, shaped for the shared members picker.
+	const imageById = useMemo(
+		() => new Map(users.map((user) => [user.id, user.image] as const)),
+		[users],
+	);
+
 	const memberOptions = useMemo<Owner[]>(
 		() =>
 			sortedUsers.map((user) => ({
@@ -222,7 +230,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 				name: user.name || user.email,
 				kind: 'user',
 				color: null,
-				image: null,
+				image: user.image ?? null,
 				permissions: [],
 				member_ids: [],
 			})),
@@ -424,6 +432,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 								<GroupCard
 									key={group.id}
 									group={group}
+									imageById={imageById}
 									onEdit={openEdit}
 									onDelete={(target) => {
 										setDeleteError(null);

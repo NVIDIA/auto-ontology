@@ -23,6 +23,7 @@ import {
 	mergeSchemasIntoDatabase,
 	mergeTablesIntoSchema,
 } from '@/lib/data/datasource-tree-merge';
+import { Hint } from '@/common/Hint';
 
 function scheduleTreeDataNotify(
 	onTreeDataUpdated: ((dbs: Database[]) => void) | undefined,
@@ -179,16 +180,16 @@ const TreeIcon = ({ icon, title }: { icon: IconName; title?: string }) => {
 	const mask = TREE_ICON_MASK[icon];
 	// Views and materialized views have no design library icon yet, so they
 	// keep the app's own, centered in the same 24px slot.
-	return mask ? (
-		<span className={`${MASK_BASE} ${mask}`} title={title} aria-hidden />
-	) : (
-		<span
-			className="flex size-6 shrink-0 items-center justify-center"
-			title={title}
-			aria-hidden
-		>
-			<Icon name={icon} className="size-6" />
-		</span>
+	return (
+		<Hint text={title ?? ''}>
+			{mask ? (
+				<span className={`${MASK_BASE} ${mask}`} aria-hidden />
+			) : (
+				<span className="flex size-6 shrink-0 items-center justify-center" aria-hidden>
+					<Icon name={icon} className="size-6" />
+				</span>
+			)}
+		</Hint>
 	);
 };
 

@@ -12,11 +12,46 @@ import type { TagChip } from './tags';
 export type DataConnectorCardsProps = {
 	databases: Database[];
 	owners: Owner[];
+	/** Saves one connector's edit-mode changes; without it the page has no Edit button. */
+	onSaveDatabase?: (
+		databaseId: string,
+		patch: ConnectorEdit,
+	) => Promise<{ error?: boolean; message?: string }>;
+	/** Whether the signed-in user may edit this connector; edit mode leaves the others read-only. */
+	canEditDatabase?: (database: Database) => boolean;
 };
 
-export type ConnectorCardProps = { database: Database; owners: Owner[] };
+/** What edit mode can change on a connector. */
+export type ConnectorEdit = { owner_id?: string | null };
 
-export type ConnectorListProps = { databases: Database[]; owners: Owner[] };
+export type ConnectorCardProps = {
+	database: Database;
+	owners: Owner[];
+	/** Edit mode: a read-only card stays put, so leaving does not drop another card's draft. */
+	disabled?: boolean;
+};
+
+/** One connector in edit mode: the owner can change. */
+export type ConnectorEditCardProps = {
+	database: Database;
+	owners: Owner[];
+	draft: ConnectorEdit;
+	onChange: (patch: ConnectorEdit) => void;
+	/** True while a save is pending, so a change cannot slip in behind it. */
+	disabled: boolean;
+};
+
+export type ConnectorListProps = {
+	databases: Database[];
+	owners: Owner[];
+	/** Present in edit mode: owners become dropdowns for the connectors the user may edit. */
+	edit?: {
+		drafts: Record<string, ConnectorEdit>;
+		canEdit: (database: Database) => boolean;
+		disabled: boolean;
+		onChange: (database: Database, patch: ConnectorEdit) => void;
+	};
+};
 
 export type CardRowProps = { label: string; children: ReactNode };
 
