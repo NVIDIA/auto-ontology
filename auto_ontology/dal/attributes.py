@@ -41,6 +41,7 @@ from auto_ontology.dal.column_attribute_reviews import review_status, with_revie
 from auto_ontology.dal.datasources import fetch_col_table_contexts
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
+from auto_ontology.dal.sql_fragments import has_semantic_fk_to_column
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
@@ -533,6 +534,7 @@ def find_unlinked_fk_columns(
     *,
     reconciled_table_ids: frozenset[str] = frozenset(),
     excluded_table_ids: frozenset[str] = frozenset(),
+    include_missing_declared: bool = False,
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
@@ -560,6 +562,10 @@ def find_unlinked_fk_columns(
     attribute may cascade the edge even when the source table is unchanged.
     Only the FK resolver opts in; unmatched-FK attachment still ignores
     columns with an attribute.
+
+    With ``include_missing_declared``, also return a missing declared target
+    of an already-linked column. ``has_semantic_fk`` still reports any edge
+    on the source column so inference does not guess for it.
     """
     has_attribute = (
         select(s.column__has_attribute.c.attribute_id)
@@ -584,6 +590,21 @@ def find_unlinked_fk_columns(
         can_resolve |= and_(
             s.column__foreign_key.c.target_column_id.is_not(None),
             or_(s.catalog_table.c.id == reconciled, reconciled_target),
+        )
+    has_semantic_fk = (
+        select(1)
+        .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
+        .exists()
+    )
+    missing_edge = ~has_semantic_fk
+    if include_missing_declared:
+        target_id = s.column__foreign_key.c.target_column_id
+        missing_edge = or_(
+            and_(target_id.is_(None), ~has_semantic_fk),
+            and_(
+                target_id.is_not(None),
+                ~has_semantic_fk_to_column(s.catalog_column.c.id, target_id),
+            ),
         )
     statement = (
         select(
@@ -612,16 +633,12 @@ def find_unlinked_fk_columns(
                 s.column__foreign_key.c.source_column_id == s.catalog_column.c.id,
             )
         )
-        .where(
-            ~s.catalog_column.c.is_not_useful,
-            ~select(s.column__semantic_fk.c.attribute_id)
-            .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
-            .exists(),
-            can_resolve,
-        )
+        .where(~s.catalog_column.c.is_not_useful, missing_edge, can_resolve)
     )
     if reconciled_table_ids:
         statement = statement.add_columns(has_attribute.label("has_attribute"))
+    if include_missing_declared:
+        statement = statement.add_columns(has_semantic_fk.label("has_semantic_fk"))
     if database_name is not None:
         statement = statement.where(
             s.catalog_schema.c.database_id.in_(

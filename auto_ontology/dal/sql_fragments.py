@@ -20,6 +20,24 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import effective_certified, with_review
 
 
+def has_semantic_fk_to_column(
+    source_column_id: ColumnElement, target_column_id: ColumnElement
+) -> ColumnElement[bool]:
+    """Whether the source references an attribute bound to the specific target."""
+    edge = s.column__semantic_fk
+    binding = s.column__has_attribute
+    return (
+        select(1)
+        .select_from(edge.join(binding, edge.c.attribute_id == binding.c.attribute_id))
+        .where(
+            edge.c.column_id == source_column_id,
+            binding.c.column_id == target_column_id,
+        )
+        .correlate_except(edge, binding)
+        .exists()
+    )
+
+
 def name_contains(column: ColumnElement, search: str) -> ColumnElement:
     """Case-insensitive substring match on *column*, wildcards escaped.
 

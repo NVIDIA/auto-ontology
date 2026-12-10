@@ -201,7 +201,10 @@ def test_fk_stages_skip_tables_that_failed_compilation(
 
     excluded = frozenset({"failed"})
     resolve_candidates.assert_called_once_with(
-        "wwi", reconciled_table_ids=frozenset(), excluded_table_ids=excluded
+        "wwi",
+        reconciled_table_ids=frozenset(),
+        excluded_table_ids=excluded,
+        include_missing_declared=True,
     )
     attach_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
     write_edge.assert_called_once_with(

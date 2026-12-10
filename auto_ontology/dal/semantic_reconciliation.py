@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
+from auto_ontology.dal.sql_fragments import has_semantic_fk_to_column
 from auto_ontology.semantic.constants import (
     SEMANTIC_SOURCE,
     SQL_ATTR_SOURCE_BRIDGE,
@@ -268,7 +269,7 @@ def pending_declared_fk_sources(
             _column.c.id != target.c.id,
             ~_column.c.is_not_useful,
             select(1).where(_binding.c.column_id == _column.c.id).exists(),
-            ~select(1).where(_semantic_fk.c.column_id == _column.c.id).exists(),
+            ~has_semantic_fk_to_column(_column.c.id, target.c.id),
         )
         .distinct()
     )

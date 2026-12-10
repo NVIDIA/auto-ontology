@@ -242,8 +242,9 @@ def test_new_table_retries_after_term_persistence(
             )
 
 
+@pytest.mark.parametrize("multiple_targets", [False, True], ids=["one-fk", "two-fks"])
 def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multiple_targets: bool
 ) -> None:
     if not os.environ.get("POSTGRES_USER"):
         pytest.skip("POSTGRES_* not set")
@@ -320,9 +321,9 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
             ]
         )
 
-    def declared_edges() -> dict[str, str]:
+    def declared_edges() -> set[tuple[str, str]]:
         return {
-            row["source_table_name"]: row["target_column_name"]
+            (row["source_table_name"], row["target_column_name"])
             for row in fetch_semantic_fk_ends(database)
         }
 
@@ -361,13 +362,22 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
             )
             tagged.add(attr["id"])
 
+        before_retry = {("ready_source", "id")}
+        second_fk = ""
         with sqlite3.connect(path) as connection:
+            if multiple_targets:
+                connection.execute(
+                    "CREATE TABLE ready_target (stable_key INTEGER PRIMARY KEY)"
+                )
+                second_fk = ", FOREIGN KEY(ref) REFERENCES ready_target(stable_key)"
+                before_retry.add(("waiting_source", "stable_key"))
             connection.executescript(
-                """
+                f"""
                 CREATE TABLE new_target (id INTEGER PRIMARY KEY, late_key INTEGER UNIQUE);
                 DROP TABLE waiting_source;
                 CREATE TABLE waiting_source (
                     id INTEGER PRIMARY KEY, ref INTEGER REFERENCES new_target(late_key)
+                    {second_fk}
                 );
                 DROP TABLE ready_source;
                 CREATE TABLE ready_source (
@@ -379,8 +389,10 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
         jobs = {job["name"]: job for job in pending_semantic_refreshes(database)}
         for name, table_id in original.items():
             assert jobs[name]["id"] == table_id and jobs[name]["previous_term_ids"]
-        assert compiler.run_semantic_compilation(database) == 3
-        assert declared_edges() == {"ready_source": "id"}
+        assert compiler.run_semantic_compilation(database) == (
+            4 if multiple_targets else 3
+        )
+        assert declared_edges() == before_retry
         assert {job["name"] for job in pending_semantic_refreshes(database)} == {
             "new_target",
             "waiting_source",
@@ -396,13 +408,15 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
         retrying_target = True
         assert compiler.run_semantic_compilation(database) == 2
         assert sorted(visits) == ["new_target", "waiting_source"]
-        assert declared_edges() == {"ready_source": "id", "waiting_source": "late_key"}
+        assert declared_edges() == before_retry | {("waiting_source", "late_key")}
         assert not pending_semantic_refreshes(database)
         [completed] = catalog_refreshes.list_refreshes(database, 1)
         assert completed["report"]["semantic_reconciliation"]["status"] == "completed"
 
         before = {
-            edge["source_table_name"]: edge["target_attribute_id"]
+            (edge["source_table_name"], edge["target_column_name"]): edge[
+                "target_attribute_id"
+            ]
             for edge in fetch_semantic_fk_ends(database)
         }
         with sqlite3.connect(path) as connection:
@@ -418,16 +432,19 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
         replacement = next(
             attr["id"] for attr in target_attributes if attr["source_column"] == "id"
         )
-        assert replacement != before["ready_source"]
+        ready_edge = ("ready_source", "id")
+        assert replacement != before[ready_edge]
         assert not store().query_read(
             select(s.column_attribute.c.id).where(
-                s.column_attribute.c.id == before["ready_source"]
+                s.column_attribute.c.id == before[ready_edge]
             )
         )
         assert {
-            edge["source_table_name"]: edge["target_attribute_id"]
+            (edge["source_table_name"], edge["target_column_name"]): edge[
+                "target_attribute_id"
+            ]
             for edge in fetch_semantic_fk_ends(database)
-        } == {**before, "ready_source": replacement}
+        } == {**before, ready_edge: replacement}
         assert not pending_semantic_refreshes(database)
         assert {
             row["column_attribute_id"]
