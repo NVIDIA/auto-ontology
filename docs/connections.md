@@ -21,9 +21,9 @@ Add connections under **Settings → Connections**, or through the API
 (`POST /api/connections/test`, then `POST /api/connections`; permission
 `connection:manage`).
 
-Each connection can be scoped with a schema allowlist plus
-`table_allow_regex` / `table_deny_regex`, applied at catalog extraction. Deny
-wins, and names are unqualified and case-sensitive.
+Connections can be scoped with a schema allowlist plus `table_allow_regex` /
+`table_deny_regex`, applied at catalog extraction where the connector supports
+those filters. Deny wins, and names are unqualified and case-sensitive.
 
 Where the credentials live depends on whether Vault is configured:
 
@@ -65,10 +65,39 @@ characters in credentials and database names. The connector requests read-only
 intent, requires TLS, and uses SQL Server's `tsql` dialect.
 
 An existing UI-managed SQL Server connection is bound to its saved host and
-port. You can rotate credentials and edit the ingestion scope in place. To
-reuse a database name at a different endpoint, remove the old connection and
-wait for the background cleanup to finish before creating the replacement.
-That cleanup removes the old catalog and its associated semantic data.
+port. You can rotate credentials in place. An update that omits a saved
+`schemas` field preserves it; an API update can clear the stored value with
+`"schemas": []`. The SQL Server connector currently does not apply that
+allowlist during extraction.
+
+#### Replacing a SQL Server endpoint
+
+The catalog is keyed by database name, and an ingest already running against
+the old endpoint can write after cleanup. Reusing the name requires a
+maintenance window and deletes the old catalog, associated semantic data, and
+their embeddings. Keep the database absent from `CONNECTION_STRINGS` and leave
+any separately launched ingestion jobs for that database stopped until the
+replacement is in place.
+
+1. Stop every ingestion-service instance and wait for all to exit. Keep the
+   API service available and delete the old connection with
+   `DELETE /api/connections/{database_name}`. A `200` confirms removal of the
+   connection record. The automatic cleanup request cannot run while the
+   ingestion service is stopped.
+2. Start the ingestion service with the old connection still deleted. When
+   its `/health` endpoint reports ready, submit one
+   `POST /ingest/delete?database_name={database_name}` directly to the ingestion
+   service, with the database name URL-encoded. A `202` confirms acceptance of
+   the request.
+3. Confirm a fresh `delete_all_data: removed ... for database {database_name}`
+   entry in the ingestion-service logs for that attempt. Check that the name
+   is also absent from the visible catalog in `GET /api/datasources/dbs`, then
+   create the replacement connection.
+4. If the service is unavailable, cleanup fails, or its outcome is unknown,
+   leave the connection deleted. Once the service can run again, stop all
+   ingestion-service instances and wait for them to exit before repeating step
+   2. A timed-out request can still have started a cleanup, and a second
+   queued cleanup could delete the replacement's catalog.
 
 Grant the SQL login read access only to the allowed objects in the configured
 database. SQL Server operations share a FreeTDS timeout lock. The connector

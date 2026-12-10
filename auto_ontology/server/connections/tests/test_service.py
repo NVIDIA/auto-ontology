@@ -354,7 +354,7 @@ def test_update_sql_server_rejects_an_endpoint_change_before_writing(
 
 
 def test_update_sql_server_rotates_password_at_the_same_effective_endpoint() -> None:
-    stored = _mssql_connection(host="SQL.example.test", port="01433")
+    stored = _mssql_connection(host="SQL.example.test", port="01433", schemas=["sales"])
     with (
         patch.object(service, "_stored_connection", return_value=stored),
         patch.object(service, "is_vault_configured", return_value=False),
@@ -369,8 +369,31 @@ def test_update_sql_server_rotates_password_at_the_same_effective_endpoint() -> 
 
     saved = json.loads(insert_connection.call_args.kwargs["connection"])
     assert saved["password"] == "fresh-password"
+    assert saved["schemas"] == ["sales"]
     refresh_caches.assert_called_once_with()
     trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("schemas", [[], ["billing"]], ids=["clear", "replace"])
+def test_update_sql_server_can_change_a_saved_schema_allowlist(
+    schemas: list[str],
+) -> None:
+    stored = _mssql_connection(schemas=["sales"])
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="fresh-password", schemas=schemas),
+        )
+
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["schemas"] == schemas
+    trigger_ingest.assert_called_once()
 
 
 def test_update_snowflake_keypair_does_not_restore_stored_password() -> None:

@@ -401,6 +401,15 @@ def update_connection(
         bind_to_destination=connection_type.lower()
         in ("mssql", "sqlserver", "snowflake"),
     )
+    if (
+        connection_type.lower() in ("mssql", "sqlserver")
+        and "schemas" not in connection
+        and "schemas" in stored
+    ):
+        # The SQL Server edit form does not expose schema selection. Treat an
+        # omitted field as unchanged; API callers can clear the allowlist with
+        # an explicit empty list.
+        updated["schemas"] = stored["schemas"]
     _validate_required_fields(updated)
 
     if is_vault_configured():

@@ -7305,7 +7305,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Changing the host or port of a SQL Server\nconnection also returns 422. Blank credentials can reuse stored values.\nChanges to the ingestion scope trigger re-ingestion.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Changing the host or port of a SQL Server\nconnection also returns 422. Blank credentials can reuse stored values.\nFor SQL Server, omitting ``schemas`` preserves the saved list and sending\n``[]`` clears it. Changes to the ingestion scope trigger re-ingestion.\n\n404 when no connection carries that ``database_name``.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {

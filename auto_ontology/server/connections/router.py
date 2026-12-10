@@ -145,7 +145,8 @@ def update_connection(
     ``database`` and ``type`` are the connection's identity and cannot change —
     sending different ones is a 422. Changing the host or port of a SQL Server
     connection also returns 422. Blank credentials can reuse stored values.
-    Changes to the ingestion scope trigger re-ingestion.
+    For SQL Server, omitting ``schemas`` preserves the saved list and sending
+    ``[]`` clears it. Changes to the ingestion scope trigger re-ingestion.
 
     404 when no connection carries that ``database_name``.
     """
