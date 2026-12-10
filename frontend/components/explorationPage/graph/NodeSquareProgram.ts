@@ -78,9 +78,9 @@ uniform float u_correctionRatio;
 const float bias = 255.0 / 254.0;
 
 void main(void) {
-  float half = v_radius * 0.70710678;
-  float corner = half * ${SQUARE_CORNER_RATIO.toFixed(3)};
-  vec2 q = abs(v_diffVector) - vec2(half - corner);
+  float halfSide = v_radius * 0.70710678;
+  float corner = halfSide * ${SQUARE_CORNER_RATIO.toFixed(3)};
+  vec2 q = abs(v_diffVector) - vec2(halfSide - corner);
   // Signed distance to the rounded square: negative inside.
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
 
