@@ -45,6 +45,7 @@ The URL scheme selects the connector:
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
 | MySQL         | `mysql://`                  | yes           |
+| Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
 | Snowflake     | `snowflake://`              | yes           |
 | ClickHouse    | `clickhouse://`             | yes           |
@@ -193,6 +194,64 @@ that ingestion or remove SQL and embeddings already stored.
 Query Insights requires Contributor or higher. Under Viewer, ingestion logs
 one warning and continues without history. Authentication and connection
 failures still fail ingestion.
+
+### Oracle
+
+`oracle://user:password@host:1521/service_name`. The path is the **service
+name** (not a SID), and it is the connection's database name. The connector
+uses `python-oracledb` in thin mode, so no Oracle Instant Client is needed;
+Oracle Database 12.1 or later is required.
+
+Thin mode needs the account to have an 11g or 12c password verifier. An
+account that only has the 10g one is refused with `DPY-3015`; resetting its
+password on a database that allows the newer verifiers fixes that.
+
+Add `?protocol=tcps` to connect over TLS, for example
+`oracle://user:password@host:2484/service_name?protocol=tcps`. The server
+certificate is always verified: it must chain to a trusted CA and name the
+host. There is no option to skip verification, and a TLS connection that fails
+it fails rather than falling back to plain TCP.
+
+| Option | Meaning |
+|---|---|
+| `protocol` | `tcp` (the default) or `tcps`. |
+| `ssl_ca` | Path to a PEM file of CAs to trust instead of the system store. |
+| `ssl_ca_data` | The same CA as base64 PEM or DER bytes; what the connection form's upload sends. |
+| `ssl_server_cert_dn` | Match the certificate subject against this DN instead of the host name. |
+
+The `ssl_*` options need `protocol=tcps`, and an option the connector does not
+recognise is an error, so a typo cannot leave a connection unencrypted.
+
+`CONNECTION_STRINGS` splits entries at commas, so percent-encode the commas in a
+DN, and its `=` signs with them:
+
+```
+oracle://user:password@host:2484/service_name?protocol=tcps&ssl_server_cert_dn=CN%3Ddb.example.com%2CO%3DExample
+```
+Autonomous Database works over one-way TLS with no CA option once its network
+access list allows the host. Mutual TLS (a client wallet) is not supported yet.
+
+Without a schema allowlist only the connecting user's own schema is ingested.
+Pick other schemas in the UI to ingest them instead; the account needs `SELECT`
+on their tables, and reads metadata from the `ALL_*` dictionary views, so no
+DBA privileges are needed. Query history is not collected.
+
+Connect with an account that has only `SELECT` grants. The agent sends only
+`SELECT` and `WITH` queries, but a query can call any function the account can
+execute, and a function declared `AUTONOMOUS_TRANSACTION` can write even from
+inside a query. Only the account's grants rule that out.
+
+#### Rolling back to a release without Oracle
+
+A release without the Oracle connector cannot load an `oracle` connection, and
+one connection it cannot load leaves it with none at all. Before downgrading:
+
+1. Delete every Oracle connection saved through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `oracle://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
 
 ## Vault
 

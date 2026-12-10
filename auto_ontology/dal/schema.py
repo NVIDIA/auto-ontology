@@ -680,6 +680,12 @@ conversation_node = Table(
     Column("type", Text, nullable=False),
     Column("kinds", ARRAY(Text), nullable=False),
     Column("description", Text, nullable=True),
+    # `description` in the pieces it was joined from, each with the turns it
+    # was written from: a list of {"text", "turn_indexes"}. A merged node's
+    # description is several windows' text run together, and this is what says
+    # which words a cutoff can keep. NULL on a node built before it existed,
+    # which a cutoff then has to treat as one undivided text.
+    Column("description_sources", JSONB(none_as_null=True), nullable=True),
     # The property this node states, normalised, and the value it states.
     #
     # These are what make `supersedes` and `contradicts` derivable instead of

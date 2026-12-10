@@ -32,6 +32,7 @@ from typing import Any, Optional
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from auto_ontology.utils.sql_limits import with_row_limit
 
@@ -76,7 +77,15 @@ def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
     """Keep a smaller native row cap, or apply the probe budget in its dialect."""
     stripped = sql.strip().rstrip(";").strip()
     name = dialect if isinstance(dialect, str) and dialect else None
-    tree = sqlglot.parse_one(stripped, read=name)
+    try:
+        tree = sqlglot.parse_one(stripped, read=name)
+    except SqlglotError:
+        if name != "oracle":
+            raise
+        # Oracle syntax sqlglot cannot parse (MODEL, for one) is capped without
+        # a rewrite: ROWNUM works on every release and keeps the inner ORDER BY.
+        # The newlines keep a trailing ``--`` comment from swallowing the wrap.
+        return f"SELECT * FROM (\n{stripped}\n) WHERE ROWNUM <= {int(max_rows)}"
     cap = tree.args.get("limit")
     if cap is None:
         return with_row_limit(stripped, max_rows, name)
