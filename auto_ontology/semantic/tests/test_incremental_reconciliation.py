@@ -33,7 +33,12 @@ from auto_ontology.dal.semantic_reconciliation import (
     prepare_semantic_refresh,
 )
 from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.dal.tags import TARGET_COLUMN_ATTRIBUTE, attach_tag, create_tag
+from auto_ontology.dal.tags import (
+    TARGET_COLUMN_ATTRIBUTE,
+    TARGET_TERM,
+    attach_tag,
+    create_tag,
+)
 from auto_ontology.dal.terms import upsert_table_term
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog
@@ -98,6 +103,41 @@ def _yaml_column(document: str, table_name: str, column_name: str) -> dict:
     )
 
 
+def _retire_during_tag_assignment(
+    job: dict, *, tag_id: str, kind: str, item_id: str
+) -> list[str]:
+    pids: Queue[int] = Queue()
+
+    def retire() -> list[str]:
+        with write_transaction():
+            store().query_write("SET LOCAL lock_timeout = '10s'")
+            [backend] = store().query_read("SELECT pg_backend_pid() AS pid")
+            pids.put(backend["pid"])
+            return prepare_semantic_refresh(job)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with write_transaction():
+            assert attach_tag(
+                tag_id=tag_id, kind=kind, item_id=item_id, tagged_by="reviewer"
+            )
+            [backend] = store().query_read("SELECT pg_backend_pid() AS pid")
+            result = pool.submit(retire)
+            worker_pid = pids.get(timeout=5)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                [wait] = store().query_read(
+                    "SELECT :tagger = ANY(pg_blocking_pids(:worker)) AS blocked",
+                    {"tagger": backend["pid"], "worker": worker_pid},
+                )
+                if wait["blocked"]:
+                    break
+                assert not result.done(), "retirement finished before the tag committed"
+                sleep(0.02)
+            else:
+                pytest.fail("retirement did not wait for the tag transaction")
+        return result.result(timeout=5)
+
+
 def test_refresh_preserves_a_manual_tag_committed_while_retiring_attributes(
     tmp_path: Path,
 ) -> None:
@@ -154,41 +194,9 @@ def test_refresh_preserves_a_manual_tag_committed_while_retiring_attributes(
             if job["name"] == "orders"
         )
         assert job["id"] == order["id"]
-        pids: Queue[int] = Queue()
-
-        def retire() -> list[str]:
-            with write_transaction():
-                store().query_write("SET LOCAL lock_timeout = '10s'")
-                [backend] = store().query_read("SELECT pg_backend_pid() AS pid")
-                pids.put(backend["pid"])
-                return prepare_semantic_refresh(job)
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with write_transaction():
-                assert attach_tag(
-                    tag_id=tag["id"],
-                    kind=TARGET_COLUMN_ATTRIBUTE,
-                    item_id=tagged,
-                    tagged_by="reviewer",
-                )
-                [backend] = store().query_read("SELECT pg_backend_pid() AS pid")
-                result = pool.submit(retire)
-                worker_pid = pids.get(timeout=5)
-                deadline = monotonic() + 5
-                while monotonic() < deadline:
-                    [wait] = store().query_read(
-                        "SELECT :tagger = ANY(pg_blocking_pids(:worker)) AS blocked",
-                        {"tagger": backend["pid"], "worker": worker_pid},
-                    )
-                    if wait["blocked"]:
-                        break
-                    assert not result.done(), (
-                        "retirement finished before the tag committed"
-                    )
-                    sleep(0.02)
-                else:
-                    pytest.fail("retirement did not wait for the tag transaction")
-            assert result.result(timeout=5) == [disposable]
+        assert _retire_during_tag_assignment(
+            job, tag_id=tag["id"], kind=TARGET_COLUMN_ATTRIBUTE, item_id=tagged
+        ) == [disposable]
         assert store().query_read(
             select(s.column_attribute.c.id).where(
                 s.column_attribute.c.id.in_([tagged, disposable])
@@ -208,6 +216,64 @@ def test_refresh_preserves_a_manual_tag_committed_while_retiring_attributes(
             s.column_attribute.delete().where(s.column_attribute.c.term_name == name)
         )
         store().query_write(s.term.delete().where(s.term.c.name == name))
+        source.close()
+
+
+def test_dropped_table_refresh_preserves_a_term_tag_committed_during_retirement(
+    tmp_path: Path,
+) -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    name = f"termtagrace_{uuid4().hex[:10]}"
+    path = tmp_path / f"{name}.sqlite"
+    source = _source(
+        path,
+        "CREATE TABLE old_table (id INTEGER PRIMARY KEY);"
+        "CREATE TABLE control (id INTEGER PRIMARY KEY);",
+    )
+    database = source.database_name
+    tag = create_tag(name=name)
+    try:
+        ingest_catalog(source)
+        initial = next(
+            job
+            for job in pending_semantic_refreshes(database)
+            if job["name"] == "old_table"
+        )
+        curated = upsert_table_term(f"{name} tagged", "", initial["id"])
+        untagged = upsert_table_term(f"{name} untagged", "", initial["id"])
+        assert curated is not None and untagged is not None
+        tagged_id, untagged_id = curated[0], untagged[0]
+        with sqlite3.connect(path) as connection:
+            connection.execute("DROP TABLE old_table")
+        ingest_catalog(source)
+        job = next(
+            job
+            for job in pending_semantic_refreshes(database)
+            if job["table_id"] == initial["id"]
+        )
+        assert job["name"] is None
+        assert set(job["previous_term_ids"]) == {tagged_id, untagged_id}
+
+        stale = _retire_during_tag_assignment(
+            job, tag_id=tag["id"], kind=TARGET_TERM, item_id=tagged_id
+        )
+        assert store().query_read(
+            select(s.term.c.id).where(s.term.c.id.in_([tagged_id, untagged_id]))
+        ) == [{"id": tagged_id}]
+        assert store().query_read(
+            select(s.tag_target.c.term_id, s.tag_target.c.tagged_by).where(
+                s.tag_target.c.tag_id == tag["id"]
+            )
+        ) == [{"term_id": tagged_id, "tagged_by": "reviewer"}]
+        # Neither Term still describes a live table, even if its metadata stays.
+        assert set(stale) == {tagged_id, untagged_id}
+    finally:
+        catalog.wipe(database)
+        for table in (s.catalog_refresh, s.semantic_table_refresh):
+            store().query_write(table.delete().where(table.c.database_name == database))
+        store().query_write(s.tag.delete().where(s.tag.c.id == tag["id"]))
+        store().query_write(s.term.delete().where(s.term.c.name.startswith(name)))
         source.close()
 
 

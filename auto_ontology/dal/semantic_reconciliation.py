@@ -480,17 +480,25 @@ def _retire_orphan_terms(term_ids: list[str]) -> set[str]:
         .correlate(_term)
         .exists()
     )
-    candidates = (
+    generated = (
         _term.c.id.in_(term_ids),
         _term.c.source == SEMANTIC_SOURCE,
-        no_bindings,
+    )
+    # Wait for any concurrent tag or table binding to commit before deciding
+    # which Terms are now orphans and which of those orphans can be deleted.
+    store().query_read(
+        select(_term.c.id).where(*generated).order_by(_term.c.id).with_for_update()
     )
     ids = {
-        row["id"] for row in store().query_read(select(_term.c.id).where(*candidates))
+        row["id"]
+        for row in store().query_read(select(_term.c.id).where(*generated, no_bindings))
     }
-    store().query_write(
-        _term.delete().where(*candidates, *_disposable_generated_terms())
-    )
+    if ids:
+        store().query_write(
+            _term.delete().where(
+                _term.c.id.in_(sorted(ids)), no_bindings, *_disposable_generated_terms()
+            )
+        )
     return ids
 
 
