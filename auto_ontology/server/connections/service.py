@@ -139,6 +139,18 @@ def _same_credential_destination(
         return False
 
 
+def _validate_sql_server_endpoint(
+    connection: dict[str, Any], stored: dict[str, Any]
+) -> None:
+    connection_type = str(connection["type"]).lower()
+    if connection_type in ("mssql", "sqlserver") and not _same_credential_destination(
+        connection, stored
+    ):
+        # The catalog is keyed by database name. A different SQL Server
+        # endpoint may have an unrelated database with that same name.
+        raise ValueError("A SQL Server connection's host or port cannot be changed.")
+
+
 def _with_stored_secrets(
     connection: dict[str, Any],
     stored: dict[str, Any],
@@ -270,11 +282,9 @@ def test_connection(
         incoming_type = str(connection.get("type") or "").strip()
         if incoming_type and stored_type and incoming_type != stored_type:
             raise ValueError("A connection's type cannot be changed")
-        connection = _with_stored_secrets(
-            {**connection, "type": stored_type or incoming_type},
-            stored,
-            bind_to_destination=True,
-        )
+        connection = {**connection, "type": stored_type or incoming_type}
+        _validate_sql_server_endpoint(connection, stored)
+        connection = _with_stored_secrets(connection, stored, bind_to_destination=True)
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -359,14 +369,11 @@ def update_connection(
 ) -> dict[str, Any]:
     """Rewrite an existing connection's settings, keeping its identity.
 
-    ``database`` and ``type`` are the connection's identity — the catalog row is
-    keyed by the name, and its ingested graph was built by that connector — so
-    pointing the record at a different database or driver is a new connection,
-    not an edit. Everything else, credentials included, can change.
-
-    Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
-    hostname leaves the ingested graph correct, and re-ingesting it would be a
-    long, surprising side effect of saving a form.
+    The catalog row is keyed by database name, and its graph was built by the
+    saved connector. SQL Server connections are also bound to the saved
+    endpoint, since another instance can have a database with the same name.
+    Credentials can be rotated in place. Changes to the ingestion scope, such
+    as a schema allowlist edit, trigger re-ingestion.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
@@ -386,12 +393,10 @@ def update_connection(
         raise ValueError("A connection's type cannot be changed")
 
     connection_type = stored_type or incoming_type
+    connection = {**connection, "type": connection_type, "database": database_name}
+    _validate_sql_server_endpoint(connection, stored)
     updated = _with_stored_secrets(
-        {
-            **connection,
-            "type": connection_type,
-            "database": database_name,
-        },
+        connection,
         stored,
         bind_to_destination=connection_type.lower()
         in ("mssql", "sqlserver", "snowflake"),
