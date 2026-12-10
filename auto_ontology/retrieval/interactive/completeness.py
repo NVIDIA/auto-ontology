@@ -27,9 +27,6 @@ A: {last_a}
 Relevant external knowledge (may contain partial or ambiguous definitions):
 {relevant_knowledge}
 
-Schema columns already resolved by VDB (drop a gap only if the description directly resolves it):
-{resolved_schema_terms}
-
 Your task — produce a FRESH updated list:
 1. DROP any prior gap that is now fully resolved by the user's answer above \
    (exact operators and constants given for every part of it, all column names considered resolved).\
@@ -57,6 +54,8 @@ Do NOT flag:
 - Terms fully defined by an explicit formula in the answer or KB
 - Minor stylistic ambiguities a SQL generator can resolve on its own (e.g. sign \
   handling, boundary operators)
+- The kind of item the question is about when the external knowledge gives it no \
+  rule: the items that have the values the question uses are those items
 
 Output one line per remaining gap, ordered from most to least critical for SQL correctness, \
 by considering the working question (e.g. a missing core formula blocks SQL entirely; a missing \
@@ -76,29 +75,23 @@ Working question (for context on what SQL operations are needed):
 Relevant external knowledge:
 {relevant_knowledge}
 
-Schema entities found in the database but with NO formula in the external knowledge base \
-(the question may or may not require computing a formula for these — check each one):
-{vdb_only_section}
-
-Schema columns already resolved by VDB (drop a gap only if the description directly resolves it):
-{resolved_schema_terms}
-
 Identify gaps in either of the following categories:
 1. Terms in the external knowledge that are ambiguously defined:
    - Expressed with hedged language ("typically", "often", "approximately", "things like")
    - Reference sub-conditions not mapped to specific column values
    - Use natural language that does not map to a unique equation
-2. Schema entities (listed above) that the working question asks to CALCULATE using a \
-   specific formula, where no formula exists anywhere — flag only if a SQL generator \
+2. Terms the working question asks to CALCULATE using a specific formula, where no \
+   formula exists in the external knowledge — flag only if a SQL generator \
    would have to invent the computation. Standard aggregations (SUM, AVG, COUNT) do NOT count.
 
 A gap is only significant if it would prevent writing correct SQL.
 
 Do NOT flag:
-- Terms fully defined with exact operators and all relevant column names found in the schema entities.
-- Terms already resolved to a specific column above (schema columns already resolved by VDB).
+- Terms fully defined with exact operators and all relevant column names.
 - Business context that does not affect SQL structure
 - Minor ambiguities a SQL generator can resolve on its own
+- The kind of item the question is about when the external knowledge gives it no \
+  rule: the items that have the values the question uses are those items
 
 Output one line per gap found, ordered from most to least critical:
   INCOMPLETE: <term> | <what is still missing>
@@ -143,30 +136,18 @@ def detect_incomplete_formulas(
     relevant_knowledge: str,
     current_gaps: list[tuple[str, str]],
     llm,
-    vdb_only_entities: list[str] | None = None,
-    resolved_schema_terms: str = "",
 ) -> list[tuple[str, str]]:
     """Return an updated (term, what_is_missing) gap list.
 
-    When last_turn is None (turn 0): scans the KB and any VDB-only entities for
-    missing formulas — no user answer to evaluate. resolved_schema_terms is also
-    used here to drop gaps for terms already resolved by the same VDB pass.
+    When last_turn is None (turn 0): scans the KB and the question for missing
+    formulas — no user answer to evaluate.
     When last_turn is provided: evaluates the answer against prior gaps and KB,
     dropping resolved terms, keeping unresolved ones, adding new gaps.
-    resolved_schema_terms: pre-formatted VDB hit descriptions (entity → description)
-    used to close gaps whose column semantics are already known from the schema.
     """
     if last_turn is None:
-        vdb_section = (
-            "\n".join(f"- {e}" for e in vdb_only_entities)
-            if vdb_only_entities
-            else "None"
-        )
         prompt = _COMPLETENESS_PROMPT_KB_ONLY.format(
             working_question=working_question,
             relevant_knowledge=relevant_knowledge or "None",
-            vdb_only_section=vdb_section,
-            resolved_schema_terms=resolved_schema_terms or "None",
         )
     else:
         prior_text = (
@@ -180,7 +161,6 @@ def detect_incomplete_formulas(
             last_q=last_turn["q"],
             last_a=last_turn["a"],
             relevant_knowledge=relevant_knowledge or "None",
-            resolved_schema_terms=resolved_schema_terms or "None",
         )
 
     response = safe_invoke_text(llm, prompt).strip()

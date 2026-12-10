@@ -22,11 +22,8 @@ from auto_ontology.connectors import get_connectors
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal.pii import realign_sql_attribute_pii
 from auto_ontology.dal.session import write_transaction
-from auto_ontology.dal.sql_attribute_reviews import (
-    lock_review_target,
-    record_review,
-    review_sources,
-)
+from auto_ontology.dal.sql_attribute_baselines import validate_for_review
+from auto_ontology.dal.sql_attribute_reviews import lock_review_target, record_review
 from auto_ontology.dal.sql_attributes import (
     SqlAttributeExpressionConflict,
     SqlAttributeNameConflict,
@@ -210,35 +207,6 @@ def _reembed_sql_attribute(attr_id: str, database_name: str | None) -> None:
         attr_id=attr_id,
         database_name=database_name,
     )
-
-
-def _validate_for_review(attr_id: str, expression: str | None) -> tuple[str, Any]:
-    """Parse the saved SQL against its source; kept outside the review lock."""
-    sources = review_sources(attr_id, expression) if expression else []
-    if len(sources) > 1:
-        raise ValueError(
-            "The same SQL text is linked to tables in more than one source "
-            f"({', '.join(name for name, _ in sources)}), so the source to "
-            "review it against is ambiguous. Change the SQL text, for example "
-            "by qualifying its tables with their schema, then certify it again."
-        )
-    if not sources:
-        raise ValueError("Review requires SQL linked to one catalog source")
-    [(database_name, dialect)] = sources
-    query = validate_sql(
-        expression,
-        [dialect] if dialect else get_dialects(database_name),
-        get_schemas(database_name),
-    )
-    # A review records every table the SQL reads, so one the catalog lacks
-    # would leave the bindings incomplete.
-    if query.unresolved_tables:
-        raise SqlAttributeSqlError(
-            "SQL references tables the catalog does not have: "
-            f"{', '.join(query.unresolved_tables)}. Use the tables of its source; "
-            "if the source schema changed, re-ingest it first."
-        )
-    return expression, query
 
 
 def _relink_reviewed_sql(attr_id: str, name: str, expression: str, query: Any) -> None:
@@ -482,7 +450,7 @@ def update_sql_attribute(
             )
 
     review = (
-        _validate_for_review(attr_id, existing.get("expression"))
+        validate_for_review(attr_id, existing.get("expression"))
         if certified is True
         else None
     )

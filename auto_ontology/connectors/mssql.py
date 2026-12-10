@@ -30,13 +30,57 @@ logger = logging.getLogger(__name__)
 _MSSQL_OPERATION_LOCK = threading.RLock()
 _DEFAULT_OPERATION_TIMEOUT_S = 30
 _MAX_LOGIN_TIMEOUT_S = 15
+_ODBC_TIMEOUT_STATES = frozenset({"HYT00", "HYT01"})
+
+
+def _odbc_value(value: str) -> str:
+    """Brace-quote an ODBC value so delimiters cannot change its meaning."""
+    return "{" + value.replace("}", "}}") + "}"
+
+
+def _import_pyodbc() -> Any:
+    """Load the optional ODBC binding only when an ODBC URL is used."""
+    try:
+        import pyodbc
+    except ImportError as exc:
+        raise ImportError(
+            "The SQL Server ODBC connector needs pyodbc and Microsoft's ODBC "
+            "Driver 18 for SQL Server: install the 'mssql-odbc' extra and the "
+            "msodbcsql18 system package"
+        ) from exc
+    return pyodbc
+
+
+def _sqlstate(error: BaseException) -> str | None:
+    args = getattr(error, "args", ())
+    return args[0] if args and isinstance(args[0], str) else None
+
+
+def _odbc_connection_string(settings: dict[str, Any]) -> str:
+    """Build a TLS-enforcing SQL-authenticated ODBC connection string."""
+    server = f"tcp:{settings['server']},{settings['port']}"
+    parts = [
+        "Driver={ODBC Driver 18 for SQL Server}",
+        f"Server={_odbc_value(server)}",
+        f"Database={_odbc_value(str(settings['database']))}",
+        f"UID={_odbc_value(str(settings['user']))}",
+        f"PWD={_odbc_value(str(settings['password']))}",
+        "Encrypt=yes",
+        "TrustServerCertificate=no",
+        "ApplicationIntent=ReadOnly",
+    ]
+    return ";".join(parts) + ";"
 
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
-    """Convert an `mssql://` URL into `pymssql.connect` arguments."""
+    """Read the SQL authentication and destination fields from a SQL Server URL."""
     parsed = urlparse(connection_string)
     scheme, _, driver = parsed.scheme.lower().partition("+")
-    if scheme not in {"mssql", "sqlserver"} or driver not in {"", "pymssql"}:
+    if scheme not in {"mssql", "sqlserver"} or driver not in {
+        "",
+        "pymssql",
+        "pyodbc",
+    }:
         raise ValueError("Invalid SQL Server connection string scheme")
     if not parsed.hostname:
         raise ValueError("SQL Server connection string is missing a host")
@@ -59,11 +103,12 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
 
 
 class MSSQLDatabase(SQLDatabase):
-    """Concrete :class:`SQLDatabase` backed by `pymssql` and FreeTDS.
+    """Concrete :class:`SQLDatabase` backed by FreeTDS or optional ODBC.
 
     Connection URLs use the form::
 
         mssql://USER:PASSWORD@HOST:1433/DBNAME
+        mssql+pyodbc://USER:PASSWORD@HOST:1433/DBNAME
 
     URL components must percent-encode reserved characters in credentials and
     database names. Connections request read-only intent and are opened per
@@ -74,6 +119,7 @@ class MSSQLDatabase(SQLDatabase):
 
     def __init__(self, connection_string: str) -> None:
         self._connect_kwargs = _parse_connection_string(connection_string)
+        self._use_odbc = urlparse(connection_string).scheme.endswith("+pyodbc")
         self._database_name = str(self._connect_kwargs["database"])
         self._bound_catalog = self._database_name
         # Fail early on unreachable hosts and make sure the named database is
@@ -162,9 +208,11 @@ class MSSQLDatabase(SQLDatabase):
     ) -> pd.DataFrame:
         """Run *sql* and return its result as a DataFrame.
 
-        `pymssql` uses `%s` placeholders for positional parameters. Its
-        query timeout is configured on the connection before each statement.
+        Use `%s` placeholders with `pymssql` and `?` with `pyodbc`.
         """
+        if self._use_odbc:
+            return self._execute_odbc(sql, parameters, timeout_s=timeout_s)
+
         with self._connection(timeout_s) as connection:
             cursor = connection.cursor(as_dict=False)
             try:
@@ -178,6 +226,67 @@ class MSSQLDatabase(SQLDatabase):
                 )
             finally:
                 cursor.close()
+
+    def _execute_odbc(
+        self,
+        sql: str,
+        parameters: Optional[list],
+        *,
+        timeout_s: float | None,
+    ) -> pd.DataFrame:
+        """Run one statement with a per-connection ODBC timeout."""
+        pyodbc = _import_pyodbc()
+        budget_s = _DEFAULT_OPERATION_TIMEOUT_S if timeout_s is None else timeout_s
+        started = time.monotonic()
+        if budget_s <= 0:
+            raise StatementTimeout.since(budget_s, started)
+
+        def remaining_seconds() -> int:
+            remaining_s = budget_s - (time.monotonic() - started)
+            if remaining_s <= 0:
+                raise StatementTimeout.since(budget_s, started)
+            return math.ceil(remaining_s)
+
+        connection = None
+        try:
+            try:
+                connection = pyodbc.connect(
+                    _odbc_connection_string(self._connect_kwargs),
+                    autocommit=True,
+                    timeout=min(_MAX_LOGIN_TIMEOUT_S, remaining_seconds()),
+                )
+            except pyodbc.Error as exc:
+                if _sqlstate(exc) in _ODBC_TIMEOUT_STATES:
+                    raise StatementTimeout(
+                        budget_s,
+                        "Timed out opening the SQL Server connection.",
+                        elapsed_s=time.monotonic() - started,
+                    ) from exc
+                raise
+
+            try:
+                # pyodbc applies this setting to each new statement handle.
+                connection.timeout = remaining_seconds()
+                cursor = connection.cursor()
+                try:
+                    if parameters:
+                        cursor.execute(sql, tuple(parameters))
+                    else:
+                        cursor.execute(sql)
+                    if cursor.description is None:
+                        return pd.DataFrame()
+                    columns = [str(column[0]) for column in cursor.description]
+                    rows = [tuple(row) for row in cursor.fetchall()]
+                    return pd.DataFrame(rows, columns=columns)
+                finally:
+                    cursor.close()
+            except pyodbc.Error as exc:
+                if _sqlstate(exc) in _ODBC_TIMEOUT_STATES:
+                    raise StatementTimeout.since(budget_s, started) from exc
+                raise
+        finally:
+            if connection is not None:
+                connection.close()
 
     def get_tables(self) -> pd.DataFrame:
         """Return visible base tables and views."""
@@ -286,6 +395,16 @@ class MSSQLDatabase(SQLDatabase):
 
     def ping(self) -> None:
         """Verify the connection and selected database."""
+        if self._use_odbc:
+            result = self._execute_odbc("SELECT DB_NAME()", None, timeout_s=None)
+            if (
+                result.empty
+                or str(result.iloc[0, 0]).casefold() != self._database_name.casefold()
+            ):
+                raise RuntimeError("SQL Server did not select the requested database")
+            self._bound_catalog = str(result.iloc[0, 0])
+            return
+
         with self._connection() as connection:
             cursor = connection.cursor()
             try:

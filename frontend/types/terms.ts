@@ -92,6 +92,7 @@ export type ColumnAttribute = {
 	/** Columns elsewhere that point at this attribute via `SEMANTIC_FK`. */
 	referenced_columns: AttributeColumnRef[];
 	certified: boolean;
+	review_status?: 'pending' | 'untracked' | 'current' | 'incompatible' | null;
 } & GlossaryActivity;
 
 export type SqlAttribute = {

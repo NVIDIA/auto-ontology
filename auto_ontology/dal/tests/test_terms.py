@@ -317,7 +317,10 @@ def test_both_attribute_kinds_count(world) -> None:
     world.table("orders", columns=("id",))
     term = world.term("Order", represents=("orders",))
     t.update_term(term, name_certified=True, description_certified=True)
-    world.column_attribute("order-id", "Order", table="orders", certified=True)
+    # Linked to its column: a certified attribute without one is incompatible.
+    world.column_attribute(
+        "order-id", "Order", table="orders", column="id", certified=True
+    )
     world.sql_attribute("revenue", "Order", tables=("orders",), certified=False)
 
     assert t.get_term_certification(term) == "partial"
@@ -335,7 +338,9 @@ def test_the_rollup_ignores_attributes_the_viewer_cannot_see(world) -> None:
     world.table("secrets", columns=("id",))
     term = world.term("Order", represents=("orders",))
     t.update_term(term, name_certified=True, description_certified=True)
-    world.column_attribute("visible", "Order", table="orders", certified=True)
+    world.column_attribute(
+        "visible", "Order", table="orders", column="id", certified=True
+    )
     world.column_attribute("hidden", "Order", table="secrets", certified=False)
     zone_id = world.zone("Sales", table="orders")
 

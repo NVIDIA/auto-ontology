@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from configparser import ConfigParser
@@ -21,6 +22,7 @@ from auto_ontology.connectors.connection_string_factory import build_connection_
 from auto_ontology.connectors.mssql import (
     MSSQLDatabase,
     _MSSQL_OPERATION_LOCK,
+    _odbc_connection_string,
     _parse_connection_string,
 )
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY
@@ -61,6 +63,35 @@ def test_parse_mssql_connection_string_decodes_components() -> None:
         "password": "p@ss/word",
         "database": "sales data",
     }
+
+
+def test_parse_mssql_odbc_url_selects_the_opt_in_driver() -> None:
+    assert _parse_connection_string(
+        "mssql+pyodbc://analyst:secret@db.example.com/sales"
+    ) == {
+        "server": "db.example.com",
+        "port": 1433,
+        "user": "analyst",
+        "password": "secret",
+        "database": "sales",
+    }
+
+
+def test_odbc_connection_string_escapes_values_and_requires_tls() -> None:
+    connection_string = _odbc_connection_string(
+        {
+            "server": "db.example.com",
+            "port": 1433,
+            "database": "sales;archive",
+            "user": "analyst",
+            "password": "p}ss",
+        }
+    )
+
+    assert "Encrypt=yes" in connection_string
+    assert "TrustServerCertificate=no" in connection_string
+    assert "Database={sales;archive}" in connection_string
+    assert "PWD={p}}ss}" in connection_string
 
 
 def test_parse_mssql_connection_string_requires_host_and_database() -> None:
@@ -387,6 +418,81 @@ def test_connection_setup_consumes_operation_budget(
         database.execute("SELECT 1", timeout_s=5)
         assert connections[1].query_timeouts == [3, 0]
     assert connections[1].closed
+
+
+def test_odbc_poc_binds_parameters_and_scopes_query_timeout(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    class FakeODBCError(Exception):
+        pass
+
+    executions: list[tuple[str, tuple[Any, ...] | None, int]] = []
+    connects: list[tuple[str, dict[str, Any]]] = []
+    query_error: BaseException | None = None
+    connect_error: BaseException | None = None
+
+    class ODBCCursor:
+        description = [("value",)]
+
+        def __init__(self, connection: "ODBCConnection") -> None:
+            self.connection = connection
+            self.timeout = connection.timeout
+            self.closed = False
+            self.rows: list[tuple[Any, ...]] = []
+
+        def execute(
+            self, statement: str, parameters: tuple[Any, ...] | None = None
+        ) -> None:
+            if query_error is not None:
+                raise query_error
+            executions.append((statement, parameters, self.timeout))
+            self.rows = [("sales",)] if statement == "SELECT DB_NAME()" else [("ok",)]
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return self.rows
+
+        def close(self) -> None:
+            self.closed = True
+
+    class ODBCConnection:
+        def __init__(self) -> None:
+            self.timeout = 0
+            self.closed = False
+
+        def cursor(self) -> ODBCCursor:
+            return ODBCCursor(self)
+
+        def close(self) -> None:
+            self.closed = True
+
+    def connect(connection_string: str, **kwargs: Any) -> ODBCConnection:
+        if connect_error is not None:
+            raise connect_error
+        connects.append((connection_string, kwargs))
+        return ODBCConnection()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "pyodbc",
+        SimpleNamespace(Error=FakeODBCError, connect=connect),
+    )
+    database = MSSQLDatabase("mssql+pyodbc://analyst:p%7Dss@db.example.com/sales")
+    result = database.execute("SELECT ? AS value", ["hello"], timeout_s=2.1)
+
+    assert result.to_dict(orient="records") == [{"value": "ok"}]
+    assert connects[-1][1] == {"autocommit": True, "timeout": 3}
+    assert "Driver={ODBC Driver 18 for SQL Server}" in connects[0][0]
+    assert "Encrypt=yes" in connects[0][0]
+    assert "TrustServerCertificate=no" in connects[0][0]
+    assert executions[-1] == ("SELECT ? AS value", ("hello",), 3)
+
+    query_error = FakeODBCError("HYT00", "Query timeout expired")
+    with pytest.raises(StatementTimeout):
+        database.execute("SELECT 1", timeout_s=2)
+
+    connect_error = FakeODBCError("HYT00", "Login timeout expired")
+    with pytest.raises(StatementTimeout, match="opening the SQL Server connection"):
+        MSSQLDatabase("mssql+pyodbc://analyst:secret@db.example.com/sales")
 
 
 class FakeCursor:

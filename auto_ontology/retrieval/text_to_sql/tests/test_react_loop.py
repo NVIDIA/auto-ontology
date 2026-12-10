@@ -461,7 +461,7 @@ def test_a_prediction_episode_ignores_sql_shaping_inputs(ctx: ToolContext) -> No
     assert not ctx.value_anchors_shown
 
 
-@pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle"])
+@pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle", "fabric"])
 def test_dialect_rules_reach_the_model(ctx: ToolContext, dialect: str) -> None:
     model = ScriptedModel([_reply(call("submit", "1", sql=FINAL_SQL, response="x"))])
 
@@ -474,6 +474,15 @@ def test_dialect_rules_reach_the_model(ctx: ToolContext, dialect: str) -> None:
     # the base prompt alone.
     assert system == (f"{base}\n\n{rules}" if rules else base)
     assert ("Do NOT CAST a computed value" in system) == (dialect == "mysql")
+    assert ("There is no LIMIT" in system) == (dialect == "fabric")
+
+
+@pytest.mark.parametrize("dialect", ["fabric", "tsql", "TSQL"])
+def test_tsql_dialects_get_the_tsql_rules(dialect: str) -> None:
+    rules = format_dialect_rules(dialect)
+
+    assert "SELECT TOP (n)" in rules
+    assert "NULLS LAST are not supported" in rules
 
 
 @pytest.fixture

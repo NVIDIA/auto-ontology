@@ -43,6 +43,7 @@ spec:
       initContainers:
         {{- include "auto-ontology.waitForDeps" . | nindent 8 }}
         {{- include "auto-ontology.waitForCatalogSchema" . | nindent 8 }}
+        {{- include "auto-ontology.waitForFrontendColumns" . | nindent 8 }}
       containers:
         - name: backend
           image: "{{ include "auto-ontology.image" .Values.backend.image }}"

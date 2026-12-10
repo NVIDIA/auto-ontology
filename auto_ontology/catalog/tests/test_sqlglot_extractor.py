@@ -297,3 +297,70 @@ def test_parse_query_single_succeeds_for_count_star() -> None:
     assert query_obj is not None
     assert query_obj.get_tables_ids() == ["node-customers"]
     assert query_obj.get_column_ids() == []
+
+
+def test_schema_matches_keep_the_original_catalog_key() -> None:
+    schemas = {
+        name: MagicMock(columns_df=pd.DataFrame()) for name in ("Sales", "sales")
+    }
+    for name in schemas:
+        result = extract_tables_and_columns(
+            f"SELECT 1 FROM [{name}].[orders]", ["fabric"], schemas
+        )
+        assert result.tables[f"{name}.orders"].schema_name == name
+    result = extract_tables_and_columns(
+        "SELECT 1 FROM sales.orders", ["fabric"], {"Sales": schemas["Sales"]}
+    )
+    assert result.tables["Sales.orders"].schema_name == "Sales"
+
+
+def _orders_schemas(*names: str) -> dict:
+    schemas = {}
+    for name in names:
+        schema = MagicMock()
+        schema.columns_df = pd.DataFrame(
+            [{"table_name": "orders", "column_name": "id"}]
+        )
+        schema.table_exists.return_value = True
+        schema.get_columns_names.return_value = ["id"]
+        schema.get_table_node.return_value = MagicMock(id=f"{name}-orders")
+        schema.is_column_in_table.return_value = True
+        schema.get_column_node.return_value = MagicMock(id=f"{name}-id", label="Column")
+        schemas[name] = schema
+    return schemas
+
+
+def test_equivalent_schema_spellings_share_the_catalog_owner() -> None:
+    schemas = _orders_schemas("audit", "sales")
+    sql = "SELECT a.id, b.id FROM [Sales].[orders] a CROSS JOIN [SALES].[orders] b"
+    result = extract_tables_and_columns(sql, ["fabric"], schemas)
+    assert set(result.tables) == {"sales.orders"}
+    assert result.tables["sales.orders"].schema_name == "sales"
+    query = parse_query_single(sql=sql, schemas=schemas, dialects=["fabric"])
+    assert query.get_tables_ids() == ["sales-orders"]
+
+
+def test_case_distinct_schema_lineage_keeps_tables_columns_and_joins() -> None:
+    schemas = _orders_schemas("Sales", "sales")
+    sql = "SELECT a.id, b.id FROM [Sales].[orders] a JOIN [sales].[orders] b ON a.id = b.id"
+    result = extract_tables_and_columns(sql, ["fabric"], schemas)
+    assert set(result.tables) == {"Sales.orders", "sales.orders"}
+    assert all(match.columns == {"id"} for match in result.tables.values())
+    assert len(result.joins) == 1
+    assert {result.joins[0].left_table, result.joins[0].right_table} == set(
+        result.tables
+    )
+    query = parse_query_single(sql=sql, schemas=schemas, dialects=["fabric"])
+    assert set(query.get_tables_ids()) == {"Sales-orders", "sales-orders"}
+    assert set(query.get_column_ids()) == {"Sales-id", "sales-id"}
+    assert query.join_count == 1
+
+
+def test_ambiguous_qualified_schema_does_not_fall_back_to_an_arbitrary_owner() -> None:
+    schemas = _orders_schemas("Sales", "sales")
+    sql = "SELECT a.id FROM [SALES].[orders] a"
+    result = extract_tables_and_columns(sql, ["fabric"], schemas)
+    assert result.tables["SALES.orders"].schema_name is None
+    assert parse_query_single(sql=sql, schemas=schemas, dialects=["fabric"]) is None
+    for schema in schemas.values():
+        schema.get_table_node.assert_not_called()

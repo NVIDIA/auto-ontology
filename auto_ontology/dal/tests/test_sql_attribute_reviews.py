@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import literal, select
 
 from auto_ontology.dal.session import store
-from auto_ontology.dal.sql_attribute_reviews import _type_family, expression_hash
+from auto_ontology.dal.sql_attribute_reviews import type_family, expression_hash
 
 SAVED = "SELECT COUNT(*) FROM orders WHERE status = 'Active'"
 
@@ -47,7 +47,7 @@ def test_unparseable_sql_still_ignores_layout() -> None:
 def _family(data_type: str) -> str:
     if not os.environ.get("POSTGRES_USER"):
         pytest.skip("POSTGRES_USER not set")
-    return store().query_read(select(_type_family(literal(data_type)).label("f")))[0][
+    return store().query_read(select(type_family(literal(data_type)).label("f")))[0][
         "f"
     ]
 
