@@ -34,6 +34,7 @@ export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph =>
 		sqlCount: table.sql_count ?? 0,
 		termsCount: table.terms_count ?? 0,
 		zones: table.zones ?? [],
+		tagIds: table.tag_ids ?? [],
 	}));
 
 	const tableIds = new Set(nodes.map((node) => node.id));

@@ -30,6 +30,11 @@ pytest.importorskip("sqlalchemy")
 from auto_ontology.dal import exploration as e  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.tags import (  # noqa: E402
+    TARGET_TABLE,
+    attach_tag,
+    create_tag,
+)
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -191,6 +196,18 @@ def test_graph_degree_equals_the_related_page_total(graph) -> None:
             f"{name}: graph says {node['relationship_count']}, "
             f"page says {page['total']}"
         )
+
+
+def test_graph_nodes_carry_the_ids_of_their_tags(graph) -> None:
+    """A table's tag ids ride on the graph node, so the client filters without the tag API."""
+    tag = create_tag(name=f"graph-tag-{uuid.uuid4().hex[:8]}")
+    tagged = graph.tables["orders"]
+    attach_tag(tag_id=tag["id"], kind=TARGET_TABLE, item_id=tagged)
+
+    by_id = {node["id"]: node for node in e.fetch_data_exploration_graph()["nodes"]}
+
+    assert by_id[tagged]["tag_ids"] == [tag["id"]]
+    assert by_id[graph.tables["customers"]]["tag_ids"] == []
 
 
 def test_the_expected_degrees(graph) -> None:

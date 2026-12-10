@@ -47,7 +47,12 @@ const TruncatedDescription = ({ text }: { text: string | null }) => {
 export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) => {
 	const termId = term?.id ?? null;
 	const [attributes, setAttributes] = useState<SqlAttribute[]>([]);
-	const [total, setTotal] = useState(0);
+	// The total belongs to the term it was read for; another term never inherits it.
+	const [totalFor, setTotalFor] = useState<{ termId: string | null; total: number }>({
+		termId: null,
+		total: 0,
+	});
+	const total = totalFor.termId === termId ? totalFor.total : 0;
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	// Bumped by Retry to read the failed page again.
@@ -72,7 +77,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 				setError(response.message ?? 'Failed to load SQL attributes');
 			} else {
 				setAttributes(response.data ?? []);
-				setTotal(response.total ?? 0);
+				setTotalFor({ termId, total: response.total ?? 0 });
 			}
 			setLoading(false);
 		};
