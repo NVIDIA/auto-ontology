@@ -5,8 +5,12 @@
 """Recurring scheduler for data ingestion.
 
 Runs :func:`run_ingest` for every configured connection once at startup, then
-again every 24h measured from the end of the previous run. Connections are
-reloaded on every pass so newly added ones are picked up without a restart.
+again every ``INGEST_INTERVAL_HOURS`` hours (default 24) measured from the end
+of the previous run. Connections are reloaded on every pass so newly added
+ones are picked up without a restart. Each pass creates, uses, and closes its
+owned connectors on one worker thread. Cancellation drains that worker,
+including cleanup, before propagating; synchronous connector I/O never holds
+the event loop.
 
 A pass also replays the tagging rules, but only when semantic compilation is
 switched off — with it on, the semantic pass is the better moment and does it
@@ -17,13 +21,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import os
+import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
-from auto_ontology.connectors.registry import (
-    get_connectors,
-    invalidate_connectors_cache,
-)
+from auto_ontology.connectors.registry import get_connectors
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.ingestion_service.ingest import run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
@@ -32,25 +36,63 @@ from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 logger = logging.getLogger(__name__)
 
 # Cadence measured from the end of the previous run rather than a fixed
-# wall-clock time.
-INGEST_INTERVAL = timedelta(hours=24)
+# wall-clock time. Overridable via INGEST_INTERVAL_HOURS (see .env.example).
+DEFAULT_INGEST_INTERVAL = timedelta(hours=24)
+INGEST_INTERVAL_ENV = "INGEST_INTERVAL_HOURS"
+
+
+def resolve_ingest_interval() -> timedelta:
+    """The ingest cadence from ``INGEST_INTERVAL_HOURS``, or 24h.
+
+    Unset or blank means the default. Invalid values, including intervals that
+    round to zero or cannot produce a representable next-run datetime, are
+    logged and ignored rather than stopping the unattended scheduler.
+    """
+    raw = os.environ.get(INGEST_INTERVAL_ENV, "").strip()
+    if not raw:
+        return DEFAULT_INGEST_INTERVAL
+    try:
+        hours = float(raw)
+        if not math.isfinite(hours) or hours <= 0:
+            raise ValueError("hours must be finite and positive")
+        interval = timedelta(hours=hours)
+        if interval <= timedelta(0) or interval > (
+            datetime.max.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)
+        ):
+            raise ValueError("interval is outside the scheduling range")
+    except (ValueError, OverflowError):
+        logger.warning(
+            "ingest: ignoring %s=%r (expected positive, schedulable hours); "
+            "using the %gh default",
+            INGEST_INTERVAL_ENV,
+            raw,
+            DEFAULT_INGEST_INTERVAL.total_seconds() / 3600,
+        )
+        return DEFAULT_INGEST_INTERVAL
+    return interval
 
 
 class DataScheduler(IntervalScheduler):
-    """Drives data ingestion on startup, on a 24h timer, and on demand."""
+    """Drives data ingestion on startup, on a timer, and on demand.
+
+    The timer defaults to :func:`resolve_ingest_interval`, so the cadence is
+    read from the environment when the scheduler is built, not when this
+    module is imported.
+    """
 
     name = "ingest"
 
-    def __init__(self, interval: timedelta = INGEST_INTERVAL) -> None:
-        super().__init__(interval)
+    def __init__(self, interval: timedelta | None = None) -> None:
+        super().__init__(
+            interval if interval is not None else resolve_ingest_interval()
+        )
 
-    async def _run_once(self) -> None:
-        # Reload connectors each pass so newly added connections are picked up
-        # without a restart. get_connectors caches, so invalidate first; the
-        # returned connectors carry each connection's schema allowlist and are
-        # owned by the cache (run_ingest must not close them).
-        invalidate_connectors_cache()
-        connectors = get_connectors()
+    def _ingest_connections(
+        self, cancelled: threading.Event
+    ) -> tuple[int, int, float] | None:
+        # Each pass owns fresh connectors. Refreshing the shared cache here
+        # would close connections still borrowed by semantic/query workers.
+        connectors = get_connectors(fresh=True)
         if not connectors:
             logger.info(
                 "ingest: no connections configured. "
@@ -62,14 +104,50 @@ class DataScheduler(IntervalScheduler):
         logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
         succeeded = failed = 0
-        for connector in connectors:
-            database_name = getattr(connector, "database_name", "?")
+        try:
+            for connector in connectors:
+                if cancelled.is_set():
+                    break
+                database_name = getattr(connector, "database_name", "?")
+                try:
+                    run_ingest(connector)
+                    succeeded += 1
+                except Exception:
+                    failed += 1
+                    logger.exception("ingest: failed for connection %s", database_name)
+        finally:
+            for connector in connectors:
+                try:
+                    connector.close()
+                except Exception:
+                    logger.exception("ingest: failed to close its connector")
+        return succeeded, failed, started
+
+    async def _run_once(self) -> None:
+        cancelled = threading.Event()
+        work = asyncio.create_task(
+            asyncio.to_thread(self._ingest_connections, cancelled)
+        )
+        cancellation: asyncio.CancelledError | None = None
+        while not work.done():
             try:
-                await asyncio.to_thread(run_ingest, connector)
-                succeeded += 1
+                await asyncio.shield(work)
+            except asyncio.CancelledError as exc:
+                # to_thread cannot stop its worker. Shield every drain wait,
+                # including cleanup, even if the caller cancels again.
+                cancellation = exc
+                cancelled.set()
             except Exception:
-                failed += 1
-                logger.exception("ingest: failed for connection %s", database_name)
+                if cancellation is None:
+                    raise
+        if cancellation is not None:
+            # Retrieve a worker failure without replacing the caller's cancel.
+            work.exception()
+            raise cancellation
+        result = work.result()
+        if result is None:
+            return
+        succeeded, failed, started = result
 
         # Rules are replayed at the end of the *semantic* pass when compilation
         # is on, because a rule labels both layers and the end of that pass is
@@ -91,7 +169,7 @@ class DataScheduler(IntervalScheduler):
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
                 "%d failed in %.1fs",
                 succeeded,
-                len(connectors),
+                succeeded + failed,
                 failed,
                 elapsed,
             )

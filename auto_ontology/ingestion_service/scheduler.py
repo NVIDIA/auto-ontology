@@ -9,6 +9,10 @@ measured from the *end* of the previous run. An API-triggered run happens
 immediately and, because the loop always reschedules from "now" after any run,
 resets that interval timer.
 
+Intervals use the event loop's monotonic clock, so a future date outside the
+datetime range does not terminate scheduling. Even an already-expired wait
+yields to other tasks before another pass can start.
+
 Subclasses implement :meth:`_run_once`. A subclass whose work depends on
 another scheduler's data (e.g. semantic compilation reading the catalog that
 data ingestion writes) should await that scheduler's :meth:`wait_first_pass`
@@ -158,10 +162,14 @@ class IntervalScheduler:
             self._running = False
             self._first_pass_done.set()
 
-    async def _wait_for_next(self, next_run: datetime) -> None:
-        """Sleep until ``next_run``, returning early on stop or trigger."""
+    async def _wait_for_next(self, deadline: float) -> None:
+        """Wait for a monotonic deadline, returning early on stop or trigger."""
+        # A tiny interval may expire before we get here, and a pass may contain
+        # no suspending awaits. Always give HTTP/control tasks a turn.
+        await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
         while not self._stop.is_set() and not self._trigger.is_set():
-            remaining = (next_run - datetime.now(timezone.utc)).total_seconds()
+            remaining = deadline - loop.time()
             if remaining <= 0:
                 return
             waiters = [
@@ -186,9 +194,22 @@ class IntervalScheduler:
         while not self._stop.is_set():
             # Schedule the next run one interval out from now, so a long run or a
             # manual trigger naturally pushes the next automatic run back.
-            next_run = datetime.now(timezone.utc) + self._interval
-            logger.info("%s: next run at %s", self.name, next_run.isoformat())
-            await self._wait_for_next(next_run)
+            deadline = (
+                asyncio.get_running_loop().time() + self._interval.total_seconds()
+            )
+            try:
+                next_run = datetime.now(timezone.utc) + self._interval
+            except OverflowError:
+                # A valid interval can outgrow datetime's range while a pass
+                # runs. Only the display date is unavailable; keep the cadence.
+                logger.info(
+                    "%s: next run in %s (beyond datetime range)",
+                    self.name,
+                    self._interval,
+                )
+            else:
+                logger.info("%s: next run at %s", self.name, next_run.isoformat())
+            await self._wait_for_next(deadline)
             if self._stop.is_set():
                 break
 
