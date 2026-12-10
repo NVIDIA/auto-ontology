@@ -25,6 +25,7 @@ Usage::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -86,7 +87,8 @@ async def lifespan(app: FastAPI):
         await data_scheduler.stop()
         await semantic_scheduler.stop()
         # After the schedulers: a build still running would be using them.
-        close_shared_vdbs()
+        # Disposal can wait seconds per store; keep it off the event loop.
+        await asyncio.to_thread(close_shared_vdbs)
         logger.info("ingestion_service: shutting down")
 
 

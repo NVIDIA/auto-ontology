@@ -14,6 +14,7 @@ started.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -147,8 +148,8 @@ def test_build_writes_share_one_pool(
     """40 per-table refreshes from 8 threads, as a build makes them (#553).
 
     Through ``refresh_catalog_embeddings`` and the shared store it writes to:
-    one store is built, and a second round of calls opens no connection the
-    first round did not, so nothing grows per call.
+    one store is built, the connections it holds stay within one pool's bound
+    however many calls run, and disposing it returns them all.
     """
     import pandas as pd
 
@@ -212,16 +213,18 @@ def test_build_writes_share_one_pool(
     def one_call(index: int) -> None:
         catalog_reembed.refresh_catalog_embeddings([f"t{index}"])
 
+    pool_bound = int(os.environ.get("AUTO_ONTOLOGY_VDB_POOL_SIZE", "10")) + int(
+        os.environ.get("AUTO_ONTOLOGY_VDB_MAX_OVERFLOW", "10")
+    )
+    before = _client_connections(conn)
     try:
         # The first write creates the collection; doing that concurrently races.
         one_call(0)
         with ThreadPoolExecutor(_WORKERS) as pool:
-            list(pool.map(one_call, range(1, 21)))
-        after_first_round = _client_connections(conn)
-        with ThreadPoolExecutor(_WORKERS) as pool:
-            list(pool.map(one_call, range(21, 41)))
+            list(pool.map(one_call, range(1, 41)))
 
         assert built == [collection]
-        assert _client_connections(conn) <= after_first_round
+        assert _client_connections(conn) - before <= pool_bound
     finally:
         vdb_module.close_shared_vdbs()
+    assert _client_connections(conn) == before

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -72,7 +73,8 @@ async def lifespan(_app: FastAPI):
     finally:
         # Tear down warm subprocesses before exiting so we don't leak them.
         shutdown_pool()
-        close_shared_vdbs()
+        # Disposal can wait seconds per store; keep it off the event loop.
+        await asyncio.to_thread(close_shared_vdbs)
         close_store()
 
 
