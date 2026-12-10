@@ -785,6 +785,34 @@ def test_evidence_passed_as_an_argument_reaches_the_conflict_check(
     assert result.submission.sql == SQL_QUESTION_DEN
 
 
+def test_the_episode_model_reads_conflicts_when_no_client_is_supplied(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # A direct caller that supplies the episode model but leaves the
+    # context's extraction client unset still gets its conflicts read:
+    # the episode model stands as that client at entry, so the first
+    # submit of the count-based query is held back instead of the
+    # check reading nothing and caching the empty result.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, "", "")
+    ctx.prediction_llm = None
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=SQL_EVIDENCE_DEN, response="x")),
+            _reply(call("submit", "2", sql=SQL_QUESTION_DEN, response="x")),
+        ]
+    )
+    monkeypatch.setattr(
+        model, "with_structured_output", lambda *_a, **_k: None, raising=False
+    )
+
+    result = loop.run_episode(model, ctx, QUESTION_DEN, evidence=EVIDENCE_DEN)
+
+    assert ctx.prediction_llm is model
+    assert result.reason == "submitted"
+    assert result.submission.sql == SQL_QUESTION_DEN
+
+
 def test_a_cte_denominator_is_held_back_once(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:

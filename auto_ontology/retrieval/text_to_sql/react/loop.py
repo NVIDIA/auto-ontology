@@ -655,7 +655,11 @@ def run_episode(
     argument is the episode's question the same way: when the context
     has none, it stands, so the conflict check reads the question the
     episode was actually asked — a nonempty standalone question
-    already on the context is kept.
+    already on the context is kept. The extraction client is the
+    same: when the context has none, the episode's model reads the
+    conflicts, so a direct caller that supplies only *llm* does not
+    get an empty check cached — an explicitly supplied client is
+    kept.
     """
     if evidence is None:
         evidence = ctx.evidence
@@ -667,6 +671,8 @@ def run_episode(
         # the context's question blank, and the submit-time conflict
         # check then reads nothing.
         ctx.question = question
+    if ctx.prediction_llm is None:
+        ctx.prediction_llm = llm
     # A predict episode ends with a prediction; a no-calculation episode
     # cannot write a query at all. Neither wants the dialect rules, the
     # exemplars or the value anchors, all of which only shape SQL.
