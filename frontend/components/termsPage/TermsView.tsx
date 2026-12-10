@@ -1438,6 +1438,13 @@ export const TermsView = () => {
 				);
 				continue;
 			}
+			// A blank name is rejected locally, so check it before any write: otherwise
+			// the tags would already be saved when Save reports the failure.
+			if (draft.name !== undefined && draft.name.trim() === '') {
+				failed[termId] = draft;
+				messages.push(`${term.name}: Term name cannot be blank`);
+				continue;
+			}
 			// Tags go first: attaching or detaching one is authorised by the term's current
 			// owner, so writing the owner change first could lock the editor out of the
 			// tag change it started with.
@@ -1457,11 +1464,6 @@ export const TermsView = () => {
 				}
 			}
 			const patch: { name?: string; description?: string; owner_id?: string | null } = {};
-			if (draft.name !== undefined && draft.name.trim() === '') {
-				failed[termId] = tagsFailed ? draft : { ...draft, tags: undefined };
-				messages.push(`${term.name}: Term name cannot be blank`);
-				continue;
-			}
 			if (draft.name !== undefined && draft.name.trim() !== term.name.trim()) {
 				patch.name = draft.name.trim();
 			}
