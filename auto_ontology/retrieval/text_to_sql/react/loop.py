@@ -651,12 +651,22 @@ def run_episode(
     evidence here and use it for both: the argument wins when given,
     and the context's evidence stands when the caller omits it —
     otherwise a caller that passes evidence only as an argument gets
-    its prompt shown but its conflicts never read.
+    its prompt shown but its conflicts never read. The *question*
+    argument is the episode's question the same way: when the context
+    has none, it stands, so the conflict check reads the question the
+    episode was actually asked — a nonempty standalone question
+    already on the context is kept.
     """
     if evidence is None:
         evidence = ctx.evidence
     else:
         ctx.evidence = evidence
+    if not ctx.question:
+        # The episode's question is the one the checks read: a direct
+        # caller that passes the question only as this argument leaves
+        # the context's question blank, and the submit-time conflict
+        # check then reads nothing.
+        ctx.question = question
     # A predict episode ends with a prediction; a no-calculation episode
     # cannot write a query at all. Neither wants the dialect rules, the
     # exemplars or the value anchors, all of which only shape SQL.

@@ -251,6 +251,27 @@ def test_a_failed_rewrite_falls_back_to_the_rows(
     assert response == "The executed result is: count = 2."
 
 
+def test_a_synthesized_placeholder_falls_back_to_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A model that answers "..." with complete rows states nothing:
+    # the rows-only answer is used, as when synthesis fails — otherwise
+    # the ellipsis reaches the user, and a conflict note appended
+    # later would make the combined string pass validation.
+    _scripted(monkeypatch, "...")
+
+    response = answer_synthesis.synthesize_answer(
+        StructuredLLM(),
+        question="What is the share?",
+        sql="SELECT 5.0 / 60 AS share",
+        draft="",
+        assumptions="",
+        result=['[{"share": 0.083333333333}]'],
+    )
+
+    assert response == "The executed result is: share = 0.083333333333."
+
+
 def test_a_grounded_answer_is_not_sent_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
