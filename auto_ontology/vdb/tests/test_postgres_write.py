@@ -11,6 +11,7 @@ remains opt-in.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import uuid
 from typing import Any
@@ -44,6 +45,56 @@ def _record(
 
 def _unexpected(*args: Any, **kwargs: Any) -> Any:
     pytest.fail("the COPY write path must not touch the database")
+
+
+class _RecordingCursor:
+    def __init__(self) -> None:
+        self.rows: list[tuple[Any, ...]] = []
+        self.statements: list[str] = []
+
+    def __enter__(self) -> "_RecordingCursor":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        return None
+
+    def copy(self, statement: Any) -> "_RecordingCursor":
+        self.statements.append(str(statement))
+        return self
+
+    def write_row(self, row: tuple[Any, ...]) -> None:
+        self.rows.append(row)
+
+    def execute(self, statement: Any, params: Any = None) -> None:
+        self.statements.append(str(statement))
+
+
+class _DriverConnection:
+    def __init__(self) -> None:
+        self.recording = _RecordingCursor()
+
+    def cursor(self) -> _RecordingCursor:
+        return self.recording
+
+
+class _DriverHandle:
+    def __init__(self, driver: _DriverConnection) -> None:
+        self.driver_connection = driver
+
+
+class _SQLAlchemyConnection:
+    def __init__(self, driver: _DriverConnection) -> None:
+        self.connection = _DriverHandle(driver)
+
+
+class _FakeEngine:
+    def __init__(self) -> None:
+        self.driver = _DriverConnection()
+        self.begin_calls = 0
+
+    def begin(self) -> contextlib.AbstractContextManager[Any]:
+        self.begin_calls += 1
+        return contextlib.nullcontext(_SQLAlchemyConnection(self.driver))
 
 
 @pytest.fixture
@@ -218,3 +269,27 @@ def test_copy_column_names_include_promoted_metadata_columns() -> None:
         "label",
         "langchain_metadata",
     )
+
+
+@pytest.mark.parametrize("upsert", [False, True])
+def test_write_path_uses_shared_sqlalchemy_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    upsert: bool,
+) -> None:
+    engine = _FakeEngine()
+    monkeypatch.setattr(postgres, "get_engine", lambda: engine)
+    monkeypatch.setattr(postgres.psycopg, "connect", _unexpected)
+
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    monkeypatch.setattr(vdb, "_get_store", lambda: object())
+
+    written = vdb.write_to_index([_record("r1", text="row")], upsert=upsert)
+
+    assert written == 1
+    assert engine.begin_calls == 1
+    assert engine.driver.recording.rows[0][1] == "row"
+    if upsert:
+        assert any(
+            "CREATE TEMP TABLE" in sql for sql in engine.driver.recording.statements
+        )
+        assert any("INSERT INTO" in sql for sql in engine.driver.recording.statements)

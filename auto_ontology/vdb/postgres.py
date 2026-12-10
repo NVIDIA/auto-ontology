@@ -27,6 +27,8 @@ from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
 
+from auto_ontology.dal.session import get_engine
+
 logger = logging.getLogger(__name__)
 
 _DATABASE_METADATA_COLUMN = "database_name"
@@ -295,10 +297,10 @@ class PostgresVDB:
     underlying table so it can be used as a filter for bulk deletes and
     similarity searches.
 
-    COPY writes use dedicated short-lived ``psycopg`` sessions rather than the
-    retrieval-side ``PGEngine`` pool. Each session closes when its write exits,
-    but concurrent writers can add connections outside that pool. Shared write
-    connection budgeting is tracked separately in #553 and #576.
+    COPY writes borrow a transaction from the process-wide SQLAlchemy pool and
+    use its psycopg driver connection. They do not open a private database
+    connection per write, and the pooled connection is returned when the
+    transaction exits.
     """
 
     # Tells upstream ``search_semantic_index`` to build per-query metadata
@@ -568,17 +570,18 @@ class PostgresVDB:
     def _direct_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
         """COPY rows straight into the target table."""
         target = sql.Identifier(self.schema_name, self.collection_name)
-        with psycopg.connect(self.connection_string) as conn:
-            with conn.cursor() as cur:
+        with get_engine().begin() as conn:
+            driver_connection = conn.connection.driver_connection
+            with driver_connection.cursor() as cur:
                 _copy_rows(cur, target, rows, batch_size)
-            conn.commit()
 
     def _upsert_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
         """COPY rows to a temporary table, then upsert them into the target."""
         target = sql.Identifier(self.schema_name, self.collection_name)
         stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
-        with psycopg.connect(self.connection_string) as conn:
-            with conn.cursor() as cur:
+        with get_engine().begin() as conn:
+            driver_connection = conn.connection.driver_connection
+            with driver_connection.cursor() as cur:
                 cur.execute(_CREATE_STAGE_SQL.format(stage, target))
                 _copy_rows(cur, stage, rows, batch_size)
                 cur.execute(
@@ -586,7 +589,6 @@ class PostgresVDB:
                         target, _COPY_COLUMNS, _COPY_SELECT_COLUMNS, stage
                     )
                 )
-            conn.commit()
 
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
