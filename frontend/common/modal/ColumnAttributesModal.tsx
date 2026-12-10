@@ -12,6 +12,10 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import type { ColumnAttribute } from '@/types/terms';
 import type { TableColumn } from '@/types/table';
+import NextLink from 'next/link';
+import { Hint } from '@/common/Hint';
+import { Text } from '@/common/Text';
+import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { TagOverflow } from '@/common/TagOverflow';
 import { SkeletonTable } from '@/common/Skeleton';
 import { Table, TablePager } from '@/common/Table';
@@ -72,10 +76,32 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 		{
 			key: 'name',
 			header: 'Attribute Name',
-			cell: (row) => row.name,
-			title: (row) => row.name,
-			truncate: true,
-			width: 'w-40',
+			cell: (row) => {
+				const column = row.primary_column;
+				const href =
+					column == null
+						? null
+						: catalogPathFromFocusId(
+								`${column.db_id}|${column.schema_id}|${column.table_id}|${column.id}`,
+							);
+				return (
+					<div className="flex items-center justify-between gap-2">
+						<Text text={row.name} fill />
+						{href != null && (
+							<Hint text={`Open ${column?.column_name ?? row.name}`}>
+								<NextLink
+									href={href}
+									className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+									aria-label={`Open ${row.name}`}
+								>
+									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+								</NextLink>
+							</Hint>
+						)}
+					</div>
+				);
+			},
+			width: 'w-56',
 		},
 		{
 			key: 'description',
