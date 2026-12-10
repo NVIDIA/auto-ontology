@@ -4,16 +4,17 @@
 
 'use client';
 
-import { useCallback } from 'react';
+import { useEffect, useState } from 'react';
 
 import { termsApi } from '@/api/terms';
 import { Icon, IconName } from '@/common/icons';
 import { Button, CopyButton } from '@/common/Button';
 import { EmptyState } from '@/common/EmptyState';
-import { InfiniteScroll } from '@/common/InfiniteScroll';
+import { TablePager } from '@/common/Table';
+import { usePagination } from '@/hooks/usePagination';
+import type { SqlAttribute } from '@/types/terms';
 import { Size, ButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
-import { useInfiniteList } from '@/hooks/useInfiniteList';
 import { SkeletonSqlBlocks } from '@/common/Skeleton';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
@@ -45,31 +46,40 @@ const TruncatedDescription = ({ text }: { text: string | null }) => {
 /** Generic modal listing a Term's SQL Attributes. Reusable from any page that has a term id. */
 export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) => {
 	const termId = term?.id ?? null;
-
-	const fetchPage = useCallback(
-		async (skip: number, limit: number) => {
-			if (termId == null) return { items: [], total: 0 };
-			const response = await termsApi.getSqlAttributes(termId, { skip, limit });
-			if (response.error) {
-				return { error: response.message ?? 'Failed to load SQL attributes' };
-			}
-			return { items: response.data ?? [], total: response.total ?? 0 };
-		},
-		[termId],
-	);
-
-	const {
-		items: attributes,
-		total,
-		isLoading: loading,
-		isLoadingMore,
-		error,
-		hasMore,
-		loadMore,
-	} = useInfiniteList(fetchPage, {
-		enabled: termId != null,
-		itemKey: (attribute) => attribute.id,
+	const [attributes, setAttributes] = useState<SqlAttribute[]>([]);
+	const [total, setTotal] = useState(0);
+	const [loading, setLoading] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	// One SQL attribute per page.
+	const { skip, pageSize, pagination } = usePagination({
+		totalItems: total,
+		pageSize: 1,
+		resetKey: termId,
 	});
+
+	useEffect(() => {
+		if (termId == null) return undefined;
+		let cancelled = false;
+
+		const load = async () => {
+			setLoading(true);
+			setError(null);
+			const response = await termsApi.getSqlAttributes(termId, { skip, limit: pageSize });
+			if (cancelled) return;
+			if (response.error) {
+				setError(response.message ?? 'Failed to load SQL attributes');
+			} else {
+				setAttributes(response.data ?? []);
+				setTotal(response.total ?? 0);
+			}
+			setLoading(false);
+		};
+
+		void load();
+		return () => {
+			cancelled = true;
+		};
+	}, [termId, skip, pageSize]);
 
 	return (
 		<Modal
@@ -95,21 +105,12 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<InfiniteScroll
-				className="max-h-[70dvh] bg-surface-system p-4"
-				onLoadMore={loadMore}
-				isLoading={isLoadingMore}
-				hasMore={hasMore}
-				// Only a failed *first* page is shown here — a failed later page
-				// keeps the list below and gets its own retry control instead (see
-				// `error` on `InfiniteScroll`).
-				error={attributes.length > 0 ? error : null}
-			>
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
 					<div role="status" aria-label="Loading SQL attributes">
 						<SkeletonSqlBlocks withHeading />
 					</div>
-				) : error != null && attributes.length === 0 ? (
+				) : error != null ? (
 					<p className="text-sm text-error-text">{error}</p>
 				) : attributes.length === 0 ? (
 					<EmptyState variant={EmptyStateVariant.Inline} title="No SQL Attributes" />
@@ -142,7 +143,12 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 						))}
 					</ul>
 				)}
-			</InfiniteScroll>
+			</div>
+			{!loading && error == null && attributes.length > 0 && (
+				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+					<TablePager pagination={pagination} />
+				</footer>
+			)}
 		</Modal>
 	);
 };
