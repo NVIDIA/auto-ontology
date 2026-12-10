@@ -127,7 +127,7 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 					<Section
 						icon={IconName.CodeBracket}
 						title="SQL Code"
-						action={<CopyButton text={sql} />}
+						action={<CopyButton className="opacity-100!" text={sql} />}
 					>
 						<pre className="rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
 							<code>{sql}</code>

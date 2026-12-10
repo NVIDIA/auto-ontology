@@ -127,7 +127,10 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 										variant={TextVariant.Heading}
 										fill
 									/>
-									<CopyButton text={attr.expression || attr.sql || ''} />
+									<CopyButton
+										className="opacity-100!"
+										text={attr.expression || attr.sql || ''}
+									/>
 								</div>
 								<div className="mt-1 max-w-md text-xs text-secondary">
 									<TruncatedDescription text={attr.description} />
