@@ -150,6 +150,8 @@ export const RelationshipsModal = ({
 			key: 'relationships',
 			header: 'Relationships',
 			width: 'w-32',
+			headerClassName: 'text-center!',
+			className: 'text-center',
 			cell: (row) => row.relationshipCount,
 		},
 		{
