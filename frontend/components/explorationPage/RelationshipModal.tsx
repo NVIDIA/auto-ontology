@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+'use client';
+
+import { Button } from '@/common/Button';
+import { EmptyState } from '@/common/EmptyState';
+import { Icon, IconName } from '@/common/icons';
+import { Modal } from '@/common/modal';
+import { Table } from '@/common/Table';
+import { Text } from '@/common/Text';
+import { Size, ButtonTheme } from '@/enums/button';
+import { EmptyStateVariant } from '@/enums/emptyState';
+import type { TableColumn } from '@/types/table';
+import type {
+	ExplorationLinkPathHopDto,
+	ExplorationLinkPathNodeDto,
+	ExpansionEntity,
+} from '@/types/exploration';
+
+// A path hop's node is always a Term, Table, Column or ColumnAttribute.
+const NODE_ICON: Record<string, IconName> = {
+	term: IconName.Terms,
+	table: IconName.Table,
+	column: IconName.Column,
+	columnAttribute: IconName.Attributes,
+};
+
+const NODE_LABEL: Record<string, string> = {
+	term: 'Term',
+	table: 'Table',
+	column: 'Column',
+	columnAttribute: 'Column Attribute',
+};
+
+const NodeCell = ({ node }: { node: ExplorationLinkPathNodeDto }) => (
+	<div className="flex min-w-0 items-center gap-2">
+		<Icon
+			name={NODE_ICON[node.type] ?? IconName.Connection}
+			className="h-6 w-6 shrink-0 text-body"
+			aria-label={NODE_LABEL[node.type] ?? node.type}
+		/>
+		<Text text={node.name ?? node.id} fill />
+	</div>
+);
+
+const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
+	{
+		key: 'source',
+		header: 'From',
+		cell: (hop) => <NodeCell node={hop.source} />,
+		className: 'max-w-0',
+	},
+	{
+		key: 'relationship',
+		header: 'Relationship',
+		width: 'w-56',
+		cell: (hop) => (
+			<span className="inline-flex h-6 items-center rounded-lg bg-surface-header px-2 text-sm text-body">
+				{hop.relationship}
+			</span>
+		),
+	},
+	{
+		key: 'target',
+		header: 'To',
+		cell: (hop) => <NodeCell node={hop.target} />,
+		className: 'max-w-0',
+	},
+];
+
+type RelationshipModalProps = {
+	/** The clicked Term↔Term edge as a `connection` entity; null keeps the dialog closed. */
+	entity: ExpansionEntity | null;
+	onClose: () => void;
+};
+
+/**
+ * What lies behind a line between two Terms in the Semantic layer: the relationship
+ * type(s) on the line itself and the real chain of hops that connects the two.
+ */
+export const RelationshipModal = ({ entity, onClose }: RelationshipModalProps) => {
+	const hops = entity?.connectionHops;
+	const types = entity?.relationshipTypes ?? [];
+
+	return (
+		<Modal
+			open={entity != null}
+			onClose={onClose}
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+		>
+			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+				<div className="flex min-w-0 items-center gap-2">
+					<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
+					<h2 className="truncate text-sm font-semibold text-heading">
+						Relationship - {entity?.connectionSource?.name} ↔{' '}
+						{entity?.connectionTarget?.name}
+					</h2>
+				</div>
+				<Button
+					theme={ButtonTheme.Icon}
+					size={Size.SMALL}
+					iconOnly
+					type="button"
+					onClick={onClose}
+					aria-label="Close relationship"
+				>
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
+				</Button>
+			</header>
+			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-4">
+				{types.length > 0 && (
+					<section className="flex flex-wrap items-center gap-2 rounded-lg border border-divider bg-surface-default p-3">
+						<h3 className="text-sm font-semibold text-heading">Relationship Types</h3>
+						{types.map((type) => (
+							<span
+								key={type}
+								className="inline-flex h-6 items-center rounded-lg bg-[var(--color-action-selected)] px-2 text-sm text-action-text"
+							>
+								{type}
+							</span>
+						))}
+					</section>
+				)}
+				{hops == null ? (
+					<p role="status" className="text-sm text-secondary">
+						Loading relationship…
+					</p>
+				) : hops.length === 0 ? (
+					<EmptyState
+						variant={EmptyStateVariant.Inline}
+						icon={IconName.Link}
+						title="No Relationship Found"
+						description="These terms no longer share a common table."
+					/>
+				) : (
+					<Table
+						columns={COLUMNS}
+						rows={hops}
+						rowKey={(hop, index) => `${hop.source.id}:${hop.target.id}:${index}`}
+					/>
+				)}
+			</div>
+		</Modal>
+	);
+};

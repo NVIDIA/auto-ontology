@@ -63,6 +63,7 @@ import { ViewToggle } from './graph/ViewToggle';
 import { ZoomControls } from './graph/ZoomControls';
 import { ExplorationSettings, type SettingsSchema } from './ExplorationSettings';
 import { ActiveExpansionCard } from './ActiveExpansionCard';
+import { RelationshipModal } from './RelationshipModal';
 import { ConnectionQueryModal } from './ConnectionQueryModal';
 import { HoverNodeCard } from './HoverNodeCard';
 import { ActiveDataCard, buildDataGraph } from './ExplorationData';
@@ -2524,7 +2525,7 @@ export const ExplorationView = () => {
 					style={{ left: hoveredEdgePosition.x, top: hoveredEdgePosition.y }}
 					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
 				>
-					View Connection
+					{layer === ExplorationLayer.Semantic ? 'View Relationship' : 'View Connection'}
 				</div>
 			)}
 
@@ -2664,23 +2665,17 @@ export const ExplorationView = () => {
 				</div>
 			)}
 
-			{activeSemanticConnectionEntity != null && (
-				<ActiveExpansionCard
-					key={selectedSemanticEdgeId}
-					node={activeSemanticConnectionEntity}
-					onClose={() => {
-						// Closing the card only deselects/un-highlights this
-						// connection — same as closing a node's own card
-						// (`handleSelectNode(null)`) never collapses that
-						// node's expansion. Collapsing a connection is only
-						// ever the explicit toggle in `handleSelectEdge`
-						// (clicking the same edge again).
-						setSelectedSemanticEdgeId(null);
-						setHighlightedPath(null);
-					}}
-					onView={() => {}}
-				/>
-			)}
+			<RelationshipModal
+				entity={activeSemanticConnectionEntity}
+				onClose={() => {
+					// Closing the pop-up only deselects/un-highlights this connection,
+					// same as closing a node's own card never collapses that node's
+					// expansion. Collapsing a connection is only ever the explicit
+					// toggle in `handleSelectEdge` (clicking the same edge again).
+					setSelectedSemanticEdgeId(null);
+					setHighlightedPath(null);
+				}}
+			/>
 			<RelationshipsModal
 				node={relationshipsNode}
 				onClose={() => setRelationshipsNodeId(null)}

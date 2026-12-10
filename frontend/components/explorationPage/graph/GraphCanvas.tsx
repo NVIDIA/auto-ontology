@@ -891,10 +891,10 @@ export const GraphCanvas = ({
 			// Edges connected to the selected node switch to the primary colour at
 			// the same width; only a hovered edge is drawn wider.
 			let size = data.size;
-			if (isHovered) size = isStructural || data.kind === 'connection' ? 2.5 : 3.5;
+			if (isHovered) size = 2.5;
 
 			const color =
-				isConnected || (isHovered && data.kind === 'connection')
+				isConnected || (isHovered && !isStructural)
 					? edgeColors.active
 					: isDimmed
 						? edgeColors.dimmed
@@ -1611,7 +1611,7 @@ export const GraphCanvas = ({
 		const handleEnterEdge = ({ edge, event }: { edge: string; event: MouseCoords }) => {
 			hoveredEdgeIdRef.current = edge;
 			syncCanvasCursor();
-			if (graphology.getEdgeAttribute(edge, 'kind') === 'connection') {
+			if (graphology.getEdgeAttribute(edge, 'kind') !== 'structural') {
 				onHoverEdge({ id: edge, x: event.x + 12, y: event.y + 16 });
 			}
 		};
