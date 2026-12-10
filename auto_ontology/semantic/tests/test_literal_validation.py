@@ -54,7 +54,10 @@ def _no_pii_columns(
         "auto_ontology.semantic.literal_validation.pii_column_names",
         lambda columns: set(),
     )
-    if request.node.name != "test_pii_rule_column_ids_evaluates_only_pii_rules":
+    if request.node.name not in {
+        "test_pii_rule_column_ids_evaluates_only_pii_rules",
+        "test_pii_rule_column_ids_batches_the_id_filter",
+    }:
         monkeypatch.setattr(
             "auto_ontology.semantic.literal_validation._pii_rule_column_ids",
             lambda column_ids: set(),
@@ -998,7 +1001,7 @@ def test_pii_rule_column_ids_evaluates_only_pii_rules(
     from auto_ontology.semantic import literal_validation
 
     rules = [
-        {"id": "r1", "tags": [{"name": "PII"}]},
+        {"id": "r1", "tags": [{"name": "pii"}]},
         {"id": "r2", "tags": [{"name": "Finance"}]},
         {"id": "r3", "tags": [{"name": "PII"}]},
     ]
@@ -1020,3 +1023,65 @@ def test_pii_rule_column_ids_evaluates_only_pii_rules(
     assert literal_validation._pii_rule_column_ids({"c1", "c2"}) == {"c1"}
     assert replayed == ["r1", "r3"]
     assert literal_validation._pii_rule_column_ids(set()) == set()
+
+
+def test_pii_rule_column_ids_batches_the_id_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A catalogue wider than the bind-parameter cap must not fail the
+    rule evaluation: the id filter goes out in IN_QUERY_BATCH chunks."""
+    from sqlalchemy import literal, select
+
+    from auto_ontology.semantic import literal_validation
+
+    monkeypatch.setattr(literal_validation, "IN_QUERY_BATCH", 2, raising=False)
+    monkeypatch.setattr(
+        literal_validation,
+        "list_rules",
+        lambda: [{"id": "r1", "tags": [{"name": "PII"}]}],
+    )
+    monkeypatch.setattr(
+        literal_validation,
+        "replay_search",
+        lambda rule: {"column": select(literal("c1").label("id"))},
+    )
+    batches: list[int] = []
+
+    class _Store:
+        def query_read(self, statement: Any) -> list[dict[str, Any]]:
+            params = statement.compile().params
+            batches.append(next(len(v) for v in params.values() if isinstance(v, list)))
+            return [{"id": "c1"}]
+
+    monkeypatch.setattr(literal_validation, "store", lambda: _Store())
+    ids = {f"c{i}" for i in range(5)}
+    assert literal_validation._pii_rule_column_ids(ids) == {"c1"}
+    assert sorted(batches) == [1, 2, 2]
+
+
+def test_pii_tag_applied_mid_pass_stops_the_next_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tag written while an earlier column probes must be seen before
+    the next column's literals are sent: the decision is refreshed at
+    dispatch, not only once per table."""
+    second_id = "c-schools-second"
+
+    def _lookup(columns: list[dict[str, Any]]) -> set[str]:
+        if [col["id"] for col in columns] == [second_id]:
+            return {"DOCType"}
+        return set()
+
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.pii_column_names", _lookup
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    first = _column("Status, e.g. 'Active'.")
+    second = _column("Status, e.g. 'Active'.")
+    second["column_id"] = second_id
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[first, second]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert report.skipped_columns == 1
+    assert len(warehouse.statements) == 1

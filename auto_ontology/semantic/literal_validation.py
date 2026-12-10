@@ -80,8 +80,8 @@ from sqlalchemy import select
 
 from auto_ontology.dal.attributes import fetch_columns_for_literal_validation
 from auto_ontology.dal.rules import list_rules
-from auto_ontology.dal.session import store
-from auto_ontology.dal.tags import PII_TAG_NAME, TARGET_COLUMN
+from auto_ontology.dal.session import IN_QUERY_BATCH, store
+from auto_ontology.dal.tags import TARGET_COLUMN, is_protected_tag
 from auto_ontology.server.rules.service import replay_search
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.visit_enter import (
@@ -348,19 +348,31 @@ def _pii_rule_column_ids(column_ids: set[str]) -> set[str]:
     matched: set[str] = set()
     if not column_ids:
         return matched
+    # Batched like the other catalog id filters: one IN over a whole
+    # catalogue can exceed the driver's bind-parameter cap, and the
+    # failure would skip the pass rather than probe on a guess.
+    ordered = sorted(column_ids)
+    batches = [
+        ordered[offset : offset + IN_QUERY_BATCH]
+        for offset in range(0, len(ordered), IN_QUERY_BATCH)
+    ]
     for rule in list_rules():
-        if not any(tag.get("name") == PII_TAG_NAME for tag in rule.get("tags") or []):
+        if not any(
+            tag.get("name") is not None and is_protected_tag(tag)
+            for tag in rule.get("tags") or []
+        ):
             continue
         statement = replay_search(rule).get(TARGET_COLUMN)
         if statement is None:
             continue
         subquery = statement.subquery()
-        matched.update(
-            str(row["id"])
-            for row in store().query_read(
-                select(subquery.c.id).where(subquery.c.id.in_(column_ids))
+        for batch in batches:
+            matched.update(
+                str(row["id"])
+                for row in store().query_read(
+                    select(subquery.c.id).where(subquery.c.id.in_(batch))
+                )
             )
-        )
     return matched
 
 
@@ -497,6 +509,39 @@ def validate_description_literals(
                 or not is_string_type(column_row.get("data_type"))
                 or str(dialect or "") not in _PARAMETER_STYLES
             )
+            # Refresh the written-tag decision at dispatch: a PII tag
+            # applied directly while an earlier column was probing is
+            # not in the per-table snapshot, and this column's literals
+            # must not be sent once it lands. A failed refresh skips
+            # the column rather than probing on a stale decision.
+            if (
+                not fixed_limit
+                and probes_left > 0
+                and column_row.get("column_id")
+                and not _sampling_breaker.is_open(connector)
+            ):
+                try:
+                    now_pii = pii_column_names(
+                        [
+                            {
+                                "id": column_row.get("column_id"),
+                                "name": column_row.get("column_name"),
+                            }
+                        ]
+                    )
+                except Exception:
+                    logger.warning(
+                        "Description-literal check skipped for %s.%s — "
+                        "could not refresh PII tags before probing",
+                        column_row.get("table_name"),
+                        column_row.get("column_name"),
+                        exc_info=True,
+                    )
+                    report.skipped_columns += len(group)
+                    continue
+                if column_row.get("column_name") in now_pii:
+                    report.skipped_columns += len(group)
+                    continue
             # Completed chunks keep their live results: a later chunk
             # skipped for budget, breaker or time, or one that fails,
             # leaves only its own literals unchecked.
