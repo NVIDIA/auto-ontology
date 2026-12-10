@@ -19,6 +19,44 @@
         "title": "Body_import_model_api_model_import_post",
         "type": "object"
       },
+      "Body_upload_conversation_api_conversation_uploads_post": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The transcript's id in its scope. Defaults to the file's name.",
+            "title": "Conversation Id"
+          },
+          "database_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Scope to write the turns under: an existing database to attach to, or a new name. Defaults to the file's name.",
+            "title": "Database Name"
+          },
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_conversation_api_conversation_uploads_post",
+        "type": "object"
+      },
       "ChatCancelResponse": {
         "additionalProperties": true,
         "properties": {
@@ -217,6 +255,23 @@
               }
             ],
             "title": "Referenced Columns"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "untracked",
+                  "current",
+                  "incompatible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Status"
           },
           "sample_values": {
             "anyOf": [
@@ -958,6 +1013,91 @@
         "title": "ConnectionTestResponse",
         "type": "object"
       },
+      "ConversationUpload": {
+        "additionalProperties": true,
+        "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none.",
+        "properties": {
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "graph_built_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Built At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "turns": {
+            "title": "Turns",
+            "type": "integer"
+          },
+          "uploaded_at": {
+            "format": "date-time",
+            "title": "Uploaded At",
+            "type": "string"
+          },
+          "uploaded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By"
+          }
+        },
+        "required": [
+          "id",
+          "database_name",
+          "conversation_id",
+          "file_name",
+          "size_bytes",
+          "turns",
+          "status",
+          "uploaded_at"
+        ],
+        "title": "ConversationUpload",
+        "type": "object"
+      },
       "CustomAnalysis": {
         "additionalProperties": true,
         "description": "A verified SQL example, joined with the text of its ``Sql`` node.",
@@ -1236,6 +1376,19 @@
         "title": "DataResponse[ColumnExplorationDetails]",
         "type": "object"
       },
+      "DataResponse_ConversationUpload_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ConversationUpload"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[ConversationUpload]",
+        "type": "object"
+      },
       "DataResponse_CustomAnalysis_": {
         "additionalProperties": true,
         "properties": {
@@ -1260,6 +1413,19 @@
           "data"
         ],
         "title": "DataResponse[DataExplorationGraph]",
+        "type": "object"
+      },
+      "DataResponse_DeletedConversationUpload_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DeletedConversationUpload"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[DeletedConversationUpload]",
         "type": "object"
       },
       "DataResponse_EntityCoverageResult_": {
@@ -1671,6 +1837,31 @@
           "id"
         ],
         "title": "DatabaseSummary",
+        "type": "object"
+      },
+      "DeletedConversationUpload": {
+        "additionalProperties": true,
+        "description": "What deleting an upload removed.\n\n``scope_removed`` is true when the transcript was the last thing in a scope\ncreated for it, and the scope's database went with it.",
+        "properties": {
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "scope_removed": {
+            "title": "Scope Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "database_name",
+          "conversation_id",
+          "scope_removed"
+        ],
+        "title": "DeletedConversationUpload",
         "type": "object"
       },
       "DescriptionSuggestionResponse": {
@@ -2648,6 +2839,28 @@
           "id"
         ],
         "title": "IdRef",
+        "type": "object"
+      },
+      "ListResponse_ConversationUpload_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationUpload"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[ConversationUpload]",
         "type": "object"
       },
       "ListResponse_DatabaseSummary_": {
@@ -4963,7 +5176,7 @@
       },
       "TableSemanticFk": {
         "additionalProperties": true,
-        "description": "One semantic FK leaving or reaching a table, and how it was made.\n\nThe edge runs from ``source_column`` to ``target_column``, the column that\nowns the referenced attribute. ``method`` is ``declared`` (a database\nconstraint), ``llm_pick`` (the model's pick among vector-search hits, not\nchecked against values), ``value_confirmed`` (a vector-search hit whose key\nholds the FK's values), ``value_match`` (the model's pick among keys\nfound by values alone), ``meaning_judged`` (the values matched only\nbecause the key holds nearly every value in the FK's range, so the model\njudged names and descriptions alone) or ``extension_key`` (the model\njudged the source table an extension of the target's, and demoted its\nkey to reference it). ``containment`` is the share of the\nFK's compared values found in the key, ``vector_distance`` the chosen\nhit's retriever distance, ``join_verified`` whether joining the two\ncolumns returned a row, and ``rationale`` the model's stated reason. Each\nis ``None`` when it was not measured or the edge predates them.",
+        "description": "One semantic FK leaving or reaching a table, and how it was made.\n\nThe edge runs from ``source_column`` to ``target_column``, the column that\nowns the referenced attribute. ``method`` is ``declared`` (a database\nconstraint), ``llm_pick`` (the model's pick among vector-search hits, not\nchecked against values), ``value_confirmed`` (a vector-search hit whose key\nholds the FK's values), ``value_match`` (the model's pick among keys\nfound by values alone), ``meaning_judged`` (the values matched only\nbecause the key holds nearly every value in the FK's range, so the model\njudged names and descriptions alone) or ``extension_key`` (the model\njudged the source table an extension of the target's, and demoted its\nkey to reference it). ``containment`` is the share of the\nFK's compared values found in the key, ``vector_distance`` the chosen\nhit's retriever distance, ``join_verified`` whether joining the two\ncolumns returned a row, and ``rationale`` the model's stated reason. Each\nis ``None`` when it was not measured or the edge predates them.\n``data_backed`` is whether the data backs the edge: false for\n``llm_pick``, ``meaning_judged`` and an edge with no method, even when\n``join_verified`` is true, since one shared value is not a key\nrelationship. The SQL agent is shown join routes over the first two as\nunverified.",
         "properties": {
           "column_attribute_id": {
             "title": "Column Attribute Id",
@@ -4979,6 +5192,11 @@
               }
             ],
             "title": "Containment"
+          },
+          "data_backed": {
+            "default": false,
+            "title": "Data Backed",
+            "type": "boolean"
           },
           "join_verified": {
             "anyOf": [
@@ -7192,6 +7410,180 @@
         "summary": "Set Sso Federation",
         "tags": [
           "connections"
+        ]
+      }
+    },
+    "/api/conversation-uploads": {
+      "get": {
+        "description": "List uploaded conversations, newest first, with their status.",
+        "operationId": "list_conversation_uploads_api_conversation_uploads_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Conversation Uploads",
+        "tags": [
+          "conversation-uploads"
+        ]
+      },
+      "post": {
+        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.",
+        "operationId": "upload_conversation_api_conversation_uploads_post",
+        "parameters": [
+          {
+            "description": "Replace the conversation if the scope already has it.",
+            "in": "query",
+            "name": "replace",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Replace the conversation if the scope already has it.",
+              "title": "Replace",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_conversation_api_conversation_uploads_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "The conversation exists and replace was not set, it is still being ingested or deleted, or it was replaced, deleted or reset while this upload ingested"
+          },
+          "413": {
+            "description": "The file is larger than the upload limit"
+          },
+          "422": {
+            "description": "The file is not a readable transcript"
+          },
+          "502": {
+            "description": "The upload was recorded and its ingest failed"
+          }
+        },
+        "summary": "Upload Conversation",
+        "tags": [
+          "conversation-uploads"
+        ]
+      }
+    },
+    "/api/conversation-uploads/{upload_id}": {
+      "delete": {
+        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so. A failed delete keeps the\nupload, so deleting it again retries.",
+        "operationId": "delete_conversation_upload_api_conversation_uploads__upload_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_DeletedConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "The conversation is still being ingested or deleted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Its vectors could not be cleared; the upload is kept"
+          }
+        },
+        "summary": "Delete Conversation Upload",
+        "tags": [
+          "conversation-uploads"
+        ]
+      },
+      "get": {
+        "description": "Read one uploaded conversation and its status.",
+        "operationId": "get_conversation_upload_api_conversation_uploads__upload_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Conversation Upload",
+        "tags": [
+          "conversation-uploads"
         ]
       }
     },

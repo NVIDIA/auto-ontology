@@ -468,6 +468,10 @@ def _write_graph(
                 "type": node.type,
                 "kinds": node.kinds,
                 "description": node.description,
+                "description_sources": [
+                    {"text": source.text, "turn_indexes": list(source.turn_indexes)}
+                    for source in node.description_sources
+                ],
                 "attribute_key": node.key,
                 "value": node.value,
                 "turn_indexes": sorted(node.turn_indexes),
