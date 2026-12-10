@@ -239,7 +239,7 @@ const NODE_TYPE_COLOR_DARK = objectFills(NODE_TYPE_ACCENT_COLOR_DARK, CANVAS_BAC
 // reads as the exact same node, just faded. Kept low so active/connected
 // nodes (drawn at full color) stand out clearly against the dimmed ones
 // rather than reading as a similar, only-slightly-lighter hue.
-const NODE_DIMMED_OPACITY = 0.22;
+const NODE_DIMMED_OPACITY = 0.5;
 
 // Flat, opaque fade of every colour in `colors` toward `canvas`.
 const fadeToward = (colors: Record<NodeType, string>, canvas: string) =>
@@ -275,10 +275,10 @@ const NODE_TYPE_BORDER_COLOR_DIMMED_DARK: Record<NodeType, string> = fadeToward(
 
 // Dimmed edges (unrelated to the active node) mix toward the canvas background
 // as a flat, opaque color (same trick used for dimmed nodes above).
-const EDGE_DIMMED_OPACITY_LIGHT = 0.2;
-const EDGE_DIMMED_OPACITY_DARK = 0.18;
+const EDGE_DIMMED_OPACITY_LIGHT = 0.8;
+const EDGE_DIMMED_OPACITY_DARK = 0.7;
 // How much of a dimmed node's icon and caption stays visible.
-const NODE_DIMMED_CONTENT_ALPHA = 0.25;
+const NODE_DIMMED_CONTENT_ALPHA = 0.7;
 
 const getEdgeColors = (isDark: boolean) => {
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
