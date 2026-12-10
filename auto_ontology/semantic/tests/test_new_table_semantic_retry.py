@@ -242,9 +242,9 @@ def test_new_table_retries_after_term_persistence(
             )
 
 
-@pytest.mark.parametrize("multiple_targets", [False, True], ids=["one-fk", "two-fks"])
+@pytest.mark.parametrize("target_mode", ["one-fk", "two-fks", "attached-late"])
 def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multiple_targets: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_mode: str
 ) -> None:
     if not os.environ.get("POSTGRES_USER"):
         pytest.skip("POSTGRES_* not set")
@@ -262,6 +262,8 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
     tag = create_tag(name=prefix)
     retrying_target = False
     rebuilding_target = False
+    multiple_targets = target_mode == "two-fks"
+    attached_late = target_mode == "attached-late"
     visits: list[str] = []
 
     def extract(
@@ -329,8 +331,13 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
 
     monkeypatch.setattr(visit_enter, "extract_term", extract)
     monkeypatch.setattr(
-        visit_enter, "suggest_potential_foreign_keys", lambda *_: PotentialFkResult()
+        visit_enter,
+        "suggest_potential_foreign_keys",
+        lambda table, *_: PotentialFkResult(
+            not_useful_column_names=["id"] if table["name"] == "ignored_target" else []
+        ),
     )
+    monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: None)
     monkeypatch.setattr(visit_enter, "get_connectors", lambda: [source])
     monkeypatch.setattr(extension_tables, "_llm_pick_parent", lambda *_: None)
     monkeypatch.setattr(embed, "batch_embed", embed_rows)
@@ -364,6 +371,7 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
 
         before_retry = {("ready_source", "id")}
         second_fk = ""
+        late_target_fk = ""
         with sqlite3.connect(path) as connection:
             if multiple_targets:
                 connection.execute(
@@ -371,9 +379,16 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
                 )
                 second_fk = ", FOREIGN KEY(ref) REFERENCES ready_target(stable_key)"
                 before_retry.add(("waiting_source", "stable_key"))
+            if attached_late:
+                connection.execute(
+                    "CREATE TABLE ignored_target (id INTEGER PRIMARY KEY, label TEXT)"
+                )
+                late_target_fk = " REFERENCES ignored_target(id)"
             connection.executescript(
                 f"""
-                CREATE TABLE new_target (id INTEGER PRIMARY KEY, late_key INTEGER UNIQUE);
+                CREATE TABLE new_target (
+                    id INTEGER PRIMARY KEY, late_key INTEGER UNIQUE{late_target_fk}
+                );
                 DROP TABLE waiting_source;
                 CREATE TABLE waiting_source (
                     id INTEGER PRIMARY KEY, ref INTEGER REFERENCES new_target(late_key)
@@ -390,7 +405,7 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
         for name, table_id in original.items():
             assert jobs[name]["id"] == table_id and jobs[name]["previous_term_ids"]
         assert compiler.run_semantic_compilation(database) == (
-            4 if multiple_targets else 3
+            4 if multiple_targets or attached_late else 3
         )
         assert declared_edges() == before_retry
         assert {job["name"] for job in pending_semantic_refreshes(database)} == {
@@ -408,10 +423,15 @@ def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
         retrying_target = True
         assert compiler.run_semantic_compilation(database) == 2
         assert sorted(visits) == ["new_target", "waiting_source"]
+        if attached_late:
+            _, attrs = fetch_terms_and_attributes_for_table(jobs["new_target"]["id"])
+            assert "late_key" in {attr["source_column"] for attr in attrs}
         assert declared_edges() == before_retry | {("waiting_source", "late_key")}
         assert not pending_semantic_refreshes(database)
         [completed] = catalog_refreshes.list_refreshes(database, 1)
         assert completed["report"]["semantic_reconciliation"]["status"] == "completed"
+        if attached_late:
+            return  # This case exercises the target created by unmatched attachment.
 
         before = {
             (edge["source_table_name"], edge["target_column_name"]): edge[

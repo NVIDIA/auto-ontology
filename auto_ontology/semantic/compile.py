@@ -279,9 +279,10 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         # Retained plain attributes do not block declared FKs whose source
         # or target was rebuilt after catalog drift.
+        reconciled_table_ids = _reconciled_table_ids(refreshes)
         fk_count = resolve_semantic_fks(
             database_name,
-            reconciled_table_ids=_reconciled_table_ids(refreshes),
+            reconciled_table_ids=reconciled_table_ids,
             excluded_table_ids=failed_table_ids,
             infer=not incomplete_fk_targets,
         )
@@ -302,6 +303,20 @@ def _run_semantic_compilation(
                 excluded_table_ids=failed_table_ids,
             )
             logger.info("Unmatched FK columns attached: %d", unmatched_count)
+            if unmatched_count and not is_cancelled():
+                # A newly attached column can itself be a declared FK target.
+                # Resolve it while the source still has reconciliation scope.
+                later_stage = "declared FK resolution after unmatched attachment"
+                attached_fk_count = resolve_semantic_fks(
+                    database_name,
+                    reconciled_table_ids=reconciled_table_ids,
+                    excluded_table_ids=failed_table_ids,
+                    infer=False,
+                )
+                fk_count += attached_fk_count
+                logger.info(
+                    "Declared FK edges resolved after attachment: %d", attached_fk_count
+                )
 
         later_stage = "SqlAttribute suggestion"
         attr_count = 0

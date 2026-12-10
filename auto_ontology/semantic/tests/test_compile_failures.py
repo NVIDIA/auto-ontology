@@ -16,7 +16,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 from uuid import uuid4
 
 import psycopg
@@ -157,7 +157,7 @@ def test_fk_stages_skip_tables_that_failed_compilation(
             "name": "key",
         }
     ]
-    resolve_candidates = MagicMock(return_value=candidates)
+    resolve_candidates = MagicMock(side_effect=[candidates, []])
     attach_candidates = MagicMock(return_value=candidates)
     attached: list[str] = []
 
@@ -174,9 +174,8 @@ def test_fk_stages_skip_tables_that_failed_compilation(
         pipeline, "fetch_table_context", lambda _id: {"columns": [{"name": "key"}]}
     )
     monkeypatch.setattr(pipeline, "process_table", compile_table)
-    monkeypatch.setattr(
-        compile_mod, "resolve_semantic_fks", semantic_fk.resolve_semantic_fks
-    )
+    resolve_fks = MagicMock(wraps=semantic_fk.resolve_semantic_fks)
+    monkeypatch.setattr(compile_mod, "resolve_semantic_fks", resolve_fks)
     monkeypatch.setattr(semantic_fk, "find_unlinked_fk_columns", resolve_candidates)
     monkeypatch.setattr(semantic_fk, "pii_tagged_column_ids", lambda _ids: set())
     monkeypatch.setattr(semantic_fk, "not_useful_column_ids", lambda _ids: set())
@@ -200,11 +199,17 @@ def test_fk_stages_skip_tables_that_failed_compilation(
         compile_mod.run_semantic_compilation("wwi")
 
     excluded = frozenset({"failed"})
-    resolve_candidates.assert_called_once_with(
-        "wwi",
-        reconciled_table_ids=frozenset(),
-        excluded_table_ids=excluded,
-        include_missing_declared=True,
+    resolve_scope = {
+        "reconciled_table_ids": frozenset(),
+        "excluded_table_ids": excluded,
+    }
+    assert resolve_fks.call_args_list == [
+        call("wwi", **resolve_scope, infer=True),
+        call("wwi", **resolve_scope, infer=False),
+    ]
+    assert (
+        resolve_candidates.call_args_list
+        == [call("wwi", **resolve_scope, include_missing_declared=True)] * 2
     )
     attach_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
     write_edge.assert_called_once_with(
