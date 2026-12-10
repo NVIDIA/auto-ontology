@@ -376,6 +376,8 @@ export type ExpansionNodeInput = {
 	id: string;
 	kind: NodeType;
 	label: string;
+	/** Owning schema, so the Schemas filter (`hiddenSchemaIds`) can hide a grafted node with its schema's other nodes. */
+	schemaId?: string;
 };
 
 /** One edge to graft onto the live graph from `GraphController.addExpansion`. */
@@ -1356,6 +1358,7 @@ export const GraphCanvas = ({
 					color: nodeTypeColor[node.kind],
 					type: isSquareKind(node.kind) ? 'square' : 'circle',
 					kind: node.kind,
+					schemaId: node.schemaId,
 					borderColor: NODE_TYPE_BORDER_COLOR[node.kind],
 				});
 				const simNode: SimNode = { id: node.id, size, x, y };

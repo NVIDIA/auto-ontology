@@ -68,6 +68,17 @@ import { ActiveDataCard, buildDataGraph } from './ExplorationData';
 import { ExplorationLoader } from './ExplorationLoader';
 import { ActiveTermCard, buildSemanticGraph } from './ExplorationSemantic';
 
+// An expansion's nodes carry the schema their entity names, so hiding a schema
+// in the Schemas filter hides what a double click grafted on with it.
+const withSchemaIds = (
+	nodes: ExpansionNodeInput[],
+	entities: Map<string, ExpansionEntity>,
+): ExpansionNodeInput[] =>
+	nodes.map((node) => {
+		const schemaId = entities.get(node.id)?.schemaId;
+		return schemaId == null ? node : { ...node, schemaId };
+	});
+
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
 // Prefix for the "origin" id under which a clicked semantic edge's
@@ -703,7 +714,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(tableNode.id, activeController)) return;
 
-			activeController.addExpansion(tableNode.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				tableNode.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -886,7 +901,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(termEntity.id, activeController)) return;
 
-			activeController.addExpansion(termEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				termEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -960,7 +979,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(schemaEntity.id, activeController)) return;
 
-			activeController.addExpansion(schemaEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				schemaEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1063,7 +1086,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(attributeEntity.id, activeController)) return;
 
-			activeController.addExpansion(attributeEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				attributeEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1297,7 +1324,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(columnEntity.id, activeController)) return;
 
-			activeController.addExpansion(columnEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				columnEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1376,7 +1407,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(attributeEntity.id, activeController)) return;
 
-			activeController.addExpansion(attributeEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				attributeEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1550,7 +1585,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(sqlEntity.id, activeController)) return;
 
-			activeController.addExpansion(sqlEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				sqlEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1890,7 +1929,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(originId, activeController)) return;
 
-			activeController.addExpansion(originId, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				originId,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 			setConnectionHopsByEdgeId((previous) => {
 				const next = new Map(previous);
