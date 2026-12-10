@@ -24,6 +24,7 @@ from typing import Any, Iterable
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.semantic.constants import LABEL_SQL_ATTRIBUTE
 from auto_ontology.utils.sample_values import parse_sample_values
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ __all__ = [
     "CatalogEmbeddingRowsOp",
     "build_column_text",
     "build_embed_row",
+    "build_sql_attribute_doc",
     "build_table_text",
 ]
 
@@ -165,6 +167,31 @@ class CatalogEmbeddingRowsOp:
 
 
 # ── Text templates ───────────────────────────────────────────────────────────
+
+
+def build_sql_attribute_doc(
+    *,
+    attr_id: str,
+    name: str,
+    description: str | None,
+    term_name: str | None,
+    sql_text: str,
+    source: str | None,
+) -> dict[str, Any]:
+    """Use the same embedding text for new and already persisted attributes."""
+    text = f"sql_attribute: {name}"
+    if description is not None and str(description).strip():
+        text += f", description: {description}"
+    if term_name is not None:
+        text += f", term: {term_name}"
+    text += f", sql: {sql_text}"
+    return {
+        "text": text,
+        "name": name,
+        "label": LABEL_SQL_ATTRIBUTE,
+        "id": attr_id,
+        "source": source or "",
+    }
 
 
 def build_table_text(

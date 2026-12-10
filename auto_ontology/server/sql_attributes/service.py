@@ -14,14 +14,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from auto_ontology.catalog.store.queries import add_query
-from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.constants import Props
-
+from auto_ontology.catalog.model import CatalogNode
+from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.connectors import get_connectors
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal.pii import realign_sql_attribute_pii
-from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attribute_baselines import validate_for_review
 from auto_ontology.dal.sql_attribute_reviews import lock_review_target, record_review
 from auto_ontology.dal.sql_attributes import (
@@ -36,19 +35,26 @@ from auto_ontology.dal.sql_attributes import (
     find_attr_by_name,
     get_full_sql_attribute_by_id,
     get_sql_attribute_by_id,
+    insert_new_sql_attribute,
     link_to_term,
     list_sql_attributes,
 )
 from auto_ontology.dal.tags import PII_TAG_NAME, get_tag_by_name
-from auto_ontology.dal.terms import get_slim_term_by_id
-from auto_ontology.semantic.constants import LABEL_SQL_ATTRIBUTE
+from auto_ontology.dal.terms import get_slim_term_by_id, lock_term_embedding_inputs
+from auto_ontology.semantic.constants import LABEL_SQL_ATTRIBUTE, SQL_ATTR_SOURCE_SQL
 from auto_ontology.server.sql_attributes.description_suggester import (
     suggest_sql_attribute_description,
 )
 from auto_ontology.server.sql_utils import get_dialects, get_schemas, validate_sql
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import embed_docs_into_vdb
+from auto_ontology.utils.embedding import (
+    build_document_embed_rows,
+    embed_docs_into_vdb,
+    embed_rows,
+)
+from auto_ontology.utils.embedding_rows import build_sql_attribute_doc
 from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb.records import to_vdb_records
 
 if TYPE_CHECKING:
     from auto_ontology.utils.embedding import EmbedParams
@@ -228,6 +234,53 @@ def _relink_reviewed_sql(attr_id: str, name: str, expression: str, query: Any) -
 # ---------------------------------------------------------------------------
 
 
+def _publish_history_attribute(
+    attr_node: CatalogNode,
+    expression: str,
+    query_obj: Any,
+    term_id: str,
+    term_name: str,
+    database_name: str | None,
+) -> dict[str, Any]:
+    """Keep a failed query-history suggestion eligible for a later pass."""
+    props = attr_node.get_properties()
+    doc = build_sql_attribute_doc(
+        attr_id=attr_node.get_id(),
+        name=props["name"],
+        description=props["description"],
+        term_name=term_name,
+        sql_text=expression,
+        source=SQL_ATTR_SOURCE_SQL,
+    )
+    rows = build_document_embed_rows([doc], database_name)
+    batches = to_vdb_records(
+        embed_rows(rows, get_embed_params(), what=LABEL_SQL_ATTRIBUTE)
+    )
+    if not batches:
+        raise RuntimeError("History SqlAttribute embedding produced no usable record")
+
+    vdb = get_semantic_vdb()
+    vdb.create_index()
+    # Run remote embedding before entering the fenced transaction. Graph
+    # writes and the vector then commit together, under one write barrier.
+    with write_transaction():
+        term = lock_term_embedding_inputs(term_id)
+        if term is None or term["name"] != term_name:
+            raise ValueError(f"Term {term_id!r} changed during embedding")
+        insert_new_sql_attribute(props)
+        if (
+            find_attr_by_expression(
+                term_id=term_id, expression=expression, exclude_id=None
+            )
+            is not None
+        ):
+            raise SqlAttributeExpressionConflict("SQL snippet already exists")
+        row = _persist_attr_with_sql(attr_node, expression, query_obj)
+        link_to_term(row["id"], term_id)
+        vdb.insert_records_in_transaction(batches[0], store())
+    return row
+
+
 def create_sql_attribute(
     *,
     name: str,
@@ -295,20 +348,23 @@ def create_sql_attribute(
         match_props={"name": name},
     )
 
-    row = _persist_attr_with_sql(attr_node, expression, query_obj)
-    link_to_term(row["id"], term_id)
+    if source == SQL_ATTR_SOURCE_SQL:
+        row = _publish_history_attribute(
+            attr_node, expression, query_obj, term_id, term["name"], database_name
+        )
+    else:
+        row = _persist_attr_with_sql(attr_node, expression, query_obj)
+        link_to_term(row["id"], term_id)
+        _embed_sql_attribute(
+            embed_params=get_embed_params(),
+            vdb=get_semantic_vdb(),
+            attr_id=row["id"],
+            database_name=database_name,
+        )
     row["review_status"] = "pending"
     row["term_name"] = term["name"]
     row["term_id"] = term_id
     row["database_name"] = database_name
-
-    vdb = get_semantic_vdb()
-    _embed_sql_attribute(
-        embed_params=get_embed_params(),
-        vdb=vdb,
-        attr_id=row["id"],
-        database_name=database_name,
-    )
 
     return row
 

@@ -29,6 +29,7 @@ from psycopg import sql
 from sqlalchemy import JSON, String, Uuid, column, event, or_, table
 from sqlalchemy import Connection as SQLAlchemyConnection
 from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.sql.selectable import TableClause
 
 from auto_ontology.infra.refresh_fence import (
     FENCE_QUERY_OPTION,
@@ -454,6 +455,45 @@ class PostgresVDB:
         )
         return inserted
 
+    def _record_table(self) -> TableClause:
+        return table(
+            self.collection_name,
+            column("langchain_id", Uuid),
+            column(_CONTENT_COLUMN, String),
+            column("embedding", Vector),
+            column("langchain_metadata", JSON),
+            column(_DATABASE_METADATA_COLUMN, String),
+            column(_LABEL_METADATA_COLUMN, String),
+            schema=self.schema_name,
+        )
+
+    def insert_records_in_transaction(
+        self, records: list[dict[str, Any]], transaction: StoreConn
+    ) -> None:
+        """Append converted records on the caller's catalog transaction.
+
+        The collection must already exist. LangChain commits each insert
+        separately, so use Core when publishing vectors with graph changes.
+        """
+        vectors = self._record_table()
+        values = []
+        for record in records:
+            metadata = {**record["metadata"], "document_type": record["document_type"]}
+            values.append(
+                {
+                    "langchain_id": uuid.uuid4(),
+                    _CONTENT_COLUMN: metadata["content"],
+                    "embedding": metadata.pop("embedding"),
+                    _DATABASE_METADATA_COLUMN: metadata.pop(_DATABASE_METADATA_COLUMN),
+                    _LABEL_METADATA_COLUMN: metadata.pop(_LABEL_METADATA_COLUMN),
+                    "langchain_metadata": metadata,
+                }
+            )
+        for start in range(0, len(values), 500):
+            transaction.query_write(
+                vectors.insert().values(values[start : start + 500])
+            )
+
     def replace_semantic_records(
         self,
         records: list[dict[str, Any]],
@@ -464,34 +504,10 @@ class PostgresVDB:
     ) -> None:
         """Replace Term/ColumnAttribute rows on the transaction locking the Term.
 
-        The caller initializes the collection first. LangChain commits each
-        insert separately, so use Core to keep deletion and insertion atomic
-        with the Term lock. ``None`` for the database means all sources.
+        The caller initializes the collection first. ``None`` for the
+        database means all sources.
         """
-        vectors = table(
-            self.collection_name,
-            column("langchain_id", Uuid),
-            column(_CONTENT_COLUMN, String),
-            column("embedding", Vector),
-            column("langchain_metadata", JSON),
-            column(_DATABASE_METADATA_COLUMN, String),
-            column(_LABEL_METADATA_COLUMN, String),
-            schema=self.schema_name,
-        )
-        replacements = []
-        for record in records:
-            metadata = {**record["metadata"], "document_type": record["document_type"]}
-            replacements.append(
-                {
-                    "langchain_id": uuid.uuid4(),
-                    _CONTENT_COLUMN: metadata["content"],
-                    "embedding": metadata.pop("embedding"),
-                    _DATABASE_METADATA_COLUMN: metadata.pop(_DATABASE_METADATA_COLUMN),
-                    _LABEL_METADATA_COLUMN: metadata.pop(_LABEL_METADATA_COLUMN),
-                    "langchain_metadata": metadata,
-                }
-            )
-
+        vectors = self._record_table()
         metadata_column = vectors.c.langchain_metadata
         label_column = vectors.c[_LABEL_METADATA_COLUMN]
         scope = vectors.delete()
@@ -509,19 +525,14 @@ class PostgresVDB:
                     table_id == attribute_table_id,
                 )
             )
-        node_ids = list(
-            dict.fromkeys(r["langchain_metadata"]["id"] for r in replacements)
-        )
+        node_ids = list(dict.fromkeys(r["metadata"]["id"] for r in records))
         for start in range(0, len(node_ids), 500):
             transaction.query_write(
                 scope.where(
                     metadata_column["id"].as_string().in_(node_ids[start : start + 500])
                 )
             )
-        for start in range(0, len(replacements), 500):
-            transaction.query_write(
-                vectors.insert().values(replacements[start : start + 500])
-            )
+        self.insert_records_in_transaction(records, transaction)
 
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.

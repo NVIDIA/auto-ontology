@@ -323,6 +323,7 @@
     "find_attr_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_full_sql_attribute_by_id": "(attr_id: 'str', zone_ids: 'list[str] | None' = None) -> 'dict[str, Any] | None'",
     "get_sql_attribute_by_id": "(attr_id: 'str') -> 'str | None'",
+    "insert_new_sql_attribute": "(properties: 'dict[str, Any]') -> 'None'",
     "link_to_term": "(attr_id: 'str', term_id: 'str') -> 'None'",
     "list_sql_attributes": "() -> 'list[dict[str, Any]]'",
     "set_sql_attribute_description_suggestion": "(attr_id: 'str', description_suggestion: 'str') -> 'None'",

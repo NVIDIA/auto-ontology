@@ -32,30 +32,37 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from psycopg import sql as pgsql
 from sqlalchemy import select
+from sqlalchemy.exc import DataError
 
 from auto_ontology.catalog import ingest, ingest_catalog
 from auto_ontology.catalog.tests import catalog_inspector as catalog
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.registry import create_connector
 from auto_ontology.connectors.sqlite import SQLiteDatabase
+from auto_ontology.dal import catalog_refreshes, reset, sql_attribute_baselines
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_all_tables_without_term
 from auto_ontology.dal.model_interchange import fetch_export_rows
-from auto_ontology.dal import catalog_refreshes, reset, sql_attribute_baselines
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
-from auto_ontology.dal.sql_attributes import get_full_sql_attribute_by_id
+from auto_ontology.dal.sql_attributes import (
+    SqlAttributeNameConflict,
+    fetch_sql_attribute_docs,
+    find_attr_by_name,
+    get_full_sql_attribute_by_id,
+)
 from auto_ontology.infra.postgres import get_postgres_connection_string
+from auto_ontology.infra.refresh_fence import RefreshLockLost
 from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.loop import submit
+from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_SQL
 from auto_ontology.server import sql_utils
 from auto_ontology.server.sql_attributes import service
 from auto_ontology.server.sql_attributes.router import router as sql_attributes_router
 from auto_ontology.utils import embedding
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.vdb.postgres import PostgresVDB
-
 
 # Opt-in at collection rather than a skip: CI fails a run with unexpected skips.
 _DATASETS = [pytest.param(None, id="small")]
@@ -236,6 +243,91 @@ def _sqlite_copy(root: Path | None, dest: Path, name: str, ddl: str) -> SQLiteDa
         with sqlite3.connect(dest) as db:
             db.executescript(ddl)
     return SQLiteDatabase(str(dest))
+
+
+@pytest.mark.parametrize("failure", ["link", "embedding", "vector", "refresh_lock"])
+def test_history_suggestion_is_retryable_after_a_failed_publication(
+    world: ReviewWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    source = _sqlite_copy(
+        None,
+        tmp_path / f"{world.prefix}.sqlite",
+        "orders",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY);",
+    )
+    world.sources.append(source)
+    ingest_catalog(source)
+    database = source.database_name
+    name = f"{world.prefix} historical measure"
+    world.names.append(name)
+    [term] = store().query_write(
+        s.term.insert().values(name=name).returning(s.term.c.id)
+    )
+    term_id = term["id"]
+    expression = f"SELECT COUNT(id) AS {world.prefix} FROM orders"
+
+    def publish() -> dict:
+        return service.create_sql_attribute(
+            name=name,
+            description="Count from query history",
+            expression=expression,
+            term_id=term_id,
+            connector=database,
+            source=SQL_ATTR_SOURCE_SQL,
+        )
+
+    def fail_after_graph_write(attr_id: str, _term_id: str) -> None:
+        assert find_attr_by_name(name, None) == {"id": attr_id, "name": name}
+        raise RefreshLockLost("injected interruption before linking")
+
+    def assert_not_published() -> None:
+        assert find_attr_by_name(name, None) is None
+        assert world.vdb.fetch_rows_for_diff(database, ["SqlAttribute"]) == {}
+        assert not store().query_read(
+            select(s.sql_query.c.id).where(s.sql_query.c.sql_full_query == expression)
+        )
+
+    with (
+        catalog_refreshes.lock_refresh(database) as lock,
+        monkeypatch.context() as fail,
+    ):
+        if failure == "link":
+            fail.setattr(service, "link_to_term", fail_after_graph_write)
+            expected = RefreshLockLost
+        elif failure == "refresh_lock":
+
+            def lose_lock(*_args: Any, **_kwargs: Any) -> list[list[int]]:
+                with psycopg.connect(world.dsn) as pg:
+                    assert pg.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)",
+                        (lock.info.backend_pid,),
+                    ).fetchone() == (True,)
+                return [[1, 0, 0]]
+
+            fail.setattr(embedding, "embed_texts", lose_lock)
+            expected = RefreshLockLost
+        elif failure == "embedding":
+            fail.setattr(embedding, "embed_texts", lambda *_a, **_kw: [])
+            expected = RuntimeError
+        else:
+            fail.setattr(embedding, "embed_texts", lambda *_a, **_kw: [[1]])
+            expected = DataError
+        with pytest.raises(expected):
+            publish()
+    assert_not_published()
+
+    with catalog_refreshes.lock_refresh(database):
+        row = publish()
+        with pytest.raises(SqlAttributeNameConflict):
+            publish()
+    stored = get_full_sql_attribute_by_id(row["id"])
+    assert stored is not None
+    assert stored["term_id"] == term_id and stored["sql"] == expression
+    [doc] = fetch_sql_attribute_docs(row["id"])
+    [(content, _, _)] = world.vdb.fetch_rows_for_diff(database, ["SqlAttribute"])[
+        row["id"]
+    ]
+    assert content == doc["text"]
 
 
 def test_sqlite_retype_blocks_a_silent_wrong_answer(
