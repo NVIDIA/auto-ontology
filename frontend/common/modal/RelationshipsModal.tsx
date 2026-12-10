@@ -156,7 +156,7 @@ export const RelationshipsModal = ({
 			key: 'focus',
 			header: 'Focus',
 			width: 'w-20',
-			headerClassName: 'px-0! text-center',
+			headerClassName: 'px-0! text-center!',
 			className: 'px-0! text-center',
 			cell: (row) => {
 				// The graph is capped at a fixed number of nodes, so a related
