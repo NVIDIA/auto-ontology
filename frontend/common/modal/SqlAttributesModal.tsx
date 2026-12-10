@@ -128,7 +128,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 										fill
 									/>
 									<CopyButton
-										className="opacity-100!"
+										className="rounded! border-0! p-0! opacity-100!"
 										text={attr.expression || attr.sql || ''}
 									/>
 								</div>
