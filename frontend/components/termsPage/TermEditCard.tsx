@@ -145,7 +145,7 @@ export const TermEditCard = ({
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
-					aria-label={`Description of ${term.name}`}
+					aria-label={`Description of ${draft.name ?? term.name}`}
 				/>
 			</div>
 
