@@ -68,15 +68,20 @@ import { ActiveDataCard, buildDataGraph } from './ExplorationData';
 import { ExplorationLoader } from './ExplorationLoader';
 import { ActiveTermCard, buildSemanticGraph } from './ExplorationSemantic';
 
-// An expansion's nodes carry the schema their entity names, so hiding a schema
-// in the Schemas filter hides what a double click grafted on with it.
+// An expansion's schema, tables and columns carry the schema their entity names,
+// so hiding a schema in the Schemas filter hides what a double click grafted on
+// with it. Other kinds stay unfiltered: an entity's `schemaId` there is where the
+// expansion came from (e.g. the referring column), not the node's own schema.
+const SCHEMA_FILTERED_KINDS = new Set<ExpansionNodeInput['kind']>(['schema', 'table', 'column']);
 const withSchemaIds = (
 	nodes: ExpansionNodeInput[],
 	entities: Map<string, ExpansionEntity>,
 ): ExpansionNodeInput[] =>
 	nodes.map((node) => {
 		const schemaId = entities.get(node.id)?.schemaId;
-		return schemaId == null ? node : { ...node, schemaId };
+		return schemaId == null || !SCHEMA_FILTERED_KINDS.has(node.kind)
+			? node
+			: { ...node, schemaId };
 	});
 
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
