@@ -18,7 +18,7 @@ from auto_ontology.dal.column_attribute_reviews import (
 )
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
-from auto_ontology.semantic.embed import build_semantic_embedder
+from auto_ontology.semantic.embed import TermEmbeddingChanged, build_semantic_embedder
 from auto_ontology.server.datasources import service as datasources_service
 from auto_ontology.utils import (
     get_embed_params,
@@ -207,27 +207,31 @@ def update_column_attribute(
 
 def refresh_term_embeddings(term_id: str, *, refresh_dependent_attrs: bool) -> None:
     """Best-effort semantic VDB refresh for one Term update."""
-    term, column_attrs = terms_dal.fetch_term_and_column_attributes_for_embedding(
-        term_id
-    )
-    if term is None:
-        return
+    for attempt in range(2):
+        term, column_attrs = terms_dal.fetch_term_and_column_attributes_for_embedding(
+            term_id
+        )
+        if term is None:
+            return
+        embedder = build_semantic_embedder(term.get("database_name") or "")
+        if embedder is None:
+            return
+        try:
+            embedder.replace_term(
+                term,
+                column_attrs if refresh_dependent_attrs else [],
+                all_sources=True,
+            )
+        except TermEmbeddingChanged:
+            # A newer description-only edit won't refresh the attributes of
+            # a pending rename. Retry that work once with the current inputs.
+            if not refresh_dependent_attrs or attempt:
+                raise
+        else:
+            break
 
-    embedder = build_semantic_embedder(term.get("database_name") or "")
-    if embedder is None:
-        return
-
-    vdb = embedder.vdb
-    vdb.delete_by_id(term_id)
     if refresh_dependent_attrs:
-        for attr in column_attrs:
-            attr_id = attr.get("id")
-            if attr_id:
-                vdb.delete_by_id(attr_id)
-
-    embedder.embed_term(term, column_attrs if refresh_dependent_attrs else [])
-
-    if refresh_dependent_attrs:
+        vdb = embedder.vdb
         embed_params = get_embed_params()
         sql_attrs = sql_attr_dal.fetch_sql_attributes_by_term_id(term_id)
         for sql_attr in sql_attrs:

@@ -18,14 +18,16 @@ import os
 import threading
 import time
 import uuid
-from typing import Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 import psycopg
-from psycopg import sql
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
-from sqlalchemy import Connection as SQLAlchemyConnection, event
+from pgvector.sqlalchemy import Vector
+from psycopg import sql
+from sqlalchemy import JSON, String, Uuid, column, event, or_, table
+from sqlalchemy import Connection as SQLAlchemyConnection
 from sqlalchemy.sql.elements import TextClause
 
 from auto_ontology.infra.refresh_fence import (
@@ -36,6 +38,9 @@ from auto_ontology.infra.refresh_fence import (
 )
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from auto_ontology.dal.session import StoreConn
 
 _DATABASE_METADATA_COLUMN = "database_name"
 _LABEL_METADATA_COLUMN = "label"
@@ -448,6 +453,75 @@ class PostgresVDB:
             skipped,
         )
         return inserted
+
+    def replace_semantic_records(
+        self,
+        records: list[dict[str, Any]],
+        transaction: StoreConn,
+        *,
+        database_name: str | None,
+        attribute_table_id: str | None,
+    ) -> None:
+        """Replace Term/ColumnAttribute rows on the transaction locking the Term.
+
+        The caller initializes the collection first. LangChain commits each
+        insert separately, so use Core to keep deletion and insertion atomic
+        with the Term lock. ``None`` for the database means all sources.
+        """
+        vectors = table(
+            self.collection_name,
+            column("langchain_id", Uuid),
+            column(_CONTENT_COLUMN, String),
+            column("embedding", Vector),
+            column("langchain_metadata", JSON),
+            column(_DATABASE_METADATA_COLUMN, String),
+            column(_LABEL_METADATA_COLUMN, String),
+            schema=self.schema_name,
+        )
+        replacements = []
+        for record in records:
+            metadata = {**record["metadata"], "document_type": record["document_type"]}
+            replacements.append(
+                {
+                    "langchain_id": uuid.uuid4(),
+                    _CONTENT_COLUMN: metadata["content"],
+                    "embedding": metadata.pop("embedding"),
+                    _DATABASE_METADATA_COLUMN: metadata.pop(_DATABASE_METADATA_COLUMN),
+                    _LABEL_METADATA_COLUMN: metadata.pop(_LABEL_METADATA_COLUMN),
+                    "langchain_metadata": metadata,
+                }
+            )
+
+        metadata_column = vectors.c.langchain_metadata
+        label_column = vectors.c[_LABEL_METADATA_COLUMN]
+        scope = vectors.delete()
+        if database_name is not None:
+            scope = scope.where(
+                vectors.c[_DATABASE_METADATA_COLUMN] == database_name,
+                label_column.in_(["Term", "ColumnAttribute"]),
+            )
+        if attribute_table_id is not None:
+            table_id = metadata_column["table_id"].as_string()
+            scope = scope.where(
+                or_(
+                    label_column != "ColumnAttribute",
+                    table_id.is_(None),
+                    table_id == attribute_table_id,
+                )
+            )
+        node_ids = list(
+            dict.fromkeys(r["langchain_metadata"]["id"] for r in replacements)
+        )
+        for start in range(0, len(node_ids), 500):
+            transaction.query_write(
+                scope.where(
+                    metadata_column["id"].as_string().in_(node_ids[start : start + 500])
+                )
+            )
+        for start in range(0, len(replacements), 500):
+            transaction.query_write(
+                vectors.insert().values(replacements[start : start + 500])
+            )
 
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.

@@ -1354,6 +1354,16 @@ def fetch_terms_and_attributes_for_table(
     return [dict(r) for r in terms], [dict(r) for r in attrs]
 
 
+def lock_term_embedding_inputs(term_id: str) -> dict[str, Any] | None:
+    """Read the current inputs while blocking Term edits in the caller's transaction."""
+    rows = store().query_write(
+        select(s.term.c.name, s.term.c.description, s.term.c.synonyms)
+        .where(s.term.c.id == term_id)
+        .with_for_update()
+    )
+    return rows[0] if rows else None
+
+
 def fetch_term_and_column_attributes_for_embedding(
     term_id: str,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
