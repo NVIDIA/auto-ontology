@@ -1075,6 +1075,7 @@ export const ExplorationView = () => {
 						databaseName: schemaEntity.databaseName,
 						schemaId: schemaEntity.schemaId,
 						schemaName: schemaEntity.name,
+						tagIds: (table.tags ?? []).map((tag) => tag.id),
 					});
 				});
 			}
@@ -2236,19 +2237,21 @@ export const ExplorationView = () => {
 		[dataGraph.nodes],
 	);
 	// Data layer: the objects carrying every Tag chosen in Settings, from the tag ids each
-	// table arrives with; null while none is set.
+	// table arrives with, plus the tables a schema expansion added (which can lie beyond the
+	// base graph's cap); null while none is set.
 	const matchingDataIds = useMemo(() => {
 		if (layer !== ExplorationLayer.Data || selectedTagIds.length === 0) return null;
-		return new Set(
-			graph.nodes
-				.filter(
-					(node) =>
-						node.layer === ExplorationLayer.Data &&
-						selectedTagIds.every((tagId) => node.tagIds?.includes(tagId)),
-				)
-				.map((node) => node.id),
-		);
-	}, [layer, selectedTagIds, graph.nodes]);
+		const hasEveryTag = (tagIds: string[] | undefined) =>
+			selectedTagIds.every((tagId) => tagIds?.includes(tagId));
+		const ids = new Set<string>();
+		graph.nodes.forEach((node) => {
+			if (node.layer === ExplorationLayer.Data && hasEveryTag(node.tagIds)) ids.add(node.id);
+		});
+		expandedNodesById.forEach((entity) => {
+			if (entity.kind === 'table' && hasEveryTag(entity.tagIds)) ids.add(entity.id);
+		});
+		return ids;
+	}, [layer, selectedTagIds, graph.nodes, expandedNodesById]);
 	// Kinds currently on the canvas (base nodes plus expansions), for the legend.
 	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
 	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);

@@ -416,6 +416,8 @@ export type ExpansionEntity = {
 	kind: ExpansionEntityKind;
 	name: string;
 	description: string | null;
+	/** Ids of a table's tags, when the expansion that added it knows them (for the Tags filter). */
+	tagIds?: string[];
 	/** Deep link to the entity's full page (Data catalog or Terms). */
 	viewHref: string;
 	/**
