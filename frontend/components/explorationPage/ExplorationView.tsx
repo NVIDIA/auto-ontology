@@ -255,7 +255,7 @@ const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'schema', icon: IconName.Schema, label: 'Schema' },
 	{ kind: 'column', icon: IconName.Column, label: 'Column' },
 	{ kind: 'sql', icon: IconName.CodeBracket, label: 'SQL' },
-	{ kind: 'customAnalysis', icon: IconName.SystemAnalysis, label: 'Custom Analysis' },
+	{ kind: 'customAnalysis', icon: IconName.Analyses, label: 'Custom Analysis' },
 ];
 
 // Sigma.js touches WebGL globals at module scope, so it can only be
