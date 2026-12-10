@@ -263,6 +263,7 @@
   "semantic_reconciliation": {
     "complete_semantic_refreshes": "(jobs: list[dict[str, typing.Any]]) -> None",
     "enqueue_semantic_refreshes": "(database_name: str, changes: list[dict[str, typing.Any]]) -> None",
+    "pending_declared_fk_sources": "(reconciled_table_ids: frozenset[str], deferred_target_ids: set[str]) -> set[str]",
     "pending_semantic_refreshes": "(database_name: str) -> list[dict[str, typing.Any]]",
     "prepare_semantic_refresh": "(job: dict[str, typing.Any]) -> list[str]",
     "retire_generated_sql": "(candidates: list[dict[str, typing.Any]]) -> list[str]",

@@ -24,6 +24,7 @@ from auto_ontology.dal.catalog_refreshes import (
 from auto_ontology.dal.model_interchange import fetch_semantic_inventory
 from auto_ontology.dal.semantic_reconciliation import (
     complete_semantic_refreshes,
+    pending_declared_fk_sources,
     pending_semantic_refreshes,
 )
 from auto_ontology.dal.session import write_transaction
@@ -84,9 +85,10 @@ def run_semantic_compilation(
     """Compile semantic taxonomy, embed all nodes into the VDB, then resolve FK edges.
 
     Returns the number of tables processed. Incomplete first-time semantic
-    vectors are reported and stay queued for retry. Other table failures raise
-    :class:`~auto_ontology.semantic.pipeline.TableCompilationError` after the
-    later stages have run.
+    vectors are reported and stay queued for retry, along with any sources
+    that need reconciliation to resolve a declared FK into them. Other table
+    failures raise :class:`~auto_ontology.semantic.pipeline.TableCompilationError`
+    after the later stages have run.
     """
     with (
         limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT),
@@ -110,13 +112,20 @@ def run_semantic_compilation(
                 if receipt is not None:
                     write_semantic_report(receipt, {"status": "cancelled"})
             elif receipt is not None or refreshes:
+                pending_table_ids = set(deferred_embeddings)
+                if pending_table_ids:
+                    pending_table_ids.update(
+                        pending_declared_fk_sources(
+                            _reconciled_table_ids(refreshes), pending_table_ids
+                        )
+                    )
                 with write_transaction():
-                    if receipt is not None and deferred_embeddings:
+                    if receipt is not None and pending_table_ids:
                         write_semantic_report(
                             receipt,
                             {
                                 "status": "pending",
-                                "table_ids": sorted(deferred_embeddings),
+                                "table_ids": sorted(pending_table_ids),
                                 "pending_embedding_tables": sorted(
                                     deferred_embeddings.values()
                                 ),
@@ -138,7 +147,7 @@ def run_semantic_compilation(
                         [
                             job
                             for job in refreshes
-                            if job["table_id"] not in deferred_embeddings
+                            if job["table_id"] not in pending_table_ids
                         ]
                     )
             return count
@@ -161,6 +170,16 @@ def run_semantic_compilation(
                         "Could not record reconciliation failure for %s", database_name
                     )
             raise
+
+
+def _reconciled_table_ids(
+    refreshes: list[dict[str, Any]] | None,
+) -> frozenset[str]:
+    return frozenset(
+        job["table_id"]
+        for job in refreshes or ()
+        if job["name"] is not None and job["previous_term_ids"]
+    )
 
 
 def _run_semantic_compilation(
@@ -262,11 +281,7 @@ def _run_semantic_compilation(
         # catalog drift, not for untouched tables or a first compilation.
         fk_count = resolve_semantic_fks(
             database_name,
-            reconciled_table_ids=frozenset(
-                job["table_id"]
-                for job in refreshes or ()
-                if job["name"] is not None and job["previous_term_ids"]
-            ),
+            reconciled_table_ids=_reconciled_table_ids(refreshes),
             excluded_table_ids=failed_table_ids,
             infer=not incomplete_fk_targets,
         )

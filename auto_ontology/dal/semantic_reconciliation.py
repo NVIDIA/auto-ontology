@@ -7,8 +7,8 @@
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, func, or_, select, tuple_
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import ColumnElement, any_, func, literal, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
@@ -238,6 +238,41 @@ def pending_semantic_refreshes(database_name: str) -> list[dict[str, Any]]:
         )
         .where(_work.c.database_name == database_name)
     )
+
+
+def pending_declared_fk_sources(
+    reconciled_table_ids: frozenset[str], deferred_target_ids: set[str]
+) -> set[str]:
+    """Sources that would lose declared FK eligibility if acknowledged now.
+
+    A plain attribute only blocks unlinked columns outside reconciliation.
+    Keep that exception available for an unresolved declared FK while its
+    target still has a retry; unbound source columns do not need it.
+    """
+    if not reconciled_table_ids or not deferred_target_ids:
+        return set()
+    target = _column.alias("deferred_target")
+    table_id_type = ARRAY(_column.c.table_id.type)
+    sources = any_(literal(sorted(reconciled_table_ids), table_id_type))
+    targets = any_(literal(sorted(deferred_target_ids), table_id_type))
+    statement = (
+        select(_column.c.table_id)
+        .select_from(
+            _physical_fk.join(
+                _column, _column.c.id == _physical_fk.c.source_column_id
+            ).join(target, target.c.id == _physical_fk.c.target_column_id)
+        )
+        .where(
+            _column.c.table_id == sources,
+            target.c.table_id == targets,
+            _column.c.id != target.c.id,
+            ~_column.c.is_not_useful,
+            select(1).where(_binding.c.column_id == _column.c.id).exists(),
+            ~select(1).where(_semantic_fk.c.column_id == _column.c.id).exists(),
+        )
+        .distinct()
+    )
+    return {row["table_id"] for row in store().query_read(statement)}
 
 
 def sole_private_term_name(table_id: str) -> str | None:

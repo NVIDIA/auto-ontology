@@ -13,6 +13,7 @@ import pandas as pd
 import psycopg
 import pytest
 from psycopg import sql
+from sqlalchemy import select
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.tests import catalog_inspector as catalog
@@ -22,6 +23,7 @@ from auto_ontology.dal.attributes import fetch_semantic_fk_ends
 from auto_ontology.dal.datasources import fetch_all_tables_without_term
 from auto_ontology.dal.semantic_reconciliation import pending_semantic_refreshes
 from auto_ontology.dal.session import store
+from auto_ontology.dal.tags import TARGET_COLUMN_ATTRIBUTE, attach_tag, create_tag
 from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.semantic import compile as compiler
@@ -226,6 +228,166 @@ def test_new_table_retries_after_term_persistence(
         catalog.wipe(database)
         for table in (s.catalog_refresh, s.semantic_table_refresh):
             store().query_write(table.delete().where(table.c.database_name == database))
+        store().query_write(
+            s.column_attribute.delete().where(
+                s.column_attribute.c.term_name.startswith(prefix)
+            )
+        )
+        store().query_write(s.term.delete().where(s.term.c.name.startswith(prefix)))
+        source.close()
+        vdb.close()
+        with psycopg.connect(dsn) as connection:
+            connection.execute(
+                sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(prefix))
+            )
+
+
+def test_retained_attributes_keep_unresolved_declared_fks_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    prefix = f"retryfk_{uuid4().hex[:10]}"
+    path = tmp_path / f"{prefix}.sqlite"
+    with sqlite3.connect(path) as connection:
+        for name in ("waiting_source", "ready_source"):
+            connection.execute(
+                f"CREATE TABLE {name} (id INTEGER PRIMARY KEY, ref INTEGER)"
+            )
+    source = SQLiteDatabase(str(path))
+    database = source.database_name
+    dsn = get_postgres_connection_string()
+    vdb = PostgresVDB(connection_string=dsn, collection_name=prefix, vector_size=3)
+    tag = create_tag(name=prefix)
+    retrying_target = False
+    visits: list[str] = []
+
+    def extract(
+        table: dict, _ctx: dict, specs: list[ColumnAttributeSpec], **_kwargs: object
+    ) -> TableTermsResult:
+        visits.append(table["name"])
+        return TableTermsResult(
+            terms=[
+                TermProposal(
+                    name=f"{prefix} {table['name']}",
+                    description="One row",
+                    attributes=[
+                        TermAttributeAssignment(
+                            source_column=spec.source_column, display_name=spec.name
+                        )
+                        for spec in specs
+                        if spec.source_column != "late_key" or retrying_target
+                    ],
+                )
+            ]
+        )
+
+    def embed_rows(rows: list[dict], _params: EmbedParams) -> pd.DataFrame:
+        if (
+            rows[0]["metadata"]["name"] == f"{prefix} new_target"
+            and not retrying_target
+        ):
+            rows = rows[:1]  # The Term exists, but its first vector set is incomplete.
+        return pd.DataFrame(
+            [
+                {**row, "metadata": {**row["metadata"], "embedding": [1.0, 0.0, 0.0]}}
+                for row in rows
+            ]
+        )
+
+    def declared_edges() -> dict[str, str]:
+        return {
+            row["source_table_name"]: row["target_column_name"]
+            for row in fetch_semantic_fk_ends(database)
+        }
+
+    monkeypatch.setattr(visit_enter, "extract_term", extract)
+    monkeypatch.setattr(
+        visit_enter, "suggest_potential_foreign_keys", lambda *_: PotentialFkResult()
+    )
+    monkeypatch.setattr(visit_enter, "get_connectors", lambda: [source])
+    monkeypatch.setattr(extension_tables, "_llm_pick_parent", lambda *_: None)
+    monkeypatch.setattr(embed, "batch_embed", embed_rows)
+    monkeypatch.setattr(
+        compiler,
+        "build_semantic_embedder",
+        lambda db: embed.SemanticEmbedder(db, EmbedParams(None, None, None), vdb),
+    )
+    for module in (compiler, pipeline):
+        monkeypatch.setattr(module, "is_flag_enabled", lambda _flag: False)
+        monkeypatch.setattr(module, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _flag: False)
+
+    try:
+        ingest_catalog(source)
+        original = {
+            job["name"]: job["id"] for job in pending_semantic_refreshes(database)
+        }
+        assert compiler.run_semantic_compilation(database) == 2
+        tagged = set()
+        for table_id in original.values():
+            _, attrs = fetch_terms_and_attributes_for_table(table_id)
+            attr = next(row for row in attrs if row["source_column"] == "ref")
+            assert attach_tag(
+                tag_id=tag["id"],
+                kind=TARGET_COLUMN_ATTRIBUTE,
+                item_id=attr["id"],
+                tagged_by="reviewer",
+            )
+            tagged.add(attr["id"])
+
+        with sqlite3.connect(path) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE new_target (id INTEGER PRIMARY KEY, late_key INTEGER UNIQUE);
+                DROP TABLE waiting_source;
+                CREATE TABLE waiting_source (
+                    id INTEGER PRIMARY KEY, ref INTEGER REFERENCES new_target(late_key)
+                );
+                DROP TABLE ready_source;
+                CREATE TABLE ready_source (
+                    id INTEGER PRIMARY KEY, ref INTEGER REFERENCES new_target(id)
+                );
+                """
+            )
+        ingest_catalog(source)
+        jobs = {job["name"]: job for job in pending_semantic_refreshes(database)}
+        for name, table_id in original.items():
+            assert jobs[name]["id"] == table_id and jobs[name]["previous_term_ids"]
+        assert compiler.run_semantic_compilation(database) == 3
+        assert declared_edges() == {"ready_source": "id"}
+        assert {job["name"] for job in pending_semantic_refreshes(database)} == {
+            "new_target",
+            "waiting_source",
+        }
+        [receipt] = catalog_refreshes.list_refreshes(database, 1)
+        assert receipt["report"]["semantic_reconciliation"] == {
+            "status": "pending",
+            "table_ids": sorted([jobs["new_target"]["id"], original["waiting_source"]]),
+            "pending_embedding_tables": ["main.new_target"],
+        }
+
+        visits.clear()
+        retrying_target = True
+        assert compiler.run_semantic_compilation(database) == 2
+        assert sorted(visits) == ["new_target", "waiting_source"]
+        assert declared_edges() == {"ready_source": "id", "waiting_source": "late_key"}
+        assert not pending_semantic_refreshes(database)
+        [completed] = catalog_refreshes.list_refreshes(database, 1)
+        assert completed["report"]["semantic_reconciliation"]["status"] == "completed"
+        assert {
+            row["column_attribute_id"]
+            for row in store().query_read(
+                select(s.tag_target.c.column_attribute_id).where(
+                    s.tag_target.c.tag_id == tag["id"]
+                )
+            )
+        } == tagged
+    finally:
+        catalog.wipe(database)
+        for table in (s.catalog_refresh, s.semantic_table_refresh):
+            store().query_write(table.delete().where(table.c.database_name == database))
+        store().query_write(s.tag.delete().where(s.tag.c.id == tag["id"]))
         store().query_write(
             s.column_attribute.delete().where(
                 s.column_attribute.c.term_name.startswith(prefix)
