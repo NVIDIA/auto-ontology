@@ -15,6 +15,7 @@ import type { ExplorationNode } from '@/types/exploration';
 import type { TableColumn } from '@/types/table';
 import { Icon, IconName } from '@/common/icons';
 import { Button } from '@/common/Button';
+import { Text } from '@/common/Text';
 import { Hint } from '@/common/Hint';
 import { Size, ButtonTheme } from '@/enums/button';
 import { SkeletonTable } from '@/common/Skeleton';
@@ -119,49 +120,37 @@ export const RelationshipsModal = ({
 		{
 			key: 'name',
 			header: 'Name',
-			cell: (row) => row.name,
-			title: (row) => row.name,
-			truncate: true,
+			cell: (row) => {
+				const href = nodeHref(row);
+				return (
+					<div className="flex items-center justify-between gap-2">
+						<Text text={row.name} fill />
+						{href == null ? (
+							<Hint text={`${row.name} has no catalog location to open`}>
+								<span className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-disabled">
+									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+								</span>
+							</Hint>
+						) : (
+							<Hint text={`Open ${row.name}`}>
+								<NextLink
+									href={href}
+									className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+									aria-label={`Open ${row.name}`}
+								>
+									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+								</NextLink>
+							</Hint>
+						)}
+					</div>
+				);
+			},
 		},
 		{
 			key: 'relationships',
 			header: 'Relationships',
 			width: 'w-32',
 			cell: (row) => row.relationshipCount,
-		},
-		{
-			key: 'link',
-			header: '',
-			width: 'w-14',
-			headerClassName: 'px-0!',
-			className: 'px-0! text-center',
-			cell: (row) => {
-				const href = nodeHref(row);
-				if (href == null) {
-					return (
-						<div className="flex justify-center">
-							<Hint text={`${row.name} has no catalog location to open`}>
-								<span className="flex h-6 w-6 items-center justify-center rounded text-disabled">
-									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-								</span>
-							</Hint>
-						</div>
-					);
-				}
-				return (
-					<div className="flex justify-center">
-						<Hint text={`Open ${row.name}`}>
-							<NextLink
-								href={href}
-								className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
-								aria-label={`Open ${row.name}`}
-							>
-								<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-							</NextLink>
-						</Hint>
-					</div>
-				);
-			},
 		},
 		{
 			key: 'focus',
