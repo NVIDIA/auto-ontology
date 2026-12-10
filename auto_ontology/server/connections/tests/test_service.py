@@ -231,11 +231,6 @@ def test_test_connection_reuses_a_password_at_the_same_effective_destination() -
 @pytest.mark.parametrize(
     ("stored", "submitted"),
     [
-        (
-            _mssql_connection(),
-            _mssql_connection(host="other.example.test", password=""),
-        ),
-        (_mssql_connection(), _mssql_connection(port="11433", password="")),
         (_databricks_connection(), _mssql_connection(password="")),
         (
             _databricks_connection(),
@@ -246,7 +241,7 @@ def test_test_connection_reuses_a_password_at_the_same_effective_destination() -
             _mssql_connection(type="trino", http_scheme="http", password=""),
         ),
     ],
-    ids=["host", "port", "engine", "warehouse-path", "http-transport"],
+    ids=["engine", "warehouse-path", "http-transport"],
 )
 def test_test_connection_requires_credentials_for_a_different_destination(
     stored: dict[str, object], submitted: dict[str, object]
@@ -268,21 +263,25 @@ def test_test_connection_requires_credentials_for_a_different_destination(
     create_connector.assert_not_called()
 
 
-def test_test_connection_uses_fresh_credentials_at_a_different_destination() -> None:
+@pytest.mark.parametrize(
+    "destination",
+    [{"host": "other.example.test"}, {"port": "11433"}],
+    ids=["host", "port"],
+)
+def test_test_connection_rejects_a_sql_server_endpoint_change(
+    destination: dict[str, str],
+) -> None:
     with (
         patch.object(service, "_stored_connection", return_value=_mssql_connection()),
-        patch.object(
-            service, "create_connector", return_value=_StubConnector([])
-        ) as create_connector,
+        patch.object(service, "create_connector") as create_connector,
+        pytest.raises(ValueError, match="SQL Server connection's host or port"),
     ):
         service.test_connection(
-            _mssql_connection(host="other.example.test", password="fresh-password"),
+            _mssql_connection(password="fresh-password", **destination),
             replacing="main",
         )
 
-    url = urlsplit(create_connector.call_args.args[0])
-    assert url.hostname == "other.example.test"
-    assert url.password == "fresh-password"
+    create_connector.assert_not_called()
 
 
 def test_test_connection_accepts_a_fresh_snowflake_key_without_a_password() -> None:
@@ -317,20 +316,61 @@ def test_test_connection_rejects_renaming_the_database_it_replaces() -> None:
             raise AssertionError("expected a ValueError for the renamed database")
 
 
-def test_update_sql_server_requires_password_for_new_destination() -> None:
+@pytest.mark.parametrize(
+    ("connection_type", "destination", "password"),
+    [
+        ("mssql", {"host": "other.example.test"}, "fresh-password"),
+        ("sqlserver", {"port": "11433"}, "fresh-password"),
+        ("mssql", {"host": "other.example.test"}, ""),
+    ],
+    ids=["host", "port-alias", "blank-password"],
+)
+def test_update_sql_server_rejects_an_endpoint_change_before_writing(
+    connection_type: str, destination: dict[str, str], password: str
+) -> None:
     with (
-        patch.object(service, "_stored_connection", return_value=_mssql_connection()),
+        patch.object(
+            service,
+            "_stored_connection",
+            return_value=_mssql_connection(type=connection_type),
+        ),
         patch.object(service, "write_secret") as write_secret,
         patch.object(service, "insert_connection") as insert_connection,
-        pytest.raises(ValueError, match="Re-enter the password"),
+        patch.object(service, "_refresh_connection_caches") as refresh_caches,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        pytest.raises(ValueError, match="SQL Server connection's host or port"),
     ):
         service.update_connection(
             database_name="main",
-            connection=_mssql_connection(host="other.example.test", password=""),
+            connection=_mssql_connection(
+                type=connection_type, password=password, **destination
+            ),
         )
 
     write_secret.assert_not_called()
     insert_connection.assert_not_called()
+    refresh_caches.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+def test_update_sql_server_rotates_password_at_the_same_effective_endpoint() -> None:
+    stored = _mssql_connection(host="SQL.example.test", port="01433")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches") as refresh_caches,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="fresh-password", port=""),
+        )
+
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["password"] == "fresh-password"
+    refresh_caches.assert_called_once_with()
+    trigger_ingest.assert_not_called()
 
 
 def test_update_snowflake_keypair_does_not_restore_stored_password() -> None:

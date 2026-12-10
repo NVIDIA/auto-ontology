@@ -7220,7 +7220,7 @@
     },
     "/api/connections/test": {
       "post": {
-        "description": "Validate a connection and return its schemas (for the schema picker).\n\nSet ``replacing`` to the ``database_name`` of the connection an edit is\nabout to overwrite. Blank credentials reuse stored credentials only when\nthe connector and destination match the saved connection. Without\n``replacing``, the test rejects an existing database name.",
+        "description": "Validate a connection and return its schemas (for the schema picker).\n\nSet ``replacing`` to the ``database_name`` of the connection an edit is\nabout to overwrite. SQL Server edits must keep the saved host and port.\nBlank credentials reuse stored credentials only when the connector and\ndestination match the saved connection. Without ``replacing``, the test\nrejects an existing database name.",
         "operationId": "test_connection_api_connections_test_post",
         "requestBody": {
           "content": {
@@ -7305,7 +7305,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Credentials left blank keep their stored\nvalue. Changing the destination of a SQL Server connection requires\nsubmitting its password again. Re-ingest is triggered only when the\n``schemas`` allowlist changed.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Changing the host or port of a SQL Server\nconnection also returns 422. Blank credentials can reuse stored values.\nChanges to the ingestion scope trigger re-ingestion.\n\n404 when no connection carries that ``database_name``.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {

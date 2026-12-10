@@ -64,6 +64,12 @@ separately. URL-based `CONNECTION_STRINGS` should percent-encode reserved
 characters in credentials and database names. The connector requests read-only
 intent, requires TLS, and uses SQL Server's `tsql` dialect.
 
+An existing UI-managed SQL Server connection is bound to its saved host and
+port. You can rotate credentials and edit the ingestion scope in place. To
+reuse a database name at a different endpoint, remove the old connection and
+wait for the background cleanup to finish before creating the replacement.
+That cleanup removes the old catalog and its associated semantic data.
+
 Grant the SQL login read access only to the allowed objects in the configured
 database. SQL Server operations share a FreeTDS timeout lock. The connector
 uses a 30-second budget by default. It limits how long a request can wait for
