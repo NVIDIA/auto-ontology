@@ -1377,6 +1377,15 @@ export const GraphCanvas = ({
 				}
 				if (graphology.hasNode(node.id)) {
 					nodeRefCount.set(node.id, (nodeRefCount.get(node.id) ?? 0) + 1);
+					// A node first grafted without a schema (e.g. a column attribute
+					// from a column expansion) adopts the one a later expansion knows,
+					// so the Schemas filter hides it with that schema.
+					if (
+						node.schemaId != null &&
+						graphology.getNodeAttribute(node.id, 'schemaId') == null
+					) {
+						graphology.setNodeAttribute(node.id, 'schemaId', node.schemaId);
+					}
 					return;
 				}
 				nodeRefCount.set(node.id, 1);
