@@ -43,11 +43,10 @@ it removes the catalog and the user-authored semantic layer too.) Every writer o
 :func:`~auto_ontology.utils.embedding.stamp_embed_model`, or it hides the next
 model change the same way.
 
-Ordinary nonempty syncs do not lock against each other. Their writes are upserts under a
-deterministic row id, so overlapping runs cannot duplicate a row, but one that read
-the catalog before the other added a node, then read the vectors after, takes
-the new node's vector for a removed one and deletes it. That is a narrow window
-and the next sync re-embeds the node; it is accepted rather than locked against.
+The catalog and vector diff are read under the source's refresh lock. The
+lock is released during remote embedding and reacquired for each chunk.
+If a newer (even unfinished) publication took over, the old sync discards
+its remaining work rather than restoring or replacing obsolete vectors.
 
 A changed row is replaced without a gap: the new row is written first (upsert),
 and only then are the older copies of that node deleted, so a crash between the
@@ -62,7 +61,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.catalog_refreshes import confirmed_empty_catalog, lock_refresh
+from auto_ontology.dal.catalog_refreshes import (
+    CatalogRefreshBusy,
+    catalog_publication_state,
+    confirmed_empty_catalog,
+    ensure_lock_held,
+    lock_refresh,
+)
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
 from auto_ontology.utils.embedding import (
     EmbedParams,
@@ -191,6 +196,14 @@ def _nothing_to_sync(reason: str, strict: bool) -> int:
     return 0
 
 
+def _defer_sync(database_name: str, reason: str, strict: bool, written: int) -> int:
+    message = f"Catalog embedding sync for {database_name} interrupted: {reason}"
+    if strict:
+        raise IncompleteSyncError(message, retryable=True)
+    logger.warning("%s; discarding remaining work", message)
+    return written
+
+
 def sync_catalog_embeddings(
     database_name: str,
     params: EmbedParams,
@@ -209,13 +222,12 @@ def sync_catalog_embeddings(
     caller that reports completion (the rebuild command): written rows alone say
     nothing about the ones that were not.
     """
-    tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
-    if tables_df.empty:
-        if not strict:
-            with lock_refresh(database_name):
-                # Read the receipt and recheck the catalog under the lock. An
-                # empty read by itself is not permission to delete vectors.
-                if confirmed_empty_catalog(database_name):
+    try:
+        with lock_refresh(database_name) as lock:
+            tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
+            if tables_df.empty:
+                # An empty read by itself is not permission to delete vectors.
+                if not strict and confirmed_empty_catalog(database_name):
                     vdb = get_data_vdb()
                     stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
                     if stored:
@@ -232,34 +244,50 @@ def sync_catalog_embeddings(
                             database_name,
                         )
                     return 0
-        return _nothing_to_sync(
-            f"No tables are stored for database {database_name}", strict
-        )
+                return _nothing_to_sync(
+                    f"No tables are stored for database {database_name}", strict
+                )
+            if columns_df.empty:
+                # This is a partial read, not a catalog. Acting on it would
+                # delete every stored Column row.
+                return _nothing_to_sync(
+                    f"Database {database_name} has {len(tables_df)} stored table(s) but "
+                    "no columns",
+                    strict,
+                )
 
-    if columns_df.empty:
-        # Every table has columns, so tables without any is a partial read, not
-        # a catalog. Acting on it would delete every stored Column row.
-        return _nothing_to_sync(
-            f"Database {database_name} has {len(tables_df)} stored table(s) but "
-            "no columns",
-            strict,
-        )
+            publication, pending = catalog_publication_state(database_name)
+            if pending:
+                return _defer_sync(
+                    database_name, "unfinished catalog refresh", strict, 0
+                )
+            # A lost session could otherwise pair an old catalog read with a
+            # new receipt. Check before trusting that pair beyond this lock.
+            ensure_lock_held(lock, database_name)
+            built = (
+                CatalogEmbeddingRowsOp(database_name=database_name)
+                .process((tables_df, columns_df))
+                .to_dict(orient="records")
+            )
+            # One row per node, even when multiple catalog rows build it.
+            wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
+            stamp_embed_model(wanted, params)
+            vdb = get_data_vdb()
+            stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+            if not force:
+                _warn_unstamped(database_name, stored)
+            diff = diff_rows(wanted, stored, params.model_name, force=force)
+            # Remove gone nodes before embedding so an endpoint failure cannot
+            # leave them searchable. Their diff is still protected here.
+            if diff.removed:
+                vdb.delete_by_ids(sorted(diff.removed))
+    except CatalogRefreshBusy as exc:
+        if not strict:
+            # In particular, an empty refresh must not report success if it
+            # never got the chance to clean up its old vectors.
+            raise
+        return _defer_sync(database_name, str(exc), strict, 0)
 
-    built = (
-        CatalogEmbeddingRowsOp(database_name=database_name)
-        .process((tables_df, columns_df))
-        .to_dict(orient="records")
-    )
-    # One row per node: a duplicate would be written twice and the copies would
-    # then read as an unclean row on every later run.
-    wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
-    stamp_embed_model(wanted, params)
-
-    vdb = get_data_vdb()
-    stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
-    if not force:
-        _warn_unstamped(database_name, stored)
-    diff = diff_rows(wanted, stored, params.model_name, force=force)
     logger.info(
         "Catalog embeddings for %s: %d new or changed, %d removed, %d unchanged",
         database_name,
@@ -268,26 +296,29 @@ def sync_catalog_embeddings(
         diff.unchanged,
     )
 
-    # Nodes that are gone need no replacement, so they are dropped up front: a
-    # run interrupted mid-embed would otherwise leave their vectors matching.
-    vdb.delete_by_ids(sorted(diff.removed))
-
     written = 0
     for chunk in batch_embed_chunks(diff.to_embed, params, label=database_name):
         records = to_vdb_records(chunk)
         if not records:
             continue
-        # Written before the old copies go, so there is no moment at which a
-        # replaced node has no row. Upsert makes the write idempotent and gives
-        # the new row the id that delete_superseded keeps.
-        written += vdb.run(records, upsert=True)
-        vdb.delete_superseded(
-            {
-                node_id: diff.replaced[node_id]
-                for node_id in (str(r["metadata"]["id"]) for r in records[0])
-                if node_id in diff.replaced
-            }
-        )
+        try:
+            with lock_refresh(database_name):
+                if catalog_publication_state(database_name) != (publication, False):
+                    return _defer_sync(
+                        database_name, "catalog changed", strict, written
+                    )
+                # Publish the replacement before deleting old copies. Both
+                # mutations are fenced by the source lock.
+                written += vdb.run(records, upsert=True)
+                vdb.delete_superseded(
+                    {
+                        node_id: diff.replaced[node_id]
+                        for node_id in (str(r["metadata"]["id"]) for r in records[0])
+                        if node_id in diff.replaced
+                    }
+                )
+        except CatalogRefreshBusy as exc:
+            return _defer_sync(database_name, str(exc), strict, written)
 
     if written < len(diff.to_embed):
         message = (

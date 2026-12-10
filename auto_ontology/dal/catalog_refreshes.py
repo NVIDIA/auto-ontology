@@ -55,6 +55,10 @@ _LOCK_KEEPALIVES = {
 }
 
 
+class CatalogRefreshBusy(RuntimeError):
+    """Another operation already holds the source's refresh lock."""
+
+
 @contextmanager
 def lock_refresh(database_name: str) -> Iterator[psycopg.Connection]:
     """Serialize a source's catalog extraction, publication, and reconciliation.
@@ -78,7 +82,9 @@ def lock_refresh(database_name: str) -> Iterator[psycopg.Connection]:
             (REFRESH_LOCK_NAMESPACE, database_name),
         ).fetchone()
         if not acquired or not acquired[0]:
-            raise RuntimeError(f"Catalog refresh already running for {database_name}")
+            raise CatalogRefreshBusy(
+                f"Catalog refresh already running for {database_name}"
+            )
         # Transactions already admitted by a dead coordinator may still commit.
         # Drain them before the replacement coordinator reads or writes anything.
         barrier = (WRITE_BARRIER_NAMESPACE, database_name)
@@ -477,6 +483,22 @@ def list_refreshes(database_name: str, limit: int) -> list[dict[str, Any]]:
         .limit(limit)
     )
     return [dict(row) for row in rows]
+
+
+def catalog_publication_state(database_name: str) -> tuple[int | None, bool]:
+    """Latest refresh ID and whether an unfinished publication can supersede it."""
+    latest = (
+        select(_refresh.c.id)
+        .where(_refresh.c.database_name == database_name)
+        .order_by(_refresh.c.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    pending = select(1).where(_checkpoint.c.database_name == database_name).exists()
+    [row] = store().query_read(
+        select(latest.label("refresh_id"), pending.label("pending"))
+    )
+    return row["refresh_id"], row["pending"]
 
 
 def confirmed_empty_catalog(database_name: str) -> bool:

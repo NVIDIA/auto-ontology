@@ -525,9 +525,13 @@ def test_a_confirmed_empty_source_removes_all_tables_and_records_the_refresh(
     assert not confirmed_empty_catalog(source_db)
 
 
-def test_empty_refresh_retires_catalog_vectors_only_for_its_source(
+def test_empty_refresh_retires_catalog_vectors_without_stale_sync_restoring_them(
     source_db: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from collections.abc import Iterator
+
+    import pandas as pd
+
     from auto_ontology.catalog.constants import Labels
     from auto_ontology.dal.catalog_refreshes import catalog_snapshot
     from auto_ontology.infra.postgres import get_postgres_connection_string
@@ -572,17 +576,52 @@ def test_empty_refresh_retires_catalog_vectors_only_for_its_source(
             )
             == 3
         )
-        _mutate(source_db, "DROP TABLE shop.orders", "DROP TABLE shop.customer")
-        _ingest(source_db)
+        requested, resume = Event(), Event()
 
-        assert (
-            catalog_embed_sync.sync_catalog_embeddings(
-                source_db, EmbedParams("fixture", "unused")
+        def delayed_embeddings(
+            rows: list[dict], _params: EmbedParams, *, label: str
+        ) -> Iterator[pd.DataFrame]:
+            assert rows and label == source_db
+            requested.set()
+            assert resume.wait(10), "the newer catalog never finished"
+            yield pd.DataFrame(
+                [
+                    {**row, "metadata": {**row["metadata"], "embedding": [1, 0, 0]}}
+                    for row in rows
+                ]
             )
-            == 0
+
+        monkeypatch.setattr(
+            catalog_embed_sync, "batch_embed_chunks", delayed_embeddings
         )
+        params = EmbedParams("fixture", "unused")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old_sync = pool.submit(
+                catalog_embed_sync.sync_catalog_embeddings, source_db, params
+            )
+            try:
+                assert requested.wait(5), "the old sync did not reach embedding"
+                _mutate(source_db, "DROP TABLE shop.orders", "DROP TABLE shop.customer")
+                _ingest(source_db)
+                assert (
+                    catalog_embed_sync.sync_catalog_embeddings(source_db, params) == 0
+                )
+                assert vdb.fetch_rows_for_diff(source_db, labels) == {}
+            finally:
+                resume.set()
+            old_writes = old_sync.result(timeout=10)
+
         assert vdb.fetch_rows_for_diff(source_db, labels) == {}
+        assert old_writes == 0
         assert set(vdb.fetch_rows_for_diff(control, labels)) == {control_id}
+
+        _mutate(source_db, "CREATE TABLE shop.replacement (id integer)")
+        _ingest(source_db)
+        replacement = catalog_snapshot(source_db)
+        assert catalog_embed_sync.sync_catalog_embeddings(source_db, params) == 2
+        assert set(vdb.fetch_rows_for_diff(source_db, labels)) == {
+            row["id"] for kind in ("tables", "columns") for row in replacement[kind]
+        }
     finally:
         vdb.close()
         with psycopg.connect(dsn) as pg:
