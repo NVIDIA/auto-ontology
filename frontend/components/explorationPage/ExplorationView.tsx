@@ -2323,7 +2323,7 @@ export const ExplorationView = () => {
 					style={{ left: hoveredEdgePosition.x, top: hoveredEdgePosition.y }}
 					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
 				>
-					{layer === ExplorationLayer.Semantic ? 'View Relationship' : 'View Connection'}
+					View Connection
 				</div>
 			)}
 

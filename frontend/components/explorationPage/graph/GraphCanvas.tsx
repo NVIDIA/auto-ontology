@@ -1611,14 +1611,18 @@ export const GraphCanvas = ({
 		const handleEnterEdge = ({ edge, event }: { edge: string; event: MouseCoords }) => {
 			hoveredEdgeIdRef.current = edge;
 			syncCanvasCursor();
-			if (graphology.getEdgeAttribute(edge, 'kind') !== 'structural') {
+			// Only Data-layer connections get a tooltip; a Term-Term line just takes the hover colour.
+			if (graphology.getEdgeAttribute(edge, 'kind') === 'connection') {
 				onHoverEdge({ id: edge, x: event.x + 12, y: event.y + 16 });
 			}
+			// Repaint now: once the layout has settled nothing else would apply the hover colour.
+			renderer.refresh();
 		};
 		const handleLeaveEdge = () => {
 			hoveredEdgeIdRef.current = null;
 			onHoverEdge(null);
 			syncCanvasCursor();
+			renderer.refresh();
 		};
 		const handleCameraUpdated = () => {
 			onHoverNode(null);
