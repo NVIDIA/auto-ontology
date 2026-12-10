@@ -13,6 +13,7 @@ Writes are converted to COPY rows; reads still go through
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -26,8 +27,8 @@ import psycopg
 from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
-
-from auto_ontology.dal.session import get_engine
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +219,37 @@ def _to_async_url(url: str) -> str:
     return url
 
 
+def _to_sync_url(url: str) -> str:
+    """Convert a libpq-style URL to a sync SQLAlchemy psycopg URL."""
+    if "+psycopg" in url:
+        return url
+    if "+asyncpg" in url:
+        return url.replace("+asyncpg", "+psycopg", 1)
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg://", 1)
+    return url
+
+
+@functools.cache
+def _write_engine_for_url(sync_url: str) -> Engine:
+    """A process-wide bounded COPY pool for one normalized database URL."""
+    return create_engine(
+        sync_url,
+        pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", "2")),
+        max_overflow=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", "0")),
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        connect_args={"connect_timeout": 3},
+    )
+
+
+def _write_engine_for(connection_string: str) -> Engine:
+    """The cached write engine for *connection_string*'s target database."""
+    return _write_engine_for_url(_to_sync_url(connection_string))
+
+
 def _instrument_engine(engine: PGEngine) -> None:
     """Time every SQL statement this engine executes.
 
@@ -297,10 +329,10 @@ class PostgresVDB:
     underlying table so it can be used as a filter for bulk deletes and
     similarity searches.
 
-    COPY writes borrow a transaction from the process-wide SQLAlchemy pool and
-    use its psycopg driver connection. They do not open a private database
-    connection per write, and the pooled connection is returned when the
-    transaction exits.
+    COPY writes borrow a transaction from a process-wide SQLAlchemy pool
+    dedicated to this store's connection string and use its psycopg driver
+    connection. They do not open a private database connection per write, and
+    the pooled connection is returned when the transaction exits.
     """
 
     # Tells upstream ``search_semantic_index`` to build per-query metadata
@@ -570,7 +602,7 @@ class PostgresVDB:
     def _direct_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
         """COPY rows straight into the target table."""
         target = sql.Identifier(self.schema_name, self.collection_name)
-        with get_engine().begin() as conn:
+        with _write_engine_for(self.connection_string).begin() as conn:
             driver_connection = conn.connection.driver_connection
             with driver_connection.cursor() as cur:
                 _copy_rows(cur, target, rows, batch_size)
@@ -579,7 +611,7 @@ class PostgresVDB:
         """COPY rows to a temporary table, then upsert them into the target."""
         target = sql.Identifier(self.schema_name, self.collection_name)
         stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
-        with get_engine().begin() as conn:
+        with _write_engine_for(self.connection_string).begin() as conn:
             driver_connection = conn.connection.driver_connection
             with driver_connection.cursor() as cur:
                 cur.execute(_CREATE_STAGE_SQL.format(stage, target))

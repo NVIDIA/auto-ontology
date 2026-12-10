@@ -272,12 +272,12 @@ def test_copy_column_names_include_promoted_metadata_columns() -> None:
 
 
 @pytest.mark.parametrize("upsert", [False, True])
-def test_write_path_uses_shared_sqlalchemy_engine(
+def test_write_path_uses_dedicated_sqlalchemy_engine(
     monkeypatch: pytest.MonkeyPatch,
     upsert: bool,
 ) -> None:
     engine = _FakeEngine()
-    monkeypatch.setattr(postgres, "get_engine", lambda: engine)
+    monkeypatch.setattr(postgres, "_write_engine_for", lambda connection_string: engine)
     monkeypatch.setattr(postgres.psycopg, "connect", _unexpected)
 
     vdb = PostgresVDB(connection_string="postgresql://unused")
@@ -293,3 +293,32 @@ def test_write_path_uses_shared_sqlalchemy_engine(
             "CREATE TEMP TABLE" in sql for sql in engine.driver.recording.statements
         )
         assert any("INSERT INTO" in sql for sql in engine.driver.recording.statements)
+
+
+def test_write_engine_is_cached_per_normalized_connection_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    postgres._write_engine_for_url.cache_clear()
+    created: list[tuple[str, dict[str, Any]]] = []
+
+    def create(url: str, **kwargs: Any) -> _FakeEngine:
+        created.append((url, kwargs))
+        return _FakeEngine()
+
+    monkeypatch.setattr(postgres, "create_engine", create)
+    try:
+        first = postgres._write_engine_for("postgresql://db-a/ontology")
+        same = postgres._write_engine_for("postgresql+psycopg://db-a/ontology")
+        other = postgres._write_engine_for("postgresql://db-b/ontology")
+
+        assert first is same
+        assert first is not other
+        assert [url for url, _ in created] == [
+            "postgresql+psycopg://db-a/ontology",
+            "postgresql+psycopg://db-b/ontology",
+        ]
+        assert created[0][1]["pool_size"] == 2
+        assert created[0][1]["max_overflow"] == 0
+        assert created[0][1]["connect_args"] == {"connect_timeout": 3}
+    finally:
+        postgres._write_engine_for_url.cache_clear()
