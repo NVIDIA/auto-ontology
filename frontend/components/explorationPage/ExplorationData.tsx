@@ -6,14 +6,11 @@
 
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
-import { Icon, IconName } from '@/common/icons';
+import { IconName } from '@/common/icons';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { getTableType } from '@/components/dataPage/get-table-type';
+import { NodeInfoCard } from './NodeInfoCard';
 import { ExplorationLayer } from '@/enums/exploration';
-import { DetailLinkButton } from '@/common/DetailLinkButton';
-import { PropertyRow } from '@/common/PropertyRow';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
 import type {
 	DataExplorationGraph,
 	ExplorationDataNode,
@@ -88,82 +85,48 @@ export const ActiveDataCard = ({
 	onShowQueries,
 	onShowTerms,
 }: ActiveDataCardProps) => (
-	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-divider bg-surface-default shadow-xl">
-		<header className="flex shrink-0 items-center justify-between border-b border-divider px-4 py-2.5">
-			<p className="text-xs font-semibold text-body">Showing info on this Data Object</p>
-			<Button
-				theme={ButtonTheme.IconNeutral}
-				size={Size.SMALL}
-				iconOnly
-				type="button"
-				onClick={onClose}
-				aria-label="Close data object details"
-			>
-				<Icon name={IconName.Close} className="h-6 w-6" />
+	<NodeInfoCard
+		heading="Data Object"
+		icon={catalogNodeInfo[node.nodeType].icon}
+		name={node.name}
+		subtitle={`${node.databaseName} • ${node.schemaName}`}
+		description={node.description}
+		id={node.id}
+		stats={[
+			{
+				icon: IconName.Connection,
+				label: 'Related Tables',
+				value: node.relationshipCount,
+				onOpen: onShowRelationships,
+			},
+			{
+				icon: IconName.Column,
+				label: 'Columns',
+				value: node.columnsCount,
+				onOpen: onShowColumns,
+			},
+			{
+				icon: IconName.SystemQuery,
+				label: 'SQL Queries',
+				value: node.sqlCount,
+				onOpen: onShowQueries,
+			},
+			{
+				icon: IconName.Terms,
+				label: 'Terms',
+				value: node.termsCount,
+				onOpen: onShowTerms,
+			},
+		]}
+		tags={node.zones
+			.filter((zone) => zone.enabled)
+			.map((zone) => ({ key: zone.id, label: zone.name }))}
+		actions={
+			<Button theme={ButtonTheme.Primary} size={Size.SMALL} type="button" onClick={onView}>
+				View in Data
 			</Button>
-		</header>
-		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-			<div className="flex items-start gap-2">
-				<Icon
-					name={catalogNodeInfo[node.nodeType].icon}
-					className="mt-0.5 h-6 w-6 shrink-0 text-obj-table"
-				/>
-				<div className="min-w-0 flex-1 space-y-1">
-					<Text as="h2" text={node.name} variant={TextVariant.Heading} />
-					<Text as="p" variant={TextVariant.Caption}>
-						{node.databaseName} • {node.schemaName}
-					</Text>
-				</div>
-			</div>
-			<div className="self-start">
-				<Button
-					theme={ButtonTheme.Primary}
-					size={Size.SMALL}
-					type="button"
-					onClick={onView}
-				>
-					View in Data
-				</Button>
-			</div>
-			<div className="flex flex-col gap-2">
-				<PropertyRow label="Name" value={node.name} />
-				<PropertyRow label="Description" value={node.description ?? ''} />
-				<PropertyRow label="ID" value={node.id} monospace />
-			</div>
-			<div className="grid grid-cols-2 gap-2">
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
-					Columns: {node.columnsCount}
-					<DetailLinkButton
-						count={node.columnsCount}
-						onClick={onShowColumns}
-						label="View Columns"
-					/>
-				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
-					SQL Queries: {node.sqlCount}
-					<DetailLinkButton
-						count={node.sqlCount}
-						onClick={onShowQueries}
-						label="View SQL queries"
-					/>
-				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
-					Terms: {node.termsCount}
-					<DetailLinkButton
-						count={node.termsCount}
-						onClick={onShowTerms}
-						label="View Terms"
-					/>
-				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
-					Related Tables: {node.relationshipCount}
-					<DetailLinkButton
-						count={node.relationshipCount}
-						onClick={onShowRelationships}
-						label="View Related Tables"
-					/>
-				</span>
-			</div>
-		</div>
-	</section>
+		}
+		onClose={onClose}
+		closeLabel="Close data object details"
+	/>
 );

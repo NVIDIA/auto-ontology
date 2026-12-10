@@ -4,7 +4,15 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type CSSProperties,
+	type RefObject,
+} from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 
@@ -12,15 +20,12 @@ import { datasources } from '@/api/datasources';
 import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
-import { SelectButton } from '@/common/Button';
 import { useMinimumDuration } from '@/hooks/useMinimumDuration';
 import { EmptyState } from '@/common/EmptyState';
-import { SelectButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { InputsSearch } from '@/common/InputsSearch';
-import { Text } from '@/common/Text';
 import {
 	ColumnAttributesModal,
 	DataDetailsModal,
@@ -44,11 +49,19 @@ import type {
 	HighlightedPath,
 	HoveredNode,
 } from './graph/GraphCanvas';
-import { NODE_TYPE_ACCENT_COLOR } from './graph/nodeTypeColors';
+import {
+	dataNodeKind,
+	isSquareKind,
+	NODE_TYPE_ACCENT_COLOR,
+	NODE_TYPE_ACCENT_COLOR_DARK,
+	NODE_TYPE_TAG_TEXT_COLOR,
+	NODE_TYPE_TAG_TEXT_COLOR_DARK,
+} from './graph/nodeTypeColors';
 import type { NodeType } from './graph/nodeTypeColors';
 import { ViewToggle } from './graph/ViewToggle';
 import { ZoomControls } from './graph/ZoomControls';
 import { DatabaseFilter } from './DatabaseFilter';
+import { ExplorationSettings, type SettingsSchema } from './ExplorationSettings';
 import { ActiveExpansionCard } from './ActiveExpansionCard';
 import { HoverNodeCard } from './HoverNodeCard';
 import { ActiveDataCard, buildDataGraph } from './ExplorationData';
@@ -162,24 +175,58 @@ const LegendItem = ({
 	icon,
 	label,
 	count,
+	hidden = false,
+	onToggle,
 }: {
 	kind: NodeType;
 	icon: IconName;
 	label: string;
 	count?: number;
+	/** Switched off by the legend filter: drawn grey, and its nodes are hidden. */
+	hidden?: boolean;
+	onToggle?: () => void;
 }) => {
-	const color = NODE_TYPE_ACCENT_COLOR[kind];
+	// AO "System Tags": the type colour at 20% as the fill, the tag text colour for the
+	// icon and count (light and dark values), no border. Set as variables because the
+	// colours are not static class names.
+	const tagVars = {
+		'--tag-line': NODE_TYPE_ACCENT_COLOR[kind],
+		'--tag-line-dark': NODE_TYPE_ACCENT_COLOR_DARK[kind],
+		'--tag-fill': `${NODE_TYPE_ACCENT_COLOR[kind]}33`,
+		'--tag-fill-dark': `${NODE_TYPE_ACCENT_COLOR_DARK[kind]}33`,
+		'--tag-text': NODE_TYPE_TAG_TEXT_COLOR[kind],
+		'--tag-text-dark': NODE_TYPE_TAG_TEXT_COLOR_DARK[kind],
+	} as CSSProperties;
 	return (
-		<span
-			className="flex h-6 items-center gap-1 rounded-md border px-1.5 text-xs font-semibold"
-			style={{ borderColor: color, backgroundColor: `${color}33`, color }}
-			title={label}
+		<button
+			type="button"
+			onClick={onToggle}
+			aria-pressed={!hidden}
+			className={`flex h-6 cursor-pointer items-center gap-1 rounded-lg border px-1.5 text-xs font-semibold transition-opacity ${
+				hidden
+					? 'border-divider bg-surface-header text-disabled hover:opacity-80 dark:bg-surface-system'
+					: 'border-[var(--tag-line)] bg-[var(--tag-fill)] text-[var(--tag-text)] hover:opacity-80 dark:border-[var(--tag-line-dark)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]'
+			}`}
+			style={tagVars}
+			title={`${hidden ? 'Show' : 'Hide'} ${label}`}
 		>
 			<Icon name={icon} className="h-4 w-4 shrink-0" />
 			{count != null ? count : label}
-		</span>
+		</button>
 	);
 };
+
+const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
+	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
+	{ kind: 'columnAttribute', icon: IconName.Attributes, label: 'Column Attribute' },
+	{ kind: 'sqlAttribute', icon: IconName.SystemMetric, label: 'SQL Attribute' },
+	{ kind: 'table', icon: IconName.Table, label: 'Table' },
+	{ kind: 'view', icon: IconName.View, label: 'View' },
+	{ kind: 'schema', icon: IconName.Schema, label: 'Schema' },
+	{ kind: 'column', icon: IconName.Column, label: 'Column' },
+	{ kind: 'sql', icon: IconName.CodeBracket, label: 'SQL' },
+	{ kind: 'customAnalysis', icon: IconName.SystemAnalysis, label: 'Custom Analysis' },
+];
 
 // Sigma.js touches WebGL globals at module scope, so it can only be
 // evaluated in the browser; loading it via `next/dynamic` with `ssr: false`
@@ -205,7 +252,31 @@ export const ExplorationView = () => {
 	const [dataLoading, setDataLoading] = useState(false);
 	const [semanticError, setSemanticError] = useState<string | null>(null);
 	const [dataError, setDataError] = useState<string | null>(null);
+	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
+	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(new Set());
+	const toggleKind = useCallback((kind: NodeType) => {
+		setHiddenKinds((current) => {
+			const next = new Set(current);
+			if (!next.delete(kind)) next.add(kind);
+			return next;
+		});
+	}, []);
+	// Settings (data layer): schemas switched off, the details line, grid dots and lines.
+	const [hiddenSchemaIds, setHiddenSchemaIds] = useState<ReadonlySet<string>>(new Set());
+	const [showDetails, setShowDetails] = useState(false);
+	const [showGrid, setShowGrid] = useState(true);
+	const [showEdges, setShowEdges] = useState(true);
+	const handleResetSettings = useCallback(() => {
+		setHiddenSchemaIds(new Set());
+		setHiddenKinds(new Set());
+		setShowDetails(false);
+		setShowGrid(true);
+		setShowEdges(true);
+	}, []);
 	const [search, setSearch] = useState('');
+	// The node picked from the search dropdown: its name stays in the field (and the
+	// dropdown stays closed) until the user edits the text or clears it with the X.
+	const [pickedSearchNodeId, setPickedSearchNodeId] = useState<string | null>(null);
 	/** One database id, or null for the unfiltered (500-node) graphs. */
 	const [selectedDatabaseId, setSelectedDatabaseId] = useState<string | null>(null);
 	const [activeNodeId, setActiveNodeId] = useState<string | null>(activeNodeIdFromUrl);
@@ -1948,6 +2019,9 @@ export const ExplorationView = () => {
 
 	const handleToggleLayer = useCallback(() => {
 		setSearch('');
+		setPickedSearchNodeId(null);
+		setHiddenKinds(new Set());
+		setHiddenSchemaIds(new Set());
 		clearGraphInteraction();
 		router.replace(
 			layer === ExplorationLayer.Semantic ? '/exploration?view=data' : '/exploration',
@@ -1976,6 +2050,10 @@ export const ExplorationView = () => {
 	}, []);
 
 	const graph = layer === ExplorationLayer.Semantic ? semanticGraph : dataGraph;
+	// Kinds currently on the canvas (base nodes plus expansions), for the legend.
+	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
+	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);
+	const visibleKindCounts = controller == null ? {} : kindCountsState;
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
 	// Keep the loader animation up for a few seconds even when data arrives faster.
 	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
@@ -1983,9 +2061,9 @@ export const ExplorationView = () => {
 
 	const filteredNodes = useMemo(() => {
 		const query = search.trim().toLowerCase();
-		if (query === '') return [];
+		if (query === '' || pickedSearchNodeId != null) return [];
 		return graph.nodes.filter((node) => node.name.toLowerCase().includes(query));
-	}, [graph.nodes, search]);
+	}, [graph.nodes, search, pickedSearchNodeId]);
 
 	const activeNode = useMemo(
 		() => graph.nodes.find((node) => node.id === activeNodeId) ?? null,
@@ -2132,10 +2210,22 @@ export const ExplorationView = () => {
 		return counts;
 	}, [graph.nodes, layer]);
 
+	const settingsSchemas = useMemo<SettingsSchema[]>(() => {
+		if (layer !== ExplorationLayer.Data) return [];
+		const byId = new Map<string, SettingsSchema>();
+		graph.nodes.forEach((node) => {
+			if (node.layer === ExplorationLayer.Data && !byId.has(node.schemaId)) {
+				byId.set(node.schemaId, { id: node.schemaId, name: node.schemaName });
+			}
+		});
+		return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+	}, [graph.nodes, layer]);
+
 	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
 	// hence the -2px offset from the tile's own centre.
-	const graphBackground =
-		'bg-surface-header bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-surface-system dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
+	const graphBackground = !showGrid
+		? 'bg-surface-header dark:bg-surface-system'
+		: 'bg-surface-header bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-surface-system dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
 
 	return (
 		<main className={`relative h-full min-h-0 w-full overflow-hidden ${graphBackground}`}>
@@ -2146,10 +2236,16 @@ export const ExplorationView = () => {
 			any node whose top edge falls under this strip becomes undraggable. */}
 			<div className="pointer-events-none absolute left-4 right-4 top-4 z-20 flex items-start justify-between gap-4">
 				<div className="pointer-events-auto flex items-start gap-2">
-					<div className="relative w-72">
+					<div className="relative w-[262px]">
 						<InputsSearch
 							value={search}
-							onChange={setSearch}
+							onChange={(next) => {
+								const wasPicked = pickedSearchNodeId != null;
+								setSearch(next);
+								setPickedSearchNodeId(null);
+								// The X on a picked name also drops that node's selection.
+								if (wasPicked && next === '') handleSelectNode(null);
+							}}
 							placeholder={
 								layer === ExplorationLayer.Semantic
 									? 'Search terms…'
@@ -2163,13 +2259,16 @@ export const ExplorationView = () => {
 							className="shadow-menu"
 						/>
 						{filteredNodes.length > 0 && (
-							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-divider bg-surface-default py-1 shadow-xl">
+							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg bg-[var(--color-menu-surface)] py-1.5 shadow-menu">
 								{filteredNodes.map((node) => (
 									<li key={node.id}>
-										<SelectButton
-											theme={SelectButtonTheme.ListItem}
+										{/* AO "Dropdown Menus" / "Menu Items" (Icon), as in `PopoverMenu`. */}
+										<button
+											type="button"
+											className="flex w-full cursor-pointer items-center gap-1 px-3 py-1 text-left text-sm text-body hover:bg-action-light-hover hover:text-action-text"
 											onClick={() => {
-												setSearch('');
+												setSearch(node.name);
+												setPickedSearchNodeId(node.id);
 												handleSelectNode(node.id);
 											}}
 										>
@@ -2179,14 +2278,10 @@ export const ExplorationView = () => {
 														? IconName.Terms
 														: catalogNodeInfo[node.nodeType].icon
 												}
-												className={`h-6 w-6 shrink-0 ${
-													node.layer === ExplorationLayer.Semantic
-														? 'text-action-text'
-														: 'text-obj-table'
-												}`}
+												className="h-6 w-6 shrink-0"
 											/>
-											<Text text={node.name} />
-										</SelectButton>
+											<span className="min-w-0 truncate">{node.name}</span>
+										</button>
 									</li>
 								))}
 							</ul>
@@ -2200,6 +2295,22 @@ export const ExplorationView = () => {
 						onChange={handleDatabaseFilterChange}
 					/>
 					<ZoomControls controller={controller} />
+					{layer === ExplorationLayer.Data && (
+						<ExplorationSettings
+							schemas={settingsSchemas}
+							hiddenSchemaIds={hiddenSchemaIds}
+							onHiddenSchemaIdsChange={setHiddenSchemaIds}
+							hiddenKinds={hiddenKinds}
+							onToggleKind={toggleKind}
+							showDetails={showDetails}
+							onShowDetailsChange={setShowDetails}
+							showGrid={showGrid}
+							onShowGridChange={setShowGrid}
+							showEdges={showEdges}
+							onShowEdgesChange={setShowEdges}
+							onReset={handleResetSettings}
+						/>
+					)}
 				</div>
 			</div>
 
@@ -2234,6 +2345,10 @@ export const ExplorationView = () => {
 					graph={graph}
 					activeNodeId={activeNodeId}
 					highlightedPath={highlightedPath}
+					hiddenKinds={hiddenKinds}
+					hiddenSchemaIds={hiddenSchemaIds}
+					showDetails={showDetails}
+					showEdges={showEdges}
 					onSelectNode={handleSelectNode}
 					onSelectEdge={handleSelectEdge}
 					onClickNode={handleSelectNode}
@@ -2260,6 +2375,7 @@ export const ExplorationView = () => {
 					onShowRelationships={() => setRelationshipsNodeId(activeNode.id)}
 					onShowColumnAttributes={() => setColumnAttributesNodeId(activeNode.id)}
 					onShowSqlAttributes={() => setSqlAttributesNodeId(activeNode.id)}
+					onShowTag={(tagId) => router.push(`/terms?tag=${encodeURIComponent(tagId)}`)}
 				/>
 			)}
 
@@ -2297,6 +2413,7 @@ export const ExplorationView = () => {
 						setColumnAttributesNodeId(activeExpansionTermNode.id)
 					}
 					onShowSqlAttributes={() => setSqlAttributesNodeId(activeExpansionTermNode.id)}
+					onShowTag={(tagId) => router.push(`/terms?tag=${encodeURIComponent(tagId)}`)}
 				/>
 			)}
 
@@ -2311,91 +2428,65 @@ export const ExplorationView = () => {
 					/>
 				)}
 
-			<div className="absolute bottom-4 right-4 z-20 flex max-w-[calc(100%-2rem)] flex-wrap items-center justify-end gap-2 rounded-lg border border-divider bg-surface-default px-3 py-2 shadow-menu">
-				<span className="text-xs text-secondary">
-					Viewing:{' '}
-					<span className="font-semibold text-heading">
-						{layer === ExplorationLayer.Semantic ? 'Semantic Objects' : 'Data Objects'}
-					</span>
-				</span>
-				{layer === ExplorationLayer.Semantic ? (
-					<>
-						<LegendItem
-							kind="term"
-							icon={IconName.Terms}
-							label="Terms"
-							count={graph.nodes.length}
-						/>
-						<LegendItem
-							kind="columnAttribute"
-							icon={IconName.Attributes}
-							label="Column Attribute"
-						/>
-						<LegendItem
-							kind="sqlAttribute"
-							icon={IconName.ChartLine}
-							label="SQL Attribute"
-						/>
-						{/* A Term's own expansion (see `expandTermNode`) grafts on Data
-						objects too — its Tables directly, and (via a Table/
-						ColumnAttribute in turn) their Schema/Columns and any Sql query
-						behind a SqlAttribute (which can, in turn, graft the
-						CustomAnalysis sharing that exact Sql node — see
-						`expandSqlNode`) — so this legend covers those same five
-						Data-layer kinds here as well, same as the Data-layer section
-						below. */}
-						<LegendItem kind="table" icon={IconName.Table} label="Table" />
-						<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
-						<LegendItem kind="column" icon={IconName.Column} label="Column" />
-						<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
-						<LegendItem
-							kind="customAnalysis"
-							icon={IconName.ChartBar}
-							label="Custom Analysis"
-						/>
-					</>
-				) : (
-					<>
-						{[
-							{ type: TableType.BASE_TABLE, label: 'Tables' },
-							{ type: TableType.VIEW, label: 'Views' },
-							{ type: TableType.MATERIALIZED_VIEW, label: 'Materialized' },
-						].map((item) => (
-							<LegendItem
-								key={item.type}
-								kind="table"
-								icon={catalogNodeInfo[item.type].icon}
-								label={item.label}
-								count={dataLayerTableTypeCounts?.[item.type] ?? 0}
-							/>
-						))}
-						<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
-						<LegendItem kind="column" icon={IconName.Column} label="Column" />
-						<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
-						<LegendItem
-							kind="customAnalysis"
-							icon={IconName.ChartBar}
-							label="Custom Analysis"
-						/>
-						{/* A Table's own expansion (see `expandTableNode`) grafts on
-						Semantic objects too — its linked Terms directly, and (via a
-						Term in turn) their Column/SQL Attributes — so this legend
-						covers those same three Semantic-layer kinds here as well,
-						same as the Semantic-layer section above. */}
-						<LegendItem kind="term" icon={IconName.Terms} label="Term" />
-						<LegendItem
-							kind="columnAttribute"
-							icon={IconName.Attributes}
-							label="Column Attribute"
-						/>
-						<LegendItem
-							kind="sqlAttribute"
-							icon={IconName.ChartLine}
-							label="SQL Attribute"
-						/>
-					</>
-				)}
-			</div>
+			{!loading && (
+				<div className="absolute bottom-4 right-4 z-20 flex max-w-[calc(100%-2rem)] flex-wrap items-center justify-end gap-2 rounded-lg border border-divider bg-surface-default px-3 py-2 shadow-menu">
+					<span className="text-sm text-secondary">Viewing:</span>
+					{layer === ExplorationLayer.Semantic ? (
+						<>
+							{legendKinds.map((item) => {
+								const count = visibleKindCounts[item.kind];
+								return count == null ? null : (
+									<LegendItem
+										key={item.kind}
+										kind={item.kind}
+										icon={item.icon}
+										label={item.label}
+										count={count}
+										hidden={hiddenKinds.has(item.kind)}
+										onToggle={() => toggleKind(item.kind)}
+									/>
+								);
+							})}
+						</>
+					) : (
+						<>
+							{[
+								{ type: TableType.BASE_TABLE, label: 'Tables' },
+								{ type: TableType.VIEW, label: 'Views' },
+								{ type: TableType.MATERIALIZED_VIEW, label: 'Materialized' },
+							].map((item) =>
+								(dataLayerTableTypeCounts?.[item.type] ?? 0) > 0 ? (
+									<LegendItem
+										key={item.type}
+										kind={dataNodeKind(item.type)}
+										icon={catalogNodeInfo[item.type].icon}
+										label={item.label}
+										count={dataLayerTableTypeCounts?.[item.type] ?? 0}
+										hidden={hiddenKinds.has(dataNodeKind(item.type))}
+										onToggle={() => toggleKind(dataNodeKind(item.type))}
+									/>
+								) : null,
+							)}
+							{legendKinds
+								.filter((item) => !isSquareKind(item.kind))
+								.map((item) => {
+									const count = visibleKindCounts[item.kind];
+									return count == null ? null : (
+										<LegendItem
+											key={item.kind}
+											kind={item.kind}
+											icon={item.icon}
+											label={item.label}
+											count={count}
+											hidden={hiddenKinds.has(item.kind)}
+											onToggle={() => toggleKind(item.kind)}
+										/>
+									);
+								})}
+						</>
+					)}
+				</div>
+			)}
 
 			{activeSemanticConnectionEntity != null && (
 				<ActiveExpansionCard

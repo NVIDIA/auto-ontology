@@ -15,8 +15,6 @@ import type { TableColumn } from '@/types/table';
 import { LabelList } from '@/common/SinglePageComposer';
 import { SkeletonTable } from '@/common/Skeleton';
 import { Table } from '@/common/Table';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from './Modal';
 
@@ -95,13 +93,17 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 	];
 
 	return (
-		<Modal open={term != null} onClose={onClose} className="w-full max-w-2xl overflow-hidden">
+		<Modal
+			open={term != null}
+			onClose={onClose}
+			className="w-full max-w-2xl overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Column} className="h-6 w-6 shrink-0 text-body" />
-					<Text as="h2" variant={TextVariant.Heading}>
+					<h2 className="truncate text-sm font-semibold text-heading">
 						{term?.name} — Attribute Columns ({total})
-					</Text>
+					</h2>
 				</div>
 				<Button
 					theme={ButtonTheme.Icon}
