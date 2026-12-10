@@ -23,9 +23,12 @@ import type { TableProps } from '@/types/table';
 export const TABLE_CARD_CONTAINER_CLASSNAME =
 	'overflow-hidden rounded-lg border border-divider bg-surface-default';
 
-// "AO-IL Table Headers": 32px tall, 20px side padding, Semi 14 in Text/Heading, on Grey 200 - Divider.
+// "AO-IL Table Headers": 32px tall, 20px side padding, Semi 14 in Text/Heading, on Grey 200 - Divider,
+// with a 1px "Drop Shadow - Right" in Grey 200 - Divider that separates one header cell from the next.
+// It is drawn inset: the next cell's fill would paint over a shadow cast outside the cell. The last
+// cell has none, as the card's own border is its edge.
 const HEADER_CELL =
-	'sticky top-0 z-10 h-8 bg-surface-header px-5 dark:bg-divider py-1 text-left align-middle font-semibold whitespace-nowrap text-heading';
+	'sticky top-0 z-10 h-8 bg-surface-header px-5 dark:bg-divider py-1 text-left align-middle font-semibold whitespace-nowrap text-heading shadow-[inset_-1px_0_0_var(--color-divider)] last:shadow-none';
 
 // "AO-IL Table Cells": 36px tall, 20px side padding, a 1px divider underneath.
 const BODY_CELL = 'h-9 px-5 py-0 align-middle [&>*]:align-middle [&>svg]:block';
@@ -71,7 +74,14 @@ export const Table = <T,>({
 
 	if (rows.length === 0) {
 		return (
-			<div className={cx(TABLE_CARD_CONTAINER_CLASSNAME, className)}>
+			// Inside a card of its own (`embedded`) the empty state takes no frame: a second
+			// border would sit inside the card's.
+			<div
+				className={cx(
+					embedded ? 'overflow-hidden' : TABLE_CARD_CONTAINER_CLASSNAME,
+					className,
+				)}
+			>
 				<EmptyState
 					variant={EmptyStateVariant.Inline}
 					icon={emptyIcon}

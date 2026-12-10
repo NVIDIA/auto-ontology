@@ -8,6 +8,7 @@ import Link from 'next/link';
 
 import { CertificationBadge } from '@/common/CertificationBadge';
 import { OwnerLabel } from '@/common/OwnerLabel';
+import { TextInput } from '@/common/Input';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import { TagOverflow } from '@/common/TagOverflow';
 import { Table } from '@/common/Table';
@@ -40,7 +41,22 @@ export const TermsTable = ({ terms, owners, counts, edit }: TermsTableProps) => 
 			truncate: true,
 			cell: (term) =>
 				edit != null ? (
-					<span>{term.name}</span>
+					edit.canEdit(term) ? (
+						<div className="flex min-h-7 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 focus-within:ring-1 focus-within:ring-link">
+							<TextInput
+								value={edit.drafts[term.id]?.name ?? term.name}
+								readOnly={edit.disabled}
+								onChange={(event) =>
+									edit.onChange(term, { name: event.target.value })
+								}
+								aria-label={`Name of ${term.name}`}
+								className="min-w-0 flex-1"
+								fieldClassName="h-auto! border-transparent! bg-transparent! px-0! py-0.5! focus:border-transparent! focus:ring-0!"
+							/>
+						</div>
+					) : (
+						<span>{term.name}</span>
+					)
 				) : (
 					<Link href={termPath(term)}>{term.name}</Link>
 				),

@@ -12,12 +12,11 @@ export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
 	[CertificationStatus.Certified]: 'Certified',
 };
 
+// "AO-IL Status Ribbon": the status colour for the text, the same colour at 20% behind it.
 const PILL_CLASS: Record<CertificationStatus, string> = {
-	[CertificationStatus.Certified]:
-		'border-action/40 bg-action-light-hover text-action-fill dark:border-action/30 dark:bg-action-light-hover dark:text-action-text',
-	[CertificationStatus.Partial]:
-		'border-warning-bg bg-warning-bg text-body dark:border-warning-bg dark:bg-warning-bg dark:text-warning',
-	[CertificationStatus.Pending]: 'border-divider bg-surface-header text-secondary',
+	[CertificationStatus.Certified]: 'border-transparent bg-success-bg text-success',
+	[CertificationStatus.Partial]: 'border-transparent bg-warning-bg text-warning',
+	[CertificationStatus.Pending]: 'border-transparent bg-link-hover-bg text-link-hover',
 };
 
 /**

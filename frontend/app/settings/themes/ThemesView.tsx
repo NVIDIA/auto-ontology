@@ -44,8 +44,9 @@ const NavIcon = ({ name }: { name: (typeof NAV_ICONS)[number] }) => (
 );
 /* eslint-enable @next/next/no-img-element */
 
+// Skeleton bars: the design's fixed #ededf0 in light, the menu header tone in dark.
 const Bar = ({ className }: { className: string }) => (
-	<div className={`h-4 rounded-[10px] bg-[var(--color-menu-header)] ${className}`} />
+	<div className={`shrink-0 bg-[#ededf0] dark:bg-[var(--color-menu-header)] ${className}`} />
 );
 
 /**
@@ -154,12 +155,6 @@ const PREVIEW: Record<
 	},
 };
 
-const ListRow = () => (
-	<div className="flex h-7 items-center px-3">
-		<div className="h-3 w-full rounded-full bg-[var(--color-menu-header)]" />
-	</div>
-);
-
 /**
  * A miniature of the app in one accent, drawn in that theme's fixed colors.
  */
@@ -181,39 +176,39 @@ const ThemeCard = ({
 			role="radio"
 			aria-checked={selected}
 			onClick={() => onSelect(id)}
-			className="group flex h-[248px] w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-[20px] border border-[var(--color-menu-divider)] bg-surface-default text-left transition-shadow hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+			className={`group flex h-[248px] w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-[20px] border border-[var(--color-menu-divider)] bg-surface-default text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action ${
+				selected ? '' : 'hover:shadow-menu'
+			}`}
 		>
-			<div className="flex min-h-0 flex-1 overflow-hidden border-b border-[var(--color-menu-divider)]">
-				<div className="flex shrink-0 flex-col items-center gap-3 border-r border-[var(--color-menu-divider)] px-3 py-4">
+			<div className="flex h-[188px] shrink-0 overflow-hidden">
+				<div className="flex shrink-0 flex-col items-center gap-3 border-r border-[var(--color-menu-divider)] bg-surface-default px-3 py-4">
 					{NAV_ICONS.map((name) => (
 						<NavIcon key={name} name={name} />
 					))}
 				</div>
-				<div className="flex min-w-0 flex-1 flex-col gap-4 pt-4">
-					<div className="flex flex-col gap-2 pl-3">
-						<Bar className="w-[90px]" />
-						<div className="flex gap-1">
-							<Bar className="w-[120px]" />
-							<div className={`h-4 w-[60px] rounded-[10px] ${colors.bar}`} />
-						</div>
+				<div className="flex min-w-0 flex-1 flex-col gap-3 overflow-hidden px-3 pt-3">
+					<Bar className="h-4 w-[90px] rounded-lg" />
+					<div className="flex gap-2">
+						<Bar className="h-4 w-[120px] rounded-lg" />
+						<div className={`h-4 w-[60px] shrink-0 rounded-lg ${colors.bar}`} />
 					</div>
-					<div className="flex flex-col">
-						<div className={`flex h-7 items-center px-3 ${colors.band}`}>
-							<div className={`h-3 w-full rounded-full ${colors.row}`} />
-						</div>
-						<ListRow />
-						<ListRow />
-						<div className="mt-2 mr-3 flex justify-end">
-							<div className={`size-6 rounded-full ${colors.dot}`} />
-						</div>
+					{/* The band runs edge to edge; its pill sits at the content inset. */}
+					<div className={`-mx-3 flex h-7 shrink-0 items-center px-3 ${colors.band}`}>
+						<div className={`h-3 w-full rounded-md ${colors.row}`} />
+					</div>
+					<Bar className="h-3 w-full rounded-[5px]" />
+					<Bar className="h-3 w-full rounded-[5px]" />
+					<div className="flex items-start gap-3">
+						<Bar className="h-3 min-w-px flex-1 rounded-[5px]" />
+						<div className={`size-6 shrink-0 rounded-full ${colors.dot}`} />
 					</div>
 				</div>
 			</div>
 			<div
-				className={`flex h-[60px] shrink-0 items-center px-[18px] text-sm transition-colors ${
+				className={`flex h-[60px] shrink-0 items-center border-t border-[var(--color-menu-divider)] px-[18px] text-sm transition-colors ${
 					selected
 						? `${colors.selectedBg} ${colors.text}`
-						: 'text-[#4c5054] group-hover:bg-action-light-hover group-hover:text-action-text dark:text-body'
+						: 'text-body group-hover:bg-action-light-hover group-hover:text-action-text'
 				}`}
 			>
 				<span className="min-w-0 flex-1 truncate">{label}</span>

@@ -23,19 +23,20 @@ import { EmptyState, NoResults } from '@/common/EmptyState';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
-import { SkeletonCard } from '@/common/Skeleton';
+import { SkeletonBlock } from '@/common/Skeleton';
+import { SkeletonVariant } from '@/enums/skeleton';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { termsApi } from '@/api/terms';
 import { sqlAttributesApi } from '@/api/sqlAttributes';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { DEFAULT_PAGE_SIZE, useInfiniteList } from '@/hooks/useInfiniteList';
 import { type ComposerEditValue } from '@/common/SinglePageComposer';
-import { entitySidePanel } from '@/common/SidePanel';
+import { entitySidePanel, SIDE_PANEL_WIDTH } from '@/common/SidePanel';
 import { ComposerColumnType, ComposerSectionKind } from '@/enums/datasources';
 import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { TagItemType } from '@/enums/tags';
 import { ToastVariant } from '@/enums/toast';
-import { attributeStatus } from '@/lib/certification';
+import { attributeStatus, fieldStatus } from '@/lib/certification';
 import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
 import {
 	TAGS_SECTION_ID,
@@ -86,9 +87,10 @@ const termFocusTrail = ({
 	const term: BreadcrumbItem = {
 		label: termName ?? focusId,
 		href: `/terms?focus=${encodeURIComponent(focusId)}`,
+		icon: 'term',
 	};
-	if (sqlAttrId != null) return [term, { label: sqlAttrName ?? sqlAttrId }];
-	if (colAttrId != null) return [term, { label: colAttrName ?? colAttrId }];
+	if (sqlAttrId != null) return [term, { label: sqlAttrName ?? sqlAttrId, icon: 'attributes' }];
+	if (colAttrId != null) return [term, { label: colAttrName ?? colAttrId, icon: 'attributes' }];
 	return [term];
 };
 
@@ -97,21 +99,58 @@ type SqlAttributeDeleteTarget = {
 	name: string;
 };
 
-const LOADING_SKELETON_CLASSNAMES = [
-	'',
-	'',
-	'hidden [@media(min-height:760px)]:block',
-	'hidden [@media(min-height:960px)]:block',
-] as const;
+/**
+ * AO "Glossary (Term) - Change View" loading state: three cards that fade to 100% / 60% / 40%.
+ * Each is a 8px card with a Background/System stroke and a 20px default-surface body: a 24px
+ * circle and title bar with a 182px tags bar, a description bar, then four 72px stat boxes.
+ */
+/** The Certification card's Attributes cell: all certified, none, or some. */
+const attributesRollup = (attrs: { certified: boolean }[]): CertificationStatus => {
+	const certified = attrs.filter((attr) => attr.certified).length;
+	if (attrs.length === 0 || certified === 0) return CertificationStatus.Pending;
+	return certified === attrs.length ? CertificationStatus.Certified : CertificationStatus.Partial;
+};
+
+const LOADING_SKELETON_OPACITIES = ['opacity-100', 'opacity-60', 'opacity-40'] as const;
+
+const TermLoadingCard = ({ className }: { className: string }) => (
+	<div
+		aria-hidden
+		className={`overflow-clip rounded-lg border border-surface-system ${className}`}
+	>
+		<div className="flex flex-col gap-2 bg-surface-default p-5">
+			<div className="flex flex-col gap-1">
+				<div className="flex items-center gap-5">
+					<div className="flex min-w-0 flex-1 items-center gap-1">
+						<SkeletonBlock
+							variant={SkeletonVariant.CIRCLE}
+							className="h-6 w-6 shrink-0"
+						/>
+						<SkeletonBlock className="h-6 flex-1" />
+					</div>
+					<SkeletonBlock className="h-6 w-[182px] shrink-0" />
+				</div>
+				<div className="py-1">
+					<SkeletonBlock className="h-6 w-full" />
+				</div>
+			</div>
+			<div className="flex h-[72px] gap-3">
+				<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-full w-[201px]" />
+				<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-full w-[201px]" />
+				<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-full w-[201px]" />
+				<SkeletonBlock
+					variant={SkeletonVariant.RECTANGLE}
+					className="h-full min-w-0 flex-1"
+				/>
+			</div>
+		</div>
+	</div>
+);
 
 export const TermsLoadingSkeleton = () => (
-	<div
-		className="flex min-h-[calc(100dvh-11rem)] flex-col gap-4"
-		role="status"
-		aria-label="Loading terms"
-	>
-		{LOADING_SKELETON_CLASSNAMES.map((className, index) => (
-			<SkeletonCard key={index} className={className} rows={4} />
+	<div className="flex flex-col gap-5" role="status" aria-label="Loading terms">
+		{LOADING_SKELETON_OPACITIES.map((opacity) => (
+			<TermLoadingCard key={opacity} className={opacity} />
 		))}
 	</div>
 );
@@ -764,7 +803,11 @@ export const TermsView = () => {
 			return;
 		}
 		setWriteError(null);
-		record(`${focusId}:${id}`, certified);
+		record(
+			`${focusId}:${id}`,
+			certified,
+			res.data.certification === CertificationStatus.Certified,
+		);
 		patchTerm(focusId, {
 			name_certified: res.data.name_certified,
 			description_certified: res.data.description_certified,
@@ -835,7 +878,11 @@ export const TermsView = () => {
 				return;
 			}
 			setWriteError(null);
-			record(`col:${rowId}`, certified);
+			record(
+				`col:${rowId}`,
+				certified,
+				res.term_certification === CertificationStatus.Certified,
+			);
 			setColumnAttrs((prev) =>
 				prev.map((attr) =>
 					attr.id === rowId ? { ...attr, certified: res.data.certified } : attr,
@@ -851,7 +898,11 @@ export const TermsView = () => {
 				return;
 			}
 			setWriteError(null);
-			record(`sql:${rowId}`, certified);
+			record(
+				`sql:${rowId}`,
+				certified,
+				res.term_certification === CertificationStatus.Certified,
+			);
 			setSqlAttrs((prev) => prev.map((attr) => (attr.id === rowId ? res.data : attr)));
 			applyTermCertification(res.data.term_id, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
@@ -986,6 +1037,7 @@ export const TermsView = () => {
 						icon: IconName.Attributes,
 						titleEditable: true,
 						certification: { certified: attr.certified, showLabel: true },
+						status: fieldStatus(attr.certified),
 					},
 				},
 				sections: [
@@ -995,6 +1047,17 @@ export const TermsView = () => {
 						title: 'Description',
 						body: attr.description ?? '',
 						editable: true,
+						certification: {
+							certified: attr.certified,
+							cells: [
+								{
+									id: 'name',
+									label: 'Attribute',
+									icon: IconName.Attributes,
+									status: fieldStatus(attr.certified),
+								},
+							],
+						},
 					},
 					{
 						type: ComposerSectionKind.TAG_LIST,
@@ -1008,6 +1071,7 @@ export const TermsView = () => {
 						type: ComposerSectionKind.ENTITY_CHIPS,
 						id: 'primary_column',
 						title: 'Primary Column',
+						side: 'right',
 						entities: primaryColumn
 							? [
 									{
@@ -1027,6 +1091,7 @@ export const TermsView = () => {
 						type: ComposerSectionKind.ENTITY_CHIPS,
 						id: 'referenced_columns',
 						title: 'Referenced Columns',
+						side: 'right',
 						entities: referencedColumns.map((col) => ({
 							id: col.id,
 							name: `${col.table_name}.${col.column_name}`,
@@ -1044,7 +1109,10 @@ export const TermsView = () => {
 					),
 					tags: entityTagsSection(attr.tags, tagOptions),
 					activity: attr,
+					showCreatedBy: true,
 				}),
+				// Primary and Referenced Columns are cards in this column on a catalog page.
+				rightPanel: { bulks: [], width: SIDE_PANEL_WIDTH },
 			};
 		},
 		[focusId, queryClient],
@@ -1084,6 +1152,7 @@ export const TermsView = () => {
 						icon: IconName.ChartLine,
 						titleEditable: true,
 						certification: { certified: attr.certified, showLabel: true },
+						status: fieldStatus(attr.certified),
 					},
 				},
 				sections: [
@@ -1094,6 +1163,17 @@ export const TermsView = () => {
 						body: attr.description ?? '',
 						editable: true,
 						suggestable: true,
+						certification: {
+							certified: attr.certified,
+							cells: [
+								{
+									id: 'name',
+									label: 'SQL Attribute',
+									icon: IconName.ChartLine,
+									status: fieldStatus(attr.certified),
+								},
+							],
+						},
 					},
 					{
 						type: ComposerSectionKind.SQL_BLOCK,
@@ -1170,7 +1250,28 @@ export const TermsView = () => {
 						title: 'Description',
 						body: term.description ?? '',
 						editable: true,
-						certification: { certified: term.description_certified },
+						certification: {
+							certified: term.description_certified,
+							cells: [
+								{
+									id: 'name',
+									label: 'Term Name',
+									icon: IconName.Terms,
+									status: fieldStatus(term.name_certified),
+								},
+								{
+									id: 'description',
+									label: 'Description',
+									icon: IconName.Description,
+									status: fieldStatus(term.description_certified),
+								},
+								{
+									label: 'Attributes',
+									icon: IconName.Attributes,
+									status: attributesRollup([...termAttrs, ...termSqlAttrs]),
+								},
+							],
+						},
 					},
 					{
 						type: ComposerSectionKind.TAG_LIST,
@@ -1182,6 +1283,7 @@ export const TermsView = () => {
 						type: ComposerSectionKind.ENTITY_CHIPS,
 						id: 'entities',
 						title: 'Entities',
+						side: 'right',
 						entities: (term.tables ?? []).map((table) => ({
 							id: table.id,
 							name: table.name,
@@ -1192,6 +1294,7 @@ export const TermsView = () => {
 						type: ComposerSectionKind.RELATED_TERMS_CHIPS,
 						id: 'related_terms',
 						title: 'Related Terms',
+						side: 'right',
 						terms: relatedTerms.map((t) => ({
 							id: t.id,
 							name: t.name,
@@ -1200,15 +1303,15 @@ export const TermsView = () => {
 					{
 						type: ComposerSectionKind.DATA_TABLE,
 						id: 'column_attributes',
-						title: 'Column Attributes',
+						title: `Column Attributes (${termAttrs.length})`,
 						rowIdKey: 'id',
-						layout: 'fixed',
+						layout: 'auto',
 						columns: [
-							{ key: 'name', label: 'Attribute Name', width: 'w-1/3' },
+							{ key: 'name', label: 'Name', width: 'w-1/4' },
 							{ key: 'description', label: 'Description', truncate: true },
 							{
 								key: 'certification',
-								label: 'Certification',
+								label: 'Certified',
 								type: ComposerColumnType.CERTIFICATION,
 								align: 'center',
 								width: 'w-44',
@@ -1224,15 +1327,15 @@ export const TermsView = () => {
 					{
 						type: ComposerSectionKind.DATA_TABLE,
 						id: 'sql_attributes',
-						title: 'SQL Attributes',
+						title: `SQL Attributes (${termSqlAttrs.length})`,
 						rowIdKey: 'id',
-						layout: 'fixed',
+						layout: 'auto',
 						columns: [
-							{ key: 'name', label: 'Attribute Name', width: 'w-1/3' },
+							{ key: 'name', label: 'Name', width: 'w-1/4' },
 							{ key: 'description', label: 'Description', truncate: true },
 							{
 								key: 'certification',
-								label: 'Certification',
+								label: 'Certified',
 								type: ComposerColumnType.CERTIFICATION,
 								align: 'center',
 								width: 'w-44',
@@ -1257,7 +1360,10 @@ export const TermsView = () => {
 					),
 					tags: entityTagsSection(term.tags, tagOptions),
 					activity: term,
+					showCreatedBy: true,
 				}),
+				// Entities and Related Terms are cards in this column on a catalog page.
+				rightPanel: { bulks: [], width: SIDE_PANEL_WIDTH },
 			};
 		},
 		[queryClient],
@@ -1337,7 +1443,15 @@ export const TermsView = () => {
 					messages.push(`${term.name}: ${tagError}`);
 				}
 			}
-			const patch: { description?: string; owner_id?: string | null } = {};
+			const patch: { name?: string; description?: string; owner_id?: string | null } = {};
+			if (draft.name !== undefined && draft.name.trim() === '') {
+				failed[termId] = tagsFailed ? draft : { ...draft, tags: undefined };
+				messages.push(`${term.name}: Term name cannot be blank`);
+				continue;
+			}
+			if (draft.name !== undefined && draft.name.trim() !== term.name.trim()) {
+				patch.name = draft.name.trim();
+			}
 			if (draft.description !== undefined && draft.description !== (term.description ?? '')) {
 				patch.description = draft.description;
 			}
@@ -1355,6 +1469,7 @@ export const TermsView = () => {
 					continue;
 				}
 				patchTerm(termId, {
+					name: res.data.name,
 					description: res.data.description,
 					owner_id: res.data.owner_id,
 				});
@@ -1392,32 +1507,18 @@ export const TermsView = () => {
 	if (focusId != null && sqlAttrId != null) {
 		const sqlAttrTitle = focusedSqlAttr?.name ?? sqlAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
+			<div className="flex h-full w-full flex-col bg-surface-system">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
+						catalogStyle
 						key={sqlAttrId}
 						dataId={sqlAttrId}
 						getSinglePage={getSqlAttributeSinglePage}
 						treeDataEpoch={sqlAttrsEpoch}
 						headerActions={
 							<>
-								{sqlAttrEditing || !canEditFocusedSqlAttr ? null : (
+								{!canEditFocusedSqlAttr ? null : sqlAttrEditing ? (
 									<>
-										<Button
-											theme={ButtonTheme.Primary}
-											size={Size.REGULAR}
-											type="button"
-											onClick={() => {
-												setSqlAttrEditError(null);
-												setSqlAttrEditing(true);
-											}}
-											aria-label={`Edit ${sqlAttrTitle}`}
-											title="Edit"
-											iconPosition="left"
-										>
-											<Icon name={IconName.Pencil} className="h-6 w-6" />
-											Edit
-										</Button>
 										<Button
 											theme={ButtonTheme.DangerSubtle}
 											size={Size.REGULAR}
@@ -1435,6 +1536,24 @@ export const TermsView = () => {
 										>
 											<Icon name={IconName.Trash} className="h-6 w-6" />
 											Delete
+										</Button>
+									</>
+								) : (
+									<>
+										<Button
+											theme={ButtonTheme.Outline}
+											size={Size.REGULAR}
+											type="button"
+											onClick={() => {
+												setSqlAttrEditError(null);
+												setSqlAttrEditing(true);
+											}}
+											aria-label={`Edit ${sqlAttrTitle}`}
+											title="Edit"
+											iconPosition="left"
+										>
+											<Icon name={IconName.Pencil} className="h-6 w-6" />
+											Edit
 										</Button>
 									</>
 								)}
@@ -1526,9 +1645,10 @@ export const TermsView = () => {
 	if (focusId != null && colAttrId != null) {
 		const colAttrTitle = focusedColAttr?.name ?? colAttrId;
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
+			<div className="flex h-full w-full flex-col bg-surface-system">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
+						catalogStyle
 						key={colAttrId}
 						dataId={colAttrId}
 						getSinglePage={getColumnAttributeSinglePage}
@@ -1537,7 +1657,7 @@ export const TermsView = () => {
 							<>
 								{columnAttrEditing || !canEditFocusedColAttr ? null : (
 									<Button
-										theme={ButtonTheme.Primary}
+										theme={ButtonTheme.Outline}
 										size={Size.REGULAR}
 										type="button"
 										onClick={() => {
@@ -1584,18 +1704,31 @@ export const TermsView = () => {
 
 	if (focusId != null) {
 		return (
-			<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
+			<div className="flex h-full w-full flex-col bg-surface-system">
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
+						catalogStyle
 						key={focusId}
 						dataId={focusId}
 						getSinglePage={getSinglePage}
 						treeDataEpoch={sqlAttrsEpoch}
 						headerActions={
 							<>
+								{canEditCatalog ? (
+									<Button
+										theme={ButtonTheme.Outline}
+										size={Size.REGULAR}
+										type="button"
+										onClick={() => setCreateSqlAttrModalOpen(true)}
+										iconPosition="left"
+									>
+										<Icon name={IconName.Attributes} className="h-6 w-6" />
+										Create New SQL Attribute
+									</Button>
+								) : null}
 								{termEditing || !canEditFocusedTerm ? null : (
 									<Button
-										theme={ButtonTheme.Primary}
+										theme={ButtonTheme.Outline}
 										size={Size.REGULAR}
 										type="button"
 										onClick={() => {
@@ -1607,19 +1740,6 @@ export const TermsView = () => {
 										Edit
 									</Button>
 								)}
-								{canEditCatalog ? (
-									<Button
-										theme={ButtonTheme.Primary}
-										size={Size.REGULAR}
-										type="button"
-										onClick={() => setCreateSqlAttrModalOpen(true)}
-										iconPosition="left"
-										shadow
-									>
-										<Icon name={IconName.Plus} className="h-6 w-6" />
-										Create New SQL Attribute
-									</Button>
-								) : null}
 							</>
 						}
 						isEditing={termEditing}

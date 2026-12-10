@@ -28,7 +28,7 @@ const SEMANTIC_INPUT_NAV_ITEM: NavItem = {
 };
 // The route keeps its original `/settings/management` path; only the label changed.
 const CONFIGURATION_NAV_ITEM: NavItem = {
-	label: 'Configuration',
+	label: 'Configurations',
 	href: '/settings/management',
 	icon: IconName.Settings,
 };
@@ -36,11 +36,6 @@ const THEMES_NAV_ITEM: NavItem = {
 	label: 'Themes',
 	href: '/settings/themes',
 	icon: IconName.Theme,
-};
-const PROFILE_NAV_ITEM: NavItem = {
-	label: 'My Profile',
-	href: '/settings/profile',
-	icon: IconName.UserRole,
 };
 const USERS_NAV_ITEM: NavItem = {
 	label: 'Users',
@@ -80,27 +75,24 @@ export type SettingsNavProps = {
 export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 	const pathname = usePathname();
 
+	// The design system's Settings panel: its section names and the order of its rows.
 	const sections: NavSection[] = [
 		{
-			title: 'System Configurations',
+			title: 'Content Setup',
 			items: [
 				CONNECTIONS_NAV_ITEM,
+				TAGS_NAV_ITEM,
 				SEMANTIC_INPUT_NAV_ITEM,
 				CONFIGURATION_NAV_ITEM,
-				THEMES_NAV_ITEM,
+				RULES_NAV_ITEM,
 			],
 		},
-		{ title: 'Settings', items: [TAGS_NAV_ITEM, RULES_NAV_ITEM] },
+		{ title: 'Appearance', items: [THEMES_NAV_ITEM] },
 		{
-			title: 'Management',
-			items: [
-				PROFILE_NAV_ITEM,
-				USERS_NAV_ITEM,
-				GROUPS_NAV_ITEM,
-				SSO_NAV_ITEM,
-				IMPORT_EXPORT_NAV_ITEM,
-			],
+			title: 'Access & Security',
+			items: [USERS_NAV_ITEM, GROUPS_NAV_ITEM, SSO_NAV_ITEM],
 		},
+		{ title: 'Data Management', items: [IMPORT_EXPORT_NAV_ITEM] },
 	];
 
 	const isSelected = (item: NavItem) =>

@@ -80,9 +80,7 @@ export const SemanticCompilationPanel = ({
 	if (!hasDatabases) {
 		return (
 			<div className="flex items-center rounded-lg border border-divider bg-surface-default   px-4 py-3">
-				<span className="text-sm font-semibold text-heading">
-					Please connect any data source
-				</span>
+				<span className="text-sm text-secondary">Please connect any data source</span>
 			</div>
 		);
 	}
@@ -109,7 +107,7 @@ export const SemanticCompilationPanel = ({
 					</div>
 					{running ? (
 						<span title="Semantic Compilation Is Running">
-							<Spinner className="h-4 w-4 shrink-0 text-action-text" />
+							<Spinner className="h-6 w-6 shrink-0 text-action-text" />
 						</span>
 					) : failed ? (
 						<span
@@ -144,8 +142,10 @@ export const SemanticCompilationPanel = ({
 					</div>
 					<Button
 						theme={ButtonTheme.DangerOutline}
+						iconPosition="left"
 						onClick={() => setConfirmModalOpen(true)}
 					>
+						<Icon name={IconName.Refresh} className="h-6 w-6" aria-hidden />
 						Reset
 					</Button>
 				</div>
@@ -154,6 +154,7 @@ export const SemanticCompilationPanel = ({
 			<ConfirmModal
 				open={confirmModalOpen}
 				title="Reset Semantic Layer"
+				icon={IconName.Refresh}
 				message="This deletes the semantic layer and a rebuild will be triggered."
 				confirmLabel="Reset"
 				onConfirm={handleReset}

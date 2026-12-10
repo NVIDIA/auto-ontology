@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Icon, IconName } from '@/common/icons';
+import { Tag } from '@/common/Tag';
+import { SettingsSection } from '@/components/settings/SettingsSection';
 
 export type EnvConnectionsSectionProps = {
 	/** Reduced to `scheme://user:***` by the backend — never a raw credential. */
@@ -10,40 +12,29 @@ export type EnvConnectionsSectionProps = {
 	error?: string | null;
 };
 
+const HINT =
+	'These connections come from the CONNECTION_STRINGS environment variable. To add, change or remove one, update your deployment config. Passwords are hidden.';
+
 export const EnvConnectionsSection = ({
 	connectionStrings,
 	error = null,
 }: EnvConnectionsSectionProps) => (
-	<section className="flex w-full flex-col gap-3" aria-labelledby="env-connections-title">
-		<div className="flex flex-col gap-1">
-			<h2 id="env-connections-title" className="text-base font-semibold text-heading">
-				Connection Strings
-			</h2>
-			<p className="text-sm text-secondary">
-				Set by the <code>CONNECTION_STRINGS</code> environment variable. View only — change
-				them in the deployment config. Only the type and user are shown.
-			</p>
-		</div>
-		<div
-			role="note"
-			className="flex items-start gap-2 rounded-lg border border-warning-bg bg-warning-bg px-4 py-3 text-sm text-body dark:text-warning"
-		>
-			<Icon name={IconName.Info} className="h-5 w-5 shrink-0" />
-			<p>
-				Connections are managed through the <code>CONNECTION_STRINGS</code> environment
-				variable. To add, change or remove a connection, update it in the deployment config.
-				To manage connections from this page instead, remove <code>CONNECTION_STRINGS</code>
-				.
-			</p>
-		</div>
+	<SettingsSection
+		title="Connection Strings"
+		hint={HINT}
+		action={<Tag label="Managed by your deployment" />}
+		bodyClassName="flex flex-col gap-3"
+	>
 		{error ? (
-			<p className="text-sm text-error-text">{error}</p>
+			<p className="text-sm text-secondary">Couldn’t load the connection strings. {error}</p>
+		) : connectionStrings.length === 0 ? (
+			<p className="text-sm text-secondary">No connection strings are configured.</p>
 		) : (
 			<ul className="flex w-full flex-col gap-3">
 				{connectionStrings.map((connectionString, index) => (
 					<li
 						key={`${index}:${connectionString}`}
-						className="flex items-start gap-2 rounded-lg border border-zinc-200/90 bg-surface-default px-4 py-4 shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950"
+						className="flex items-center gap-2 rounded-lg border border-divider bg-surface-default px-4 py-3"
 					>
 						<Icon name={IconName.Database} className="h-6 w-6 shrink-0 text-body" />
 						<code className="min-w-0 flex-1 font-mono text-sm break-all text-heading select-all">
@@ -53,5 +44,5 @@ export const EnvConnectionsSection = ({
 				))}
 			</ul>
 		)}
-	</section>
+	</SettingsSection>
 );

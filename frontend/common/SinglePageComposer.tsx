@@ -27,6 +27,8 @@ import {
 	type ComposerOwnerSection,
 	type ComposerTagChip,
 	type ComposerZonesSection,
+	type ComposerEntitiesSection,
+	type ComposerRelatedTermsSection,
 	type ComposerDataTableSection,
 	type ComposerCertification,
 } from '@/types/composer-section';
@@ -60,6 +62,7 @@ import {
 } from '@/common/SidePanel';
 import { Toast } from '@/common/Toast';
 import { SortMenu } from '@/common/SortMenu';
+import { CertifyAllMenu } from '@/common/CertifyAllMenu';
 import type { SortDirection } from '@/types/sortMenu';
 import { Tag } from '@/common/Tag';
 import { PopoverMenu } from '@/common/PopoverMenu';
@@ -240,7 +243,7 @@ const RIBBON: Record<CertificationStatus, { label: string; tone: string }> = {
 	},
 	[CertificationStatus.Pending]: {
 		label: 'Pending Certification',
-		tone: 'bg-link-hover/20 text-link-hover/20',
+		tone: 'bg-link-hover-bg text-link-hover',
 	},
 };
 
@@ -260,9 +263,12 @@ const StatusRibbon = ({ status }: { status: CertificationStatus }) => (
 const SortableCatalogTable = ({
 	section,
 	build,
+	onCertifyAll,
 }: {
 	section: ComposerDataTableSection;
 	build: (rows: ComposerDataTableSection['rows']) => ReactNode;
+	/** When set, the title row offers Certify All / Pending Approval All beside Sort. */
+	onCertifyAll?: (certified: boolean) => void | Promise<void>;
 }) => {
 	const options = section.columns
 		.filter((col) => col.type !== ComposerColumnType.TAGS)
@@ -298,22 +304,121 @@ const SortableCatalogTable = ({
 		<CatalogCard
 			title={section.title}
 			icon={IconName.Column}
+			// Nothing to sort or certify in an empty table.
 			trailing={
-				<SortMenu
-					options={options}
-					sortBy={sortBy}
-					direction={direction}
-					onChange={(nextSortBy, nextDirection) => {
-						setSortBy(nextSortBy);
-						setDirection(nextDirection);
-					}}
-				/>
+				section.rows.length === 0 ? undefined : (
+					<div className="flex items-center gap-1">
+						{onCertifyAll != null ? <CertifyAllMenu onApply={onCertifyAll} /> : null}
+						<SortMenu
+							options={options}
+							sortBy={sortBy}
+							direction={direction}
+							onChange={(nextSortBy, nextDirection) => {
+								setSortBy(nextSortBy);
+								setDirection(nextDirection);
+							}}
+						/>
+					</div>
+				)
 			}
 		>
 			{build(rows)}
 		</CatalogCard>
 	);
 };
+
+/**
+ * The catalog page's Certification card with one cell per certifiable part. Each cell is an
+ * icon-only badge; in edit mode a cell that names an id is the Certified / Pending Approval dropdown.
+ */
+const CertificationCellsCard = ({
+	cells,
+	editing,
+	onChange,
+}: {
+	cells: NonNullable<ComposerCertification['cells']>;
+	editing: boolean;
+	onChange?: (id: string, certified: boolean) => void | Promise<void>;
+}) => (
+	<CatalogCard title="Certification" icon={IconName.CertificationMark}>
+		<ul className="grid auto-cols-fr grid-flow-col divide-x divide-divider">
+			{cells.map((cell) => (
+				<li
+					key={cell.label}
+					className="flex min-w-0 items-center justify-between gap-2 p-3 text-sm text-body"
+				>
+					<span className="flex min-w-0 items-center gap-1">
+						<Icon name={cell.icon} className="h-6 w-6 shrink-0" />
+						<span className="truncate">{cell.label}</span>
+					</span>
+					{editing && onChange != null && cell.id != null ? (
+						<CertificationSelect
+							certified={cell.status === CertificationStatus.Certified}
+							onChange={(next) => onChange(cell.id as string, next)}
+						/>
+					) : (
+						<CertificationBadge status={cell.status} iconOnly />
+					)}
+				</li>
+			))}
+		</ul>
+	</CatalogCard>
+);
+
+/**
+ * "Entities (n)" / "Related Terms (n)" in the catalog side column: a titled card of green chips
+ * that open the entity or term.
+ */
+const SideChipsCard = ({
+	section,
+	onTermClick,
+	onEntityClick,
+}: {
+	section: ComposerEntitiesSection | ComposerRelatedTermsSection;
+	onTermClick: (termId: string) => void;
+	onEntityClick: (focusId: string) => void;
+}) => {
+	const chips =
+		section.type === ComposerSectionKind.ENTITY_CHIPS
+			? section.entities.map((entity) => ({
+					id: entity.id,
+					name: entity.name,
+					onClick: () => onEntityClick(entity.focusId),
+				}))
+			: section.terms.map((term) => ({
+					id: term.id,
+					name: term.name,
+					onClick: () => onTermClick(term.id),
+				}));
+	return (
+		<CatalogCard
+			title={`${section.title} (${chips.length})`}
+			icon={
+				section.type === ComposerSectionKind.ENTITY_CHIPS ? IconName.Table : IconName.Terms
+			}
+		>
+			<ul className="flex flex-wrap gap-2 p-3">
+				{chips.length === 0 ? (
+					<li className="flex h-6 items-center text-sm text-disabled">None</li>
+				) : (
+					chips.map((chip) => (
+						<li key={chip.id} className="max-w-full">
+							<Tag label={chip.name} onClick={chip.onClick} />
+						</li>
+					))
+				)}
+			</ul>
+		</CatalogCard>
+	);
+};
+
+const isSideChips = (
+	section: unknown,
+): section is ComposerEntitiesSection | ComposerRelatedTermsSection =>
+	isComposerSection(section) &&
+	(section.type === ComposerSectionKind.ENTITY_CHIPS ||
+		section.type === ComposerSectionKind.RELATED_TERMS_CHIPS) &&
+	section.side === 'right';
 
 function composerSectionHeading(section: ComposerSection): string {
 	switch (section.type) {
@@ -512,13 +617,15 @@ const EditableTextCard = ({
 				title={section.title}
 				icon={IconName.Description}
 			>
-				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design. */}
-				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3">
+				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design; the field inside draws no box of its own. */}
+				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<Textarea
 						ref={textareaRef}
+						fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
+						autoGrow
 						value={value}
 						onChange={handleChange}
-						rows={Math.max(3, value.split('\n').length)}
+						rows={Math.max(1, value.split('\n').length)}
 						placeholder="Enter Description Text"
 						aria-label={section.title}
 					/>
@@ -597,7 +704,7 @@ const EditableTagListCard = ({
 				title={section.title}
 				icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
 			>
-				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3">
+				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<TagInput
 						catalog
 						value={tags}
@@ -908,6 +1015,12 @@ function renderComposerSection(
 								<p className="p-3 text-sm text-body">{section.body}</p>
 							)}
 						</CatalogCard>
+						{section.certification?.cells ? (
+							<CertificationCellsCard
+								cells={section.certification.cells}
+								editing={false}
+							/>
+						) : null}
 						{section.certification?.entity ? (
 							<CatalogCard title="Certification" icon={IconName.CertificationMark}>
 								<div className="flex items-center justify-between gap-4 p-3 text-sm text-body">
@@ -1041,21 +1154,35 @@ function renderComposerSection(
 						// On a catalog page every column but Name hugs its content, and Name
 						// takes the rest.
 						// A table with tags gives the rest to them, so the tags are the ones that
-						// give way; any other table gives it to Name.
+						// give way; one with a truncating text column (a description) gives it to
+						// that column, and Name keeps its own width. Any other table gives it to Name.
 						const tagsTakeRest = section.columns.some(
 							(c) => c.type === ComposerColumnType.TAGS,
 						);
+						const textTakesRest =
+							!tagsTakeRest &&
+							section.columns.some(
+								(c) =>
+									(c.type == null || c.type === ComposerColumnType.TEXT) &&
+									c.truncate === true,
+							);
 						const takesRest = tagsTakeRest
 							? col.type === ComposerColumnType.TAGS
-							: col.key === 'name';
-						const hugs = catalog && !takesRest;
+							: textTakesRest
+								? textColumn?.truncate === true
+								: col.key === 'name';
+						const keepsWidth = textTakesRest && col.key === 'name';
+						const hugs = catalog && !takesRest && !keepsWidth;
 						return {
 							key: col.key,
 							header: col.label,
 							// Name takes the width the others leave and is always shown in full.
 							width: hugs ? 'w-px' : catalog && takesRest ? 'w-full' : col.width,
 							nowrap: catalog ? true : undefined,
-							className: catalog && takesRest && tagsTakeRest ? 'max-w-0' : undefined,
+							className:
+								catalog && takesRest && (tagsTakeRest || textTakesRest)
+									? 'max-w-0'
+									: undefined,
 							truncate: textColumn?.truncate,
 							maxWidthClass: textColumn?.maxWidthClass,
 							cell: (row: Record<string, string | string[]>) => {
@@ -1176,7 +1303,55 @@ function renderComposerSection(
 				/>
 			);
 			if (catalog) {
-				return <SortableCatalogTable section={section} build={buildTable} />;
+				// Bulk certification covers the rows whose own dropdown is offered, and
+				// skips those already in the chosen state.
+				const certificationColumn = section.columns.find(
+					(col) => col.type === ComposerColumnType.CERTIFICATION,
+				);
+				const certifyAll =
+					certificationColumn != null &&
+					onDataTableCertificationChange != null &&
+					section.rowIdKey != null &&
+					(!catalog || isEditingActive)
+						? async (certified: boolean) => {
+								const target = certified
+									? CertificationStatus.Certified
+									: CertificationStatus.Pending;
+								for (const row of section.rows) {
+									const rowId = row[section.rowIdKey as string];
+									if (typeof rowId !== 'string' || rowId === '') continue;
+									const storedOwnerId =
+										typeof row.owner_id === 'string' && row.owner_id !== ''
+											? row.owner_id
+											: null;
+									const allowed =
+										canCertifyDataTableRow != null
+											? canCertifyDataTableRow(
+													section.id,
+													rowId,
+													storedOwnerId,
+												)
+											: isEditingActive;
+									if (!allowed) continue;
+									const status = row[
+										certificationColumn.key
+									] as CertificationStatus;
+									if (status === target) continue;
+									await onDataTableCertificationChange(
+										section.id,
+										rowId,
+										certified,
+									);
+								}
+							}
+						: undefined;
+				return (
+					<SortableCatalogTable
+						section={section}
+						build={buildTable}
+						onCertifyAll={certifyAll}
+					/>
+				);
 			}
 			return (
 				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
@@ -1671,9 +1846,24 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				</>
 			) : null;
 
-		const certControl = headerCertification
-			? renderCertControl('name', headerCertification)
-			: null;
+		// A page whose Certification card has a cell per part carries the name's control there.
+		const certInCard =
+			catalogStyle &&
+			sections.some(
+				(s) =>
+					isComposerSection(s) &&
+					s.type === ComposerSectionKind.TEXT_CARD &&
+					s.certification?.cells != null,
+			);
+		// In the catalog the name's certification is the AO status ribbon, in the header's right.
+		const certControl =
+			headerCertification && !certInCard ? (
+				catalogStyle && !(onCertificationChange && isEditingActive) ? (
+					<StatusRibbon status={fieldStatus(headerCertification.certified)} />
+				) : (
+					renderCertControl('name', headerCertification)
+				)
+			) : null;
 
 		const statusBadge =
 			headerStatus == null ? null : catalogStyle ? (
@@ -1689,7 +1879,25 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				{headerIcon ? (
 					<Icon name={headerIcon} className="h-6 w-6 shrink-0 text-body" />
 				) : null}
-				{isEditingActive && titleEditable ? (
+				{isEditingActive && titleEditable && catalogStyle ? (
+					// "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside
+					// draws no box of its own and keeps the title's type.
+					<div className="flex min-h-9 min-w-0 flex-1 items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-3 focus-within:ring-1 focus-within:ring-link">
+						<TextInput
+							ref={titleInputRef}
+							key={title}
+							type="text"
+							autoFocus
+							defaultValue={title}
+							onChange={(e) => {
+								pendingEditsRef.current.name = e.target.value;
+							}}
+							aria-label="Name"
+							className="min-w-0 flex-1"
+							fieldClassName="h-auto! border-transparent! bg-transparent! px-0! py-0.5! text-xl! font-semibold text-heading focus:border-transparent! focus:ring-0!"
+						/>
+					</div>
+				) : isEditingActive && titleEditable ? (
 					<TextInput
 						ref={titleInputRef}
 						key={title}
@@ -1710,7 +1918,9 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 						)}
 					</div>
 				)}
-				{certControl ? <div className="shrink-0">{certControl}</div> : null}
+				{!catalogStyle && certControl ? (
+					<div className="shrink-0">{certControl}</div>
+				) : null}
 			</div>
 		);
 
@@ -1738,9 +1948,10 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					) : null}
 					{editControls != null ||
 					headerActions != null ||
-					(catalogStyle && statusBadge) ? (
+					(catalogStyle && (statusBadge || certControl)) ? (
 						<div className="ml-auto flex shrink-0 items-center gap-2">
 							{catalogStyle ? statusBadge : null}
+							{catalogStyle ? certControl : null}
 							{headerActions}
 							{editControls}
 						</div>
@@ -1752,21 +1963,31 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 					style={{ gridTemplateColumns: gridTemplate }}
 				>
 					{leftPanel ? (
-						<aside className="flex min-h-0 min-w-0 flex-col overflow-y-auto border-r border-divider bg-gradient-to-b from-surface-header to-surface-default">
-							{leftPanel.slot ? (
-								<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-0">
-									{leftPanel.slot}
-								</div>
-							) : (
-								<SidePanel
-									bulks={leftPanel.bulks}
-									isEditing={isEditingActive}
-									onChange={(id, value) => {
-										pendingEditsRef.current[id] = value;
-									}}
-								/>
-							)}
-						</aside>
+						<CatalogTagCreationContext.Provider value={tagCreation}>
+							<CatalogPanelContext.Provider value={catalogStyle}>
+								<aside
+									className={`flex min-h-0 min-w-0 flex-col overflow-y-auto border-r border-divider ${
+										catalogStyle
+											? 'bg-surface-default'
+											: 'bg-gradient-to-b from-surface-header to-surface-default'
+									}`}
+								>
+									{leftPanel.slot ? (
+										<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-0">
+											{leftPanel.slot}
+										</div>
+									) : (
+										<SidePanel
+											bulks={leftPanel.bulks}
+											isEditing={isEditingActive}
+											onChange={(id, value) => {
+												pendingEditsRef.current[id] = value;
+											}}
+										/>
+									)}
+								</aside>
+							</CatalogPanelContext.Provider>
+						</CatalogTagCreationContext.Provider>
 					) : null}
 
 					<main
@@ -1790,6 +2011,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 								/>
 							) : (
 								sections.map((section, i) => {
+									if (catalogStyle && isSideChips(section)) return null;
 									if (!isComposerSection(section)) {
 										return (
 											<section
@@ -1874,6 +2096,14 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 																: undefined
 														}
 													/>
+													{catalogStyle &&
+													section.certification?.cells ? (
+														<CertificationCellsCard
+															cells={section.certification.cells}
+															editing
+															onChange={onCertificationChange}
+														/>
+													) : null}
 													{catalogStyle &&
 													section.certification?.entity ? (
 														<CatalogCard
@@ -1986,7 +2216,20 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 											onChange={(id, value) => {
 												pendingEditsRef.current[id] = value;
 											}}
-										/>
+										>
+											{catalogStyle
+												? sections
+														.filter(isSideChips)
+														.map((section) => (
+															<SideChipsCard
+																key={section.id}
+																section={section}
+																onTermClick={handleTermClick}
+																onEntityClick={handleEntityClick}
+															/>
+														))
+												: null}
+										</SidePanel>
 									)}
 								</aside>
 							</CatalogPanelContext.Provider>

@@ -170,14 +170,13 @@ const LegendItem = ({
 }) => {
 	const color = NODE_TYPE_ACCENT_COLOR[kind];
 	return (
-		<span className="flex items-center gap-1.5 text-xs font-semibold text-body">
-			<span
-				className="h-3 w-3 rounded-full border"
-				style={{ borderColor: color, backgroundColor: `${color}33` }}
-			/>
-			<Icon name={icon} className="h-6 w-6" style={{ color }} />
-			{label}
-			{count != null ? ` ${count}` : null}
+		<span
+			className="flex h-6 items-center gap-1 rounded-md border px-1.5 text-xs font-semibold"
+			style={{ borderColor: color, backgroundColor: `${color}33`, color }}
+			title={label}
+		>
+			<Icon name={icon} className="h-4 w-4 shrink-0" />
+			{count != null ? count : label}
 		</span>
 	);
 };
@@ -2312,31 +2311,31 @@ export const ExplorationView = () => {
 					/>
 				)}
 
-			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-divider bg-surface-default px-3 py-2 shadow-lg">
-				<p className="text-xs text-secondary">
+			<div className="absolute bottom-4 right-4 z-20 flex max-w-[calc(100%-2rem)] flex-wrap items-center justify-end gap-2 rounded-lg border border-divider bg-surface-default px-3 py-2 shadow-menu">
+				<span className="text-xs text-secondary">
 					Viewing:{' '}
-					{layer === ExplorationLayer.Semantic ? 'Semantic Objects' : 'Data Objects'}
-				</p>
+					<span className="font-semibold text-heading">
+						{layer === ExplorationLayer.Semantic ? 'Semantic Objects' : 'Data Objects'}
+					</span>
+				</span>
 				{layer === ExplorationLayer.Semantic ? (
-					<div className="mt-2 flex flex-col gap-1.5">
+					<>
 						<LegendItem
 							kind="term"
 							icon={IconName.Terms}
 							label="Terms"
 							count={graph.nodes.length}
 						/>
-						<div className="flex items-center gap-3">
-							<LegendItem
-								kind="columnAttribute"
-								icon={IconName.Attributes}
-								label="Column Attribute"
-							/>
-							<LegendItem
-								kind="sqlAttribute"
-								icon={IconName.ChartLine}
-								label="SQL Attribute"
-							/>
-						</div>
+						<LegendItem
+							kind="columnAttribute"
+							icon={IconName.Attributes}
+							label="Column Attribute"
+						/>
+						<LegendItem
+							kind="sqlAttribute"
+							icon={IconName.ChartLine}
+							label="SQL Attribute"
+						/>
 						{/* A Term's own expansion (see `expandTermNode`) grafts on Data
 						objects too — its Tables directly, and (via a Table/
 						ColumnAttribute in turn) their Schema/Columns and any Sql query
@@ -2345,66 +2344,56 @@ export const ExplorationView = () => {
 						`expandSqlNode`) — so this legend covers those same five
 						Data-layer kinds here as well, same as the Data-layer section
 						below. */}
-						<div className="flex items-center gap-3">
-							<LegendItem kind="table" icon={IconName.Table} label="Table" />
-							<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
-							<LegendItem kind="column" icon={IconName.Column} label="Column" />
-						</div>
-						<div className="flex items-center gap-3">
-							<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
-							<LegendItem
-								kind="customAnalysis"
-								icon={IconName.ChartBar}
-								label="Custom Analysis"
-							/>
-						</div>
-					</div>
+						<LegendItem kind="table" icon={IconName.Table} label="Table" />
+						<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
+						<LegendItem kind="column" icon={IconName.Column} label="Column" />
+						<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
+						<LegendItem
+							kind="customAnalysis"
+							icon={IconName.ChartBar}
+							label="Custom Analysis"
+						/>
+					</>
 				) : (
-					<div className="mt-2 flex flex-col gap-1.5">
-						<div className="flex items-center gap-3">
-							{[
-								{ type: TableType.BASE_TABLE, label: 'Tables' },
-								{ type: TableType.VIEW, label: 'Views' },
-								{ type: TableType.MATERIALIZED_VIEW, label: 'Materialized' },
-							].map((item) => (
-								<LegendItem
-									key={item.type}
-									kind="table"
-									icon={catalogNodeInfo[item.type].icon}
-									label={item.label}
-									count={dataLayerTableTypeCounts?.[item.type] ?? 0}
-								/>
-							))}
-						</div>
-						<div className="flex items-center gap-3">
-							<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
-							<LegendItem kind="column" icon={IconName.Column} label="Column" />
-							<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
+					<>
+						{[
+							{ type: TableType.BASE_TABLE, label: 'Tables' },
+							{ type: TableType.VIEW, label: 'Views' },
+							{ type: TableType.MATERIALIZED_VIEW, label: 'Materialized' },
+						].map((item) => (
 							<LegendItem
-								kind="customAnalysis"
-								icon={IconName.ChartBar}
-								label="Custom Analysis"
+								key={item.type}
+								kind="table"
+								icon={catalogNodeInfo[item.type].icon}
+								label={item.label}
+								count={dataLayerTableTypeCounts?.[item.type] ?? 0}
 							/>
-						</div>
+						))}
+						<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
+						<LegendItem kind="column" icon={IconName.Column} label="Column" />
+						<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
+						<LegendItem
+							kind="customAnalysis"
+							icon={IconName.ChartBar}
+							label="Custom Analysis"
+						/>
 						{/* A Table's own expansion (see `expandTableNode`) grafts on
 						Semantic objects too — its linked Terms directly, and (via a
 						Term in turn) their Column/SQL Attributes — so this legend
 						covers those same three Semantic-layer kinds here as well,
 						same as the Semantic-layer section above. */}
-						<div className="flex items-center gap-3">
-							<LegendItem kind="term" icon={IconName.Terms} label="Term" />
-							<LegendItem
-								kind="columnAttribute"
-								icon={IconName.Attributes}
-								label="Column Attribute"
-							/>
-							<LegendItem
-								kind="sqlAttribute"
-								icon={IconName.ChartLine}
-								label="SQL Attribute"
-							/>
-						</div>
-					</div>
+						<LegendItem kind="term" icon={IconName.Terms} label="Term" />
+						<LegendItem
+							kind="columnAttribute"
+							icon={IconName.Attributes}
+							label="Column Attribute"
+						/>
+						<LegendItem
+							kind="sqlAttribute"
+							icon={IconName.ChartLine}
+							label="SQL Attribute"
+						/>
+					</>
 				)}
 			</div>
 

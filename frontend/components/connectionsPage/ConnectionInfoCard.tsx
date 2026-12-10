@@ -61,8 +61,8 @@ export const ConnectionInfoCard = ({
 	const ssoFederationOn = databricks?.sso_federation === true;
 
 	return (
-		<article className="flex h-fit flex-col rounded-lg border border-divider bg-surface-default shadow-sm">
-			<header className="flex w-full items-center justify-between gap-2 px-4 py-5">
+		<article className="flex h-fit flex-col rounded-lg border border-divider bg-surface-default">
+			<header className="flex w-full items-center justify-between gap-2 px-4 py-4">
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Database} className="h-6 w-6 shrink-0 text-body" />
 					<Text

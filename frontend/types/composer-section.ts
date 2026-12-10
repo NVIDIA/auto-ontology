@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { IconName } from '@/common/icons';
+import type { CertificationStatus } from '@/enums/certification';
 import { ComposerColumnType, ComposerSectionKind } from '@/enums/datasources';
 
 /** Certification state attached to a certifiable field (name / description). */
@@ -12,6 +13,14 @@ export type ComposerCertification = {
 	showLabel?: boolean;
 	/** What the page's Certification card names the certified thing, e.g. "Table", with its icon. */
 	entity?: { label: string; icon: IconName };
+	/** The Certification card as one cell per certifiable part (a term: name, description, attributes). */
+	cells?: {
+		label: string;
+		icon: IconName;
+		status: CertificationStatus;
+		/** The certification id this cell changes in edit mode ('name', 'description'); a cell without one stays read-only. */
+		id?: string;
+	}[];
 };
 
 export type ComposerTextCardSection = {
@@ -125,6 +134,8 @@ export type ComposerRelatedTermsSection = {
 	type: ComposerSectionKind.RELATED_TERMS_CHIPS;
 	id: string;
 	title: string;
+	/** On a catalog page, 'right' draws the chips as a card in the right side column. */
+	side?: 'right';
 	terms: ComposerRelatedTermChip[];
 };
 
@@ -139,6 +150,8 @@ export type ComposerEntitiesSection = {
 	type: ComposerSectionKind.ENTITY_CHIPS;
 	id: string;
 	title: string;
+	/** On a catalog page, 'right' draws the chips as a card in the right side column. */
+	side?: 'right';
 	entities: ComposerEntity[];
 };
 

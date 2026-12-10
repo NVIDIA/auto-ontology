@@ -412,7 +412,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		if (path != null) router.push(path);
 	};
 
-	useBreadcrumbTrail(tag == null ? [] : [{ label: tag.name }]);
+	useBreadcrumbTrail(tag == null ? [] : [{ label: tag.name, icon: 'tag' }]);
 
 	// Nothing to head the page with, so it gets its own screen rather than an
 	// error banner under a blank title. The action matters: the trail ends at
@@ -451,17 +451,19 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						) : (
 							<>
 								{editing ? (
-									<TextInput
-										type="text"
-										aria-label="Tag name"
-										value={draftName}
-										maxLength={MAX_TAG_NAME_LENGTH}
-										disabled={saving}
-										onChange={(e) => {
-											setDraftName(e.target.value);
-											setSaveError(null);
-										}}
-									/>
+									<div className="settings-edit-field min-w-0">
+										<TextInput
+											type="text"
+											aria-label="Tag name"
+											value={draftName}
+											maxLength={MAX_TAG_NAME_LENGTH}
+											disabled={saving}
+											onChange={(e) => {
+												setDraftName(e.target.value);
+												setSaveError(null);
+											}}
+										/>
+									</div>
 								) : (
 									<h1 className="min-w-0 truncate text-xl font-semibold text-heading">
 										{tag.name}

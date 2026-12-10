@@ -53,7 +53,9 @@ const CLAMP_CLASS = {
 
 const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Inherit]: '',
-	[TextVariant.PageTitle]: 'text-xl font-semibold text-heading',
+	// The design's 20px title sits on a 20px line, so the truncating box would clip the
+	// descender of a g or y; the padding gives it room, and the margin takes it back.
+	[TextVariant.PageTitle]: 'text-xl font-semibold text-heading -mb-1 pb-1',
 	[TextVariant.CardTitle]: 'text-base font-semibold text-body',
 	[TextVariant.Heading]: 'text-sm font-semibold text-heading',
 	[TextVariant.Subheading]: 'text-sm font-semibold text-heading',

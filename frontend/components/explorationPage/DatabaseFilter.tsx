@@ -8,11 +8,11 @@ import { Radio } from '@/common/Radio';
 import { useEffect, useMemo, useState } from 'react';
 
 import { datasources } from '@/api/datasources';
-import { Button, SelectButton } from '@/common/Button';
+import { Button } from '@/common/Button';
 import { DataTreeSelect } from '@/common/DataTreeSelect';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
-import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
+import { ButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
 import type { Database } from '@/types/datasources';
 
@@ -69,36 +69,24 @@ export const DatabaseFilter = ({ selected, onChange }: DatabaseFilterProps) => {
 
 	return (
 		<Popover
-			className="w-40"
+			className="w-auto"
 			align={PopoverAlign.Right}
 			panelClassName="w-72 p-1"
 			trigger={({ open, toggle: togglePanel }) => (
-				<div className="rounded-lg shadow-md">
-					<SelectButton
-						theme={SelectButtonTheme.SelectField}
-						onClick={togglePanel}
-						aria-expanded={open}
-						aria-label="Filter by database"
-					>
-						<span className="flex min-w-0 items-center gap-2">
-							<Icon
-								name={IconName.Database}
-								className="h-6 w-6 shrink-0 text-secondary"
-							/>
-							<span className="truncate">{summary}</span>
-							{selected !== null && (
-								<span
-									className="h-1.5 w-1.5 shrink-0 rounded-full bg-error"
-									aria-hidden
-								/>
-							)}
-						</span>
-						<Icon
-							name={IconName.ChevronRight}
-							className="h-6 w-6 shrink-0 rotate-90 text-secondary"
-						/>
-					</SelectButton>
-				</div>
+				<button
+					type="button"
+					onClick={togglePanel}
+					aria-expanded={open}
+					aria-label="Filter by database"
+					title={selected === null ? 'All databases' : `Database: ${summary}`}
+					className="relative flex h-9 items-center gap-1.5 rounded-lg bg-surface-default px-3 text-xs font-semibold text-heading shadow-menu hover:bg-action-light-hover"
+				>
+					<Icon name={IconName.Settings} className="h-4 w-4 shrink-0 text-secondary" />
+					Settings
+					{selected !== null && (
+						<span className="h-1.5 w-1.5 shrink-0 rounded-full bg-error" aria-hidden />
+					)}
+				</button>
 			)}
 		>
 			{({ close }) => (

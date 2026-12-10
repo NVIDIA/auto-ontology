@@ -4,7 +4,7 @@
 
 'use client';
 
-import { Textarea } from '@/common/Input';
+import { Textarea, TextInput } from '@/common/Input';
 import { useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -93,6 +93,7 @@ export const TermEditCard = ({
 	onChange,
 	disabled,
 }: TermEditCardProps) => {
+	const name = draft.name ?? term.name;
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : term.owner_id;
 	const description = draft.description ?? term.description ?? '';
 	const tags = draft.tags ?? term.tags ?? [];
@@ -104,7 +105,17 @@ export const TermEditCard = ({
 			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
-					<span className="truncate text-xl font-semibold text-heading">{term.name}</span>
+					{/* "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside draws no box of its own. */}
+					<div className="flex min-h-9 min-w-0 items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-3 focus-within:ring-1 focus-within:ring-link">
+						<TextInput
+							value={name}
+							readOnly={disabled}
+							onChange={(event) => onChange({ name: event.target.value })}
+							aria-label={`Name of ${term.name}`}
+							className="min-w-0 flex-1"
+							fieldClassName="h-auto! border-transparent! bg-transparent! px-0! py-0.5! text-xl! font-semibold text-heading focus:border-transparent! focus:ring-0!"
+						/>
+					</div>
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
 				</div>
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
@@ -130,7 +141,7 @@ export const TermEditCard = ({
 			</div>
 
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
-			<div className="mt-1 flex min-h-[38px] items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-2">
+			<div className="mt-1 flex min-h-[38px] items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-2 focus-within:ring-1 focus-within:ring-link">
 				<Textarea
 					fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
 					autoGrow

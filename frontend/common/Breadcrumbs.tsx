@@ -32,6 +32,9 @@ export type CrumbIconName =
 	| 'sso'
 	| 'theme'
 	| 'import-export'
+	| 'user'
+	| 'attributes'
+	| 'term'
 	| 'key';
 
 export type BreadcrumbItem = {
@@ -79,6 +82,10 @@ const ICON_CLASS: Record<CrumbIconName, string> = {
 	sso: 'size-6 [mask-image:url(/icons/sso.svg)]',
 	theme: 'size-6 [mask-image:url(/icons/theme.svg)]',
 	'import-export': 'size-6 [mask-image:url(/icons/import-export.svg)]',
+	// AO's "User Role, My Profile, Owner" icon, the one the page's own heading wears.
+	user: 'size-6 [mask-image:url(/icons/user-role.svg)]',
+	term: 'size-6 [mask-image:url(/icons/term.svg)]',
+	attributes: 'size-6 [mask-image:url(/icons/attributes.svg)]',
 	key: 'size-6 [mask-image:url(/icons/key.svg)] [mask-size:100%_100%]',
 };
 
