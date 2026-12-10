@@ -9,25 +9,19 @@ import { SettingsSection } from '@/components/settings/SettingsSection';
 export type EnvConnectionsSectionProps = {
 	/** Reduced to `scheme://user:***` by the backend — never a raw credential. */
 	connectionStrings: string[];
-	error?: string | null;
 };
 
 const HINT =
 	'These connections come from the CONNECTION_STRINGS environment variable. To add, change or remove one, update your deployment config. Passwords are hidden.';
 
-export const EnvConnectionsSection = ({
-	connectionStrings,
-	error = null,
-}: EnvConnectionsSectionProps) => (
+export const EnvConnectionsSection = ({ connectionStrings }: EnvConnectionsSectionProps) => (
 	<SettingsSection
 		title="Connection Strings"
 		hint={HINT}
 		action={<Tag label="Managed by your deployment" />}
 		bodyClassName="flex flex-col gap-3"
 	>
-		{error ? (
-			<p className="text-sm text-secondary">Couldn’t load the connection strings. {error}</p>
-		) : connectionStrings.length === 0 ? (
+		{connectionStrings.length === 0 ? (
 			<p className="text-sm text-secondary">No connection strings are configured.</p>
 		) : (
 			<ul className="flex w-full flex-col gap-3">
