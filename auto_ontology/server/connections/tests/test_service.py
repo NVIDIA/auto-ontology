@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -10,6 +12,11 @@ import pytest
 
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
+
+
+@pytest.fixture(autouse=True)
+def _stub_scope_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "hold_scope", lambda _: nullcontext())
 
 
 def _snowflake_connection(**extra: object) -> dict[str, object]:
@@ -371,6 +378,42 @@ def test_update_sql_server_rotates_password_at_the_same_effective_endpoint() -> 
     assert saved["password"] == "fresh-password"
     assert saved["schemas"] == ["sales"]
     refresh_caches.assert_called_once_with()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("vault", [False, True], ids=["catalog", "vault"])
+def test_update_sql_server_checks_the_connection_after_waiting_for_replacement(
+    vault: bool,
+) -> None:
+    stored = _mssql_connection()
+    replacement = _mssql_connection(host="replacement.example.test")
+
+    @contextmanager
+    def lock_after_replacement(database_name: str) -> Iterator[None]:
+        nonlocal stored
+        assert database_name == "main"
+        # The handoff finishes while the edit waits to acquire the scope lock.
+        stored = replacement
+        yield
+
+    with (
+        patch.object(service, "hold_scope", lock_after_replacement),
+        patch.object(service, "list_connections", side_effect=lambda: [stored]),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches") as refresh_caches,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        pytest.raises(ValueError, match="SQL Server connection's host or port"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="rotated-password"),
+        )
+
+    write_secret.assert_not_called()
+    insert_connection.assert_not_called()
+    refresh_caches.assert_not_called()
     trigger_ingest.assert_not_called()
 
 

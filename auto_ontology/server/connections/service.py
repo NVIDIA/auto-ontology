@@ -2,7 +2,11 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Connection lifecycle: test, persist credentials, and link catalog databases."""
+"""Connection lifecycle: test, persist credentials, and link catalog databases.
+
+Connection mutations use the catalog scope lock to keep their reads and writes
+together across deletion, cleanup, and recreation of a database name.
+"""
 
 from __future__ import annotations
 
@@ -32,6 +36,7 @@ from auto_ontology.dal.connections import (
     insert_connection,
     list_connections,
 )
+from auto_ontology.dal.scope_lock import hold_scope
 
 logger = logging.getLogger(__name__)
 
@@ -342,18 +347,21 @@ def create_connection(
     from_connection(connection)
     _validate_required_fields(connection)
 
-    if _database_already_connected(database_name):
-        raise ValueError(f"A connection for database {database_name!r} already exists")
+    with hold_scope(database_name):
+        if _database_already_connected(database_name):
+            raise ValueError(
+                f"A connection for database {database_name!r} already exists"
+            )
 
-    # With Vault configured, store credentials in Vault and keep them off the
-    # catalog row; otherwise fall back to persisting the JSON on the row.
-    vault_configured = is_vault_configured()
-    if vault_configured:
-        write_secret(database_name, connection)
-    insert_connection(
-        connection=json.dumps(connection) if not vault_configured else "",
-        database_name=database_name,
-    )
+        # With Vault configured, store credentials in Vault and keep them off the
+        # catalog row; otherwise fall back to persisting the JSON on the row.
+        vault_configured = is_vault_configured()
+        if vault_configured:
+            write_secret(database_name, connection)
+        insert_connection(
+            connection=json.dumps(connection) if not vault_configured else "",
+            database_name=database_name,
+        )
 
     _refresh_connection_caches()
 
@@ -379,49 +387,50 @@ def update_connection(
     # of `schemas`, and storing both leaves two sources of truth.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    stored = _stored_connection(database_name)
-    if stored is None:
-        raise LookupError(f"No connection found for database {database_name!r}")
+    with hold_scope(database_name):
+        stored = _stored_connection(database_name)
+        if stored is None:
+            raise LookupError(f"No connection found for database {database_name!r}")
 
-    incoming_database = str(connection.get("database") or "").strip()
-    if incoming_database and incoming_database != database_name:
-        raise ValueError("A connection's database name cannot be changed")
+        incoming_database = str(connection.get("database") or "").strip()
+        if incoming_database and incoming_database != database_name:
+            raise ValueError("A connection's database name cannot be changed")
 
-    stored_type = str(stored.get("type") or "").strip()
-    incoming_type = str(connection.get("type") or "").strip()
-    if incoming_type and stored_type and incoming_type != stored_type:
-        raise ValueError("A connection's type cannot be changed")
+        stored_type = str(stored.get("type") or "").strip()
+        incoming_type = str(connection.get("type") or "").strip()
+        if incoming_type and stored_type and incoming_type != stored_type:
+            raise ValueError("A connection's type cannot be changed")
 
-    connection_type = stored_type or incoming_type
-    connection = {**connection, "type": connection_type, "database": database_name}
-    _validate_sql_server_endpoint(connection, stored)
-    updated = _with_stored_secrets(
-        connection,
-        stored,
-        bind_to_destination=connection_type.lower()
-        in ("mssql", "sqlserver", "snowflake"),
-    )
-    if (
-        connection_type.lower() in ("mssql", "sqlserver")
-        and "schemas" not in connection
-        and "schemas" in stored
-    ):
-        # The SQL Server edit form does not expose schema selection. Treat an
-        # omitted field as unchanged; API callers can clear the allowlist with
-        # an explicit empty list.
-        updated["schemas"] = stored["schemas"]
-    _validate_required_fields(updated)
-
-    if is_vault_configured():
-        write_secret(database_name, updated)
-        # Blank out any credentials the row still carries from before Vault was
-        # configured, so there is only ever one copy of them.
-        insert_connection(connection="", database_name=database_name)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
+        connection_type = stored_type or incoming_type
+        connection = {**connection, "type": connection_type, "database": database_name}
+        _validate_sql_server_endpoint(connection, stored)
+        updated = _with_stored_secrets(
+            connection,
+            stored,
+            bind_to_destination=connection_type.lower()
+            in ("mssql", "sqlserver", "snowflake"),
         )
+        if (
+            connection_type.lower() in ("mssql", "sqlserver")
+            and "schemas" not in connection
+            and "schemas" in stored
+        ):
+            # The SQL Server edit form does not expose schema selection. Treat an
+            # omitted field as unchanged; API callers can clear the allowlist with
+            # an explicit empty list.
+            updated["schemas"] = stored["schemas"]
+        _validate_required_fields(updated)
+
+        if is_vault_configured():
+            write_secret(database_name, updated)
+            # Blank out any credentials the row still carries from before Vault was
+            # configured, so there is only ever one copy of them.
+            insert_connection(connection="", database_name=database_name)
+        else:
+            insert_connection(
+                connection=json.dumps(updated),
+                database_name=database_name,
+            )
 
     _refresh_connection_caches()
 
@@ -439,19 +448,20 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     it. Ingestion is unaffected — it always uses the stored access token — so
     no re-ingest is triggered.
     """
-    connection = _stored_connection(database_name)
-    if connection is None:
-        raise ValueError(f"No connection found for database {database_name!r}")
+    with hold_scope(database_name):
+        connection = _stored_connection(database_name)
+        if connection is None:
+            raise ValueError(f"No connection found for database {database_name!r}")
 
-    updated = {**connection, "sso_federation": enabled}
+        updated = {**connection, "sso_federation": enabled}
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+        if is_vault_configured():
+            write_secret(database_name, updated)
+        else:
+            insert_connection(
+                connection=json.dumps(updated),
+                database_name=database_name,
+            )
 
     # Connectors cache the credential, chat workers hold connectors, and the
     # chat endpoint caches this very flag, so all three have to be rebuilt for
@@ -477,16 +487,17 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    if _stored_connection(database_name) is None:
-        return None
+    with hold_scope(database_name):
+        if _stored_connection(database_name) is None:
+            return None
 
-    # Vault first: `list_connections` prefers a secret over the row, so failing
-    # after the row is cleared would resurrect the connection, while failing
-    # after the secret is gone cannot.
-    if is_vault_configured():
-        delete_secrets(database_name)
+        # Vault first: `list_connections` prefers a secret over the row, so failing
+        # after the row is cleared would resurrect the connection, while failing
+        # after the secret is gone cannot.
+        if is_vault_configured():
+            delete_secrets(database_name)
 
-    clear_connection(database_name=database_name)
+        clear_connection(database_name=database_name)
 
     _refresh_connection_caches()
 
