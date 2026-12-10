@@ -80,7 +80,7 @@ export const ActiveTermCard = ({
 				onOpen: onShowColumnAttributes,
 			},
 			{
-				icon: IconName.SystemQuery,
+				icon: IconName.CodeBracket,
 				label: 'SQL Attributes',
 				value: node.sqlAttributesCount,
 				onOpen: onShowSqlAttributes,

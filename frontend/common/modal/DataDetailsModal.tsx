@@ -353,7 +353,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 								? IconName.Column
 								: type === 'terms'
 									? IconName.Terms
-									: IconName.Link
+									: IconName.CodeBracket
 						}
 						className="h-6 w-6 shrink-0 text-body"
 					/>

@@ -63,7 +63,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 					value: node.relationshipCount,
 				},
 				{ icon: IconName.Column, label: 'Columns', value: node.columnsCount },
-				{ icon: IconName.SystemQuery, label: 'SQL queries', value: node.sqlCount },
+				{ icon: IconName.CodeBracket, label: 'SQL queries', value: node.sqlCount },
 				{ icon: IconName.Terms, label: 'Terms', value: node.termsCount },
 			];
 

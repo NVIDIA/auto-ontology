@@ -106,7 +106,7 @@ export const ActiveDataCard = ({
 				onOpen: onShowColumns,
 			},
 			{
-				icon: IconName.SystemQuery,
+				icon: IconName.CodeBracket,
 				label: 'SQL Queries',
 				value: node.sqlCount,
 				onOpen: onShowQueries,

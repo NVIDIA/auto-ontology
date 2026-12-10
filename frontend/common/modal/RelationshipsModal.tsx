@@ -193,6 +193,8 @@ export const RelationshipsModal = ({
 		},
 	];
 
+	// Named for what the layer relates: terms, or tables and views.
+	const related = node?.layer === ExplorationLayer.Semantic ? 'Related Terms' : 'Related Tables';
 	return (
 		<Modal
 			open={node != null}
@@ -203,7 +205,7 @@ export const RelationshipsModal = ({
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
 					<h2 className="truncate text-sm font-semibold text-heading">
-						Related Entities - {node?.name} ({total})
+						{related} - {node?.name} ({total})
 					</h2>
 				</div>
 				<Button
@@ -212,14 +214,14 @@ export const RelationshipsModal = ({
 					iconOnly
 					type="button"
 					onClick={onClose}
-					aria-label="Close related entities"
+					aria-label={`Close ${related.toLowerCase()}`}
 				>
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
 			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
-					<div role="status" aria-label="Loading related entities">
+					<div role="status" aria-label={`Loading ${related.toLowerCase()}`}>
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
 					</div>
 				) : error != null ? (
@@ -229,7 +231,7 @@ export const RelationshipsModal = ({
 						columns={columns}
 						rows={rows}
 						rowKey={(row) => row.id}
-						emptyMessage="No Related Entities"
+						emptyMessage={`No ${related}`}
 					/>
 				)}
 			</div>
