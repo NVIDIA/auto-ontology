@@ -4,12 +4,22 @@
 
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import { Checkbox } from '@/common/Checkbox';
+import { analyses } from '@/api/analyses';
+import { datasources } from '@/api/datasources';
+
+import { FilterDropdown, FilterPill } from '@/common/FilterMenu';
+import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
+import { Tooltip } from '@nvidia/foundations-react-core';
+import { TOOLTIP_CLASS } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { Toggle } from '@/common/Toggle';
+import { CertificationStatus } from '@/enums/certification';
+import { ConnectionType } from '@/enums/connection';
+import { tagQueries } from '@/lib/queries/tags';
 import { PopoverAlign } from '@/enums/popover';
 
 import type { NodeType } from './graph/nodeTypeColors';
@@ -17,10 +27,23 @@ import type { NodeType } from './graph/nodeTypeColors';
 export type SettingsSchema = { id: string; name: string };
 
 type ExplorationSettingsProps = {
+	/** Data layer offers schema filtering, data-object kinds and details; the semantic layer offers its own kinds. */
+	isDataLayer: boolean;
 	schemas: SettingsSchema[];
+	/** The one database the graph is limited to, or null for all. */
+	selectedDatabaseId: string | null;
+	onSelectedDatabaseIdChange: (next: string | null) => void;
+	/** Semantic layer: only Terms with one of these certifications. */
+	selectedCertifications: string[];
+	onSelectedCertificationsChange: (next: string[]) => void;
+	/** Semantic layer: only Terms carrying one of these tags. */
+	selectedTagIds: string[];
+	onSelectedTagIdsChange: (next: string[]) => void;
 	hiddenSchemaIds: ReadonlySet<string>;
 	onHiddenSchemaIdsChange: (next: ReadonlySet<string>) => void;
 	hiddenKinds: ReadonlySet<NodeType>;
+	/** Whether the loaded data graph has any materialized view; false switches that row off. */
+	hasMaterializedViews: boolean;
 	onToggleKind: (kind: NodeType) => void;
 	showDetails: boolean;
 	onShowDetailsChange: (next: boolean) => void;
@@ -44,15 +67,100 @@ const Divider = () => (
 	</div>
 );
 
-const Row = ({ icon, label, children }: { icon: IconName; label: string; children: ReactNode }) => (
-	<div className="flex items-center justify-between px-2 py-1">
-		<span className="flex items-center gap-1 text-sm text-body">
-			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
-			{label}
-		</span>
-		{children}
-	</div>
-);
+const Row = ({
+	icon,
+	label,
+	title,
+	children,
+}: {
+	icon: IconName;
+	label: string;
+	/** Tooltip shown on hover, for a row that is switched off. */
+	title?: string;
+	children: ReactNode;
+}) => {
+	const row = (
+		<div className="flex items-center justify-between px-2 py-1">
+			<span className="flex items-center gap-1 text-sm text-body">
+				<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
+				{label}
+			</span>
+			{children}
+		</div>
+	);
+	if (!title) return row;
+	return (
+		<Tooltip slotContent={title} side="bottom" align="start" className={TOOLTIP_CLASS}>
+			{row}
+		</Tooltip>
+	);
+};
+
+const SEMANTIC_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
+	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
+	{ kind: 'customAnalysis', icon: IconName.SystemAnalysis, label: 'Analyses' },
+];
+
+/** A filter row: label on the left, the app's "All / Filtered" pill on the right, its options in a dropdown below. */
+const SettingSelect = ({
+	icon,
+	label,
+	isOpen,
+	onToggle,
+	options,
+	selected,
+	single = false,
+	searchable,
+	onChange,
+}: {
+	icon: IconName;
+	label: string;
+	isOpen: boolean;
+	onToggle: () => void;
+	options: { value: string; label: string; icon?: IconName }[];
+	selected: string[];
+	single?: boolean;
+	searchable?: boolean;
+	onChange: (values: string[]) => void;
+}) => {
+	const ref = useRef<HTMLDivElement>(null);
+	// A press anywhere outside this row (the dropdown included) closes the dropdown.
+	useEffect(() => {
+		if (!isOpen) return undefined;
+		const onPress = (event: PointerEvent) => {
+			if (ref.current && !ref.current.contains(event.target as Node)) onToggle();
+		};
+		document.addEventListener('pointerdown', onPress, true);
+		return () => document.removeEventListener('pointerdown', onPress, true);
+	}, [isOpen, onToggle]);
+
+	return (
+		<div ref={ref} className="relative">
+			<button
+				type="button"
+				aria-haspopup="menu"
+				aria-expanded={isOpen}
+				onClick={onToggle}
+				className="group flex w-full cursor-pointer items-center justify-between px-2 py-1 text-left text-sm text-body"
+			>
+				<span className="flex items-center gap-1">
+					<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
+					{label}
+				</span>
+				<FilterPill isOpen={isOpen} filtered={selected.length > 0} />
+			</button>
+			{isOpen && (
+				<FilterDropdown
+					options={options}
+					selected={selected}
+					single={single}
+					searchable={searchable}
+					onChange={onChange}
+				/>
+			)}
+		</div>
+	);
+};
 
 const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'table', icon: IconName.Table, label: 'Tables' },
@@ -66,10 +174,18 @@ const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
  * the canvas environment. Only what the graph carries data for is offered.
  */
 export const ExplorationSettings = ({
+	isDataLayer,
+	selectedDatabaseId,
+	onSelectedDatabaseIdChange,
+	selectedCertifications,
+	onSelectedCertificationsChange,
+	selectedTagIds,
+	onSelectedTagIdsChange,
 	schemas,
 	hiddenSchemaIds,
 	onHiddenSchemaIdsChange,
 	hiddenKinds,
+	hasMaterializedViews,
 	onToggleKind,
 	showDetails,
 	onShowDetailsChange,
@@ -79,19 +195,65 @@ export const ExplorationSettings = ({
 	onShowEdgesChange,
 	onReset,
 }: ExplorationSettingsProps) => {
-	const [schemasOpen, setSchemasOpen] = useState(false);
+	// Analyses can only be viewed when the app has some: until the count is known the
+	// toggle is left alone, and with none it is off and disabled.
+	const [hasAnalyses, setHasAnalyses] = useState<boolean | null>(null);
+	useEffect(() => {
+		let cancelled = false;
+		void analyses.list({ limit: 1 }).then((response) => {
+			if (!cancelled) setHasAnalyses(response.error ? null : (response.total ?? 0) > 0);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+	const { data: tagList = [] } = useQuery(tagQueries.vocabulary());
+	const [expanded, setExpanded] = useState<
+		'database' | 'schema' | 'certification' | 'tag' | null
+	>(null);
+	const [databases, setDatabases] = useState<{ id: string; name: string; icon: IconName }[]>([]);
+	useEffect(() => {
+		let cancelled = false;
+		void datasources.getDBs().then((response) => {
+			if (cancelled) return;
+			setDatabases(
+				(response.data ?? []).map((db) => ({
+					id: db.id,
+					name: db.name,
+					// Same connector icon the Data page shows: Snowflake's, else the generic database.
+					icon:
+						db.dialect === ConnectionType.SNOWFLAKE
+							? IconName.Snowflake
+							: IconName.Database,
+				})),
+			);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 	const filtered = hiddenSchemaIds.size > 0;
+	const resetButton = (
+		<button
+			type="button"
+			onClick={onReset}
+			className="cursor-pointer text-link hover:text-[var(--color-link-hover)]"
+		>
+			Reset
+		</button>
+	);
 
 	return (
 		<Popover
 			align={PopoverAlign.Right}
+			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
 			panelClassName="w-[266px] p-3"
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
 					onClick={toggle}
 					aria-expanded={open}
-					className="flex h-10 cursor-pointer items-center gap-1 rounded-lg border border-transparent bg-surface-default px-3 text-sm text-body shadow-menu transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text"
+					className="flex h-10 cursor-pointer items-center gap-1 rounded-lg border border-transparent bg-surface-default pl-[7px] pr-[15px] text-sm text-body shadow-menu transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text"
 				>
 					<Icon name={IconName.Settings} className="h-6 w-6 shrink-0" aria-hidden />
 					Settings
@@ -100,78 +262,131 @@ export const ExplorationSettings = ({
 		>
 			{() => (
 				<div className="flex flex-col">
-					<SectionLabel
-						action={
-							<button
-								type="button"
-								onClick={onReset}
-								className="cursor-pointer text-link hover:text-[var(--color-link-hover)]"
-							>
-								Reset
-							</button>
-						}
-					>
-						Filter by
-					</SectionLabel>
-					<Row icon={IconName.Schema} label="Schemas">
-						<button
-							type="button"
-							onClick={() => setSchemasOpen((open) => !open)}
-							aria-expanded={schemasOpen}
-							disabled={schemas.length === 0}
-							className="flex h-6 w-[100px] cursor-pointer items-center justify-between rounded-lg border border-action py-px pl-2 pr-1 text-xs text-action-text disabled:cursor-default disabled:opacity-50"
-						>
-							{filtered ? 'Filtered' : 'All'}
-							<Icon
-								name={IconName.ChevronRight}
-								className={`h-6 w-6 shrink-0 ${schemasOpen ? '-rotate-90' : 'rotate-90'}`}
-								aria-hidden
+					<SectionLabel action={resetButton}>Filter by</SectionLabel>
+					<SettingSelect
+						icon={IconName.Database}
+						label={isDataLayer ? 'Databases' : 'Data'}
+						isOpen={expanded === 'database'}
+						onToggle={() => setExpanded(expanded === 'database' ? null : 'database')}
+						options={databases.map((db) => ({
+							value: db.id,
+							label: db.name,
+							icon: db.icon,
+						}))}
+						selected={selectedDatabaseId == null ? [] : [selectedDatabaseId]}
+						single
+						onChange={(values) => onSelectedDatabaseIdChange(values[0] ?? null)}
+					/>
+					{!isDataLayer && (
+						<>
+							<SettingSelect
+								icon={IconName.Certification}
+								label="Certification"
+								isOpen={expanded === 'certification'}
+								onToggle={() =>
+									setExpanded(
+										expanded === 'certification' ? null : 'certification',
+									)
+								}
+								options={Object.values(CertificationStatus).map((status) => ({
+									value: status,
+									label: CERTIFICATION_LABEL[status],
+								}))}
+								selected={selectedCertifications}
+								onChange={onSelectedCertificationsChange}
 							/>
-						</button>
-					</Row>
-					{schemasOpen && (
-						<ul className="mb-1 ml-8 max-h-48 overflow-y-auto">
-							{schemas.map((schema) => (
-								<li key={schema.id}>
-									<label className="flex cursor-pointer items-center gap-1 py-0.5 text-sm text-body">
-										<Checkbox
-											checked={!hiddenSchemaIds.has(schema.id)}
-											onChange={(checked) => {
-												const next = new Set(hiddenSchemaIds);
-												if (checked) next.delete(schema.id);
-												else next.add(schema.id);
-												onHiddenSchemaIdsChange(next);
-											}}
-										/>
-										<span className="min-w-0 truncate">{schema.name}</span>
-									</label>
-								</li>
-							))}
-						</ul>
+						</>
 					)}
+					{isDataLayer && (
+						<>
+							<SettingSelect
+								icon={IconName.Schema}
+								label="Schemas"
+								isOpen={expanded === 'schema'}
+								onToggle={() =>
+									setExpanded(expanded === 'schema' ? null : 'schema')
+								}
+								options={schemas.map((schema) => ({
+									value: schema.id,
+									label: schema.name,
+									icon: IconName.Schema,
+								}))}
+								selected={
+									filtered
+										? schemas
+												.filter((schema) => !hiddenSchemaIds.has(schema.id))
+												.map((schema) => schema.id)
+										: []
+								}
+								onChange={(values) =>
+									onHiddenSchemaIdsChange(
+										values.length === 0
+											? new Set()
+											: new Set(
+													schemas
+														.filter(
+															(schema) => !values.includes(schema.id),
+														)
+														.map((schema) => schema.id),
+												),
+									)
+								}
+							/>
+						</>
+					)}
+					<SettingSelect
+						icon={IconName.Tag}
+						label="Tags"
+						isOpen={expanded === 'tag'}
+						onToggle={() => setExpanded(expanded === 'tag' ? null : 'tag')}
+						options={tagList.map((tag) => ({ value: tag.id, label: tag.name }))}
+						selected={selectedTagIds}
+						searchable
+						onChange={onSelectedTagIdsChange}
+					/>
 
 					<Divider />
 					<SectionLabel>Data to View</SectionLabel>
-					{DATA_KIND_ROWS.map((row) => (
-						<Row key={row.kind} icon={row.icon} label={row.label}>
-							<Toggle
-								checked={!hiddenKinds.has(row.kind)}
-								onChange={() => onToggleKind(row.kind)}
-								aria-label={row.label}
-							/>
-						</Row>
-					))}
+					{(isDataLayer ? DATA_KIND_ROWS : SEMANTIC_KIND_ROWS).map((row) => {
+						const unavailable =
+							(row.kind === 'customAnalysis' && hasAnalyses === false) ||
+							(row.kind === 'materializedView' && !hasMaterializedViews);
+						return (
+							<Row
+								key={row.kind}
+								icon={row.icon}
+								label={row.label}
+								title={
+									unavailable
+										? row.kind === 'materializedView'
+											? 'There are no materialized views'
+											: 'There are no analyses'
+										: undefined
+								}
+							>
+								<Toggle
+									checked={!unavailable && !hiddenKinds.has(row.kind)}
+									disabled={unavailable}
+									onChange={() => onToggleKind(row.kind)}
+									aria-label={row.label}
+								/>
+							</Row>
+						);
+					})}
 
-					<Divider />
-					<SectionLabel>Informations to View</SectionLabel>
-					<Row icon={IconName.Description} label="Details">
-						<Toggle
-							checked={showDetails}
-							onChange={onShowDetailsChange}
-							aria-label="Details"
-						/>
-					</Row>
-
+					{isDataLayer && (
+						<>
+							<Divider />
+							<SectionLabel>Informations to View</SectionLabel>
+							<Row icon={IconName.Description} label="Details">
+								<Toggle
+									checked={showDetails}
+									onChange={onShowDetailsChange}
+									aria-label="Details"
+								/>
+							</Row>
+						</>
+					)}
 					<Divider />
 					<SectionLabel>Environment</SectionLabel>
 					<Row icon={IconName.GridDots} label="Grid Dots">

@@ -19,6 +19,7 @@ import dynamic from 'next/dynamic';
 import { datasources } from '@/api/datasources';
 import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
+import type { CertificationStatus } from '@/enums/certification';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { useMinimumDuration } from '@/hooks/useMinimumDuration';
 import { EmptyState } from '@/common/EmptyState';
@@ -60,9 +61,9 @@ import {
 import type { NodeType } from './graph/nodeTypeColors';
 import { ViewToggle } from './graph/ViewToggle';
 import { ZoomControls } from './graph/ZoomControls';
-import { DatabaseFilter } from './DatabaseFilter';
 import { ExplorationSettings, type SettingsSchema } from './ExplorationSettings';
 import { ActiveExpansionCard } from './ActiveExpansionCard';
+import { ConnectionQueryModal } from './ConnectionQueryModal';
 import { HoverNodeCard } from './HoverNodeCard';
 import { ActiveDataCard, buildDataGraph } from './ExplorationData';
 import { ExplorationLoader } from './ExplorationLoader';
@@ -94,8 +95,14 @@ const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 // once, and expanding/collapsing one never touches another's own graft
 // (`GraphController` ref-counts nodes by origin — see `collapseSemanticConnection`).
 // Never a real node id itself, so it can't collide with one.
-/** Minimum time the exploration loader animation stays on screen. */
-const MIN_LOADER_MS = 3000;
+/**
+ * Minimum time the exploration loader stays on screen: one full 7s cycle of its SVG
+ * animation, so the loading text has been revealed in full before it is dismissed.
+ */
+const MIN_LOADER_MS = 7000;
+
+/** The "View …" buttons open the full page in a new tab, so the graph keeps its place. */
+const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener,noreferrer');
 
 const LINK_PATH_ORIGIN_PREFIX = '__link_path__:';
 const linkPathOriginId = (edgeId: string): string => `${LINK_PATH_ORIGIN_PREFIX}${edgeId}`;
@@ -279,12 +286,39 @@ export const ExplorationView = () => {
 	}, []);
 	// Settings (data layer): schemas switched off, the details line, grid dots and lines.
 	const [hiddenSchemaIds, setHiddenSchemaIds] = useState<ReadonlySet<string>>(new Set());
+	const [selectedCertifications, setSelectedCertifications] = useState<string[]>([]);
+	const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+	// The Terms matching the Certification / Tags settings, fetched the way the Terms page
+	// filters. Null (every Term shows) while neither is set or until the first answer arrives.
+	const [fetchedTermIds, setFetchedTermIds] = useState<ReadonlySet<string> | null>(null);
+	const hasTermFilters =
+		layer === ExplorationLayer.Semantic &&
+		(selectedCertifications.length > 0 || selectedTagIds.length > 0);
+	useEffect(() => {
+		if (!hasTermFilters) return undefined;
+		let cancelled = false;
+		void termsApi
+			.list({
+				filterCertifications: selectedCertifications as CertificationStatus[],
+				filterTagIds: selectedTagIds,
+			})
+			.then((response) => {
+				if (cancelled || response.error) return;
+				setFetchedTermIds(new Set((response.terms ?? []).map((term) => term.id)));
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [hasTermFilters, selectedCertifications, selectedTagIds]);
+	const matchingTermIds = hasTermFilters ? fetchedTermIds : null;
 	const [showDetails, setShowDetails] = useState(false);
 	const [showGrid, setShowGrid] = useState(true);
 	const [showEdges, setShowEdges] = useState(true);
 	const handleResetSettings = useCallback(() => {
 		setHiddenSchemaIds(new Set());
 		setHiddenKinds(new Set());
+		setSelectedCertifications([]);
+		setSelectedTagIds([]);
 		setShowDetails(false);
 		setShowGrid(true);
 		setShowEdges(true);
@@ -509,6 +543,26 @@ export const ExplorationView = () => {
 		setSyncedUrlNodeId(activeNodeIdFromUrl);
 		setActiveNodeId(activeNodeIdFromUrl);
 	}
+
+	// A reload always starts with nothing selected: the URL's node id is dropped once, on
+	// the first render after the page was reloaded. Links from other pages (and back/forward)
+	// still arrive with their node selected.
+	const reloadHandledRef = useRef(false);
+	useEffect(() => {
+		if (reloadHandledRef.current) return;
+		reloadHandledRef.current = true;
+		const [navigation] = performance.getEntriesByType(
+			'navigation',
+		) as PerformanceNavigationTiming[];
+		if (navigation?.type !== 'reload') return;
+		if (semanticId == null && dataId == null) return;
+		router.replace(
+			layer === ExplorationLayer.Data ? '/exploration?view=data' : '/exploration',
+			{
+				scroll: false,
+			},
+		);
+	}, [dataId, layer, router, semanticId]);
 
 	// Every ref set above that tracks a kind of node/connection expansion,
 	// together — the single list `handleToggleLayer` below clears in full
@@ -2096,14 +2150,63 @@ export const ExplorationView = () => {
 	const handleHoverNode = useCallback((hoveredNode: HoveredNode | null) => {
 		setHoveredNodePosition(hoveredNode);
 	}, []);
+	// Data layer: the connection under the cursor ("View Connection" tooltip) and the one
+	// whose query details are open.
+	const [hoveredEdgePosition, setHoveredEdgePosition] = useState<HoveredNode | null>(null);
+	const [connectionEdgeId, setConnectionEdgeId] = useState<string | null>(null);
 
 	const graph = layer === ExplorationLayer.Semantic ? semanticGraph : dataGraph;
+	const connectionLink = useMemo(
+		() =>
+			connectionEdgeId == null
+				? null
+				: (dataGraph.links.find(
+						(link) => `${link.source}:${link.target}` === connectionEdgeId,
+					) ?? null),
+		[connectionEdgeId, dataGraph.links],
+	);
+	const connectionTables = useMemo(
+		() =>
+			connectionLink == null
+				? []
+				: dataGraph.nodes.filter(
+						(node): node is ExplorationDataNode =>
+							node.layer === ExplorationLayer.Data &&
+							(node.id === connectionLink.source ||
+								node.id === connectionLink.target),
+					),
+		[connectionLink, dataGraph.nodes],
+	);
+	const hasMaterializedViews = useMemo(
+		() =>
+			dataGraph.nodes.some(
+				(node) =>
+					node.layer === ExplorationLayer.Data &&
+					node.nodeType === TableType.MATERIALIZED_VIEW,
+			),
+		[dataGraph.nodes],
+	);
+	// Data layer: the objects carrying every Tag chosen in Settings; null while none is set.
+	const matchingDataIds = useMemo(() => {
+		if (layer !== ExplorationLayer.Data || selectedTagIds.length === 0) return null;
+		return new Set(
+			graph.nodes
+				.filter(
+					(node) =>
+						node.layer === ExplorationLayer.Data &&
+						selectedTagIds.every((tagId) =>
+							node.zones.some((zone) => zone.enabled && zone.id === tagId),
+						),
+				)
+				.map((node) => node.id),
+		);
+	}, [layer, selectedTagIds, graph.nodes]);
 	// Kinds currently on the canvas (base nodes plus expansions), for the legend.
 	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
 	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);
 	const visibleKindCounts = controller == null ? {} : kindCountsState;
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
-	// Keep the loader animation up for a few seconds even when data arrives faster.
+	// Keep the loader up for one full animation cycle even when data arrives faster.
 	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
 
@@ -2286,6 +2389,7 @@ export const ExplorationView = () => {
 				<div className="pointer-events-auto flex items-start gap-2">
 					<div className="relative w-[262px]">
 						<InputsSearch
+							className="h-10!"
 							value={search}
 							onChange={(next) => {
 								const wasPicked = pickedSearchNodeId != null;
@@ -2304,7 +2408,6 @@ export const ExplorationView = () => {
 									? 'Search terms in exploration'
 									: 'Search data objects in exploration'
 							}
-							className="shadow-menu"
 						/>
 						{filteredNodes.length > 0 && (
 							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg bg-[var(--color-menu-surface)] py-1.5 shadow-menu">
@@ -2338,27 +2441,29 @@ export const ExplorationView = () => {
 					<ViewToggle layer={layer} onToggle={handleToggleLayer} />
 				</div>
 				<div className="pointer-events-auto flex items-start gap-2">
-					<DatabaseFilter
-						selected={selectedDatabaseId}
-						onChange={handleDatabaseFilterChange}
-					/>
 					<ZoomControls controller={controller} />
-					{layer === ExplorationLayer.Data && (
-						<ExplorationSettings
-							schemas={settingsSchemas}
-							hiddenSchemaIds={hiddenSchemaIds}
-							onHiddenSchemaIdsChange={setHiddenSchemaIds}
-							hiddenKinds={hiddenKinds}
-							onToggleKind={toggleKind}
-							showDetails={showDetails}
-							onShowDetailsChange={setShowDetails}
-							showGrid={showGrid}
-							onShowGridChange={setShowGrid}
-							showEdges={showEdges}
-							onShowEdgesChange={setShowEdges}
-							onReset={handleResetSettings}
-						/>
-					)}
+					<ExplorationSettings
+						isDataLayer={layer === ExplorationLayer.Data}
+						selectedDatabaseId={selectedDatabaseId}
+						onSelectedDatabaseIdChange={handleDatabaseFilterChange}
+						selectedCertifications={selectedCertifications}
+						onSelectedCertificationsChange={setSelectedCertifications}
+						selectedTagIds={selectedTagIds}
+						onSelectedTagIdsChange={setSelectedTagIds}
+						schemas={settingsSchemas}
+						hiddenSchemaIds={hiddenSchemaIds}
+						onHiddenSchemaIdsChange={setHiddenSchemaIds}
+						hiddenKinds={hiddenKinds}
+						hasMaterializedViews={hasMaterializedViews}
+						onToggleKind={toggleKind}
+						showDetails={showDetails}
+						onShowDetailsChange={setShowDetails}
+						showGrid={showGrid}
+						onShowGridChange={setShowGrid}
+						showEdges={showEdges}
+						onShowEdgesChange={setShowEdges}
+						onReset={handleResetSettings}
+					/>
 				</div>
 			</div>
 
@@ -2395,6 +2500,8 @@ export const ExplorationView = () => {
 					highlightedPath={highlightedPath}
 					hiddenKinds={hiddenKinds}
 					hiddenSchemaIds={hiddenSchemaIds}
+					visibleTermIds={layer === ExplorationLayer.Semantic ? matchingTermIds : null}
+					visibleDataIds={matchingDataIds}
 					showDetails={showDetails}
 					showEdges={showEdges}
 					onSelectNode={handleSelectNode}
@@ -2402,9 +2509,26 @@ export const ExplorationView = () => {
 					onClickNode={handleSelectNode}
 					onDoubleClickNode={handleDoubleClickNode}
 					onHoverNode={handleHoverNode}
+					onHoverEdge={setHoveredEdgePosition}
+					onOpenConnection={setConnectionEdgeId}
 					onControllerChange={handleControllerChange}
 				/>
 			)}
+
+			{hoveredEdgePosition != null && (
+				<div
+					style={{ left: hoveredEdgePosition.x, top: hoveredEdgePosition.y }}
+					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
+				>
+					View Connection
+				</div>
+			)}
+
+			<ConnectionQueryModal
+				link={connectionLink}
+				tables={connectionTables}
+				onClose={() => setConnectionEdgeId(null)}
+			/>
 
 			{hoveredNode != null && hoveredNodePosition != null && (
 				<HoverNodeCard
@@ -2418,12 +2542,12 @@ export const ExplorationView = () => {
 				<ActiveTermCard
 					key={activeNode.id}
 					node={activeNode}
-					onClose={() => handleSelectNode(null)}
-					onView={() => router.push(`/terms?focus=${encodeURIComponent(activeNode.id)}`)}
+					onView={() => openInNewTab(`/terms?focus=${encodeURIComponent(activeNode.id)}`)}
 					onShowRelationships={() => setRelationshipsNodeId(activeNode.id)}
 					onShowColumnAttributes={() => setColumnAttributesNodeId(activeNode.id)}
 					onShowSqlAttributes={() => setSqlAttributesNodeId(activeNode.id)}
 					onShowTag={(tagId) => router.push(`/terms?tag=${encodeURIComponent(tagId)}`)}
+					onShowTags={() => router.push('/settings/tags')}
 				/>
 			)}
 
@@ -2431,9 +2555,8 @@ export const ExplorationView = () => {
 				<ActiveDataCard
 					key={activeNode.id}
 					node={activeNode}
-					onClose={() => handleSelectNode(null)}
 					onView={() =>
-						router.push(
+						openInNewTab(
 							`/data?focus=${encodeURIComponent(
 								`${activeNode.databaseId}|${activeNode.schemaId}|${activeNode.id}`,
 							)}`,
@@ -2443,6 +2566,7 @@ export const ExplorationView = () => {
 					onShowColumns={() => setDataDetailsType('columns')}
 					onShowQueries={() => setDataDetailsType('queries')}
 					onShowTerms={() => setDataDetailsType('terms')}
+					onShowTags={() => router.push('/settings/tags')}
 				/>
 			)}
 
@@ -2450,9 +2574,8 @@ export const ExplorationView = () => {
 				<ActiveTermCard
 					key={activeExpansionTermNode.id}
 					node={activeExpansionTermNode}
-					onClose={() => handleSelectNode(null)}
 					onView={() =>
-						router.push(
+						openInNewTab(
 							`/terms?focus=${encodeURIComponent(activeExpansionTermNode.id)}`,
 						)
 					}
@@ -2462,6 +2585,7 @@ export const ExplorationView = () => {
 					}
 					onShowSqlAttributes={() => setSqlAttributesNodeId(activeExpansionTermNode.id)}
 					onShowTag={(tagId) => router.push(`/terms?tag=${encodeURIComponent(tagId)}`)}
+					onShowTags={() => router.push('/settings/tags')}
 				/>
 			)}
 
@@ -2472,7 +2596,7 @@ export const ExplorationView = () => {
 						key={activeExpansionEntity.id}
 						node={activeExpansionEntity}
 						onClose={() => handleSelectNode(null)}
-						onView={() => router.push(activeExpansionEntity.viewHref)}
+						onView={() => openInNewTab(activeExpansionEntity.viewHref)}
 					/>
 				)}
 

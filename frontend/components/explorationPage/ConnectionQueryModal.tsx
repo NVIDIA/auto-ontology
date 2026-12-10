@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+'use client';
+
+import { useState, type ReactNode } from 'react';
+import NextLink from 'next/link';
+
+import { Button, CopyButton } from '@/common/Button';
+import { Hint } from '@/common/Hint';
+import { Icon, IconName } from '@/common/icons';
+import { Modal } from '@/common/modal';
+import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
+import { Size, ButtonTheme } from '@/enums/button';
+import { ExplorationLayer } from '@/enums/exploration';
+import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import type { ExplorationDataNode, ExplorationLink } from '@/types/exploration';
+
+type ConnectionQueryModalProps = {
+	/** The clicked Data-layer link; null keeps the dialog closed. */
+	link: ExplorationLink | null;
+	/** The two tables the link joins (source first). */
+	tables: ExplorationDataNode[];
+	onClose: () => void;
+};
+
+/** A bordered section with an icon and title, as in the Figma "Popup / Lineage Query". */
+const Section = ({
+	icon,
+	title,
+	action,
+	children,
+}: {
+	icon: IconName;
+	title: string;
+	action?: ReactNode;
+	children: ReactNode;
+}) => (
+	<section className="overflow-hidden rounded-lg border border-divider">
+		<div className="flex h-10 items-center justify-between gap-2 px-3">
+			<h3 className="flex items-center gap-1 text-sm font-semibold text-heading">
+				<Icon name={icon} className="h-6 w-6 shrink-0 text-body" aria-hidden />
+				{title}
+			</h3>
+			{action}
+		</div>
+		<div className="flex flex-col gap-2 px-3 pb-3">{children}</div>
+	</section>
+);
+
+/**
+ * The details behind a Data-layer connection (Figma "Exploration - Data - Lines
+ * Relationships"): the SQL that joins the two tables, paged when there are several, and
+ * the tables themselves. Usage, frequency and last-queried are not data the app has.
+ */
+export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryModalProps) => {
+	const [state, setState] = useState<{ linkKey: string | null; index: number }>({
+		linkKey: null,
+		index: 0,
+	});
+	const linkKey = link ? `${link.source}:${link.target}` : null;
+	// The page returns to the first query whenever another connection opens.
+	const index = state.linkKey === linkKey ? state.index : 0;
+	const queries = link?.queries ?? [];
+	const sql = queries[index];
+
+	return (
+		<Modal
+			open={link != null}
+			onClose={onClose}
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+		>
+			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+				<div className="flex min-w-0 items-center gap-2">
+					<Icon name={IconName.SystemQuery} className="h-6 w-6 shrink-0 text-body" />
+					<h2 className="truncate text-sm font-semibold text-heading">Query</h2>
+				</div>
+				<div className="flex items-center gap-2">
+					{queries.length > 1 && (
+						<div className="flex items-center gap-1 text-xs text-body">
+							<Button
+								theme={ButtonTheme.Icon}
+								size={Size.SMALL}
+								iconOnly
+								type="button"
+								disabled={index === 0}
+								onClick={() => setState({ linkKey, index: index - 1 })}
+								aria-label="Previous query"
+							>
+								<Icon name={IconName.ChevronLeft} className="h-6 w-6" aria-hidden />
+							</Button>
+							<span>
+								{index + 1}/{queries.length}
+							</span>
+							<Button
+								theme={ButtonTheme.Icon}
+								size={Size.SMALL}
+								iconOnly
+								type="button"
+								disabled={index === queries.length - 1}
+								onClick={() => setState({ linkKey, index: index + 1 })}
+								aria-label="Next query"
+							>
+								<Icon
+									name={IconName.ChevronRight}
+									className="h-6 w-6"
+									aria-hidden
+								/>
+							</Button>
+						</div>
+					)}
+					<Button
+						theme={ButtonTheme.Icon}
+						size={Size.SMALL}
+						iconOnly
+						type="button"
+						onClick={onClose}
+						aria-label="Close query"
+					>
+						<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
+					</Button>
+				</div>
+			</header>
+			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-default p-4">
+				{sql != null && (
+					<Section
+						icon={IconName.CodeBracket}
+						title="SQL Code"
+						action={<CopyButton text={sql} />}
+					>
+						<pre className="rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
+							<code>{sql}</code>
+						</pre>
+					</Section>
+				)}
+				{(link?.foreignKeys?.length ?? 0) > 0 && (
+					<Section icon={IconName.Column} title="Foreign Keys">
+						{link?.foreignKeys?.map((key) => (
+							<p
+								key={`${key.sourceColumn}:${key.targetColumn}`}
+								className="text-sm text-body"
+							>
+								{key.sourceColumn} → {key.targetColumn}
+							</p>
+						))}
+					</Section>
+				)}
+				<Section icon={IconName.Table} title={`Data Objects (${tables.length})`}>
+					{tables.map((table) => (
+						<div
+							key={table.id}
+							className="flex h-10 items-center justify-between gap-2 rounded-lg border border-divider px-3 text-sm text-body"
+						>
+							<span className="flex min-w-0 items-center gap-1">
+								<Icon
+									name={catalogNodeInfo[table.nodeType].icon}
+									className="h-6 w-6 shrink-0"
+									aria-hidden
+								/>
+								<span className="truncate">{table.name}</span>
+							</span>
+							{table.layer === ExplorationLayer.Data &&
+								table.databaseId &&
+								table.schemaId && (
+									<Hint text={`Open ${table.name} in Data`}>
+										<NextLink
+											href={catalogPathFromFocusId(
+												`${table.databaseId}|${table.schemaId}|${table.id}`,
+											)}
+											className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+											aria-label={`Open ${table.name} in Data`}
+										>
+											<Icon
+												name={IconName.ExternalLink}
+												className="h-6 w-6"
+											/>
+										</NextLink>
+									</Hint>
+								)}
+						</div>
+					))}
+				</Section>
+			</div>
+		</Modal>
+	);
+};

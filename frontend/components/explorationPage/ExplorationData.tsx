@@ -6,7 +6,7 @@
 
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
-import { IconName } from '@/common/icons';
+import { Icon, IconName } from '@/common/icons';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { getTableType } from '@/components/dataPage/get-table-type';
 import { NodeInfoCard } from './NodeInfoCard';
@@ -67,23 +67,24 @@ export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph =>
 
 type ActiveDataCardProps = {
 	node: ExplorationDataNode;
-	onClose: () => void;
 	onView: () => void;
 	onShowRelationships: () => void;
 	onShowColumns: () => void;
 	onShowQueries: () => void;
 	onShowTerms: () => void;
+	/** Opens the Tags settings page. */
+	onShowTags: () => void;
 };
 
 /** Detail card shown when a Table/View node is selected on the data graph. */
 export const ActiveDataCard = ({
 	node,
-	onClose,
 	onView,
 	onShowRelationships,
 	onShowColumns,
 	onShowQueries,
 	onShowTerms,
+	onShowTags,
 }: ActiveDataCardProps) => (
 	<NodeInfoCard
 		heading="Data Object"
@@ -91,7 +92,6 @@ export const ActiveDataCard = ({
 		name={node.name}
 		subtitle={`${node.databaseName} • ${node.schemaName}`}
 		description={node.description}
-		id={node.id}
 		stats={[
 			{
 				icon: IconName.Connection,
@@ -120,13 +120,18 @@ export const ActiveDataCard = ({
 		]}
 		tags={node.zones
 			.filter((zone) => zone.enabled)
-			.map((zone) => ({ key: zone.id, label: zone.name }))}
+			.map((zone) => ({ key: zone.id, label: zone.name, onClick: onShowTags }))}
 		actions={
-			<Button theme={ButtonTheme.Primary} size={Size.SMALL} type="button" onClick={onView}>
+			<Button
+				theme={ButtonTheme.Primary}
+				size={Size.REGULAR}
+				type="button"
+				iconPosition="right"
+				onClick={onView}
+			>
 				View in Data
+				<Icon name={IconName.GoToLink} className="h-6 w-6" aria-hidden />
 			</Button>
 		}
-		onClose={onClose}
-		closeLabel="Close data object details"
 	/>
 );

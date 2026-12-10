@@ -52,6 +52,32 @@ const defaultRangeText = ({
 	totalItems: number;
 }) => `${firstItemIndex}-${lastItemIndex} out of ${totalItems}`;
 
+/** The pager under a table (or, in a pop-up, in the footer): the Kaizen pager with the range text. */
+export const TablePager = ({
+	pagination,
+	className,
+}: {
+	pagination: NonNullable<TableProps<unknown>['pagination']>;
+	className?: string;
+}) => (
+	<PaginationRoot
+		totalItems={pagination.totalItems}
+		pageSize={pagination.pageSize}
+		page={pagination.page}
+		onPageChange={pagination.onPageChange}
+		className={className}
+	>
+		<PaginationNavigationGroup withTabs>
+			<PaginationArrowButton direction="previous" />
+			<PaginationPageList />
+			<PaginationArrowButton direction="next" />
+		</PaginationNavigationGroup>
+		<PaginationItemRangeText
+			rangeTextFormatFn={pagination.rangeTextFormatFn ?? defaultRangeText}
+		/>
+	</PaginationRoot>
+);
+
 /** The one table of the app: same header, row height, hover and alignment everywhere. */
 export const Table = <T,>({
 	columns,
@@ -201,22 +227,7 @@ export const Table = <T,>({
 				</table>
 			</div>
 			{pagination && (
-				<PaginationRoot
-					totalItems={pagination.totalItems}
-					pageSize={pagination.pageSize}
-					page={pagination.page}
-					onPageChange={pagination.onPageChange}
-					className="border-t border-divider px-4 py-3"
-				>
-					<PaginationNavigationGroup withTabs>
-						<PaginationArrowButton direction="previous" />
-						<PaginationPageList />
-						<PaginationArrowButton direction="next" />
-					</PaginationNavigationGroup>
-					<PaginationItemRangeText
-						rangeTextFormatFn={pagination.rangeTextFormatFn ?? defaultRangeText}
-					/>
-				</PaginationRoot>
+				<TablePager pagination={pagination} className="border-t border-divider px-4 py-3" />
 			)}
 		</div>
 	);

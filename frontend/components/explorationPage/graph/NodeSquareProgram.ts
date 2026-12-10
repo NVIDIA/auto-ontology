@@ -99,7 +99,9 @@ void main(void) {
   color = mix(color, v_bandColor, smoothstep(-(outline + band) - aa, -(outline + band), d));
   color = mix(color, v_outlineColor, smoothstep(-outline - aa, -outline, d));
   color.a *= bias * (1.0 - smoothstep(-aa, 0.0, d));
-  gl_FragColor = color;
+  // Sigma blends with premultiplied alpha, so the transparent area around the square
+  // (the rest of the covering triangle) must output zero rgb, not the fill colour.
+  gl_FragColor = vec4(color.rgb * color.a, color.a);
   #endif
 }
 `;

@@ -107,7 +107,15 @@ export const Text = ({
 	const attach = useCallback(
 		(el: HTMLSpanElement | null) => {
 			elementRef.current = el;
-			if (el != null) measure();
+			if (el == null) return;
+			measure();
+			// A pop-up or table cell can still be settling (width, webfont) when the node
+			// attaches, so a value that ends up clipped is read again once it has painted.
+			// Without it the tooltip would only mount on the first hover, which that very
+			// hover cannot open.
+			requestAnimationFrame(() => {
+				if (elementRef.current === el) measure();
+			});
 		},
 		[measure],
 	);

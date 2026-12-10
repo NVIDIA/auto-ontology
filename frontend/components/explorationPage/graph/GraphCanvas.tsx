@@ -356,7 +356,11 @@ type GraphEdgeAttributes = {
 	 * by `addExpansion` (table→schema, table→column, table→term) and are
 	 * click-inert.
 	 */
-	kind: 'relationship' | 'structural';
+	/**
+	 * `connection` edges are the base Data-layer links between two tables: hovering shows a
+	 * "View Connection" tooltip and clicking opens that link's query details.
+	 */
+	kind: 'relationship' | 'structural' | 'connection';
 };
 
 /** A d3-force particle mirroring one graphology node, kept in sync by ID. */
@@ -502,7 +506,7 @@ const buildGraphologyGraph = (
 		graphology.addEdgeWithKey(`${link.source}:${link.target}`, link.source, link.target, {
 			color: edgeColor,
 			size: 1.5,
-			kind: isDataLayerEdge ? 'structural' : 'relationship',
+			kind: isDataLayerEdge ? 'connection' : 'relationship',
 		});
 	});
 
@@ -553,6 +557,10 @@ type GraphCanvasProps = {
 	hiddenKinds: ReadonlySet<NodeType>;
 	/** Schema ids switched off in Settings (their data objects and lines are hidden). */
 	hiddenSchemaIds: ReadonlySet<string>;
+	/** When set, only these Terms are shown (Settings > Certification / Tags); null shows all. */
+	visibleTermIds: ReadonlySet<string> | null;
+	/** When set, only these data objects are shown (Settings > Tags); null shows all. */
+	visibleDataIds: ReadonlySet<string> | null;
 	/** Settings > Details: a "database • schema" line under each data object's name. */
 	showDetails: boolean;
 	/** Settings > Relationship View: draws the lines between nodes. */
@@ -571,6 +579,10 @@ type GraphCanvasProps = {
 	 * click. */
 	onDoubleClickNode: (nodeId: string) => void;
 	onHoverNode: (hoveredNode: HoveredNode | null) => void;
+	/** A Data-layer connection under the cursor (null once it leaves). */
+	onHoverEdge: (hoveredEdge: HoveredNode | null) => void;
+	/** A Data-layer connection was clicked. */
+	onOpenConnection: (edgeId: string) => void;
 	onControllerChange: (controller: GraphController | null) => void;
 };
 
@@ -581,6 +593,8 @@ export const GraphCanvas = ({
 	highlightedPath,
 	hiddenKinds,
 	hiddenSchemaIds,
+	visibleTermIds,
+	visibleDataIds,
 	showDetails,
 	showEdges,
 	onSelectNode,
@@ -588,6 +602,8 @@ export const GraphCanvas = ({
 	onClickNode,
 	onDoubleClickNode,
 	onHoverNode,
+	onHoverEdge,
+	onOpenConnection,
 	onControllerChange,
 }: GraphCanvasProps) => {
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -611,11 +627,23 @@ export const GraphCanvas = ({
 		rendererRef.current?.refresh();
 	}, [hiddenKinds]);
 
-	const displaySettingsRef = useRef({ hiddenSchemaIds, showDetails, showEdges });
+	const displaySettingsRef = useRef({
+		hiddenSchemaIds,
+		visibleTermIds,
+		visibleDataIds,
+		showDetails,
+		showEdges,
+	});
 	useEffect(() => {
-		displaySettingsRef.current = { hiddenSchemaIds, showDetails, showEdges };
+		displaySettingsRef.current = {
+			hiddenSchemaIds,
+			visibleTermIds,
+			visibleDataIds,
+			showDetails,
+			showEdges,
+		};
 		rendererRef.current?.refresh();
-	}, [hiddenSchemaIds, showDetails, showEdges]);
+	}, [hiddenSchemaIds, visibleTermIds, visibleDataIds, showDetails, showEdges]);
 
 	useEffect(() => {
 		activeNodeIdRef.current = activeNodeId;
@@ -753,6 +781,13 @@ export const GraphCanvas = ({
 		// node data at render time, so the reducer's return type has to be
 		// widened past what `Sigma.Settings['nodeReducer']` declares in
 		// order to swap it per-node below.
+		// Terms the Certification / Tags settings leave out.
+		const isTermFilteredOut = (nodeId: string, kind: NodeType) => {
+			const { visibleTermIds: terms, visibleDataIds: data } = displaySettingsRef.current;
+			if (kind === 'term') return terms != null && !terms.has(nodeId);
+			return isSquareKind(kind) && data != null && !data.has(nodeId);
+		};
+
 		const nodeReducer = (
 			node: string,
 			data: GraphNodeAttributes,
@@ -805,7 +840,8 @@ export const GraphCanvas = ({
 				hidden:
 					hiddenKindsRef.current.has(data.kind) ||
 					(data.schemaId != null &&
-						displaySettingsRef.current.hiddenSchemaIds.has(data.schemaId)),
+						displaySettingsRef.current.hiddenSchemaIds.has(data.schemaId)) ||
+					isTermFilteredOut(node, data.kind),
 				zIndex: isActive || isHovered ? 1 : 0,
 				highlighted: isActive || isHovered,
 			};
@@ -830,7 +866,9 @@ export const GraphCanvas = ({
 				const schemaId = graphology.getNodeAttribute(endpoint, 'schemaId');
 				return (
 					hiddenKindsRef.current.has(graphology.getNodeAttribute(endpoint, 'kind')) ||
-					(schemaId != null && displaySettingsRef.current.hiddenSchemaIds.has(schemaId))
+					(schemaId != null &&
+						displaySettingsRef.current.hiddenSchemaIds.has(schemaId)) ||
+					isTermFilteredOut(endpoint, graphology.getNodeAttribute(endpoint, 'kind'))
 				);
 			};
 			if (
@@ -844,13 +882,14 @@ export const GraphCanvas = ({
 			// Edges connected to the selected node switch to the primary colour at
 			// the same width; only a hovered edge is drawn wider.
 			let size = data.size;
-			if (isHovered) size = isStructural ? 2.5 : 3.5;
+			if (isHovered) size = isStructural || data.kind === 'connection' ? 2.5 : 3.5;
 
-			const color = isConnected
-				? edgeColors.active
-				: isDimmed
-					? edgeColors.dimmed
-					: edgeColors.base;
+			const color =
+				isConnected || (isHovered && data.kind === 'connection')
+					? edgeColors.active
+					: isDimmed
+						? edgeColors.dimmed
+						: edgeColors.base;
 
 			return { ...data, color, size, zIndex: isConnected ? 1 : 0 };
 		};
@@ -1139,7 +1178,7 @@ export const GraphCanvas = ({
 			if (
 				hoveredEdgeIdRef.current != null &&
 				graphology.hasEdge(hoveredEdgeIdRef.current) &&
-				graphology.getEdgeAttribute(hoveredEdgeIdRef.current, 'kind') === 'relationship'
+				graphology.getEdgeAttribute(hoveredEdgeIdRef.current, 'kind') !== 'structural'
 			) {
 				setCanvasCursor('pointer');
 				return;
@@ -1531,7 +1570,12 @@ export const GraphCanvas = ({
 		const handleClickEdge = ({ edge }: { edge: string }) => {
 			// Structural edges (see `GraphEdgeAttributes.kind`) have no real
 			// hop chain of their own — they're already the raw structural link.
-			if (graphology.getEdgeAttribute(edge, 'kind') === 'structural') return;
+			const kind = graphology.getEdgeAttribute(edge, 'kind');
+			if (kind === 'structural') return;
+			if (kind === 'connection') {
+				onOpenConnection(edge);
+				return;
+			}
 			onSelectEdge(edge);
 		};
 		const handleEnterNode = ({ node, event }: { node: string; event: MouseCoords }) => {
@@ -1546,12 +1590,16 @@ export const GraphCanvas = ({
 			onHoverNode(null);
 			syncCanvasCursor();
 		};
-		const handleEnterEdge = ({ edge }: { edge: string }) => {
+		const handleEnterEdge = ({ edge, event }: { edge: string; event: MouseCoords }) => {
 			hoveredEdgeIdRef.current = edge;
 			syncCanvasCursor();
+			if (graphology.getEdgeAttribute(edge, 'kind') === 'connection') {
+				onHoverEdge({ id: edge, x: event.x + 12, y: event.y + 16 });
+			}
 		};
 		const handleLeaveEdge = () => {
 			hoveredEdgeIdRef.current = null;
+			onHoverEdge(null);
 			syncCanvasCursor();
 		};
 		const handleCameraUpdated = () => {
@@ -1579,6 +1627,7 @@ export const GraphCanvas = ({
 			if (hoveredEdgeIdRef.current != null) {
 				hoveredEdgeIdRef.current = null;
 				staleHoverCleared = true;
+				onHoverEdge(null);
 			}
 			if (staleHoverCleared) {
 				syncCanvasCursor();
@@ -1752,6 +1801,8 @@ export const GraphCanvas = ({
 		onControllerChange,
 		onDoubleClickNode,
 		onHoverNode,
+		onHoverEdge,
+		onOpenConnection,
 		onSelectEdge,
 		onSelectNode,
 	]);

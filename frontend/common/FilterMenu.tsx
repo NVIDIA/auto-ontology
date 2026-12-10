@@ -14,7 +14,7 @@ import { TOOLBAR_BUTTON } from '@/common/SortMenu';
 import type { Owner } from '@/types/owners';
 
 /** One choice in a filter group. */
-export type FilterOption = { value: string; label: string; owner?: Owner };
+export type FilterOption = { value: string; label: string; owner?: Owner; icon?: IconName };
 
 /** One "Filter By" group: its label, its choices, and whether only one may be chosen. */
 export type FilterGroup = {
@@ -47,27 +47,39 @@ const toggled = (values: string[], value: string): string[] =>
 	values.includes(value) ? values.filter((held) => held !== value) : [...values, value];
 
 /** One group's dropdown: its options with a tick on each chosen one, and a search field when the list is long. */
-const FilterDropdown = ({
+export const FilterDropdown = ({
 	options,
 	selected,
 	single,
 	onChange,
+	searchable: forceSearchable = false,
 }: {
 	options: FilterOption[];
 	selected: string[];
 	single: boolean;
 	onChange: (values: string[]) => void;
+	/** Shows the "Filter By" header and search field whatever the list's length. */
+	searchable?: boolean;
 }) => {
 	const [query, setQuery] = useState('');
-	const searchable = options.length > SEARCH_THRESHOLD;
+	const searchable = forceSearchable || options.length > SEARCH_THRESHOLD;
 	const needle = query.trim().toLowerCase();
 	const shown = needle ? options.filter((o) => o.label.toLowerCase().includes(needle)) : options;
 	return (
 		<div className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg bg-surface-default shadow-menu dark:bg-[var(--color-surface-default)]">
 			{searchable && (
 				<>
-					<div className="py-1.5 pr-4 pl-4 text-sm">
+					<div className="flex items-start justify-between py-1.5 pr-4 pl-4 text-sm">
 						<span className="text-secondary">Filter By</span>
+						{!single && selected.length > 0 && (
+							<button
+								type="button"
+								onClick={() => onChange([])}
+								className={LINK_BUTTON}
+							>
+								Deselect All
+							</button>
+						)}
 					</div>
 					<div className="px-2 pb-1.5">
 						<InputsSearch
@@ -105,7 +117,16 @@ const FilterDropdown = ({
 							{option.owner ? (
 								<OwnerLabel owner={option.owner} inheritColor />
 							) : (
-								<span className="truncate">{option.label}</span>
+								<span className="flex min-w-0 items-center gap-1">
+									{option.icon != null && (
+										<Icon
+											name={option.icon}
+											className="h-6 w-6 shrink-0"
+											aria-hidden
+										/>
+									)}
+									<span className="truncate">{option.label}</span>
+								</span>
 							)}
 							{selected.includes(option.value) && (
 								<Icon name={IconName.Checked} className="h-6 w-6 shrink-0" />
@@ -117,6 +138,23 @@ const FilterDropdown = ({
 		</div>
 	);
 };
+
+/** "AO-IL Select" pill: 1px action-main border, 12px action-main text, a 24px arrow; fills on hover (inside a `group`) or while open. */
+export const FilterPill = ({ isOpen, filtered }: { isOpen: boolean; filtered: boolean }) => (
+	<span
+		className={`inline-flex items-center gap-1 rounded-lg border py-px pr-1 pl-2 text-xs leading-[18px] transition-colors ${
+			isOpen
+				? 'border-transparent bg-[var(--color-action-button-hover)] text-on-button'
+				: 'border-action text-action-text group-hover:border-transparent group-hover:bg-[var(--color-action-button-hover)] group-hover:text-on-button'
+		}`}
+	>
+		{filtered ? 'Filtered' : 'All'}
+		<Icon
+			name={IconName.ChevronDown}
+			className={`h-6 w-6 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+		/>
+	</span>
+);
 
 /**
  * The design system's "Filter By" menu behind its 36px toolbar button: a header
@@ -182,20 +220,7 @@ export const FilterMenu = ({ groups, selected, onChange, onReset }: FilterMenuPr
 									className="group flex w-full items-center justify-between py-1 pr-3 pl-4 text-left text-sm text-body"
 								>
 									<span>{group.label}</span>
-									{/* "AO-IL Select" pill: 1px action-main border, 12px action-main text, a 24px arrow; fills on hover or while open. */}
-									<span
-										className={`inline-flex items-center gap-1 rounded-lg border py-px pr-1 pl-2 text-xs leading-[18px] transition-colors ${
-											isOpen
-												? 'border-transparent bg-[var(--color-action-button-hover)] text-on-button'
-												: 'border-action text-action-text group-hover:border-transparent group-hover:bg-[var(--color-action-button-hover)] group-hover:text-on-button'
-										}`}
-									>
-										{chosen.length === 0 ? 'All' : 'Filtered'}
-										<Icon
-											name={IconName.ChevronDown}
-											className={`h-6 w-6 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
-										/>
-									</span>
+									<FilterPill isOpen={isOpen} filtered={chosen.length > 0} />
 								</button>
 								{isOpen && (
 									<FilterDropdown

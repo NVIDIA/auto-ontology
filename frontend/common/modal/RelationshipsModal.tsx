@@ -15,9 +15,10 @@ import type { ExplorationNode } from '@/types/exploration';
 import type { TableColumn } from '@/types/table';
 import { Icon, IconName } from '@/common/icons';
 import { Button } from '@/common/Button';
+import { Hint } from '@/common/Hint';
 import { Size, ButtonTheme } from '@/enums/button';
 import { SkeletonTable } from '@/common/Skeleton';
-import { Table } from '@/common/Table';
+import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from './Modal';
 
@@ -126,28 +127,34 @@ export const RelationshipsModal = ({
 		{
 			key: 'link',
 			header: '',
-			width: 'w-10',
+			width: 'w-14',
+			headerClassName: 'px-0!',
+			className: 'px-0! text-center',
 			cell: (row) => {
 				const href = nodeHref(row);
 				if (href == null) {
 					return (
-						<span
-							className="flex h-6 w-6 items-center justify-center rounded text-disabled"
-							title={`${row.name} has no catalog location to open`}
-						>
-							<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-						</span>
+						<div className="flex justify-center">
+							<Hint text={`${row.name} has no catalog location to open`}>
+								<span className="flex h-6 w-6 items-center justify-center rounded text-disabled">
+									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+								</span>
+							</Hint>
+						</div>
 					);
 				}
 				return (
-					<NextLink
-						href={href}
-						className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
-						aria-label={`Open ${row.name}`}
-						title={`Open ${row.name}`}
-					>
-						<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-					</NextLink>
+					<div className="flex justify-center">
+						<Hint text={`Open ${row.name}`}>
+							<NextLink
+								href={href}
+								className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+								aria-label={`Open ${row.name}`}
+							>
+								<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+							</NextLink>
+						</Hint>
+					</div>
 				);
 			},
 		},
@@ -161,20 +168,26 @@ export const RelationshipsModal = ({
 				// canvas to focus in that case.
 				const focusable = focusableNodeIds.has(row.id);
 				return (
-					<Button
-						theme={ButtonTheme.Secondary}
-						size={Size.SMALL}
-						type="button"
-						onClick={() => onFocus(row.id)}
-						disabled={!focusable}
-						title={
+					<Hint
+						text={
 							focusable
 								? `Focus ${row.name} on the graph`
 								: `${row.name} is not shown on the current graph`
 						}
 					>
-						Focus
-					</Button>
+						{/* A disabled button gets no pointer events, so the span carries the hint. */}
+						<span className="inline-flex">
+							<Button
+								theme={ButtonTheme.Secondary}
+								size={Size.SMALL}
+								type="button"
+								onClick={() => onFocus(row.id)}
+								disabled={!focusable}
+							>
+								Focus
+							</Button>
+						</span>
+					</Hint>
 				);
 			},
 		},
@@ -184,7 +197,7 @@ export const RelationshipsModal = ({
 		<Modal
 			open={node != null}
 			onClose={onClose}
-			className="w-full max-w-3xl overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
@@ -204,7 +217,7 @@ export const RelationshipsModal = ({
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-5">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-default p-4">
 				{loading ? (
 					<div role="status" aria-label="Loading related entities">
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
@@ -216,11 +229,15 @@ export const RelationshipsModal = ({
 						columns={columns}
 						rows={rows}
 						rowKey={(row) => row.id}
-						pagination={pagination}
 						emptyMessage="No Related Entities"
 					/>
 				)}
 			</div>
+			{!loading && error == null && pagination && (
+				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+					<TablePager pagination={pagination} />
+				</footer>
+			)}
 		</Modal>
 	);
 };

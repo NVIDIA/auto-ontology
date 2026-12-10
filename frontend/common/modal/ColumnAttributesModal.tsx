@@ -14,7 +14,7 @@ import type { ColumnAttribute } from '@/types/terms';
 import type { TableColumn } from '@/types/table';
 import { LabelList } from '@/common/SinglePageComposer';
 import { SkeletonTable } from '@/common/Skeleton';
-import { Table } from '@/common/Table';
+import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from './Modal';
 
@@ -116,7 +116,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-5">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-default p-4">
 				{loading ? (
 					<div role="status" aria-label="Loading attribute columns">
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
@@ -128,11 +128,15 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 						columns={columns}
 						rows={attributes}
 						rowKey={(row) => row.id}
-						pagination={pagination}
 						emptyMessage="No Attribute Columns"
 					/>
 				)}
 			</div>
+			{!loading && error == null && pagination && (
+				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+					<TablePager pagination={pagination} />
+				</footer>
+			)}
 		</Modal>
 	);
 };

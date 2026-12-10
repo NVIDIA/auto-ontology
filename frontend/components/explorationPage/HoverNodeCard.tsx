@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TermCertificationIcon } from './TermCertificationIcon';
 import { Icon, IconName } from '@/common/icons';
 import { Tag } from '@/common/Tag';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
@@ -32,7 +33,7 @@ const StatBox = ({ icon, label, value }: StatChip) => (
 /**
  * Read-only preview card that follows the cursor while hovering a graph node.
  * Laid out as the Figma "Exploration / Tooltips" card: type icon and name on the
- * first row, the description under it, then bordered counts, then zones and tags.
+ * first row, the description under it, then bordered counts, then tags.
  */
 export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 	const isSemantic = node.layer === ExplorationLayer.Semantic;
@@ -92,6 +93,11 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 							</span>
 						)}
 					</div>
+					{isSemantic && (
+						<span className="ml-auto shrink-0 pl-2">
+							<TermCertificationIcon termId={node.id} />
+						</span>
+					)}
 				</div>
 				<p className="line-clamp-2 pl-1 text-xs text-secondary">
 					{node.description || 'No description'}

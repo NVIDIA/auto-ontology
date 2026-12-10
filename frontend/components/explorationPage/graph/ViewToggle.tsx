@@ -20,7 +20,7 @@ export const ViewToggle = ({ layer, onToggle }: ViewToggleProps) => {
 	return (
 		<Button
 			theme={ButtonTheme.Primary}
-			size={Size.REGULAR}
+			size={Size.LARGE}
 			type="button"
 			onClick={onToggle}
 			iconPosition="left"

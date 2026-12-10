@@ -6,7 +6,8 @@
 
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
-import { IconName } from '@/common/icons';
+import { Icon, IconName } from '@/common/icons';
+import { TermCertificationIcon } from './TermCertificationIcon';
 import { NodeInfoCard } from './NodeInfoCard';
 import { ExplorationLayer } from '@/enums/exploration';
 import type {
@@ -39,24 +40,25 @@ export const buildSemanticGraph = (graph: SemanticExplorationGraph): Exploration
 
 type ActiveTermCardProps = {
 	node: ExplorationTermNode;
-	onClose: () => void;
 	onView: () => void;
 	onShowRelationships: () => void;
 	onShowColumnAttributes: () => void;
 	onShowSqlAttributes: () => void;
 	/** Opens the Terms page filtered to this tag. */
 	onShowTag: (tagId: string) => void;
+	/** Opens the Tags settings page. */
+	onShowTags: () => void;
 };
 
 /** Detail card shown when a Term node is selected on the semantic graph. */
 export const ActiveTermCard = ({
 	node,
-	onClose,
 	onView,
 	onShowRelationships,
 	onShowColumnAttributes,
 	onShowSqlAttributes,
 	onShowTag,
+	onShowTags,
 }: ActiveTermCardProps) => (
 	<NodeInfoCard
 		heading="Semantic Object"
@@ -64,7 +66,6 @@ export const ActiveTermCard = ({
 		name={node.name}
 		description={node.description ?? null}
 		extra={node.synonyms.length > 0 ? `Synonyms: ${node.synonyms.join(', ')}` : undefined}
-		id={node.id}
 		stats={[
 			{
 				icon: IconName.Connection,
@@ -79,7 +80,7 @@ export const ActiveTermCard = ({
 				onOpen: onShowColumnAttributes,
 			},
 			{
-				icon: IconName.SystemMetric,
+				icon: IconName.SystemQuery,
 				label: 'SQL Attributes',
 				value: node.sqlAttributesCount,
 				onOpen: onShowSqlAttributes,
@@ -88,19 +89,29 @@ export const ActiveTermCard = ({
 		tags={[
 			...node.zones
 				.filter((zone) => zone.enabled)
-				.map((zone) => ({ key: `zone:${zone.id}`, label: zone.name })),
+				.map((zone) => ({
+					key: `zone:${zone.id}`,
+					label: zone.name,
+					onClick: onShowTags,
+				})),
 			...(node.tags ?? []).map((tag) => ({
 				key: `tag:${tag.id}`,
 				label: tag.name,
 				onClick: () => onShowTag(tag.id),
 			})),
 		]}
+		indicators={<TermCertificationIcon termId={node.id} />}
 		actions={
-			<Button theme={ButtonTheme.Primary} size={Size.SMALL} type="button" onClick={onView}>
+			<Button
+				theme={ButtonTheme.Primary}
+				size={Size.REGULAR}
+				type="button"
+				iconPosition="right"
+				onClick={onView}
+			>
 				View Term
+				<Icon name={IconName.GoToLink} className="h-6 w-6" aria-hidden />
 			</Button>
 		}
-		onClose={onClose}
-		closeLabel="Close term details"
 	/>
 );
