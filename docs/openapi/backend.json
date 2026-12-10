@@ -1017,6 +1017,18 @@
         "additionalProperties": true,
         "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none.",
         "properties": {
+          "build_claimed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Claimed At"
+          },
           "build_heartbeat_at": {
             "anyOf": [
               {

@@ -63,6 +63,7 @@ __all__ = [
     "claim_next_build",
     "delete_conversation_graph",
     "delete_upload",
+    "fail_build",
     "fail_upload",
     "find_database_name",
     "finish_build",
@@ -113,6 +114,7 @@ _COLUMNS = (
     s.conversation_upload.c.uploaded_at,
     s.conversation_upload.c.graph_built_at,
     s.conversation_upload.c.build_heartbeat_at,
+    s.conversation_upload.c.build_claimed_at,
 )
 
 
@@ -224,6 +226,7 @@ def start_upload(
         "uploaded_by": uploaded_by,
         "graph_built_at": None,
         "build_heartbeat_at": None,
+        "build_claimed_at": None,
     }
     for _ in range(_RESERVE_ATTEMPTS):
         with write_transaction():
@@ -383,6 +386,9 @@ def claim_next_build() -> dict[str, Any] | None:
     Waiting is ``ingested``, or ``building`` with a heartbeat past
     :data:`BUILD_LEASE` -- a build whose worker died. ``SKIP LOCKED``, so two
     workers never take the same row. Returns ``None`` when nothing waits.
+
+    Each claim is a new build attempt, ``build_claimed_at``: a build taken
+    over while it still ran writes nothing more to the row.
     """
     stale = func.now() - BUILD_LEASE
     upload = s.conversation_upload
@@ -407,6 +413,7 @@ def claim_next_build() -> dict[str, Any] | None:
         .values(
             status=ConversationUploadStatus.BUILDING.value,
             build_heartbeat_at=func.now(),
+            build_claimed_at=func.clock_timestamp(),
             error=None,
         )
         .returning(upload.c.id)
@@ -414,29 +421,67 @@ def claim_next_build() -> dict[str, Any] | None:
     return get_upload(str(claimed[0]["id"])) if claimed else None
 
 
+def _this_build(upload: Mapping[str, Any]) -> Any:
+    """The row, while it is still *upload*'s build attempt."""
+    return and_(
+        s.conversation_upload.c.id == upload["id"],
+        s.conversation_upload.c.status == ConversationUploadStatus.BUILDING.value,
+        s.conversation_upload.c.build_claimed_at == upload["build_claimed_at"],
+    )
+
+
 def heartbeat_build(upload: Mapping[str, Any]) -> bool:
     """Mark *upload*'s build alive. ``False`` when it is no longer this build's."""
     written = store().query_write(
         update(s.conversation_upload)
-        .where(
-            s.conversation_upload.c.id == upload["id"],
-            s.conversation_upload.c.uploaded_at == upload["uploaded_at"],
-            s.conversation_upload.c.status == ConversationUploadStatus.BUILDING.value,
-        )
+        .where(_this_build(upload))
         .values(build_heartbeat_at=func.now())
         .returning(s.conversation_upload.c.id)
     )
     return bool(written)
 
 
+def _set_build_status(
+    upload: Mapping[str, Any], **values: Any
+) -> dict[str, Any] | None:
+    """Write the outcome of *upload*'s build, unless another attempt has the row.
+
+    Returns ``None`` when one has -- a later claim, a replace or a delete -- or
+    when the row is gone.
+    """
+    with write_transaction():
+        wait_for_reset(upload["database_name"])
+        written = store().query_write(
+            update(s.conversation_upload)
+            .where(_this_build(upload))
+            .values(build_heartbeat_at=None, build_claimed_at=None, **values)
+            .returning(s.conversation_upload.c.id)
+        )
+        if not written:
+            logger.warning(
+                "The build of upload %s was taken over, deleted or reset; "
+                "not recording %s",
+                upload["id"],
+                values.get("status"),
+            )
+            return None
+        return get_upload(str(upload["id"]))
+
+
 def finish_build(upload: Mapping[str, Any]) -> dict[str, Any] | None:
     """Mark the graph built: graph retrieval answers from it from here on."""
-    return _set_status(
+    return _set_build_status(
         upload,
         status=ConversationUploadStatus.READY.value,
         error=None,
         graph_built_at=func.now(),
-        build_heartbeat_at=None,
+    )
+
+
+def fail_build(upload: Mapping[str, Any], *, error: str) -> dict[str, Any] | None:
+    """Mark the build failed. The turns are kept: a rebuild reads them."""
+    return _set_build_status(
+        upload, status=ConversationUploadStatus.FAILED.value, error=error
     )
 
 
@@ -459,6 +504,13 @@ def request_rebuild(upload_id: str) -> dict[str, Any] | None:
             )
         if locked["status"] == ConversationUploadStatus.INGESTED.value:
             return current
+        # A delete that died part way has cleared some of the turns' vectors;
+        # what is left is not this transcript, so finish deleting it instead.
+        if locked["status"] == ConversationUploadStatus.DELETING.value:
+            raise NotBuildableError(
+                f"Conversation {current['conversation_id']!r} was being deleted "
+                "when its delete stopped; delete it again."
+            )
         # A failed ingest is the failed row without turns; a dead one is still
         # ``ingesting``. Either way the turns may be partly written.
         if (
@@ -476,6 +528,7 @@ def request_rebuild(upload_id: str) -> dict[str, Any] | None:
                 status=ConversationUploadStatus.INGESTED.value,
                 error=None,
                 build_heartbeat_at=None,
+                build_claimed_at=None,
             )
         )
         return get_upload(upload_id)

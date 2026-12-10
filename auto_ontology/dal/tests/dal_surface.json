@@ -58,6 +58,7 @@
     "claim_next_build": "() -> 'dict[str, Any] | None'",
     "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
     "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
+    "fail_build": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "find_database_name": "(name: 'str') -> 'str | None'",
     "finish_build": "(upload: 'Mapping[str, Any]') -> 'dict[str, Any] | None'",

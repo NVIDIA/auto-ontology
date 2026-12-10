@@ -52,6 +52,8 @@ logger = logging.getLogger(__name__)
 GRAPH_BUILDS = int(os.environ.get("CONVERSATION_GRAPH_BUILDS", "3"))
 
 #: Model calls in flight across every build of a pass: one build's widest.
+#: Per process -- the chart runs one ingestion service; each more replica adds
+#: as many calls again to the endpoint.
 MAX_INFLIGHT = ADJUDICATION_WORKERS
 
 #: How often a pass looks for waiting builds without being asked. Only a
@@ -143,12 +145,23 @@ class ConversationGraphScheduler(IntervalScheduler):
         claims again on the next trigger: an upload finishing mid-pass is built
         then, not after the longest build of the pass. The pass ends once every
         lane is idle at the same time.
+
+        A claim that fails ends only this lane, counted idle for the rest of
+        the pass: raised, it would end the pass and leave the other lanes
+        running past it, beside the next pass's.
         """
         built = failed = 0
         while not (self.aborting or self._stop.is_set() or self._drained.is_set()):
             # Cleared before the claim, so a trigger after it wakes this lane.
             self._trigger.clear()
-            upload = await asyncio.to_thread(uploads_dal.claim_next_build)
+            try:
+                upload = await asyncio.to_thread(uploads_dal.claim_next_build)
+            except Exception:
+                logger.exception("%s: could not claim a build", self.name)
+                self._idle += 1
+                if self._idle == self._builds:
+                    self._drained.set()
+                break
             if upload is None:
                 if self._idle + 1 == self._builds:
                     self._drained.set()
@@ -180,23 +193,53 @@ class ConversationGraphScheduler(IntervalScheduler):
         label = f"{upload['database_name']}/{upload['conversation_id']}"
         logger.info("%s: building %s", self.name, label)
         work = asyncio.ensure_future(asyncio.to_thread(self._build, upload))
+        alive = True
         try:
             while not (await asyncio.wait({work}, timeout=self._heartbeat))[0]:
-                await self._beat(upload)
+                if alive and not await self._beat(upload):
+                    # The thread cannot be stopped; its outcome is not recorded.
+                    alive = False
+                    logger.warning(
+                        "%s: the build of %s was taken over, deleted or reset; "
+                        "letting it finish without recording it",
+                        self.name,
+                        label,
+                    )
             work.result()
         except Exception as exc:
             logger.exception("%s: building %s failed", self.name, label)
             error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
-            await asyncio.to_thread(uploads_dal.fail_upload, upload, error=error)
+            await self._record(uploads_dal.fail_build, upload, error=error)
             return False
-        await asyncio.to_thread(uploads_dal.finish_build, upload)
+        await self._record(uploads_dal.finish_build, upload)
         logger.info("%s: built %s", self.name, label)
         return True
 
-    async def _beat(self, upload: Mapping[str, Any]) -> None:
+    async def _record(
+        self, write: Callable[..., Any], upload: Mapping[str, Any], **values: Any
+    ) -> None:
+        """Write a build's outcome, once more if the store fails.
+
+        Not raised: the pass would end with it. A write that fails twice leaves
+        the row ``building``, and it is built again once its lease runs out.
+        """
+        for attempt in (1, 2):
+            try:
+                await asyncio.to_thread(write, upload, **values)
+                return
+            except Exception:
+                if attempt == 2:
+                    logger.exception(
+                        "%s: could not record the build of upload %s",
+                        self.name,
+                        upload["id"],
+                    )
+
+    async def _beat(self, upload: Mapping[str, Any]) -> bool:
+        """Refresh the build's lease. ``False`` once the build is no longer this one's."""
         # A missed beat is not a failed build: the lease outlasts several.
         try:
-            await asyncio.to_thread(uploads_dal.heartbeat_build, upload)
+            return await asyncio.to_thread(uploads_dal.heartbeat_build, upload)
         except Exception:
             logger.warning(
                 "%s: could not record a heartbeat for upload %s",
@@ -204,3 +247,4 @@ class ConversationGraphScheduler(IntervalScheduler):
                 upload["id"],
                 exc_info=True,
             )
+            return True

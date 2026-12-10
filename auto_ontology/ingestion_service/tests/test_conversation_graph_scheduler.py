@@ -45,7 +45,7 @@ class _Queue:
         monkeypatch.setattr(dal, "claim_next_build", self.claim)
         monkeypatch.setattr(dal, "heartbeat_build", self.beat)
         monkeypatch.setattr(dal, "finish_build", self.finish)
-        monkeypatch.setattr(dal, "fail_upload", self.fail)
+        monkeypatch.setattr(dal, "fail_build", self.fail)
 
     def claim(self) -> dict[str, Any] | None:
         if not self.waiting:
@@ -199,6 +199,88 @@ def test_a_missed_heartbeat_does_not_fail_the_build(
     )
 
     assert queue.events[-1] == ("ready", "c1")
+
+
+def test_a_build_taken_over_stops_its_heartbeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+    beats: list[None] = []
+
+    def lost(_upload: Mapping[str, Any]) -> bool:
+        beats.append(None)
+        return False
+
+    monkeypatch.setattr(mod.uploads_dal, "heartbeat_build", lost)
+
+    _run(
+        mod.ConversationGraphScheduler(
+            heartbeat=timedelta(milliseconds=5), build=lambda _u: time.sleep(0.05)
+        )
+    )
+
+    assert len(beats) == 1
+    assert queue.events[-1] == ("ready", "c1")
+
+
+def test_an_outcome_the_store_refuses_once_is_written_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+    calls: list[str] = []
+
+    def flaky(upload: Mapping[str, Any]) -> None:
+        calls.append(upload["conversation_id"])
+        if len(calls) == 1:
+            raise ConnectionError("store blip")
+        queue.finish(upload)
+
+    monkeypatch.setattr(mod.uploads_dal, "finish_build", flaky)
+
+    _run(mod.ConversationGraphScheduler(build=lambda _u: None))
+
+    assert calls == ["c1", "c1"]
+    assert queue.events[-1] == ("ready", "c1")
+
+
+def test_an_outcome_that_cannot_be_written_does_not_end_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1", "c2")
+    queue.install(monkeypatch)
+
+    def down(upload: Mapping[str, Any]) -> None:
+        if upload["conversation_id"] == "c1":
+            raise ConnectionError("store down")
+        queue.finish(upload)
+
+    monkeypatch.setattr(mod.uploads_dal, "finish_build", down)
+
+    _run(mod.ConversationGraphScheduler(build=lambda _u: None, builds=1))
+
+    assert queue.events[-1] == ("ready", "c2")
+
+
+def test_a_failed_claim_ends_only_its_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    queue = _Queue("c1", "c2")
+    queue.install(monkeypatch)
+    claim = queue.claim
+    failed: list[None] = []
+
+    def flaky() -> dict[str, Any] | None:
+        if not failed and queue.events:
+            failed.append(None)
+            raise ConnectionError("store blip")
+        return claim()
+
+    monkeypatch.setattr(mod.uploads_dal, "claim_next_build", flaky)
+
+    _run(mod.ConversationGraphScheduler(build=lambda _u: time.sleep(0.02), builds=2))
+
+    assert failed
+    assert sorted(c for event, c in queue.events if event == "ready") == ["c1", "c2"]
 
 
 def test_an_upload_queued_during_a_build_starts_in_an_idle_lane(

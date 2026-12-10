@@ -48,6 +48,7 @@ from auto_ontology.dal.conversation_uploads import (
     NotBuildableError,
     UploadConflictError,
 )
+from auto_ontology.dal.schema import ConversationUploadStatus
 from auto_ontology.dal.scope_lock import share_scope
 from auto_ontology.server.ingestion import proxy as ingestion
 
@@ -282,7 +283,7 @@ def upload_conversation(
     scope = resolve_scope(database_name, file_name)
     transcript = resolve_conversation_id(conversation_id, file_name)
     with share_scope(scope):
-        return _ingest(
+        upload = _ingest(
             turns,
             scope=scope,
             transcript=transcript,
@@ -291,6 +292,8 @@ def upload_conversation(
             uploaded_by=uploaded_by,
             replace=replace,
         )
+    ingestion.trigger_conversation_graph_build()
+    return upload
 
 
 def _ingest(
@@ -335,13 +338,18 @@ def _ingest(
             "Ingesting uploaded conversation %s into %s failed", transcript, scope
         )
         error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
-        failed = uploads_dal.fail_upload(upload, error=error) or upload
+        failed = uploads_dal.fail_upload(upload, error=error)
+        if failed is None:
+            # Another attempt has the row now: what it describes is not ours.
+            status = ConversationUploadStatus.FAILED.value
+            raise IngestFailedError(
+                {**upload, "status": status, "error": error}
+            ) from exc
         _discard(failed)
         raise IngestFailedError(failed) from exc
     finished = uploads_dal.finish_ingest(upload, turns=len(turns))
     if finished is None:
         raise UploadLostError(scope, transcript)
-    ingestion.trigger_conversation_graph_build()
     return finished
 
 

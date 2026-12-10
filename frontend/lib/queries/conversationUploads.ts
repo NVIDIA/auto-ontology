@@ -24,7 +24,8 @@ const POLL_MS = 5000;
 export const isProcessing = (upload: ConversationUpload): boolean =>
 	upload.status === ConversationUploadStatus.Ingesting ||
 	upload.status === ConversationUploadStatus.Ingested ||
-	upload.status === ConversationUploadStatus.Building;
+	upload.status === ConversationUploadStatus.Building ||
+	upload.status === ConversationUploadStatus.Deleting;
 
 const readUploads = async (): Promise<ConversationUpload[]> => {
 	const res = await conversationUploadsApi.list();

@@ -519,6 +519,11 @@ conversation_upload = Table(
     # again; the build runs for tens of minutes, so its start time cannot say
     # that soon enough.
     Column("build_heartbeat_at", DateTime(timezone=True), nullable=True),
+    # When the build now running was claimed: the build attempt's identity, as
+    # ``uploaded_at`` is the upload attempt's. A build whose heartbeat lapsed
+    # while it still ran is claimed again with a new one, so the first build
+    # can neither keep the second's lease alive nor record its outcome.
+    Column("build_claimed_at", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)

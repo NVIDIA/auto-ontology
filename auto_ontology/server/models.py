@@ -571,6 +571,7 @@ class ConversationUpload(ApiModel):
     uploaded_at: datetime
     graph_built_at: datetime | None = None
     build_heartbeat_at: datetime | None = None
+    build_claimed_at: datetime | None = None
 
 
 class DeletedConversationUpload(ApiModel):

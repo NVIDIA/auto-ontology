@@ -44,6 +44,7 @@ export const STATUS_LABEL: Record<ConversationUploadStatus, string> = {
 	[ConversationUploadStatus.Building]: 'Building graph',
 	[ConversationUploadStatus.Ready]: 'Ready',
 	[ConversationUploadStatus.Failed]: 'Failed',
+	[ConversationUploadStatus.Deleting]: 'Deleting',
 };
 
 /** A failed build kept its turns; a failed ingest has none. */

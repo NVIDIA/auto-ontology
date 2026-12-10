@@ -188,6 +188,8 @@ def _text_prefix(model_name: str, input_type: InputType) -> str:
 #: The start of an inline image. A multimodal endpoint reads one anywhere in a
 #: text as an attached image, whatever ``modality`` says, and rejects the whole
 #: request for a text that has two -- code that builds a data URI is enough.
+#: Every text embedded here is rewritten, not just conversation turns, so a
+#: stored vector is of the rewritten text and a query must be embedded here too.
 _INLINE_IMAGE = re.compile(r"data:(?=image/)", re.IGNORECASE)
 
 

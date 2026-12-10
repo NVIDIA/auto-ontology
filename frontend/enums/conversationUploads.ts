@@ -8,6 +8,7 @@
  *
  * `Ingested` is searchable by its turns already, and waiting for its graph;
  * `Building` and `Ready` are that graph. A failed build keeps its turns.
+ * `Deleting` is held while its turns and graph are cleared.
  */
 export enum ConversationUploadStatus {
 	Ingesting = 'ingesting',
@@ -15,4 +16,5 @@ export enum ConversationUploadStatus {
 	Building = 'building',
 	Ready = 'ready',
 	Failed = 'failed',
+	Deleting = 'deleting',
 }

@@ -377,14 +377,33 @@ def test_a_build_is_claimed_again_only_once_its_heartbeat_lapses(scope: str) -> 
     assert _claim()["id"] == upload["id"]
 
 
-def test_a_heartbeat_belongs_to_the_attempt_it_was_claimed_for(scope: str) -> None:
+def test_a_build_taken_over_while_it_ran_writes_nothing_more(scope: str) -> None:
     _waiting(scope)
-    building = _claim()
+    first = _claim()
+    assert dal.heartbeat_build(first)
 
-    assert dal.heartbeat_build(building)
-    taken_over = _backdate(building, timedelta(seconds=1))
+    _lapse(first)
+    second = _claim()
+    assert second["id"] == first["id"]
+    assert second["build_claimed_at"] != first["build_claimed_at"]
+
+    assert not dal.heartbeat_build(first)
+    assert dal.finish_build(first) is None
+    assert dal.fail_build(first, error="late") is None
+    assert dal.heartbeat_build(second)
+    assert dal.finish_build(second)["status"] == "ready"
+
+
+def test_a_build_whose_row_was_held_for_delete_writes_nothing(scope: str) -> None:
+    _waiting(scope)
+    building = _lapse(_claim())
+
+    held = dal.hold_for_delete(building["id"])
+
+    assert held["status"] == "deleting"
     assert not dal.heartbeat_build(building)
-    assert dal.heartbeat_build(taken_over)
+    assert dal.finish_build(building) is None
+    assert dal.get_upload(building["id"])["status"] == "deleting"
 
 
 def test_a_finished_build_is_ready(scope: str) -> None:
@@ -425,11 +444,23 @@ def test_a_built_graph_can_be_queued_again(scope: str) -> None:
 
 def test_a_failed_build_is_queued_again_without_its_error(scope: str) -> None:
     _waiting(scope)
-    failed = dal.fail_upload(_claim(), error="429 Too Many Requests")
+    failed = dal.fail_build(_claim(), error="429 Too Many Requests")
 
     queued = dal.request_rebuild(failed["id"])
 
     assert (queued["status"], queued["error"], queued["turns"]) == ("ingested", None, 1)
+    assert queued["build_claimed_at"] is None
+
+
+def test_a_delete_that_stopped_part_way_is_not_rebuilt(scope: str) -> None:
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+    _backdate(held, dal.DELETE_LEASE + timedelta(minutes=1))
+
+    with pytest.raises(dal.NotBuildableError, match="delete it again"):
+        dal.request_rebuild(upload["id"])
+
+    assert dal.get_upload(upload["id"])["status"] == "deleting"
 
 
 def test_a_build_left_by_a_dead_worker_can_be_queued_again(scope: str) -> None:

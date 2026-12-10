@@ -411,6 +411,24 @@ def test_a_failed_ingest_is_told_and_not_kept(
     assert len(store.calls[1][1]) == 500
 
 
+def test_a_failed_ingest_whose_row_was_taken_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+    monkeypatch.setattr(service.uploads_dal, "fail_upload", lambda *_a, **_k: None)
+
+    def explode(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("embedding endpoint down")
+
+    monkeypatch.setattr(service, "run_conversation_ingest", explode)
+
+    with pytest.raises(service.IngestFailedError, match="embedding endpoint down"):
+        _upload()
+
+    assert "discard" not in store.names()
+
+
 @pytest.mark.parametrize(("embedded", "fails"), [(0, True), (1, True), (2, False)])
 def test_turns_left_without_vectors_fail_the_upload(
     monkeypatch: pytest.MonkeyPatch, embedded: int, fails: bool
