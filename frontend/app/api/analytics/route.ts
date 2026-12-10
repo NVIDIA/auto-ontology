@@ -7,6 +7,7 @@ import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
 import { Role } from '@/enums/auth';
 import { analyticsSelect } from '@/lib/apiSelects';
+import { userPhotoUrl } from '@/lib/userPhoto';
 
 // Analytics always cover a fixed trailing window; not configurable per-request.
 const ANALYTICS_DAYS = 30;
@@ -39,9 +40,15 @@ export const GET = withPermission({ analytics: ['read'] })(async (request) => {
 		select: analyticsSelect,
 	});
 
-	const data = rows.map((row) => ({
+	// The photo goes out as a URL: repeating the stored data URL on every row would
+	// bloat the report for a user with many conversations.
+	const data = rows.map(({ user: { updatedAt, ...user }, ...row }) => ({
 		...row,
-		user: { ...row.user, role: (row.user.role as Role) ?? Role.Viewer },
+		user: {
+			...user,
+			image: userPhotoUrl({ id: user.id, image: user.image, updatedAt }),
+			role: (user.role as Role) ?? Role.Viewer,
+		},
 	}));
 
 	return NextResponse.json({ data, total });

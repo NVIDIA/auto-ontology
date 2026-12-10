@@ -165,7 +165,7 @@ export const AnalyticsView = () => {
 					[userLabel(row), row.source, row.question, row.response, row.sql].some(
 						(field) => (field ?? '').toLowerCase().includes(needle),
 					)) &&
-				(filters.users.length === 0 || filters.users.includes(userLabel(row))) &&
+				(filters.users.length === 0 || filters.users.includes(row.user.id)) &&
 				(filters.sources.length === 0 || filters.sources.includes(row.source ?? '')),
 		);
 		return [...matches].sort((left, right) => {
@@ -182,12 +182,27 @@ export const AnalyticsView = () => {
 	}, [rows, needle, filters, sortBy, direction]);
 
 	const filterGroups = useMemo<FilterGroup[]>(() => {
+		// Names are not unique, so users are told apart by account id, and by email
+		// in the label when two accounts share a name.
+		const accounts = new Map(rows.map((row) => [row.user.id, row.user] as const));
+		const nameCounts = new Map<string, number>();
+		accounts.forEach((user) => {
+			const name = user.name || user.email;
+			nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+		});
+		const userOptions = [...accounts.values()]
+			.map((user) => {
+				const name = user.name || user.email;
+				const label = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${user.email})` : name;
+				return { value: user.id, label };
+			})
+			.sort((left, right) => left.label.localeCompare(right.label));
 		const unique = (values: string[]) =>
 			[...new Set(values.filter((value) => value !== ''))]
 				.sort((left, right) => left.localeCompare(right))
 				.map((value) => ({ value, label: value }));
 		return [
-			{ key: 'users', label: 'User', options: unique(rows.map(userLabel)) },
+			{ key: 'users', label: 'User', options: userOptions },
 			{
 				key: 'sources',
 				label: 'Source',

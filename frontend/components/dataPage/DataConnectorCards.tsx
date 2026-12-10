@@ -148,11 +148,15 @@ const ConnectorList = ({ databases, owners, edit }: ConnectorListProps) => {
 		{
 			key: 'name',
 			header: 'Name',
-			cell: (database) => (
-				<Link href={catalogPathFromFocusId(database.id)} className="block truncate">
-					{database.name}
-				</Link>
-			),
+			cell: (database) =>
+				// While editing, navigating would unmount the cards and drop the drafts.
+				edit != null ? (
+					<span className="block truncate">{database.name}</span>
+				) : (
+					<Link href={catalogPathFromFocusId(database.id)} className="block truncate">
+						{database.name}
+					</Link>
+				),
 		},
 		{
 			key: 'owner',
