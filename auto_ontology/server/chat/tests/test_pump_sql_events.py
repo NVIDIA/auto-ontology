@@ -187,6 +187,37 @@ def test_a_finished_run_returns_the_worker(monkeypatch: pytest.MonkeyPatch) -> N
     assert calls == ["return_alive"]
 
 
+def test_result_persists_the_database_it_ran_against(
+    persisted: list[dict[str, Any]],
+) -> None:
+    _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {"response": "ok", "sql_code": "SELECT 1"},
+                "target_db": "sales",
+            },
+        ]
+    )
+
+    assert persisted[0]["target_db"] == "sales"
+
+
+def test_error_persists_no_database(
+    persisted: list[dict[str, Any]],
+) -> None:
+    """A stored database marks a turn as answered; an error message is not one."""
+
+    _run_pump(
+        [
+            {"type": "sql", "node": "reconstruct_sql", "sql": "SELECT a"},
+            {"type": "error", "message": "Agent failed: boom"},
+        ]
+    )
+
+    assert persisted[0]["target_db"] is None
+
+
 def test_no_sql_event_leaves_the_turn_unchanged(
     persisted: list[dict[str, Any]],
 ) -> None:

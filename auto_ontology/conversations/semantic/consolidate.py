@@ -226,10 +226,13 @@ def _absorb(canonical: NodeDraft, duplicate: NodeDraft) -> None:
     """Fold *duplicate* into *canonical*, losing nothing that was grounded."""
     canonical.turn_indexes |= duplicate.turn_indexes
     canonical.verified_turn_indexes |= duplicate.verified_turn_indexes
+    # Its pieces go only with its text: text already present keeps the
+    # canonical's sources, which can only make a cutoff withhold more.
     if duplicate.description and duplicate.description not in canonical.description:
         canonical.description = (
             f"{canonical.description} {duplicate.description}".strip()
         )
+        canonical.description_sources += duplicate.description_sources
     if not canonical.evidence:
         canonical.evidence = duplicate.evidence
     if canonical.time_anchor is None:

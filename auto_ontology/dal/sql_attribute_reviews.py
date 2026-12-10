@@ -19,6 +19,7 @@ from sqlalchemy import (
     null,
     or_,
     select,
+    true,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
@@ -112,6 +113,14 @@ def lock_review_target(attr_id: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+def review_exists(attr_id: str) -> bool:
+    """Whether *attr_id* has a review; read under :func:`lock_review_target`."""
+    rows = store().query_read(
+        select(literal(1)).where(_review.c.attribute_id == attr_id)
+    )
+    return bool(rows)
+
+
 def record_review(
     attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]
 ) -> None:
@@ -184,7 +193,7 @@ def record_review(
     )
 
 
-def _type_family(data_type: ColumnElement[str]) -> ColumnElement[str]:
+def type_family(data_type: ColumnElement[str]) -> ColumnElement[str]:
     """A connector's type name without the spelling a driver upgrade can change.
 
     Drops case, whitespace, ClickHouse's ``Nullable``/``LowCardinality``
@@ -218,8 +227,8 @@ def _drifted_bindings(*, detail: bool = False) -> Select:
     )
     live = binding.outerjoin(_table_source, _table.c.id == binding.c.table_id)
     live = live.outerjoin(_column, _column.c.id == binding.c.column_id)
-    retyped = _type_family(_column.c.data_type).is_distinct_from(
-        _type_family(binding.c.data_type)
+    retyped = type_family(_column.c.data_type).is_distinct_from(
+        type_family(binding.c.data_type)
     )
     found = {
         "table_id": binding.c.table_id,
@@ -295,15 +304,20 @@ def with_review(source: FromClause) -> Join:
 
 
 def review_status() -> ColumnElement[str]:
-    """Needs :func:`with_review` in the statement's FROM clause."""
+    """Needs :func:`with_review` in the statement's FROM clause.
+
+    A definition nobody certifies is pending whatever its last review says;
+    the review is kept, so :func:`incompatible_reviewed_sql` still refuses
+    copies of stale SQL.
+    """
     return case(
+        (~_attribute.c.certified, "pending"),
         (
             and_(
                 _review.c.incompatible, _review.c.expression == _attribute.c.expression
             ),
             "incompatible",
         ),
-        (~_attribute.c.certified, "pending"),
         (_review.c.attribute_id.is_(None), "untracked"),
         (_review.c.expression.is_distinct_from(_attribute.c.expression), "pending"),
         else_="current",
@@ -329,6 +343,119 @@ def effective_certified() -> ColumnElement[bool]:
             ),
         ),
     )
+
+
+def _untracked_certified(database: ColumnElement[bool]) -> list[dict[str, Any]]:
+    """Certified SQL with no review whose statement reads a table of *database*.
+
+    Rows carry ``id``, ``expression``, ``database_id`` and ``database_name``;
+    an attribute whose SQL reads two sources gets a row for each.
+    """
+    link = s.sql_attribute__sql
+    query_table = s.sql_query__table
+    db = s.catalog_database
+    return store().query_read(
+        select(
+            _attribute.c.id,
+            _attribute.c.expression,
+            db.c.id.label("database_id"),
+            db.c.name.label("database_name"),
+        )
+        .select_from(
+            _attribute.join(link, link.c.attribute_id == _attribute.c.id)
+            .join(query_table, query_table.c.sql_query_id == link.c.sql_query_id)
+            .join(_table_source, _table.c.id == query_table.c.table_id)
+            .join(db, db.c.id == _schema.c.database_id)
+        )
+        .where(
+            database,
+            _attribute.c.certified.is_(True),
+            _attribute.c.expression.is_not(None),
+            ~select(1).where(_review.c.attribute_id == _attribute.c.id).exists(),
+        )
+        .distinct()
+        .order_by(_attribute.c.id, db.c.name)
+    )
+
+
+def untracked_certified(database_name: str) -> list[dict[str, Any]]:
+    """Certified SQL of *database_name* that predates review tracking."""
+    return _untracked_certified(s.catalog_database.c.name == database_name)
+
+
+def untracked_certified_by_id(
+    attribute_ids: list[str], database_name: str
+) -> list[dict[str, Any]]:
+    """Rows as :func:`untracked_certified` returns, for *attribute_ids* in *database_name*.
+
+    Found by id rather than through the statement's table links, which a
+    refresh that drops a table cascades away. Attributes reviewed meanwhile,
+    no longer certified, or of a source by that name that is gone are left out.
+    """
+    if not attribute_ids:
+        return []
+    db = s.catalog_database
+    return store().query_read(
+        select(
+            _attribute.c.id,
+            _attribute.c.expression,
+            db.c.id.label("database_id"),
+            db.c.name.label("database_name"),
+        )
+        .select_from(_attribute.join(db, db.c.name == database_name))
+        .where(
+            _attribute.c.id.in_(attribute_ids),
+            _attribute.c.certified.is_(True),
+            _attribute.c.expression.is_not(None),
+            ~select(1).where(_review.c.attribute_id == _attribute.c.id).exists(),
+        )
+        .order_by(_attribute.c.id)
+    )
+
+
+def record_unreviewable(
+    attr_id: str, expression: str, database_id: str, database_name: str
+) -> bool:
+    """Flag certified SQL whose bindings could not be captured.
+
+    Its statement no longer validates against its source, so it has no
+    bindings to record; it is incompatible as it stands. Leaves a review that
+    appeared meanwhile alone. Returns whether a flag was written.
+    """
+    rows = store().query_write(
+        insert(_review)
+        .values(
+            attribute_id=attr_id,
+            database_id=database_id,
+            database_name=database_name,
+            expression=expression,
+            expression_hash=expression_hash(expression),
+            bindings=[],
+            incompatible=True,
+        )
+        .on_conflict_do_nothing(index_elements=[_review.c.attribute_id])
+        .returning(_review.c.attribute_id)
+    )
+    return bool(rows)
+
+
+def flag_untracked_of_sources(database_name: str | None) -> list[str]:
+    """Before a reset, flag certified SQL of the source that has no review yet.
+
+    A reset cascades away the statement links that tie such SQL to its source,
+    after which nothing could find it to review. Every source when
+    *database_name* is ``None``. Returns the attribute ids flagged.
+    """
+    database = (
+        true() if database_name is None else s.catalog_database.c.name == database_name
+    )
+    flagged = []
+    for row in _untracked_certified(database):
+        if record_unreviewable(
+            row["id"], row["expression"], row["database_id"], row["database_name"]
+        ):
+            flagged.append(row["id"])
+    return flagged
 
 
 def mark_reviews_of_deleted_sources(database_ids: list[str]) -> None:

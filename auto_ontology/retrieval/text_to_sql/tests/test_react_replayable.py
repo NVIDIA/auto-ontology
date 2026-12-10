@@ -58,6 +58,15 @@ def _probe(ctx: ToolContext, sql: str = PROBE) -> str:
     return run_sql_module.run_sql(ctx, sql)
 
 
+def test_unknown_scope_api_does_not_hide_a_valid_empty_result(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(replayable, "build_scope", lambda _: object())
+
+    assert _probe(ctx).startswith("0 rows.")
+    assert not ctx.saw_empty_source_probe
+
+
 @pytest.mark.parametrize(
     "snapshot",
     [

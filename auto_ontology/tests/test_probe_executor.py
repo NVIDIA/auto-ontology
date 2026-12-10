@@ -69,14 +69,17 @@ def test_tsql_probe_clamps_fetch_next_to_max_rows() -> None:
     ],
     ids=["percent", "with-ties"],
 )
-def test_tsql_probe_rejects_non_hard_row_caps(sql: str) -> None:
+def test_tsql_probe_replaces_non_hard_row_caps(sql: str) -> None:
     connector = MagicMock(dialect="tsql", database_name="db")
+    connector.execute.return_value = pd.DataFrame()
 
     result = ProbeExecutor(connector, max_rows=7).run(sql)
 
-    assert result["ok"] is False
-    assert "hard row cap" in result["error"]
-    connector.execute.assert_not_called()
+    assert result["ok"] is True
+    bounded_sql = connector.execute.call_args.args[0]
+    assert bounded_sql.startswith("SELECT TOP 7 ")
+    assert "PERCENT" not in bounded_sql
+    assert "WITH TIES" not in bounded_sql
 
 
 def test_tsql_probe_rejects_sqlglot_parse_failure_instead_of_running_uncapped() -> None:

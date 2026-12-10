@@ -30,8 +30,15 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select, union
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.column_attribute_reviews import (
+    mark_column_reviews_of_deleted_sources,
+)
+from auto_ontology.dal.scope_lock import hold_scope
 from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.dal.sql_attribute_reviews import mark_reviews_of_deleted_sources
+from auto_ontology.dal.sql_attribute_reviews import (
+    flag_untracked_of_sources,
+    mark_reviews_of_deleted_sources,
+)
 from auto_ontology.vdb import (
     get_conversation_semantic_vdb,
     get_conversation_vdb,
@@ -360,6 +367,7 @@ def _delete_data_rows(database_name: str | None = None) -> int:
             )
         ]
 
+    flag_untracked_of_sources(database_name)
     statement = delete(s.catalog_database)
     if database_name is not None:
         statement = statement.where(s.catalog_database.c.name == database_name)
@@ -368,6 +376,7 @@ def _delete_data_rows(database_name: str | None = None) -> int:
         for row in store().query_write(statement.returning(s.catalog_database.c.id))
     ]
     mark_reviews_of_deleted_sources(deleted_ids)
+    mark_column_reviews_of_deleted_sources(deleted_ids)
     deleted = len(deleted_ids)
     logger.info(
         "delete_data_layer: removed %d database rows for database %s",
@@ -421,26 +430,32 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     represent it, a SqlAttribute by the tables its SQL hits. Delete the catalog
     first and those links are already gone, so the semantic pass would find
     nothing to scope and leave every Term behind.
+
+    The scope is held across both halves (:func:`hold_scope`), so an upload
+    cannot recreate it between the commit and the vector deletes and lose its
+    vectors to the second half.
     """
-    semantic_vdb = get_semantic_vdb()
-    semantic_vdb.prepare_reset(scoped=database_name is not None)
-    data_vdbs = _prepare_data_vector_stores(database_name)
+    with hold_scope(database_name):
+        semantic_vdb = get_semantic_vdb()
+        semantic_vdb.prepare_reset(scoped=database_name is not None)
+        data_vdbs = _prepare_data_vector_stores(database_name)
 
-    # Both layers in one transaction. Previously each delete autocommitted, so
-    # a failure part-way through left the semantic layer gone and the catalog
-    # intact -- and the semantic layer is user-authored, so nothing recompiles
-    # it. That is exactly the half-state this function's ordering rule exists
-    # to avoid, and the ordering alone could not prevent it.
-    with write_transaction():
-        _delete_semantic_rows(database_name)
-        _delete_data_rows(database_name)
+        # Both layers in one transaction. Previously each delete autocommitted,
+        # so a failure part-way through left the semantic layer gone and the
+        # catalog intact -- and the semantic layer is user-authored, so nothing
+        # recompiles it. That is exactly the half-state this function's
+        # ordering rule exists to avoid, and the ordering alone could not
+        # prevent it.
+        with write_transaction():
+            _delete_semantic_rows(database_name)
+            _delete_data_rows(database_name)
 
-    # Outside the transaction on purpose: pgvector is reached over its own
-    # connection and cannot be rolled back with the rows. Doing it after the
-    # commit means a crash here leaves orphaned vectors, which the next embed
-    # pass overwrites -- the tolerable direction of the two.
-    semantic_rows = _delete_semantic_vectors(database_name, semantic_vdb)
-    data_rows = _delete_data_vectors(database_name, data_vdbs)
+        # Outside the transaction on purpose: pgvector is reached over its own
+        # connection and cannot be rolled back with the rows. Doing it after
+        # the commit means a crash here leaves orphaned vectors, which the next
+        # embed pass overwrites -- the tolerable direction of the two.
+        semantic_rows = _delete_semantic_vectors(database_name, semantic_vdb)
+        data_rows = _delete_data_vectors(database_name, data_vdbs)
 
     result = ResetResult(
         database_name=database_name,

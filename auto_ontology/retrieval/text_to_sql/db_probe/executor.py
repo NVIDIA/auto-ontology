@@ -7,14 +7,14 @@
 This is the single choke point for every live query the probing layer issues.
 It guarantees a probe:
 - is a single ``SELECT`` / ``WITH`` statement (no DDL/DML, no multi-statement),
-- is bounded by the connector dialect's row-limit syntax,
+- has a row cap in the connector's SQL dialect,
 - counts against a per-question call budget.
 
 Probes run **inline on the calling thread**. The pipeline's connectors are
 shared and long-lived, and thread-affine connectors (e.g. SQLite binds each
 connection to its creating thread) reuse the calling thread's existing
 connection — so inline execution avoids leaking a fresh connection per probe.
-Bounding relies on the row cap, the call budget, and an optional wall-clock
+Bounding relies on row caps, the call budget, and an optional wall-clock
 budget shared by every probe. Connectors that advertise statement-timeout
 support receive the remaining wall-clock budget for each statement.
 
@@ -42,6 +42,7 @@ from auto_ontology.retrieval.text_to_sql.db_probe.config import (
 )
 
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
+from auto_ontology.utils.sql_limits import with_row_limit
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,6 @@ _FORBIDDEN = re.compile(
     r"attach|detach|pragma|vacuum|reindex|merge|call|exec|execute|copy|into)\b",
     re.IGNORECASE,
 )
-_LIMIT_RE = re.compile(r"\blimit\b", re.IGNORECASE)
 
 
 def is_read_only_select(sql: str) -> bool:
@@ -72,43 +72,42 @@ def is_read_only_select(sql: str) -> bool:
     return True
 
 
-def _ensure_limit(sql: str, max_rows: int, dialect: str | None = None) -> str:
-    """Bound a probe using the target dialect row-limit syntax."""
+def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
+    """Keep a smaller native row cap, or apply the probe budget in its dialect."""
     stripped = sql.strip().rstrip(";").strip()
-    if dialect == "tsql":
-        try:
-            expression = sqlglot.parse_one(stripped, read="tsql")
-        except SqlglotError as exc:
-            raise ValueError(f"could not apply SQL Server row cap: {exc}") from exc
-
-        limit = expression.args.get("limit")
-        if limit is None:
-            if expression.args.get("offset") is not None:
-                raise ValueError(
-                    "could not apply SQL Server row cap to OFFSET without FETCH"
-                )
-            expression = expression.limit(max_rows)
-        else:
-            options = limit.args.get("limit_options")
-            if options is not None and (
-                options.args.get("percent") or options.args.get("with_ties")
-            ):
-                raise ValueError(
-                    "SQL Server PERCENT and WITH TIES limits do not provide a hard row cap"
-                )
-            count_key = "count" if isinstance(limit, exp.Fetch) else "expression"
-            count = limit.args.get(count_key)
-            if not isinstance(count, exp.Literal) or not count.is_int:
-                raise ValueError("SQL Server probe limit must be an integer literal")
-            bounded_count = min(int(count.this), max_rows)
-            limit.set(count_key, exp.Literal.number(bounded_count))
-        try:
-            return expression.sql(dialect="tsql")
-        except SqlglotError as exc:
-            raise ValueError(f"could not apply SQL Server row cap: {exc}") from exc
-    if _LIMIT_RE.search(stripped):
-        return stripped
-    return f"{stripped} LIMIT {max_rows}"
+    name = dialect if isinstance(dialect, str) and dialect else None
+    try:
+        tree = sqlglot.parse_one(stripped, read=name)
+    except SqlglotError:
+        if name != "oracle":
+            raise
+        # Oracle syntax sqlglot cannot parse (MODEL, for one) is capped without
+        # a rewrite: ROWNUM works on every release and keeps the inner ORDER BY.
+        # The newlines keep a trailing ``--`` comment from swallowing the wrap.
+        return f"SELECT * FROM (\n{stripped}\n) WHERE ROWNUM <= {int(max_rows)}"
+    cap = tree.args.get("limit")
+    if cap is None:
+        if name == "tsql":
+            return tree.limit(max_rows).sql(dialect=name)
+        return with_row_limit(stripped, max_rows, name)
+    count_key = "count" if isinstance(cap, exp.Fetch) else "expression"
+    count = cap.args.get(count_key)
+    options = cap.args.get("limit_options")
+    if (
+        isinstance(count, exp.Literal)
+        and count.is_int
+        and int(count.this) >= 0
+        and not (
+            options and (options.args.get("percent") or options.args.get("with_ties"))
+        )
+    ):
+        if name == "tsql":
+            # Render native TOP or FETCH even if the input used LIMIT.
+            cap.set(count_key, exp.Literal.number(min(int(count.this), max_rows)))
+            return tree.sql(dialect=name)
+        if int(count.this) <= max_rows:
+            return stripped
+    return tree.limit(max_rows).sql(dialect=name)
 
 
 @dataclass
@@ -198,12 +197,15 @@ class ProbeExecutor:
             self.log.append(entry)
             return entry
 
+        dialect = getattr(self.connector, "dialect", None)
         try:
-            bounded_sql = _ensure_limit(
-                sql, self.max_rows, getattr(self.connector, "dialect", None)
+            bounded_sql = _ensure_limit(sql, self.max_rows, dialect)
+        except (ValueError, SqlglotError) as exc:
+            entry["error"] = (
+                f"could not apply SQL Server row cap: {exc}"
+                if dialect == "tsql"
+                else str(exc)
             )
-        except ValueError as exc:
-            entry["error"] = str(exc)
             logger.warning(
                 "Probe rejected because its row cap could not be applied: %s", exc
             )
