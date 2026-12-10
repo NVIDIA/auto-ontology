@@ -12,7 +12,7 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import type { ColumnAttribute } from '@/types/terms';
 import type { TableColumn } from '@/types/table';
-import { LabelList } from '@/common/SinglePageComposer';
+import { TagOverflow } from '@/common/TagOverflow';
 import { SkeletonTable } from '@/common/Skeleton';
 import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
@@ -96,7 +96,8 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 			key: 'sample_values',
 			header: 'Sample Values',
 			width: 'w-80',
-			cell: (row) => <LabelList values={row.sample_values ?? []} />,
+			className: 'max-w-0 whitespace-nowrap',
+			cell: (row) => <TagOverflow tags={row.sample_values ?? []} />,
 		},
 	];
 
