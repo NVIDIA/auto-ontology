@@ -92,14 +92,6 @@ const withSchemaIds = (
 
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
-// Prefix for the "origin" id under which a clicked semantic edge's
-// transient Table/Column/ColumnAttribute hop nodes are grafted onto the
-// graph (see `expandSemanticConnection`) — one distinct origin per edge
-// (rather than a single shared one) so expanding a connection behaves
-// exactly like expanding a node: multiple connections can be expanded at
-// once, and expanding/collapsing one never touches another's own graft
-// (`GraphController` ref-counts nodes by origin — see `collapseSemanticConnection`).
-// Never a real node id itself, so it can't collide with one.
 /**
  * Minimum time the exploration loader stays on screen: one full 7s cycle of its SVG
  * animation, so the loading text has been revealed in full before it is dismissed.
@@ -108,33 +100,6 @@ const MIN_LOADER_MS = 7000;
 
 /** The "View …" buttons open the full page in a new tab, so the graph keeps its place. */
 const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener,noreferrer');
-
-const LINK_PATH_ORIGIN_PREFIX = '__link_path__:';
-const linkPathOriginId = (edgeId: string): string => `${LINK_PATH_ORIGIN_PREFIX}${edgeId}`;
-
-// The four types an `ExplorationLinkPathHopDto` node can be (see
-// `find_term_link_path` in `auto_ontology/dal/attributes.py`) — narrows the backend's
-// plain `string` `type` down to `ExpansionNodeInput`'s stricter `NodeType`
-// union, since a hop node otherwise carries no compile-time guarantee of
-// matching it.
-const PATH_NODE_TYPES = ['term', 'table', 'column', 'columnAttribute'] as const;
-type PathNodeType = (typeof PATH_NODE_TYPES)[number];
-const isPathNodeType = (type: string): type is PathNodeType =>
-	(PATH_NODE_TYPES as readonly string[]).includes(type);
-
-/**
- * The node id a path hop's Table/Column/ColumnAttribute actually has (or
- * would have) on the live graph — Table/Term reuse their own real id
- * (`expandTermNode`'s own Table nodes, or the base graph's Term nodes,
- * already do), but Column/ColumnAttribute nodes are always prefixed (see
- * `expandTableNode`/`expandColumnAttributeNode`) to avoid colliding with a
- * Table/Term id from a completely different entity.
- */
-const pathNodeGraphId = (node: { id: string; type: string }): string => {
-	if (node.type === 'column') return `column:${node.id}`;
-	if (node.type === 'columnAttribute') return `attribute:${node.id}`;
-	return node.id;
-};
 
 // Caps on how many Column/Term nodes a single table's expansion grafts onto
 // the graph — a very wide or heavily-tagged table would otherwise flood the
@@ -1884,193 +1849,30 @@ export const ExplorationView = () => {
 		],
 	);
 
-	// Grafts the real hop chain behind a clicked semantic edge onto the live
-	// graph — see `linkPathOriginId`/`pathNodeGraphId` above. The mirror
-	// image of `expandTermNode`/etc: `expandedConnectionIdsRef` guards
-	// against re-fetching/re-adding a second click of an already-expanded
-	// connection, and `pendingCollapseIdsRef` (shared with every other
-	// `expandXNode` above — ids never collide across them, and this one's
-	// `linkPathOriginId` prefix guarantees that) covers the same
-	// collapsed-while-in-flight race. Unlike the single shared
-	// `LINK_PATH_ORIGIN_ID` this used to graft under, every connection now
-	// gets its own origin id, so expanding one never disturbs another's
-	// already-live graft — the same "expanding something doesn't collapse
-	// anything else" guarantee every other `expandXNode` above already
-	// gives node expansions.
-	const expandSemanticConnection = useCallback(
+	// Reads the real hop chain behind a clicked semantic edge for the Relationship pop-up.
+	// Nothing is added to the graph: the pop-up lists the chain, the canvas only
+	// spotlights the two terms and the line.
+	const loadSemanticLinkPath = useCallback(
 		async (sourceTermId: string, targetTermId: string, edgeId: string) => {
-			const activeController = controllerRef.current;
-			if (activeController == null || expandedConnectionIdsRef.current.has(edgeId)) return;
-			expandedConnectionIdsRef.current.add(edgeId);
-
-			const originId = linkPathOriginId(edgeId);
 			const response = await explorationApi.getSemanticLinkPath(sourceTermId, targetTermId);
 			const hops = response.error ? [] : (response.data?.hops ?? []);
-
-			const expansionNodes: ExpansionNodeInput[] = [];
-			const expansionEdges: ExpansionEdgeInput[] = [];
-			const seenNodeIds = new Set<string>([sourceTermId, targetTermId]);
-			const pathNodeIds = new Set<string>([sourceTermId, targetTermId]);
-			const pathEdgeKeys = new Set<string>([edgeId]);
-			// Every Table/Column/ColumnAttribute node this path grafts on,
-			// keyed by its graph id — without these, double-clicking one of
-			// them does nothing (`handleDoubleClickNode` falls through to
-			// `expandedNodesByIdRef`, which otherwise never hears about a
-			// node this graft (rather than `expandTableNode`/etc.) put on the
-			// graph) and single-clicking it shows no side panel either (see
-			// `activeExpansionEntity`).
-			const newEntities = new Map<string, ExpansionEntity>();
-
-			hops.forEach((hop) => {
-				[hop.source, hop.target].forEach((side) => {
-					const graphId = pathNodeGraphId(side);
-					pathNodeIds.add(graphId);
-					if (side.type === 'term' || seenNodeIds.has(graphId)) return;
-					seenNodeIds.add(graphId);
-					if (!isPathNodeType(side.type)) return;
-					expansionNodes.push({
-						id: graphId,
-						kind: side.type,
-						label: side.name ?? side.id,
-					});
-					// A `table`/`column` side carries its own database/schema
-					// ids (a `column` its owning `table_id`/`table_name` too —
-					// see `_enrich_catalog_path_nodes` in
-					// `auto_ontology/dal/attributes.py`) so either can be expanded
-					// onward exactly like a Term's/Schema's/Column's own
-					// Table (or a Table's own Column) neighbours elsewhere in
-					// this file — `columnAttribute` never does (no such
-					// lookup exists for it here), so it stays viewable but
-					// not further expandable, same as elsewhere in this file
-					// when an entity's own owner ids are missing.
-					let viewHref = '/data';
-					if (
-						side.type === 'table' &&
-						side.database_id != null &&
-						side.schema_id != null
-					) {
-						viewHref = catalogPathFromFocusId(
-							`${side.database_id}|${side.schema_id}|${side.id}`,
-						);
-					} else if (
-						side.type === 'column' &&
-						side.database_id != null &&
-						side.schema_id != null &&
-						side.table_id != null
-					) {
-						viewHref = catalogPathFromFocusId(
-							`${side.database_id}|${side.schema_id}|${side.table_id}|${side.id}`,
-						);
-					}
-					newEntities.set(graphId, {
-						id: graphId,
-						kind: side.type,
-						name: side.name ?? side.id,
-						description: null,
-						viewHref,
-						databaseId: side.database_id ?? undefined,
-						databaseName: side.database_name ?? undefined,
-						schemaId: side.schema_id ?? undefined,
-						schemaName: side.schema_name ?? undefined,
-						tableId: side.type === 'column' ? (side.table_id ?? undefined) : undefined,
-						tableName:
-							side.type === 'column' ? (side.table_name ?? undefined) : undefined,
-					});
-				});
-				const sourceGraphId = pathNodeGraphId(hop.source);
-				const targetGraphId = pathNodeGraphId(hop.target);
-				expansionEdges.push({ source: sourceGraphId, target: targetGraphId });
-				// Both directions, since a hop node reused from an unrelated,
-				// already-expanded origin (e.g. `expandTermNode`'s own Table)
-				// may have had this exact edge added in the opposite order —
-				// `GraphController.addExpansion` skips re-adding an edge that
-				// already exists (see its own doc comment) but never renames
-				// the key it already has, so the edge's *actual* graphology
-				// key can be either.
-				pathEdgeKeys.add(`${sourceGraphId}:${targetGraphId}`);
-				pathEdgeKeys.add(`${targetGraphId}:${sourceGraphId}`);
-			});
-
-			if (isExpansionStale(originId, activeController)) return;
-
-			activeController.addExpansion(
-				originId,
-				withSchemaIds(expansionNodes, newEntities),
-				expansionEdges,
-			);
-			mergeExpandedNodes(newEntities);
 			setConnectionHopsByEdgeId((previous) => {
 				const next = new Map(previous);
 				next.set(edgeId, hops);
 				return next;
 			});
-			// Only touches the shared `highlightedPath` when this edge is
-			// still the one actually selected — the user may have already
-			// clicked away (or onto a different connection) by the time this
-			// resolves, and unlike the graft above (which always completes,
-			// so a connection expanded this way reliably stays expanded),
-			// the *highlight* is a single shared "whichever connection's
-			// card is open" spotlight that a stale response must never
-			// clobber out from under a newer selection.
-			//
-			// No explicit `controllerRef.current?.refresh()` here: it would
-			// fire before this `setHighlightedPath` commits and `GraphCanvas`'s
-			// own `highlightedPath` prop-sync effect updates the ref its
-			// reducers actually read — see that effect's own comment, and
-			// `handleSelectNode`'s, for why that stale-ref race is a bug
-			// rather than a harmless extra repaint.
-			if (selectedSemanticEdgeIdRef.current === edgeId) {
-				setHighlightedPath({
-					nodeIds: Array.from(pathNodeIds),
-					edgeKeys: Array.from(pathEdgeKeys),
-				});
-			}
 		},
-		[isExpansionStale, mergeExpandedNodes],
+		[],
 	);
 
-	// Reverses `expandSemanticConnection` — see `collapseExpansion`'s
-	// shared shape (here, `edgeId` is what `expandedConnectionIdsRef`
-	// tracks, but `linkPathOriginId(edgeId)` is what the controller's own
-	// graft is keyed by — see `expandSemanticConnection`). Also drops this
-	// connection's own cached hops (the next expand re-fetches them fresh).
-	const collapseSemanticConnection = useCallback(
-		(edgeId: string) => {
-			const resolved = collapseExpansion(
-				expandedConnectionIdsRef,
-				edgeId,
-				linkPathOriginId(edgeId),
-			);
-			if (!resolved) return;
-			setConnectionHopsByEdgeId((previous) => {
-				if (!previous.has(edgeId)) return previous;
-				const next = new Map(previous);
-				next.delete(edgeId);
-				return next;
-			});
-		},
-		[collapseExpansion],
-	);
-
-	// Only ever fires for a Semantic-layer (Term↔Term) edge — a Data-layer
-	// (Table↔Table) one is drawn with the click-inert `structural` kind
-	// instead (see `buildGraphologyGraph` in `GraphCanvas.tsx`), since that
-	// edge's own SQL query/foreign key details are no longer surfaced here.
-	// Clicking a connection toggles its own expansion exactly like
-	// double-clicking a node does (see `handleDoubleClickNode`): clicking an
-	// already-expanded connection collapses it back down, and clicking a
-	// not-yet-expanded one expands it — without collapsing any *other*
-	// connection (or node) that's already expanded, same guarantee every
-	// other expansion on this graph gives.
+	// Only ever fires for a Semantic-layer (Term↔Term) edge. Clicking one opens its
+	// Relationship pop-up; clicking the same line again closes it.
 	const handleSelectEdge = useCallback(
 		(edgeId: string) => {
 			setActiveNodeId(null);
-			if (expandedConnectionIdsRef.current.has(edgeId)) {
-				collapseSemanticConnection(edgeId);
-				if (selectedSemanticEdgeIdRef.current === edgeId) {
-					setSelectedSemanticEdgeId(null);
-					setHighlightedPath(null);
-				}
+			if (selectedSemanticEdgeIdRef.current === edgeId) {
+				setSelectedSemanticEdgeId(null);
+				setHighlightedPath(null);
 				return;
 			}
 
@@ -2082,14 +1884,10 @@ export const ExplorationView = () => {
 				setHighlightedPath(null);
 				return;
 			}
-			// Highlights just the two terms/edge immediately, then widens to
-			// the full hop chain once `expandSemanticConnection` resolves —
-			// so there's no flash of a fully-undimmed graph while that
-			// request is in flight.
 			setHighlightedPath({ nodeIds: [link.source, link.target], edgeKeys: [edgeId] });
-			void expandSemanticConnection(link.source, link.target, edgeId);
+			void loadSemanticLinkPath(link.source, link.target, edgeId);
 		},
-		[semanticGraph.links, expandSemanticConnection, collapseSemanticConnection],
+		[semanticGraph.links, loadSemanticLinkPath],
 	);
 
 	// `GraphCanvas`'s own effect tears down and rebuilds its `graphology`/
