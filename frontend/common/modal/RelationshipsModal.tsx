@@ -201,7 +201,7 @@ export const RelationshipsModal = ({
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
-					<Icon name={IconName.Link} className="h-6 w-6 shrink-0 text-body" />
+					<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
 					<h2 className="truncate text-sm font-semibold text-heading">
 						{node?.name} — Related Entities ({total})
 					</h2>
