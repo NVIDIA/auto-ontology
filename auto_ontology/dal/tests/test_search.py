@@ -121,6 +121,11 @@ class World:
                 attribute_id=self.attribute, term_id=self.term
             )
         )
+        store().query_write(
+            s.column__has_attribute.insert().values(
+                column_id=self.column, attribute_id=self.attribute
+            )
+        )
         # An attribute has no page of its own, so these two are as unreachable
         # as an unrepresented Term: one has no Term at all, the other's Term is
         # itself hidden.
@@ -791,6 +796,30 @@ def test_attribute_certification_stays_a_boolean(world: World) -> None:
         include_description=False,
     )
     assert [row["certified"] for row in hits] == [True]
+
+
+def test_an_attribute_its_source_no_longer_binds_is_not_certified(
+    world: World,
+) -> None:
+    store().query_write(
+        s.column_attribute_review.insert().values(
+            attribute_id=world.attribute, incompatible=True
+        )
+    )
+    try:
+        hits = _find(
+            world,
+            f"{world.prefix}_net_total",
+            {LABEL_COLUMN_ATTRIBUTE},
+            include_description=False,
+        )
+        assert [row["certified"] for row in hits] == [False]
+    finally:
+        store().query_write(
+            s.column_attribute_review.delete().where(
+                s.column_attribute_review.c.attribute_id == world.attribute
+            )
+        )
 
 
 def test_synonyms_match_whole_words_not_substrings(world: World) -> None:

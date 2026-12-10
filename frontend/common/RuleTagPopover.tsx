@@ -11,9 +11,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { tagsApi } from '@/api/tags';
 import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
-import { Label } from '@/common/Label';
+import { Tag } from '@/common/Tag';
 import { Popover } from '@/common/Popover';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
+import { TextInput } from '@/common/Input';
 import { SkeletonBlock } from '@/common/Skeleton';
 import { MAX_TAG_NAME_LENGTH } from '@/constants/tags';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -182,15 +183,13 @@ const RuleTagForm = ({
 
 	return (
 		<>
-			<div className="flex items-baseline gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
+			<div className="flex items-center gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
 				<Icon
 					name={IconName.Lightning}
-					className="h-4 w-4 shrink-0 self-center text-body dark:text-zinc-300"
+					className="h-6 w-6 shrink-0 self-center text-body"
 				/>
-				<h3 className="text-sm font-semibold text-heading dark:text-zinc-100">
-					Create a New Rule Based Tag
-				</h3>
-				<span className="text-xs text-secondary dark:text-zinc-400">
+				<h3 className="text-sm font-semibold text-heading">Create a New Rule Based Tag</h3>
+				<span className="text-xs text-secondary">
 					({itemsToTagLabel(itemsCount, matchedCount)})
 				</span>
 			</div>
@@ -199,33 +198,27 @@ const RuleTagForm = ({
 				<div>
 					<label
 						htmlFor="rule-name"
-						className="mb-1.5 block text-sm font-semibold text-heading dark:text-zinc-100"
+						className="mb-1.5 block text-sm font-semibold text-heading"
 					>
 						Rule Name
 					</label>
-					<input
+					<TextInput
 						id="rule-name"
 						type="text"
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 						placeholder="Name This Rule and Save It!"
 						autoFocus
-						// Same frame and height as the search field below it, so the two
-						// controls in this panel read as one set.
-						className="h-9 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:placeholder:text-zinc-500"
 					/>
-					<p className="mt-1.5 text-xs text-secondary dark:text-zinc-400">
+					<p className="mt-1.5 text-xs text-secondary">
 						Every item this search matches is labelled with these tags, and so is every
 						item that matches it later.
 					</p>
 				</div>
 
 				<div>
-					<p className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading dark:text-zinc-100">
-						<Icon
-							name={IconName.Tag}
-							className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-400"
-						/>
+					<p className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading">
+						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-secondary" />
 						Add Tag/s…
 					</p>
 
@@ -233,7 +226,8 @@ const RuleTagForm = ({
 						<ul className="mb-2 flex max-h-[84px] flex-wrap gap-2 overflow-y-auto [scrollbar-gutter:stable]">
 							{selected.map((tag) => (
 								<li key={tag.id}>
-									<Label
+									<Tag
+										outline
 										label={tag.name}
 										onRemove={() =>
 											setSelected((prev) =>
@@ -247,12 +241,12 @@ const RuleTagForm = ({
 					) : null}
 
 					<div className="space-y-3">
-						<SearchInput
+						<InputsSearch
 							value={search}
 							onChange={setSearch}
 							placeholder="Select or Search to Add a Tag…"
 							aria-label="Search tags"
-							className="h-9 w-full"
+							className="w-full"
 						/>
 						{/* Fixed rather than fitted: the panel hangs off its trigger, so a
 						    box that resizes when the tags arrive — or when a search
@@ -275,7 +269,8 @@ const RuleTagForm = ({
 								<ul className="flex flex-wrap gap-2">
 									{matches.map((tag) => (
 										<li key={tag.id}>
-											<Label
+											<Tag
+												outline
 												label={tag.name}
 												onClick={() =>
 													setSelected((prev) =>
@@ -293,13 +288,13 @@ const RuleTagForm = ({
 										void handleCreateTag();
 									}}
 									disabled={creating}
-									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-[#4d7a00] transition-colors hover:bg-[#76b900]/10 disabled:cursor-default disabled:opacity-60 dark:text-[#a3d63a] dark:hover:bg-[#76b900]/15"
+									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-action-fill transition-colors hover:bg-action-light-hover disabled:cursor-default disabled:opacity-60 dark:text-action-text dark:hover:bg-action-light-hover"
 								>
-									<Icon name={IconName.Plus} className="h-4 w-4 shrink-0" />
+									<Icon name={IconName.Plus} className="h-6 w-6 shrink-0" />
 									{`${trimmedSearch} (Create Tag - Max. ${MAX_TAG_NAME_LENGTH})`}
 								</button>
 							) : (
-								<p className="px-2 text-xs text-secondary dark:text-zinc-400">
+								<p className="px-2 text-xs text-secondary">
 									{options.length === 0
 										? 'No tags exist yet'
 										: unselected.length === 0
@@ -312,7 +307,7 @@ const RuleTagForm = ({
 				</div>
 
 				{error !== null ? (
-					<div className="rounded-lg border border-red-200/90 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200">
+					<div className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-xs text-error-text dark:border-error-bg dark:bg-error-bg">
 						{error}
 					</div>
 				) : null}
@@ -322,11 +317,10 @@ const RuleTagForm = ({
 				<Link
 					href="/settings/rules"
 					onClick={onNavigate}
-					className="inline-flex items-center gap-1.5 text-xs text-secondary no-underline transition-colors hover:text-[#4d7a00] dark:text-zinc-400 dark:hover:text-[#a3d63a]"
+					className="inline-flex items-center gap-1.5 text-sm text-link no-underline transition-colors hover:text-link-hover"
 				>
-					<Icon name={IconName.Tag} className="h-3.5 w-3.5 shrink-0" />
+					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 					Manage Rule Based Tags
-					<Icon name={IconName.Link} className="h-3.5 w-3.5 shrink-0" />
 				</Link>
 				<Button
 					theme={ButtonTheme.Primary}
@@ -338,7 +332,7 @@ const RuleTagForm = ({
 						void handleApply();
 					}}
 				>
-					{saving ? 'Applying…' : 'Apply'}
+					{saving ? 'Creating…' : 'Create'}
 				</Button>
 			</div>
 		</>
@@ -370,7 +364,7 @@ export const RuleTagPopover = ({
 				onClick={toggle}
 				iconPosition="left"
 			>
-				<Icon name={IconName.Lightning} className="h-4 w-4" />
+				<Icon name={IconName.Lightning} className="h-6 w-6" />
 				Create a Ruled Tag
 			</Button>
 		)}

@@ -40,6 +40,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # Off by default; set WITH_FABRIC=true in .env to install pyodbc and
+      # azure-identity. The system driver must be installed separately.
+      args:
+        WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology
     restart: unless-stopped
@@ -61,6 +65,10 @@ services:
       # `service_started`, so the backend would otherwise always win the race.
       auto-ontology-migrate:
         condition: service_completed_successfully
+      # Chat persistence writes to Prisma's `frontend` tables, so their
+      # columns must exist before the backend takes a request.
+      frontend-migrate:
+        condition: service_completed_successfully
       ingestion-service:
         condition: service_started
 
@@ -68,6 +76,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-ingestion-service
     restart: unless-stopped
@@ -109,6 +119,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # Shares the auto-ontology:latest tag with the services above; built
+      # with a different WITH_FABRIC, the last one built would silently win.
+      args:
+        WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-migrate
     env_file:

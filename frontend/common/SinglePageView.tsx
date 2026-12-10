@@ -39,6 +39,8 @@ export type SinglePageViewProps = {
 	inlineSaveSectionId?: string;
 	hideEditToolbar?: boolean;
 	headerActions?: ReactNode;
+	/** Draws the page as the design's catalog pages are drawn. */
+	catalogStyle?: boolean;
 };
 
 export const SinglePageView = ({
@@ -59,6 +61,7 @@ export const SinglePageView = ({
 	inlineSaveSectionId,
 	hideEditToolbar,
 	headerActions,
+	catalogStyle,
 }: SinglePageViewProps): React.JSX.Element | null => {
 	const [loading, setLoading] = useState(true);
 	const [props, setProps] = useState<SinglePageFormat | null>(null);
@@ -139,6 +142,7 @@ export const SinglePageView = ({
 				inlineSaveSectionId={inlineSaveSectionId}
 				hideEditToolbar={hideEditToolbar}
 				headerActions={headerActions}
+				catalogStyle={catalogStyle}
 			/>
 		</div>
 	);

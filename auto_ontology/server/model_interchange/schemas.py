@@ -45,6 +45,31 @@ class ImportRequest(BaseModel):
     replace: bool = True
 
 
+class ModelImportConflict(BaseModel):
+    kind: Literal[
+        "duplicate_payload_id",
+        "duplicate_payload_path",
+        "ambiguous_id",
+        "identity_path_mismatch",
+        "natural_name_conflict",
+        "integrity_conflict",
+    ]
+    existing_ids: list[str]
+    entity_type: str | None = None
+    proposed_id: str | None = None
+    path: list[str] = Field(default_factory=list)
+
+
+class ModelImportConflictDetail(BaseModel):
+    code: Literal["model_import_conflict"] = "model_import_conflict"
+    conflicts: list[ModelImportConflict]
+    resolution: str
+
+
+class ModelImportConflictResponse(BaseModel):
+    detail: ModelImportConflictDetail
+
+
 class ModelColumn(BaseModel):
     id: str
     name: str = ""
@@ -118,6 +143,22 @@ class ModelSemanticFk(BaseModel):
     column_attribute_id: str
     column_id: str
     use_in_join_paths: bool = True
+    # How compilation arrived at the edge; all None when nothing was recorded.
+    method: (
+        Literal[
+            "declared",
+            "llm_pick",
+            "value_confirmed",
+            "value_match",
+            "meaning_judged",
+            "extension_key",
+        ]
+        | None
+    ) = None
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
 
 
 class ModelSqlAttribute(BaseModel):

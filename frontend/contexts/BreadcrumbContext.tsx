@@ -14,7 +14,7 @@ import {
 	type ReactNode,
 } from 'react';
 import { usePathname } from 'next/navigation';
-import type { BreadcrumbItem } from '@/common/Breadcrumbs';
+import type { BreadcrumbItem, CrumbIconName } from '@/common/Breadcrumbs';
 
 const SECTION_LABELS: Record<string, string> = {
 	'/chat': 'Chat',
@@ -22,9 +22,21 @@ const SECTION_LABELS: Record<string, string> = {
 	'/terms': 'Business Glossary',
 	'/analysis': 'Analysis',
 	'/exploration': 'Exploration',
-	'/data': 'All Data',
+	'/data': 'Data',
 	'/analytics': 'Analytics',
 	'/settings': 'Settings',
+};
+
+// Each page's icon, from the design library, on its crumb.
+const SECTION_ICONS: Record<string, CrumbIconName> = {
+	'/chat': 'chat',
+	'/discovery': 'discovery',
+	'/terms': 'glossary',
+	'/analysis': 'analysis',
+	'/exploration': 'exploration',
+	'/data': 'data',
+	'/analytics': 'analytics',
+	'/settings': 'settings',
 };
 
 const SETTINGS_SECTION_LABELS: Record<string, string> = {
@@ -33,12 +45,25 @@ const SETTINGS_SECTION_LABELS: Record<string, string> = {
 	tags: 'Tags',
 	rules: 'Rules',
 	'semantic-input': 'Semantic Input',
-	'semantic-compilation': 'Semantic Compilation',
-	pii: 'PII Settings',
-	'agent-settings': 'Agent Settings',
 	users: 'Users',
 	sso: 'Single Sign-On',
 	'import-export': 'Import / Export',
+	management: 'Configuration',
+	themes: 'Themes',
+};
+
+// Each settings page's icon, the same ones its side panel row wears.
+const SETTINGS_SECTION_ICONS: Record<string, CrumbIconName> = {
+	connections: 'connection',
+	zones: 'zone',
+	tags: 'tag',
+	rules: 'rules',
+	'semantic-input': 'semantic-input',
+	users: 'users',
+	sso: 'sso',
+	'import-export': 'import-export',
+	management: 'settings',
+	themes: 'theme',
 };
 
 const EMPTY_TRAIL: BreadcrumbItem[] = [];
@@ -48,7 +73,7 @@ const sectionForPath = (path: string): BreadcrumbItem | null => {
 		(prefix) => path === prefix || path.startsWith(`${prefix}/`),
 	);
 	const label = href == null ? undefined : SECTION_LABELS[href];
-	return href != null && label != null ? { label, href } : null;
+	return href != null && label != null ? { label, href, icon: SECTION_ICONS[href] } : null;
 };
 
 const crumbsForPath = (path: string): BreadcrumbItem[] => {
@@ -58,7 +83,9 @@ const crumbsForPath = (path: string): BreadcrumbItem[] => {
 
 	const slug = path.split('/')[2];
 	const label = slug == null ? undefined : SETTINGS_SECTION_LABELS[slug];
-	return label == null ? [section] : [section, { label, href: `/settings/${slug}` }];
+	return label == null
+		? [section]
+		: [section, { label, href: `/settings/${slug}`, icon: SETTINGS_SECTION_ICONS[slug ?? ''] }];
 };
 
 const trailKey = (items: BreadcrumbItem[]): string =>
@@ -91,16 +118,10 @@ export const BreadcrumbProvider = ({ children }: { children: ReactNode }) => {
 		setTrailRaw((prev) => (trailKey(prev) === trailKey(next) ? prev : next));
 	}, []);
 
+	// The trail names the page you are on, and whatever you have zoomed into on
+	// it (a database, a term). Where you came from is not part of it.
 	if (pathname !== prevPath) {
-		const current = crumbsForPath(pathname);
-		const parent = prevPath == null ? null : sectionForPath(prevPath);
-		const first = current[0];
-		setRouteCrumbs(
-			first != null && parent != null && parent.href !== first.href
-				? [parent, ...current]
-				: current,
-		);
-
+		setRouteCrumbs(crumbsForPath(pathname));
 		setTrailRaw(EMPTY_TRAIL);
 		setPrevPath(pathname);
 	}

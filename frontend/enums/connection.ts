@@ -7,6 +7,7 @@ export enum ConnectionType {
 	DATABRICKS = 'databricks',
 	POSTGRESQL = 'postgresql',
 	MYSQL = 'mysql',
+	ORACLE = 'oracle',
 	SNOWFLAKE = 'snowflake',
 	HEAVYDB = 'heavydb',
 	KYUUBI = 'kyuubi',
@@ -14,12 +15,14 @@ export enum ConnectionType {
 	CLICKHOUSE = 'clickhouse',
 	BIGQUERY = 'bigquery',
 	PINOT = 'pinot',
+	FABRIC = 'fabric',
 }
 
 export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.DATABRICKS]: 'Databricks',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
 	[ConnectionType.MYSQL]: 'MySQL',
+	[ConnectionType.ORACLE]: 'Oracle',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
 	[ConnectionType.HEAVYDB]: 'HeavyDB',
 	[ConnectionType.KYUUBI]: 'Apache Kyuubi',
@@ -27,6 +30,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
 	[ConnectionType.BIGQUERY]: 'BigQuery',
 	[ConnectionType.PINOT]: 'Apache Pinot',
+	[ConnectionType.FABRIC]: 'Microsoft Fabric',
 };
 
 export const isConnectionType = (value: string | null | undefined): value is ConnectionType =>
@@ -48,6 +52,8 @@ export type ConnectionFieldKey =
 	| 'truststore'
 	| 'truststore_file'
 	| 'truststore_password'
+	| 'ssl_ca_file'
+	| 'ssl_server_cert_dn'
 	| 'schema'
 	| 'http_scheme'
 	| 'controller'
@@ -57,6 +63,9 @@ export type ConnectionFieldKey =
 	| 'project'
 	| 'datasets'
 	| 'location'
+	| 'tenant_id'
+	| 'token_auth'
+	| 'include_query_history'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -149,6 +158,45 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{ key: 'user', label: 'User', placeholder: 'root' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database', placeholder: 'my_database' },
+	],
+	[ConnectionType.ORACLE]: [
+		{ key: 'host', label: 'Host', placeholder: 'localhost' },
+		{ key: 'port', label: 'Port', placeholder: '1521', optional: true },
+		{
+			key: 'user',
+			label: 'User',
+			placeholder: 'hr',
+			hint: 'Only this user’s own schema is ingested unless you pick other schemas in the next step.',
+		},
+		{ key: 'password', label: 'Password', secret: true },
+		{
+			key: 'database',
+			label: 'Service Name',
+			placeholder: 'FREEPDB1',
+			hint: 'The service name of the database or pluggable database, not a SID. Requires Oracle Database 12.1 or later.',
+		},
+		{
+			key: 'protocol',
+			label: 'Protocol',
+			placeholder: 'tcp',
+			optional: true,
+			hint: 'Set tcps to connect over TLS. The server certificate is always verified, and a TLS connection that fails verification fails rather than falling back to tcp.',
+		},
+		{
+			key: 'ssl_ca_file',
+			label: 'CA Certificate (PEM or DER)',
+			file: true,
+			fileAccept: '.pem,.crt,.cer,.der',
+			optional: true,
+			hint: 'Only with tcps. Upload the CA that signed the server certificate when it is not publicly trusted. Leave empty to use the system trust store.',
+		},
+		{
+			key: 'ssl_server_cert_dn',
+			label: 'Server Certificate DN',
+			placeholder: 'CN=db.example.com,O=Example',
+			optional: true,
+			hint: 'Only with tcps, when the certificate does not name the host you connect to. The certificate subject must then match this DN exactly.',
+		},
 	],
 	[ConnectionType.SNOWFLAKE]: [
 		{ key: 'account', label: 'Account', placeholder: 'xy12345.us-east-1' },
@@ -373,12 +421,66 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			hint: 'Leave empty for https when a password or token is set, or on ports 443 and 8443; http otherwise.',
 		},
 	],
+	[ConnectionType.FABRIC]: [
+		{
+			key: 'host',
+			label: 'SQL Endpoint',
+			placeholder: '<workspace>.datawarehouse.fabric.microsoft.com',
+			hint: 'The SQL connection string from the warehouse or lakehouse settings. Uses TLS.',
+		},
+		{
+			key: 'port',
+			label: 'Port',
+			placeholder: '1433',
+			optional: true,
+			hint: 'Leave empty to use the port in the SQL endpoint, or 1433 if none is specified.',
+		},
+		{
+			key: 'user',
+			label: 'Client ID',
+			hint: 'The application (client) ID of an Entra ID service principal with the Viewer role on the workspace.',
+		},
+		{ key: 'password', label: 'Client Secret', secret: true },
+		{
+			key: 'database',
+			label: 'Warehouse or Lakehouse',
+			placeholder: 'sales_warehouse',
+		},
+		{
+			key: 'tenant_id',
+			label: 'Tenant ID',
+			visibleWhen: { key: 'token_auth', value: 'true' },
+			hint: 'The Entra ID directory (tenant) ID. Required only when fetching the token in process.',
+		},
+		{
+			key: 'token_auth',
+			label: 'Fetch Entra Token in Process',
+			defaultValue: 'true',
+			optional: true,
+			boolean: true,
+			hint: 'Acquire the access token with azure-identity and pass it to the driver, instead of letting the ODBC driver sign in as the service principal.',
+		},
+		{
+			key: 'include_query_history',
+			label: 'Ingest Query History',
+			optional: true,
+			boolean: true,
+			hint: 'Off by default. Query Insights can include other users’ SQL and sensitive literal values, which are stored in the catalog and used in embeddings. Schema and table filters do not restrict this history.',
+		},
+		{
+			key: 'schema',
+			label: 'Schema',
+			placeholder: 'Leave Empty to Choose from a List',
+			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+			optional: true,
+		},
+	],
 };
 
 /**
  * Fields offered for every connector, appended after the type-specific ones.
  *
- * Kept separate rather than copied into every connector's list: they are enforced
+ * Kept separate rather than copied into every list: they are enforced
  * centrally at catalog extraction (`auto_ontology/catalog/table_filter.py`), so
  * every connector honours them identically and none may drift.
  */

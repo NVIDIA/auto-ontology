@@ -12,11 +12,15 @@ from typing import Optional
 
 import pandas as pd
 import psycopg
+from psycopg.postgres import types as postgres_types
 from psycopg.rows import tuple_row
 from psycopg_pool import ConnectionPool
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+
+
+_INTEGER_TYPES = {postgres_types.get(name).oid for name in ("int2", "int4", "int8")}
 
 
 def _fetch_frame(
@@ -28,7 +32,20 @@ def _fetch_frame(
             return pd.DataFrame()
         rows = cur.fetchall()
         columns = [column[0] for column in cur.description]
-    return pd.DataFrame(rows, columns=columns)
+        integer_positions = [
+            position
+            for position, column in enumerate(cur.description)
+            if column[1] in _INTEGER_TYPES
+        ]
+    frame = pd.DataFrame(rows, columns=columns)
+    dtypes = frame.dtypes
+    # pandas turns an integer column that holds a NULL into float64, which
+    # rounds ids above 2**53 and shows the NULL as NaN.
+    for position in integer_positions:
+        if dtypes.iloc[position] == "float64":
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
 
 
 class PostgresDatabase(SQLDatabase):
@@ -184,8 +201,12 @@ class PostgresDatabase(SQLDatabase):
             ORDER BY n.nspname, c.relname
         """)
 
-    def get_columns(self) -> pd.DataFrame:
+    def get_columns(self, timeout_s: float | None = None) -> pd.DataFrame:
         """Columns for every relation :meth:`get_tables` returns.
+
+        With *timeout_s*, the server cancels the lookup after that long, as
+        :meth:`execute` does; without it, it runs as long as it takes, which a
+        large catalog scan during ingestion needs.
 
         Also driven from ``pg_catalog``, and for the same reason: matview
         columns are absent from ``information_schema.columns``, so a matview
@@ -209,7 +230,8 @@ class PostgresDatabase(SQLDatabase):
         catalogues, embeds and offers every table it cannot read, and every
         generated query against them dies with ``permission denied``.
         """
-        return self.execute("""
+        return self.execute(
+            """
             SELECT
                 n.nspname                        AS table_schema,
                 c.relname                        AS table_name,
@@ -230,7 +252,9 @@ class PostgresDatabase(SQLDatabase):
               AND a.attnum > 0
               AND NOT a.attisdropped
             ORDER BY n.nspname, c.relname, a.attnum
-        """)
+        """,
+            timeout_s=timeout_s,
+        )
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Return recent queries from ``pg_stat_activity``.
@@ -269,19 +293,33 @@ class PostgresDatabase(SQLDatabase):
         """)
 
     def get_pks(self) -> pd.DataFrame:
+        """One row per column of every primary key, in key order.
+
+        Read from ``pg_constraint`` for the reason :meth:`get_fks` is:
+        ``information_schema.table_constraints`` hides constraints from a role
+        that only holds ``SELECT``. A read-only catalog user saw no primary keys
+        at all, and since a refresh resets every table's key before writing the
+        ones it read, each refresh cleared them without an error.
+
+        ``conkey`` lists the key's columns in declared order, so its ordinality
+        is the column's position within the key.
+        """
         return self.execute("""
             SELECT
-                kcu.table_schema         AS table_schema,
-                kcu.table_name           AS table_name,
-                kcu.column_name          AS column_name,
-                kcu.ordinal_position     AS ordinal_position
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema    = kcu.table_schema
-            WHERE tc.constraint_type = 'PRIMARY KEY'
-              AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
-            ORDER BY kcu.table_schema, kcu.table_name, kcu.ordinal_position
+                ns.nspname          AS table_schema,
+                rel.relname         AS table_name,
+                col.attname         AS column_name,
+                key.ordinal_position AS ordinal_position
+            FROM pg_constraint con
+            CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY
+                AS key(attnum, ordinal_position)
+            JOIN pg_class rel     ON rel.oid = con.conrelid
+            JOIN pg_namespace ns  ON ns.oid = rel.relnamespace
+            JOIN pg_attribute col ON col.attrelid = con.conrelid
+                                 AND col.attnum = key.attnum
+            WHERE con.contype = 'p'
+              AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY table_schema, table_name, ordinal_position
         """)
 
     def get_fks(self) -> pd.DataFrame:

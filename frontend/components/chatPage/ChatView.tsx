@@ -5,7 +5,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Spinner } from '@nvidia/foundations-react-core';
+import { ProductSpinner } from '@/common/Spinner';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useChat } from '@/lib/useChat';
 import type { Conversation } from '@/types/chat';
@@ -232,7 +232,7 @@ export const ChatView = () => {
 	);
 
 	return (
-		<div className="flex h-full bg-white dark:bg-zinc-950">
+		<div className="flex h-full bg-surface-default dark:bg-[#0b0b0d]">
 			<ChatSidebar
 				conversations={conversations}
 				activeId={activeConvId}
@@ -248,7 +248,7 @@ export const ChatView = () => {
 			<main className="flex min-w-0 flex-1 flex-col">
 				{semanticReady == null ? (
 					<div className="flex flex-1 items-center justify-center">
-						<Spinner aria-label="Checking semantic layer" className="h-10 w-10" />
+						<ProductSpinner aria-label="Checking semantic layer" />
 					</div>
 				) : !semanticReady ? (
 					<SemanticNotReady />

@@ -7,18 +7,166 @@
 /* Load Tailwind. @nvidia/foundations-react-core ships no standalone base.css. */
 @import 'tailwindcss';
 
+/* Dark mode follows `data-theme` on <html> (set from the Mode preference), not the OS directly. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
 @theme {
-	--color-foreground: #09090b;
+	--color-foreground: #171b20;
 
 	/*
-	 * Design-system text tones (text-heading / text-body / text-secondary /
-	 * text-disabled). The palette only defines light-mode values, so dark mode
-	 * keeps its per-component `dark:text-zinc-*` overrides.
+	 * Design-system colors (Figma "★ Design System" → variables, "AO-IL Theme"). Light values
+	 * live here; dark values are swapped in below under :root[data-theme='dark'].
 	 */
-	--color-heading: #252a30;
-	--color-body: #4c5054;
-	--color-secondary: #85878a;
-	--color-disabled: #b3b4b7;
+
+	/* Text (variables: Text/*) */
+	--color-heading: #171b20;
+	--color-body: #2b3036; /* Text/Primary */
+	--color-secondary: #5a5e64;
+	--color-disabled: #8d9096;
+
+	/*
+	 * Typography (Figma "Typography"): SF Pro, which cannot be bundled, so it is the system
+	 * font: SF Pro on Apple devices, the platform UI font elsewhere. Weights 400 / 590 (Semibold)
+	 * / 860 (Heavy); line-height is font-size x 1.5, with the tighter 18 / 20 px lines the
+	 * Body and Semi styles use.
+	 */
+	--font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', system-ui, sans-serif;
+	--font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+	--text-xs: 0.75rem; /* Body 12 / Semi 12 / Italic 12 */
+	--text-xs--line-height: 1.125rem; /* 18 */
+	--text-sm: 0.875rem; /* Body 14 / Semi 14 / Italic 14 */
+	--text-sm--line-height: 1.25rem; /* 20 */
+	--text-base: 1rem; /* Body 16 / Semi 16 */
+	--text-base--line-height: 1.5rem; /* 24 */
+	--text-xl: 1.25rem; /* Title 20 */
+	--text-xl--line-height: 1.25rem; /* 20 */
+	--text-title: 2rem; /* Title 32 / XBold 32 */
+	--text-title--line-height: 2rem;
+
+	--color-light: #ffffff; /* Text/Light – on action fills */
+	--color-on-action: #ffffff; /* Text/On-Action – on a hovered action button */
+	--color-link: #3172c6;
+	--color-link-hover: #0a95ff;
+	--color-text-edit: #b9dafe;
+
+	/* Background/* */
+	--color-surface-system: #f5f7f9;
+	--color-surface-notification: #edeff0;
+	--color-surface-default: #ffffff;
+	--color-surface-code: #252a30;
+	--color-surface-text-edit: #f1f8ff;
+	--color-surface-popup: rgb(76 80 84 / 0.75);
+
+	/* Action/* (NVIDIA green) */
+	--color-action: #76b900;
+	--color-action-dark-hover: #56a700;
+	--color-action-selected: #ddedbf;
+	--color-action-light-hover: #f1f8e5;
+	--color-action-fill: #4f8a00;
+	--color-action-fill-hover: #356900;
+	/* Action as text or an icon on a light surface: the themes darken it for legibility; the default Lime keeps the design's color. */
+	--color-action-text: var(--color-action);
+	/* Text on the action color itself (avatar initials): the themes with a light main switch to dark text. */
+	--color-on-main: var(--color-on-action);
+	/* Buttons and pills that fill with the action color on hover: fill, hover fill, and the text on them. */
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #ffffff;
+
+	/* Status/* and Status BG/* (status color at 20%) */
+	--color-error: #ea0027;
+	--color-success: #00b9ad;
+	--color-warning: #ffc800;
+	--color-error-bg: rgb(234 0 39 / 0.2);
+	--color-success-bg: rgb(0 185 173 / 0.2);
+	--color-warning-bg: rgb(255 200 0 / 0.2);
+	--color-link-hover-bg: rgb(10 149 255 / 0.2);
+	/* Text-safe variants (>= 4.5:1 on the light surfaces and tinted banners); fills keep the status colors. */
+	--color-error-text: #a80019;
+	--color-warning-text: #8a6400;
+
+	/* Illustration/* */
+	--color-illustration-green: #ddedbf;
+	--color-illustration-green-light: #f1f8e5;
+
+	/* Effect/* (shadows) */
+	--color-shadow-ambient: rgb(24 39 75 / 0.08);
+	--color-shadow-key: rgb(24 39 75 / 0.12);
+	--color-shadow-menu: rgb(80 80 80 / 0.25);
+	--color-shadow-backdrop: rgb(80 80 80 / 0.1);
+
+	/* Objects/* – data-type colors. *-bg = the same color at 20% (Object BG/*). */
+	--color-obj-metric: #f3c65b;
+	--color-obj-fields: #f9b145;
+	--color-obj-table: #f19f7a;
+	--color-obj-project: #da4430;
+	--color-obj-datamodel: #e86680;
+	--color-obj-column: #da308b;
+	--color-obj-analysis: #bb3bdc;
+	--color-obj-dashboard: #8c63e4;
+	--color-obj-temp-tables: #6838d0;
+	--color-obj-site: #214384;
+	--color-obj-visualization: #4c6bba;
+	--color-obj-workbook: #6c91f1;
+	--color-obj-database: #2da9d7;
+	--color-obj-dataflow: #91cde3;
+	--color-obj-term: #47bac5;
+	--color-obj-schema: #7cd49f;
+	--color-obj-published-ds: #7ac297;
+	--color-obj-tag: #a7cb77;
+	--color-obj-query: #289f34;
+	--color-obj-attribute: #21843d;
+
+	/* Object Visual/* – darker variants for text/icons on light backgrounds */
+	--color-objv-metric: #845e03;
+	--color-objv-fields: #915700;
+	--color-objv-table: #b94714;
+	--color-objv-project: #b63321;
+	--color-objv-datamodel: #c51e3f;
+	--color-objv-column: #b62171;
+	--color-objv-analysis: #a123c1;
+	--color-objv-dashboard: #7340df;
+	--color-objv-temp-tables: #6838d0;
+	--color-objv-site: #214384;
+	--color-objv-visualization: #4361ae;
+	--color-objv-workbook: #215aea;
+	--color-objv-database: #1c7292;
+	--color-objv-dataflow: #257593;
+	--color-objv-term: #27737a;
+	--color-objv-schema: #287b49;
+	--color-objv-published-ds: #377750;
+	--color-objv-tag: #58762d;
+	--color-objv-query: #1e7726;
+	--color-objv-attribute: #1d7335;
+
+	/*
+	 * Grey scale. Only the stops with a single, unambiguous design-system role
+	 * are overridden; 300–600 are shared between light borders and dark text, so
+	 * they keep Tailwind's defaults until those usages move to the tokens above.
+	 */
+	--color-zinc-50: #f5f7f9;
+	--color-zinc-100: #f4f4f5; /* Grey 100 – headers */
+	--color-zinc-200: #e9eaea; /* Grey 200 – dividers */
+	--color-zinc-700: #3f3f46; /* Grey 300 – strong (dark) */
+	--color-zinc-800: #2e2e33; /* Grey 200 – dividers (dark) */
+	--color-zinc-900: #222226; /* Default surface (dark) */
+	--color-zinc-950: #121214; /* System surface (dark) */
+
+	/*
+	 * The design system's typeface (SF Pro). It cannot be bundled, so it is the
+	 * system font: SF Pro on Apple devices, the platform UI font elsewhere.
+	 */
+	--font-sf: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', system-ui, sans-serif;
+
+	/* Normal text weight: 450 instead of the standard 400 (variable fonts only). */
+	--font-weight-normal: 450;
+
+	/*
+	 * Design-system "Shadow - Menus" (0 2px 6px), used for raised surfaces such
+	 * as menus and hovered cards. The colour is --color-shadow-menu, which has
+	 * a dark-mode value.
+	 */
+	--shadow-menu: 0 2px 6px 0 var(--color-shadow-menu);
 
 	--animate-progress-indeterminate: progress-indeterminate 1.4s ease-in-out infinite;
 }
@@ -46,10 +194,105 @@
 	}
 }
 
-@media (prefers-color-scheme: dark) {
-	:root {
-		--color-foreground: #fafafa;
-	}
+/* User menu (AO-IL Dropdown Menus): Background/Default, Grey 100 – Headers, Grey 200 – Divider.
+   Plain custom properties, not @theme ones, so they are always emitted. */
+:root {
+	--color-menu-surface: var(--color-surface-default);
+	--color-menu-header: #f4f4f5;
+	--color-menu-divider: #e9eaea;
+}
+
+:root[data-theme='dark'] {
+	--color-foreground: #ffffff;
+
+	--color-heading: #ffffff;
+	--color-body: #f0f0f3;
+	--color-secondary: #b8b8c1;
+	--color-disabled: #8a8a94;
+	--color-text-edit: #244973;
+	--color-link: #589bf2;
+	--color-link-hover: #80bfff;
+
+	--color-surface-system: #121214;
+	--color-surface-notification: #1b1b1d;
+	--color-surface-default: #222226;
+	--color-surface-code: #0d0d0f;
+	--color-surface-text-edit: rgb(120 170 235 / 0.12);
+	--color-surface-popup: rgb(9 9 11 / 0.8);
+
+	--color-action: #8ad21a;
+	--color-action-dark-hover: #639800;
+	--color-action-selected: rgb(118 185 0 / 0.28);
+	--color-action-light-hover: rgb(118 185 0 / 0.12);
+	--color-action-fill: #8ad21a;
+	--color-action-fill-hover: #b9f35a;
+	--color-on-action: #121214;
+	--color-on-button: #202026;
+
+	--color-error-text: #ff8f8f;
+	--color-warning-text: #ffd233;
+
+	--color-error: #f12c2c;
+	--color-success: #1ad1c5;
+	--color-warning: #ffd233;
+	--color-error-bg: rgb(241 44 44 / 0.2);
+	--color-success-bg: rgb(26 209 197 / 0.2);
+	--color-warning-bg: rgb(255 210 51 / 0.2);
+	--color-link-hover-bg: rgb(128 191 255 / 0.2);
+
+	--color-illustration-green: #333e24;
+	--color-illustration-green-light: #2a3025;
+
+	--color-shadow-ambient: rgb(0 0 0 / 0.28);
+	--color-shadow-key: rgb(0 0 0 / 0.36);
+	--color-shadow-menu: rgb(0 0 0 / 0.6);
+
+	--color-menu-surface: var(--color-surface-default);
+	--color-menu-header: #27272e;
+	--color-menu-divider: #3a3a43;
+	--color-shadow-backdrop: rgb(0 0 0 / 0.24);
+
+	--color-obj-metric: #f5ca63;
+	--color-obj-fields: #eb9f59;
+	--color-obj-table: #f4aa90;
+	--color-obj-project: #e55c4c;
+	--color-obj-datamodel: #ee72a0;
+	--color-obj-column: #e34ba0;
+	--color-obj-analysis: #b160e8;
+	--color-obj-dashboard: #9973ed;
+	--color-obj-temp-tables: #7a62e0;
+	--color-obj-site: #4770d1;
+	--color-obj-visualization: #5d8fb3;
+	--color-obj-workbook: #75a4f7;
+	--color-obj-database: #47bce8;
+	--color-obj-dataflow: #a6dceb;
+	--color-obj-term: #5ec4dc;
+	--color-obj-schema: #90dec4;
+	--color-obj-published-ds: #70c1d7;
+	--color-obj-tag: #b6d48b;
+	--color-obj-query: #42ba4e;
+	--color-obj-attribute: #3ca359;
+
+	--color-objv-metric: #f5ca63;
+	--color-objv-fields: #eb9f59;
+	--color-objv-table: #f4aa90;
+	--color-objv-project: #eb8074;
+	--color-objv-datamodel: #f080a9;
+	--color-objv-column: #ea77b7;
+	--color-objv-analysis: #c284ed;
+	--color-objv-dashboard: #ad8ef0;
+	--color-objv-temp-tables: #a291e9;
+	--color-objv-site: #7c99de;
+	--color-objv-visualization: #7ca5c2;
+	--color-objv-workbook: #7aa7f7;
+	--color-objv-database: #47bce8;
+	--color-objv-dataflow: #a6dceb;
+	--color-objv-term: #5ec4dc;
+	--color-objv-schema: #90dec4;
+	--color-objv-published-ds: #70c1d7;
+	--color-objv-tag: #b6d48b;
+	--color-objv-query: #44bd50;
+	--color-objv-attribute: #43b663;
 }
 
 /* Spinner layout tweaks (@nvidia/foundations-react-core Spinner). */
@@ -109,8 +352,8 @@
 	background: transparent;
 	color: inherit;
 	font-size: 0.875rem;
-	font-weight: 500;
-	line-height: 1;
+	font-weight: 600;
+	line-height: 1.25rem;
 	cursor: pointer;
 	transition:
 		background-color 0.15s ease,
@@ -119,7 +362,7 @@
 
 .nv-pagination-arrow-button:hover:not(:disabled),
 .nv-pagination-page-list .nv-tabs-trigger:hover {
-	background-color: #f4f4f5; /* zinc-100 */
+	background-color: var(--color-zinc-100);
 }
 
 .nv-pagination-arrow-button:disabled {
@@ -166,26 +409,24 @@
 }
 
 .nv-pagination-page-list .nv-tabs-trigger[data-state='active'] {
-	background-color: rgba(118, 185, 0, 0.15);
-	color: #76b900; /* NVIDIA green */
+	background-color: var(--color-action-selected);
+	color: var(--color-action-text);
 }
 
 .nv-pagination-item-range-text {
 	white-space: nowrap;
 }
 
-@media (prefers-color-scheme: dark) {
-	.nv-pagination-root {
-		color: #a1a1aa; /* zinc-400 */
-	}
-	.nv-pagination-arrow-button,
-	.nv-pagination-page-list .nv-tabs-trigger {
-		color: #d4d4d8; /* zinc-300 */
-	}
-	.nv-pagination-arrow-button:hover:not(:disabled),
-	.nv-pagination-page-list .nv-tabs-trigger:hover {
-		background-color: #27272a; /* zinc-800 */
-	}
+:root[data-theme='dark'] .nv-pagination-root {
+	color: var(--color-secondary);
+}
+:root[data-theme='dark'] .nv-pagination-arrow-button,
+:root[data-theme='dark'] .nv-pagination-page-list .nv-tabs-trigger {
+	color: var(--color-body);
+}
+:root[data-theme='dark'] .nv-pagination-arrow-button:hover:not(:disabled),
+:root[data-theme='dark'] .nv-pagination-page-list .nv-tabs-trigger:hover {
+	background-color: var(--color-zinc-800);
 }
 
 /*
@@ -193,6 +434,7 @@
  */
 body {
 	box-sizing: border-box;
+	font-weight: var(--font-weight-normal);
 }
 
 @media (min-width: 640px) {
@@ -218,25 +460,21 @@ body {
 
 /* ── ResultChart (agent-authored ```chart fences) ─────────────────────── */
 :root {
-	--color-brand: #76b900;
+	--color-brand: var(--color-action);
 	--result-chart-neutral: #8c8c95;
 	--result-chart-fg: var(--color-heading);
 	--result-chart-muted: var(--color-secondary);
-	--result-chart-border: #e4e4e7;
-	--result-chart-surface: #fafafa;
-	--result-chart-tooltip-bg: #18181b;
-	--result-chart-tooltip-fg: #fafafa;
+	--result-chart-border: var(--color-zinc-200);
+	--result-chart-surface: var(--color-surface-system);
+	--result-chart-tooltip-bg: var(--color-surface-code);
+	--result-chart-tooltip-fg: #ffffff;
 }
 
-@media (prefers-color-scheme: dark) {
-	:root {
-		--result-chart-fg: #fafafa;
-		--result-chart-muted: #a1a1aa;
-		--result-chart-border: #3f3f46;
-		--result-chart-surface: #18181b;
-		--result-chart-tooltip-bg: #fafafa;
-		--result-chart-tooltip-fg: #18181b;
-	}
+:root[data-theme='dark'] {
+	--result-chart-border: var(--color-zinc-700);
+	--result-chart-surface: var(--color-surface-default);
+	--result-chart-tooltip-bg: #ffffff;
+	--result-chart-tooltip-fg: #1b1b1d;
 }
 
 .result-chart {
@@ -256,13 +494,13 @@ body {
 }
 
 .result-chart-title {
-	font-size: 0.9375rem;
+	font-size: 1rem;
 	font-weight: 600;
-	line-height: 1.3;
+	line-height: 1.5;
 }
 
 .result-chart-sub {
-	font-size: 0.8125rem;
+	font-size: 0.875rem;
 	color: var(--result-chart-muted);
 }
 
@@ -323,7 +561,7 @@ body {
 .result-chart-catlabel,
 .result-chart-unit {
 	fill: var(--result-chart-muted);
-	font-size: 10px;
+	font-size: 0.75rem;
 }
 
 .result-chart-note {
@@ -338,7 +576,7 @@ body {
 	background: var(--result-chart-tooltip-bg);
 	color: var(--result-chart-tooltip-fg);
 	font-size: 0.75rem;
-	line-height: 1.3;
+	line-height: 1.5;
 	white-space: nowrap;
 	box-shadow: 0 4px 12px rgb(0 0 0 / 0.15);
 	transform: translate(-50%, -120%);
@@ -370,9 +608,8 @@ body {
 .result-chart-kpi-k {
 	min-width: 0;
 	width: 100%;
-	font-size: 0.6875rem;
-	font-weight: 500;
-	letter-spacing: 0.02em;
+	font-size: 0.75rem;
+	font-weight: 600;
 	text-transform: uppercase;
 	color: var(--result-chart-muted);
 	overflow-wrap: anywhere;
@@ -384,7 +621,7 @@ body {
 	width: 100%;
 	font-size: 1.25rem;
 	font-weight: 600;
-	line-height: 1.2;
+	line-height: 1;
 	overflow-wrap: anywhere;
 	word-break: break-word;
 }
@@ -403,11 +640,11 @@ body {
 }
 
 .result-chart-kpi.tone-warn .result-chart-kpi-v {
-	color: #e8b500;
+	color: var(--color-warning-text);
 }
 
 .result-chart-kpi.tone-alarm .result-chart-kpi-v {
-	color: #e5484d;
+	color: var(--color-error-text);
 }
 
 .result-chart-carousel {
@@ -424,7 +661,7 @@ body {
 }
 
 .result-chart-carousel-title {
-	font-size: 0.9375rem;
+	font-size: 1rem;
 	font-weight: 600;
 }
 
@@ -455,4 +692,312 @@ body {
 	text-align: center;
 	font-size: 0.75rem;
 	color: var(--result-chart-muted);
+}
+
+/*
+ * Accent themes (Settings > Themes). The default Lime accent is the :root / dark tokens
+ * above; every other theme overrides the Action/* tokens through `data-accent` on <html>,
+ * or on a theme card so it can preview its own colours. Light values are the design
+ * (Figma "Themes/*" variables). The design defines no dark values for these themes, so the
+ * dark ones are derived with the same lightness/saturation shift Lime makes from light to
+ * dark; replace them if the design adds dark values.
+ */
+[data-accent='sushi'] {
+	--color-action-text: #266c71;
+	--color-on-main: #171b20;
+	--color-action-button: #339399;
+	--color-action-button-hover: #007880;
+	--color-on-button: #ffffff;
+	--color-action: #339399;
+	--color-action-dark-hover: #007880;
+	--color-action-selected: #cce4e5;
+	--color-action-light-hover: #edf6f6;
+	--color-action-fill: #277176;
+	--color-action-fill-hover: #1f595d;
+}
+:root[data-theme='dark'] [data-accent='sushi'],
+:root[data-theme='dark'][data-accent='sushi'] {
+	--color-action: #61b4ba;
+	--color-action-dark-hover: #006a71;
+	--color-action-selected: rgb(51 147 153 / 0.28);
+	--color-action-light-hover: rgb(51 147 153 / 0.12);
+	--color-action-fill: #61b4ba;
+	--color-action-fill-hover: #a2d6da;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='lagoon'] {
+	--color-action-text: #2f7178;
+	--color-on-main: #171b20;
+	--color-action-button: #4cafb9;
+	--color-action-button-hover: #26a2ae;
+	--color-on-button: #171b20;
+	--color-action: #4cafb9;
+	--color-action-dark-hover: #26a2ae;
+	--color-action-selected: #d4ecef;
+	--color-action-light-hover: #f0f9f9;
+	--color-action-fill: #358088;
+	--color-action-fill-hover: #2a646b;
+}
+:root[data-theme='dark'] [data-accent='lagoon'],
+:root[data-theme='dark'][data-accent='lagoon'] {
+	--color-action: #83bdc2;
+	--color-action-dark-hover: #2397a2;
+	--color-action-selected: rgb(76 175 185 / 0.28);
+	--color-action-light-hover: rgb(76 175 185 / 0.12);
+	--color-action-fill: #83bdc2;
+	--color-action-fill-hover: #c2e1e4;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='waterfall'] {
+	--color-action-text: #236494;
+	--color-on-main: #171b20;
+	--color-action-button: #439cdc;
+	--color-action-button-hover: #1483d3;
+	--color-on-button: #171b20;
+	--color-action: #439cdc;
+	--color-action-dark-hover: #1483d3;
+	--color-action-selected: #c3dff4;
+	--color-action-light-hover: #eef6fc;
+	--color-action-fill: #2b7bb6;
+	--color-action-fill-hover: #236595;
+}
+:root[data-theme='dark'] [data-accent='waterfall'],
+:root[data-theme='dark'][data-accent='waterfall'] {
+	--color-action: #7fb3d8;
+	--color-action-dark-hover: #137ac5;
+	--color-action-selected: rgb(67 156 220 / 0.28);
+	--color-action-light-hover: rgb(67 156 220 / 0.12);
+	--color-action-fill: #7fb3d8;
+	--color-action-fill-hover: #c7dff1;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='purple'] {
+	--color-action-text: #8f2e9f;
+	--color-on-main: #171b20;
+	--color-action-button: #bb50cc;
+	--color-action-button-hover: #aa25bf;
+	--color-on-button: #ffffff;
+	--color-action: #bb50cc;
+	--color-action-dark-hover: #aa25bf;
+	--color-action-selected: #eac8ef;
+	--color-action-light-hover: #f9f0fa;
+	--color-action-fill: #a635b8;
+	--color-action-fill-hover: #8f2e9e;
+}
+:root[data-theme='dark'] [data-accent='purple'],
+:root[data-theme='dark'][data-accent='purple'] {
+	--color-action: #c98fd2;
+	--color-action-dark-hover: #9f23b2;
+	--color-action-selected: rgb(187 80 204 / 0.28);
+	--color-action-light-hover: rgb(187 80 204 / 0.12);
+	--color-action-fill: #c98fd2;
+	--color-action-fill-hover: #ebd3ef;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='grass'] {
+	--color-action-text: #386c50;
+	--color-on-main: #171b20;
+	--color-action-button: #59a97e;
+	--color-action-button-hover: #2f945e;
+	--color-on-button: #171b20;
+	--color-action: #59a97e;
+	--color-action-dark-hover: #2f945e;
+	--color-action-selected: #cae4d6;
+	--color-action-light-hover: #f0f7f4;
+	--color-action-fill: #448361;
+	--color-action-fill-hover: #36684d;
+}
+:root[data-theme='dark'] [data-accent='grass'],
+:root[data-theme='dark'][data-accent='grass'] {
+	--color-action: #8dbaa2;
+	--color-action-dark-hover: #2b8957;
+	--color-action-selected: rgb(89 169 126 / 0.28);
+	--color-action-light-hover: rgb(89 169 126 / 0.12);
+	--color-action-fill: #8dbaa2;
+	--color-action-fill-hover: #c8e0d3;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='lollipop'] {
+	--color-action-text: #a4275c;
+	--color-on-main: #171b20;
+	--color-action-button: #e54489;
+	--color-action-button-hover: #de156b;
+	--color-on-button: #ffffff;
+	--color-action: #e54489;
+	--color-action-dark-hover: #de156b;
+	--color-action-selected: #f7c3d9;
+	--color-action-light-hover: #fdeff5;
+	--color-action-fill: #db1f70;
+	--color-action-fill-hover: #bf1a61;
+}
+:root[data-theme='dark'] [data-accent='lollipop'],
+:root[data-theme='dark'][data-accent='lollipop'] {
+	--color-action: #e18aaf;
+	--color-action-dark-hover: #d01464;
+	--color-action-selected: rgb(229 68 137 / 0.28);
+	--color-action-light-hover: rgb(229 68 137 / 0.12);
+	--color-action-fill: #e18aaf;
+	--color-action-fill-hover: #f6d6e4;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='flamingo'] {
+	--color-action-text: #ba2c44;
+	--color-on-main: #171b20;
+	--color-action-button: #fc8095;
+	--color-action-button-hover: #fb607b;
+	--color-on-button: #171b20;
+	--color-action: #fc8095;
+	--color-action-dark-hover: #fb607b;
+	--color-action-selected: #ffd7de;
+	--color-action-light-hover: #fff4f6;
+	--color-action-fill: #d24059;
+	--color-action-fill-hover: #bd2c45;
+}
+:root[data-theme='dark'] [data-accent='flamingo'],
+:root[data-theme='dark'][data-accent='flamingo'] {
+	--color-action: #f5bac4;
+	--color-action-dark-hover: #fb516f;
+	--color-action-selected: rgb(252 128 149 / 0.28);
+	--color-action-light-hover: rgb(252 128 149 / 0.12);
+	--color-action-fill: #f5bac4;
+	--color-action-fill-hover: #ffffff;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='orange'] {
+	--color-action-text: #8e5721;
+	--color-on-main: #171b20;
+	--color-action-button: #f19233;
+	--color-action-button-hover: #ee7700;
+	--color-on-button: #171b20;
+	--color-action: #f19233;
+	--color-action-dark-hover: #ee7700;
+	--color-action-selected: #fbdcbe;
+	--color-action-light-hover: #fef6ed;
+	--color-action-fill: #a76727;
+	--color-action-fill-hover: #86531f;
+}
+:root[data-theme='dark'] [data-accent='orange'],
+:root[data-theme='dark'][data-accent='orange'] {
+	--color-action: #e4ab73;
+	--color-action-dark-hover: #df6f00;
+	--color-action-selected: rgb(241 146 51 / 0.28);
+	--color-action-light-hover: rgb(241 146 51 / 0.12);
+	--color-action-fill: #e4ab73;
+	--color-action-fill-hover: #f6dcc2;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+[data-accent='yellow'] {
+	--color-action-text: #83671f;
+	--color-on-main: #171b20;
+	--color-action-button: #f6c033;
+	--color-action-button-hover: #e9a800;
+	--color-on-button: #171b20;
+	--color-action: #f6c033;
+	--color-action-dark-hover: #e9a800;
+	--color-action-selected: #fcebbe;
+	--color-action-light-hover: #fef9ed;
+	--color-action-fill: #917222;
+	--color-action-fill-hover: #70581a;
+}
+:root[data-theme='dark'] [data-accent='yellow'],
+:root[data-theme='dark'][data-accent='yellow'] {
+	--color-action: #e8c874;
+	--color-action-dark-hover: #da9d00;
+	--color-action-selected: rgb(246 192 51 / 0.28);
+	--color-action-light-hover: rgb(246 192 51 / 0.12);
+	--color-action-fill: #e8c874;
+	--color-action-fill-hover: #f8eac5;
+	--color-action-text: var(--color-action);
+	--color-on-main: var(--color-on-action);
+	--color-action-button: var(--color-action-fill);
+	--color-action-button-hover: var(--color-action-fill-hover);
+	--color-on-button: #202026;
+}
+
+/*
+ * Once You Go Black: a neutral accent taken from the dark palette, as common dark UIs use, so
+ * actions read as near-black in light mode and near-white in dark mode. Not in the design
+ * yet; these values are chosen from the existing text and grey tokens.
+ */
+[data-accent='black'] {
+	--color-action: #2b3036;
+	--color-action-dark-hover: #171b20;
+	--color-action-selected: #dcdee0;
+	--color-action-light-hover: #f1f2f3;
+	--color-action-fill: #2b3036;
+	--color-action-fill-hover: #171b20;
+}
+:root[data-theme='dark'] [data-accent='black'],
+:root[data-theme='dark'][data-accent='black'] {
+	--color-action: #b8b8c1;
+	--color-action-dark-hover: #9a9aa5;
+	--color-action-selected: rgb(184 184 193 / 0.2);
+	--color-action-light-hover: rgb(184 184 193 / 0.1);
+	--color-action-fill: #b8b8c1;
+	--color-action-fill-hover: #d3d4d6;
+	/* A white knob on this light grey track barely shows, so it goes dark. */
+	--color-toggle-knob: #121214;
+}
+
+/* Browser autofill paints inputs blue; keep the field's own surface instead. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+	-webkit-text-fill-color: var(--color-heading);
+	box-shadow: 0 0 0 1000px var(--color-surface-default) inset;
+	transition: background-color 9999s ease-out 0s;
+}
+
+/* The field being edited in a settings row: the text-edit ground and a dotted
+   line, a shade deeper on hover. */
+.settings-edit-field :is(input, button[aria-haspopup]):not(:disabled) {
+	border: 1px dashed var(--color-text-edit);
+	background-color: var(--color-surface-text-edit);
+}
+.settings-edit-field :is(input, button[aria-haspopup]):not(:disabled):hover {
+	background-color: color-mix(
+		in srgb,
+		var(--color-text-edit) 30%,
+		var(--color-surface-text-edit)
+	);
 }

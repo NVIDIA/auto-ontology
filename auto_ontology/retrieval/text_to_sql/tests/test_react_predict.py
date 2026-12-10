@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from langchain_core.messages import AIMessage
 
+from auto_ontology.infra import feature_flags
 from auto_ontology.retrieval import kumo
 from auto_ontology.retrieval.kumo import rag
 from auto_ontology.retrieval.text_to_sql import main, pipeline
@@ -50,7 +51,7 @@ def kumo_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["run"] = question
         seen["organization"] = organization
         seen["origins"] = origins
-        return PREDICTED
+        return seen.get("result_response", PREDICTED)
 
     monkeypatch.setattr(kumo, "PredictionContext", _Built)
     monkeypatch.setattr(kumo, "build_prediction_context", build)
@@ -68,32 +69,81 @@ def _ctx(**kwargs: Any) -> ToolContext:
     )
 
 
+def _set_flag(monkeypatch: pytest.MonkeyPatch, *, flag: bool) -> list[str]:
+    """Pin ``kumo_prediction_enabled``; return the flag keys that were read."""
+    read: list[str] = []
+
+    def is_flag_enabled(key: str) -> bool:
+        read.append(key)
+        return flag
+
+    monkeypatch.setattr(feature_flags, "is_flag_enabled", is_flag_enabled)
+    return read
+
+
 @pytest.mark.parametrize(
-    ("override", "kumo_url", "mode"),
+    ("override", "flag", "mode"),
     [
-        (True, "http://nim", EpisodeMode.PREDICT),
-        (False, "http://nim", EpisodeMode.SQL),
-        (None, "http://nim", EpisodeMode.AUTO),
-        (None, "", EpisodeMode.SQL),
+        (True, True, EpisodeMode.PREDICT),
+        (True, False, EpisodeMode.PREDICT),
+        (False, True, EpisodeMode.SQL),
+        (False, False, EpisodeMode.SQL),
+        (None, True, EpisodeMode.AUTO),
+        (None, False, EpisodeMode.SQL),
     ],
 )
 def test_the_request_picks_the_mode(
     monkeypatch: pytest.MonkeyPatch,
     override: bool | None,
-    kumo_url: str,
+    flag: bool,
     mode: EpisodeMode,
 ) -> None:
-    monkeypatch.setenv("KUMO_RFM_API_URL", kumo_url)
+    _set_flag(monkeypatch, flag=flag)
 
     assert episode_mode(override) is mode
 
 
-def test_forcing_a_prediction_without_kumo_is_refused(
+@pytest.mark.parametrize("url", ["", "http://nim"])
+def test_the_flag_alone_decides_whatever_the_url_is(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """``KUMO_RFM_API_URL`` is not consulted: set or unset, the flag decides."""
+    monkeypatch.setenv("KUMO_RFM_API_URL", url)
+    _set_flag(monkeypatch, flag=True)
+    assert episode_mode(None) is EpisodeMode.AUTO
+    _set_flag(monkeypatch, flag=False)
+    assert episode_mode(None) is EpisodeMode.SQL
+
+
+def test_prediction_is_off_until_the_flag_is_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("KUMO_RFM_API_URL", raising=False)
+    monkeypatch.setenv("KUMO_RFM_API_URL", "http://nim")
+    monkeypatch.delenv("KUMO_PREDICTION_ENABLED", raising=False)
+    monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: None)
 
-    with pytest.raises(ValueError, match="KUMO_RFM_API_URL"):
+    assert feature_flags.get_flag("kumo_prediction_enabled").default is False
+    assert episode_mode(None) is EpisodeMode.SQL
+
+
+@pytest.mark.parametrize("source", ["postgres", "env"])
+def test_a_set_flag_turns_prediction_on(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    stored = True if source == "postgres" else None
+    monkeypatch.setattr(feature_flags, "_read_stored_flag", lambda _key: stored)
+    if source == "env":
+        monkeypatch.setenv("KUMO_PREDICTION_ENABLED", "true")
+
+    assert episode_mode(None) is EpisodeMode.AUTO
+
+
+def test_forcing_a_prediction_with_the_flag_off_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_flag(monkeypatch, flag=False)
+
+    with pytest.raises(ValueError, match="not enabled on this deployment"):
         main._build_state(
             {
                 "question": "q",
@@ -111,7 +161,7 @@ def test_predict_builds_over_the_tables_in_view(kumo_calls: dict[str, Any]) -> N
     observation, prediction = predict(ctx)
 
     assert observation == "Prediction complete."
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["build"]["tables"] == [CUSTOMERS]
     assert kumo_calls["build"]["join_paths"] == ctx.join_paths
     assert kumo_calls["run"] == "Which customers will churn next month?"
@@ -221,8 +271,83 @@ def test_the_prediction_is_the_final_response(monkeypatch: pytest.MonkeyPatch) -
 
     assert result["decision"] == "predicted"
     assert result["path_state"]["final_response"] == PREDICTED
+    assert result["path_state"]["target_db"] == "shop"
     assert result["messages"][-1].content == PREDICTED["response"]
     assert pipeline.route_react(result) is None
+
+
+def test_a_failed_prediction_is_not_an_answer(kumo_calls: dict[str, Any]) -> None:
+    failed = {**PREDICTED, "response": "Prediction could not be completed."}
+    kumo_calls["result_response"] = {**failed, "answered": False}
+
+    _observation, prediction = predict(_ctx(seen_tables={"t1": CUSTOMERS}))
+
+    assert prediction == Prediction(failed, answered=False, database="shop")
+
+
+def test_a_prediction_names_the_database_it_was_built_over(
+    kumo_calls: dict[str, Any],
+) -> None:
+    """With two databases and none requested, the tables in view pick one."""
+
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="shop", dialect="sqlite"),
+            SimpleNamespace(database_name="warehouse", dialect="sqlite"),
+        ],
+        question="Which customers will churn next month?",
+        seen_tables={"t1": CUSTOMERS},
+    )
+
+    _observation, prediction = predict(ctx)
+
+    assert prediction is not None
+    assert prediction.database == "shop"
+
+
+def test_a_prediction_that_raised_is_not_an_answer(
+    kumo_calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("kumo down")
+
+    monkeypatch.setattr(kumo, "run_prediction", boom)
+
+    _observation, prediction = predict(_ctx(seen_tables={"t1": CUSTOMERS}))
+
+    assert prediction is not None
+    assert prediction.answered is False
+    assert "answered" not in prediction.response
+
+
+def test_an_unanswered_prediction_records_no_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored database marks a turn as answered; a prediction that only
+    explains why it failed is not one."""
+
+    prediction = Prediction(PREDICTED, answered=False)
+    episode = EpisodeResult(None, "predicted", 2, [], prediction=prediction)
+    monkeypatch.setattr(agent_module, "run_episode", lambda *a, **k: episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state(prediction_override=True))
+
+    assert result["decision"] == "predicted"
+    assert result["path_state"]["target_db"] is None
+
+
+def test_a_routed_prediction_records_its_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prediction = Prediction(PREDICTED, database="warehouse")
+    episode = EpisodeResult(None, "predicted", 2, [], prediction=prediction)
+    monkeypatch.setattr(agent_module, "run_episode", lambda *a, **k: episode)
+    state = _state(prediction_override=True)
+    state["path_state"] = {}
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert result["path_state"]["target_db"] == "warehouse"
 
 
 def test_a_refusal_explains_an_unanswered_episode(
@@ -390,7 +515,7 @@ def test_an_earlier_sentence_filter_does_not_hide_the_forecast_origin(
 
     _, prediction = predict(ctx)
 
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["origins"] == {"anchor_time": pd.Timestamp("2024-03-31")}
 
 
@@ -404,7 +529,7 @@ def test_a_numeric_horizon_is_not_a_second_forecast_origin(
 
     _, prediction = predict(ctx)
 
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["origins"] == {"anchor_time": pd.Timestamp("2024-03-31")}
 
 
@@ -418,7 +543,7 @@ def test_a_dated_prediction_keeps_the_two_dates_separate(
 
     _, prediction = predict(ctx)
 
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["origins"] == {
         "anchor_time": pd.Timestamp("2024-03-31"),
         "context_anchor_time": pd.Timestamp("2024-02-29"),

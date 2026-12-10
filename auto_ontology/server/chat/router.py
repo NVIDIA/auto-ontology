@@ -86,6 +86,7 @@ from fastapi.responses import StreamingResponse
 
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.text_to_sql.visualization import analyze_and_visualize
 from auto_ontology.server.chat.helpers import (
     NODE_LABELS,
@@ -100,7 +101,6 @@ from auto_ontology.server.chat.conversation_dal import (
     persist_result_message,
     prepare_conversation,
 )
-from auto_ontology.server.chat.settings_dal import is_visualization_enabled
 from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
@@ -237,6 +237,10 @@ class _Slot:
     # never got a query past validation has no ``sql`` event and so persists
     # none. See ``_pump``.
     last_sql: str | None = None
+    # Set when the run ended in a worker-reported error. The worker is then
+    # replaced rather than returned to the pool: whatever failed may have left
+    # it in a state the next question, possibly another user's, would inherit.
+    worker_failed: bool = False
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
@@ -271,9 +275,9 @@ def _try_claim_slot(new_slot: _Slot) -> _Slot | None:
 def _release(slot: _Slot) -> None:
     """Free the slot and hand the worker back to the pool.
 
-    Idempotent. ``slot.cancelled`` decides whether the worker is killed
-    (cancel) or returned alive (natural end). The first caller wins; the
-    second is a no-op via ``slot.released``.
+    Idempotent. The worker is killed after a cancel or a worker error and
+    returned alive after a natural end. The first caller wins; the second is
+    a no-op via ``slot.released``.
     """
 
     if slot.released.is_set():
@@ -286,7 +290,7 @@ def _release(slot: _Slot) -> None:
             del _active_slots[slot.key]
 
     pool = get_pool()
-    if slot.cancelled.is_set():
+    if slot.cancelled.is_set() or slot.worker_failed:
         pool.replace(slot.worker)
     else:
         pool.return_alive(slot.worker)
@@ -347,7 +351,8 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     llm = _non_reasoning_llm or _reasoning_llm
     if llm is not None:
         try:
-            if is_visualization_enabled():
+            is_visualization_enabled = is_flag_enabled("visualization_enabled")
+            if is_visualization_enabled:
                 charts = analyze_and_visualize(
                     llm=llm,
                     question=slot.question,
@@ -408,9 +413,11 @@ def _pump(slot: _Slot) -> None:
             # Fall back to the last one streamed so the failed query is still
             # in history, matching what the user watched live.
             sql_code = answer.get("sql_code") or slot.last_sql
+            target_db = event.get("target_db") or None
         elif event_type == "error":
             response = str(event.get("message") or "")
             sql_code = slot.last_sql
+            target_db = None
         else:
             return
         if not response and not sql_code:
@@ -424,6 +431,7 @@ def _pump(slot: _Slot) -> None:
                     analytics_id=slot.analytics_id,
                     response=response,
                     sql_code=sql_code,
+                    target_db=target_db,
                 )
             else:
                 persist_analytics_result(
@@ -431,6 +439,7 @@ def _pump(slot: _Slot) -> None:
                     user_id=slot.user_id,
                     response=response,
                     sql_code=sql_code,
+                    target_db=target_db,
                 )
             persisted = True
         except Exception:  # noqa: BLE001 — persistence must not break SSE
@@ -465,6 +474,7 @@ def _pump(slot: _Slot) -> None:
                         slot.buffer.append(charts_event)
     except RuntimeError as exc:
         logger.exception("Agent stream failed")
+        slot.worker_failed = True
         error_event = {"type": "error", "message": f"Agent stream failed: {exc}"}
         persist_event(error_event)
         with slot.buffer_lock:

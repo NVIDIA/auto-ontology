@@ -13,12 +13,13 @@ import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { SelectButton } from '@/common/Button';
+import { useMinimumDuration } from '@/hooks/useMinimumDuration';
 import { EmptyState } from '@/common/EmptyState';
 import { SelectButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import { Text } from '@/common/Text';
 import {
 	ColumnAttributesModal,
@@ -64,6 +65,9 @@ const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 // once, and expanding/collapsing one never touches another's own graft
 // (`GraphController` ref-counts nodes by origin — see `collapseSemanticConnection`).
 // Never a real node id itself, so it can't collide with one.
+/** Minimum time the exploration loader animation stays on screen. */
+const MIN_LOADER_MS = 3000;
+
 const LINK_PATH_ORIGIN_PREFIX = '__link_path__:';
 const linkPathOriginId = (edgeId: string): string => `${LINK_PATH_ORIGIN_PREFIX}${edgeId}`;
 
@@ -166,12 +170,12 @@ const LegendItem = ({
 }) => {
 	const color = NODE_TYPE_ACCENT_COLOR[kind];
 	return (
-		<span className="flex items-center gap-1.5 text-xs font-medium text-body dark:text-zinc-200">
+		<span className="flex items-center gap-1.5 text-xs font-semibold text-body">
 			<span
 				className="h-3 w-3 rounded-full border"
 				style={{ borderColor: color, backgroundColor: `${color}33` }}
 			/>
-			<Icon name={icon} className="h-4 w-4" style={{ color }} />
+			<Icon name={icon} className="h-6 w-6" style={{ color }} />
 			{label}
 			{count != null ? ` ${count}` : null}
 		</span>
@@ -1973,7 +1977,9 @@ export const ExplorationView = () => {
 	}, []);
 
 	const graph = layer === ExplorationLayer.Semantic ? semanticGraph : dataGraph;
-	const loading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
+	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
+	// Keep the loader animation up for a few seconds even when data arrives faster.
+	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
 
 	const filteredNodes = useMemo(() => {
@@ -2127,13 +2133,13 @@ export const ExplorationView = () => {
 		return counts;
 	}, [graph.nodes, layer]);
 
+	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
+	// hence the -2px offset from the tile's own centre.
 	const graphBackground =
-		'bg-[radial-gradient(circle,#e4e4e7_1px,transparent_1px)] bg-[size:8px_8px] dark:bg-[radial-gradient(circle,#3f3f46_1px,transparent_1px)]';
+		'bg-zinc-50 bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-[#0b0b0d] dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
 
 	return (
-		<main
-			className={`relative h-full min-h-0 w-full overflow-hidden bg-zinc-50 dark:bg-zinc-950 ${graphBackground}`}
-		>
+		<main className={`relative h-full min-h-0 w-full overflow-hidden ${graphBackground}`}>
 			{/* `pointer-events-none` on the row (re-enabled per child below) so the
 			empty space `justify-between` leaves in the middle of this strip lets
 			clicks/drags on the canvas through to Sigma instead of being swallowed
@@ -2142,7 +2148,7 @@ export const ExplorationView = () => {
 			<div className="pointer-events-none absolute left-4 right-4 top-4 z-20 flex items-start justify-between gap-4">
 				<div className="pointer-events-auto flex items-start gap-2">
 					<div className="relative w-72">
-						<SearchInput
+						<InputsSearch
 							value={search}
 							onChange={setSearch}
 							placeholder={
@@ -2155,10 +2161,10 @@ export const ExplorationView = () => {
 									? 'Search terms in exploration'
 									: 'Search data objects in exploration'
 							}
-							className="h-10 bg-white shadow-md dark:bg-zinc-900"
+							className="shadow-menu"
 						/>
 						{filteredNodes.length > 0 && (
-							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-zinc-200 bg-white py-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-zinc-200 bg-surface-default py-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
 								{filteredNodes.map((node) => (
 									<li key={node.id}>
 										<SelectButton
@@ -2174,10 +2180,10 @@ export const ExplorationView = () => {
 														? IconName.Terms
 														: catalogNodeInfo[node.nodeType].icon
 												}
-												className={`h-4 w-4 shrink-0 ${
+												className={`h-6 w-6 shrink-0 ${
 													node.layer === ExplorationLayer.Semantic
-														? 'text-[#76b900]'
-														: 'text-[#3b82b6]'
+														? 'text-action-text'
+														: 'text-obj-table'
 												}`}
 											/>
 											<Text text={node.name} />
@@ -2202,7 +2208,7 @@ export const ExplorationView = () => {
 
 			{!loading && error != null && (
 				<div className="flex h-full items-center justify-center px-6 text-center">
-					<div className="rounded-xl border border-red-200 bg-white px-8 py-6 text-sm text-red-700 shadow-lg dark:border-red-900/50 dark:bg-zinc-900 dark:text-red-300">
+					<div className="rounded-xl border border-error-bg bg-surface-default px-8 py-6 text-sm text-error-text shadow-lg dark:border-error-bg dark:bg-zinc-900">
 						Couldn&apos;t load exploration: {error}
 					</div>
 				</div>
@@ -2306,8 +2312,8 @@ export const ExplorationView = () => {
 					/>
 				)}
 
-			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
-				<p className="text-xs text-secondary dark:text-zinc-400">
+			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
+				<p className="text-xs text-secondary">
 					Viewing:{' '}
 					{layer === ExplorationLayer.Semantic ? 'Semantic Objects' : 'Data Objects'}
 				</p>
@@ -2322,7 +2328,7 @@ export const ExplorationView = () => {
 						<div className="flex items-center gap-3">
 							<LegendItem
 								kind="columnAttribute"
-								icon={IconName.Key}
+								icon={IconName.Attributes}
 								label="Column Attribute"
 							/>
 							<LegendItem
@@ -2389,7 +2395,7 @@ export const ExplorationView = () => {
 							<LegendItem kind="term" icon={IconName.Terms} label="Term" />
 							<LegendItem
 								kind="columnAttribute"
-								icon={IconName.Key}
+								icon={IconName.Attributes}
 								label="Column Attribute"
 							/>
 							<LegendItem

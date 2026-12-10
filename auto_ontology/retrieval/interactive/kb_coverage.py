@@ -7,7 +7,7 @@
 Split out of clarify.py: this module owns the "does external knowledge cover
 this term" concern — parsing the formatted_kb string into entries, slimming
 it for cheap coverage prompts, and expanding parent entries with their
-children. Entity extraction / VDB resolution lives in entity_resolution.py;
+children. Matching the whole question against it lives in entity_resolution.py;
 clarification-turn orchestration lives in clarify.py.
 """
 
@@ -236,10 +236,12 @@ def _filter_covered_by_external_knowledge(
                 # entry is a duplicate (seen_names dedup below).
                 entry_to_original_terms.setdefault(match, []).append(term)
             if match:
+                # Confirmed: a real KB entry exists. Every term that matched it is
+                # covered, even when the entry text was already added for another.
+                covered.add(term)
                 if match not in seen_names:
                     seen_names.add(match)
                     relevant_lines.append(kb_entries[match])
-                    covered.add(term)  # confirmed: real KB entry exists
                 # Inject children even if parent text was already added (dedup via seen_names
                 # prevents duplicate text, but grandchildren would be silently skipped if we
                 # only entered this block on first sight of the parent).

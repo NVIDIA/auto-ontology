@@ -1,11 +1,16 @@
 {
   "attributes": {
+    "SemanticFkEvidence": "class(object)",
     "column_participates_in_semantic_fk": "(col_id: 'str') -> 'bool'",
+    "delete_column_attributes": "(column_id: 'str', attribute_ids: 'list[str]') -> 'list[str]'",
+    "demote_extension_key": "(column_id: 'str', attribute_ids: 'list[str]', parent_attribute_id: 'str', *, rationale: 'str | None' = None) -> 'list[str]'",
     "fetch_attr_column_contexts": "(attr_ids: 'list[str]', *, database_name: 'str | None') -> 'dict[str, dict]'",
     "fetch_attr_sample_values": "(attr_ids: 'list[str]') -> 'dict[str, list[str]]'",
     "fetch_attributes_to_describe": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_column_attribute_column": "(attr_id: 'str') -> 'dict[str, Any] | None'",
     "fetch_column_attribute_columns_map": "(attr_ids: 'list[str]') -> 'dict[str, dict[str, Any]]'",
+    "fetch_direct_join_edges": "(table_ids: 'list[str]') -> 'list[dict[str, str]]'",
+    "fetch_extension_candidates": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_semantic_fk_ends": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_semantic_fk_join_groups": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_value_key_candidates": "(database_name: 'str') -> 'list[dict[str, Any]]'",
@@ -16,21 +21,49 @@
     "find_kept_table_bridges": "(table_ids: 'list[str]', allowed_table_ids: 'set[str] | None' = None, max_bridge_tables: 'int' = 5) -> 'tuple[list[dict], list[list[dict]], int]'",
     "find_shared_hub_bridge": "(col_a_id: 'str', col_b_id: 'str') -> 'dict'",
     "find_table_bridge": "(table_a_id: 'str', table_b_id: 'str', allowed_table_ids: 'set[str] | None' = None) -> 'tuple[list[dict], list[dict]]'",
-    "find_unlinked_fk_columns": "(database_name: 'str | None' = None) -> 'list[dict[str, Any]]'",
+    "find_unlinked_fk_columns": "(database_name: 'str | None' = None, *, excluded_table_ids: 'frozenset[str]' = frozenset()) -> 'list[dict[str, Any]]'",
     "merge_column_attribute": "(*, term_name: 'str', table_id: 'str', source_column: 'str', attr_name: 'str', datatype: 'str', description: 'str | None' = None) -> 'str | None'",
-    "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str') -> 'bool'",
-    "set_semantic_fk_join_default": "(source_table_id: 'str', target_attribute_id: 'str', selected_column_id: 'str') -> 'None'",
+    "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str', evidence: 'SemanticFkEvidence | None' = None) -> 'bool'",
+    "not_useful_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
+    "semantic_fk_is_data_backed": "(method: 'str | None') -> 'bool'",
+    "semantic_fk_rank": "(method: 'str | None', containment: 'float | None' = None, vector_distance: 'float | None' = None, join_verified: 'bool | None' = None) -> 'SemanticFkRank'",
+    "set_semantic_fk_join_defaults": "(edges: 'list[tuple[str, str]]', enabled: 'set[tuple[str, str]]') -> 'None'",
     "store_attribute_descriptions": "(descriptions: 'dict[str, str]') -> 'int'",
     "update_column_attribute": "(attr_id: 'str', term_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, certified: 'bool | None' = None, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'dict[str, Any] | None'"
   },
   "candidates": {
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
+  "column_attribute_reviews": {
+    "backfill_column_reviews": "(database_name: str) -> int",
+    "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "mark_column_reviews_of_attributes": "(attribute_ids: collections.abc.Iterable[str]) -> list[str]",
+    "mark_column_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
+    "mark_incompatible_column_reviews": "(database_name: str) -> list[str]",
+    "record_column_review": "(attr_id: str) -> None",
+    "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
+  },
   "connections": {
     "clear_connection": "(*, database_name: 'str') -> 'None'",
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "verify_connectivity": "() -> 'None'"
+  },
+  "conversation_uploads": {
+    "DeletedUpload": "class(object)",
+    "StartedUpload": "class(object)",
+    "UploadConflictError": "class(Exception)",
+    "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
+    "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
+    "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
+    "find_database_name": "(name: 'str') -> 'str | None'",
+    "finish_ingest": "(upload: 'Mapping[str, Any]', *, turns: 'int') -> 'dict[str, Any] | None'",
+    "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "hold_for_delete": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
+    "list_uploads": "() -> 'list[dict[str, Any]]'",
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",
@@ -51,7 +84,7 @@
     "list_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
   },
   "datasources": {
-    "apply_metadata_batch": "(database_name: 'str', table_rows: 'list[dict]', column_rows: 'list[dict]') -> 'None'",
+    "apply_metadata_batch": "(database_name: 'str', table_rows: 'list[dict]', column_rows: 'list[dict]', *, certify: 'bool' = False) -> 'None'",
     "clear_column_values": "(table_id: 'str', column_names: 'Sequence[str]') -> 'None'",
     "count_columns_for_table": "(table_id: 'str') -> 'int'",
     "fetch_all_schema_ids": "() -> 'list[str]'",
@@ -74,20 +107,22 @@
     "fetch_table_column_names": "(database_name: 'str | None') -> 'list[dict[str, Any]]'",
     "fetch_table_context": "(table_id: 'str') -> 'dict[str, Any]'",
     "fetch_table_key_profile": "(table_id: 'str') -> 'dict[str, Any] | None'",
+    "fetch_tables_and_columns_by_database": "(database_name: 'str') -> 'tuple[pd.DataFrame, pd.DataFrame]'",
     "fetch_tables_and_columns_by_node_ids": "(node_ids: 'list[str]') -> 'tuple[pd.DataFrame, pd.DataFrame, str]'",
     "fetch_tables_by_ids": "(table_ids: 'list[str]') -> 'list[dict[str, Any]]'",
     "fetch_tables_for_schema": "(schema_id: 'str', *, database_name: 'str | None' = None, zone_ids: 'list[str] | None' = None) -> 'list[dict[str, Any]]'",
-    "find_column_id_by_table_and_name": "(table_name: 'str', column_name: 'str', database_name: 'str | None' = None) -> 'str | None'",
     "find_table_id_by_name": "(table_name: 'str', database_name: 'str | None' = None) -> 'str | None'",
     "find_table_key_columns": "(table_name: 'str', database_name: 'str | None' = None) -> 'dict[str, list[str]]'",
     "mark_table_as_junction": "(table_id: 'str') -> 'None'",
     "patch_catalog_node": "(node_id: 'str', properties: 'dict[str, Any]') -> 'dict[str, Any] | None'",
+    "set_not_useful_columns": "(table_id: 'str', names: 'set[str]') -> 'None'",
     "store_column_date_formats": "(table_id: 'str', date_formats: 'dict[str, str]') -> 'None'",
     "store_column_descriptions": "(table_id: 'str', descriptions: 'dict[str, str]') -> 'list[str]'",
     "store_column_distinct_ratios": "(table_id: 'str', ratios: 'dict[str, float]') -> 'None'",
     "store_column_distinct_values": "(table_id: 'str', values: 'dict[str, list]') -> 'None'",
     "store_column_sample_values": "(table_id: 'str', samples: 'dict[str, list]') -> 'None'",
-    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'"
+    "store_column_uniqueness": "(table_id: 'str', uniqueness: 'dict[str, bool]') -> 'None'",
+    "store_empty_column_marks": "(table_id: 'str', empty: 'Sequence[str]', unproven: 'Sequence[str]') -> 'None'"
   },
   "exploration": {
     "fetch_column_attribute_exploration_details": "(attr_id: 'str', zone_ids: 'list[str] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'",
@@ -116,6 +151,7 @@
     "update_group": "(*, group_id: 'str', updates: 'dict[str, Any]', user_ids: 'list[str] | None') -> 'dict[str, Any] | None'"
   },
   "model_interchange": {
+    "ModelImportConflictError": "class(ModelInterchangeError)",
     "ModelImportValidationError": "class(ModelInterchangeError)",
     "ModelInterchangeError": "class(Exception)",
     "UnknownDatabaseIdsError": "class(ModelInterchangeError)",
@@ -169,6 +205,7 @@
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {
+    "ConversationUploadStatus": "class(StrEnum)",
     "GroupRole": "class(StrEnum)"
   },
   "schema_version": {
@@ -178,6 +215,11 @@
     "head_revision": "() -> 'str | None'",
     "require_current_schema": "() -> 'None'",
     "schema_state": "() -> 'SchemaState'"
+  },
+  "scope_lock": {
+    "hold_scope": "(database_name: 'str | None') -> 'Iterator[None]'",
+    "share_scope": "(database_name: 'str') -> 'Iterator[None]'",
+    "wait_for_reset": "(database_name: 'str') -> 'None'"
   },
   "search": {
     "count_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None) -> 'dict[str, int]'",
@@ -197,6 +239,29 @@
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"
+  },
+  "sql_attribute_baselines": {
+    "backfill_reviews": "(database_name: str, *, flag_invalid: bool, retry: list[str] | None = None) -> dict[str, list[str]]",
+    "validate_for_review": "(attr_id: str, expression: str | None) -> tuple[str, typing.Any]"
+  },
+  "sql_attribute_reviews": {
+    "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "expression_hash": "(sql: str) -> str",
+    "flag_untracked_of_sources": "(database_name: str | None) -> list[str]",
+    "incompatible_review": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "incompatible_reviewed_sql": "(database_name: str, sql: str) -> list[str]",
+    "lock_review_target": "(attr_id: str) -> dict[str, typing.Any] | None",
+    "mark_incompatible_reviews": "(database_name: str) -> list[str]",
+    "mark_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
+    "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]) -> None",
+    "record_unreviewable": "(attr_id: str, expression: str, database_id: str, database_name: str) -> bool",
+    "review_exists": "(attr_id: str) -> bool",
+    "review_sources": "(attr_id: str, expression: str) -> list[tuple[str, str | None]]",
+    "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "type_family": "(data_type: sqlalchemy.sql.elements.ColumnElement[str]) -> sqlalchemy.sql.elements.ColumnElement[str]",
+    "untracked_certified": "(database_name: str) -> list[dict[str, typing.Any]]",
+    "untracked_certified_by_id": "(attribute_ids: list[str], database_name: str) -> list[dict[str, typing.Any]]",
+    "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },
   "sql_attributes": {
     "SqlAttributeExpressionConflict": "class(Exception)",
@@ -222,8 +287,11 @@
     "update_sql_attribute": "(attr_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, expression: 'str | None' = None, source: 'str | None' = None, certified: 'bool | None' = None, owner_id: 'str | None' = None, set_owner: 'bool' = False, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'None'"
   },
   "sql_fragments": {
-    "column_description_expr": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
+    "column_attribute_certified_expr": "(column: 'FromClause' = Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
+    "column_attribute_description_expr": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
+    "column_description_expr": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
     "name_contains": "(column: 'ColumnElement', search: 'str') -> 'ColumnElement'",
+    "table_description_certified_expr": "(table: 'FromClause' = Table('catalog_table', MetaData(), Column('id', Text(), table=<catalog_table>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('schema_id', Text(), ForeignKey('catalog_schema.id'), table=<catalog_table>, nullable=False), Column('name', Text(), table=<catalog_table>, nullable=False), Column('description', Text(), table=<catalog_table>), Column('description_certified', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('owner_id', Text(), table=<catalog_table>), Column('pk', ARRAY(Text()), table=<catalog_table>), Column('table_type', Text(), table=<catalog_table>), Column('is_junction_table', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_table>), schema=None)) -> 'ColumnElement'",
     "table_description_expr": "(table=Table('catalog_table', MetaData(), Column('id', Text(), table=<catalog_table>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('schema_id', Text(), ForeignKey('catalog_schema.id'), table=<catalog_table>, nullable=False), Column('name', Text(), table=<catalog_table>, nullable=False), Column('description', Text(), table=<catalog_table>), Column('description_certified', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('owner_id', Text(), table=<catalog_table>), Column('pk', ARRAY(Text()), table=<catalog_table>), Column('table_type', Text(), table=<catalog_table>), Column('is_junction_table', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_table>), schema=None)) -> 'ColumnElement'"
   },
   "tags": {
@@ -231,7 +299,7 @@
     "attach_tag": "(*, tag_id: 'str', kind: 'str', item_id: 'str', tagged_by: 'str | None' = None) -> 'list[dict[str, Any]] | None'",
     "attach_tags_by_rule": "(*, rule_id: 'str', tag_ids: 'list[str]', targets: 'list[tuple[str, str]]') -> 'int'",
     "count_tag_targets": "(tag_id: 'str') -> 'int'",
-    "count_tags": "(*, search: 'str | None' = None) -> 'int'",
+    "count_tags": "(*, search: 'str | None' = None, created_by: 'str | None' = None, modified_by: 'str | None' = None) -> 'int'",
     "create_tag": "(*, name: 'str', created_by: 'str | None' = None) -> 'dict[str, Any]'",
     "delete_tag": "(tag_id: 'str') -> 'bool'",
     "detach_tag": "(*, tag_id: 'str', kind: 'str', item_id: 'str') -> 'list[dict[str, Any]] | None'",
@@ -242,7 +310,7 @@
     "get_tag_by_name": "(name: 'str') -> 'dict[str, Any] | None'",
     "is_protected_tag": "(tag: 'dict[str, Any]') -> 'bool'",
     "list_tag_targets": "(tag_id: 'str', *, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
-    "list_tags": "(*, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "list_tags": "(*, search: 'str | None' = None, created_by: 'str | None' = None, modified_by: 'str | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "remove_labels_no_longer_matched": "(*, rule_id: 'str', targets: 'dict[str, Select]') -> 'int'",
     "update_tag": "(*, tag_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
@@ -254,10 +322,11 @@
     "replace_term_families": "(database_name: 'str', families: 'Iterable[tuple[str, str, Mapping[str, str]]]') -> 'int'"
   },
   "terms": {
+    "TermFilters": "class(dict)",
     "build_term_table_maps": "(pairs: 'list[dict[str, Any]]') -> 'tuple[dict[str, set[str]], dict[str, set[str]]]'",
     "count_column_attributes_by_term_id": "(term_id: 'str', zone_ids: 'list[str] | None' = None) -> 'int'",
-    "count_terms": "(zone_ids: 'list[str] | None' = None, search: 'str | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None) -> 'int'",
-    "fetch_all_terms": "(zone_ids: 'list[str] | None' = None, search: 'str | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "count_terms": "(zone_ids: 'list[str] | None' = None, search: 'str | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, *, filters: 'TermFilters | None' = None) -> 'int'",
+    "fetch_all_terms": "(zone_ids: 'list[str] | None' = None, search: 'str | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None, filters: 'TermFilters | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False) -> 'list[dict[str, Any]]'",
     "fetch_all_terms_and_attributes": "(zone_ids: 'list[str] | None' = None) -> 'tuple[list[dict[str, Any]], list[dict[str, Any]]]'",
     "fetch_column_attribute_counts": "(zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, term_ids: 'list[str] | None' = None) -> 'list[dict[str, Any]]'",
     "fetch_column_attribute_embedding_contexts_by_column_id": "(column_id: 'str') -> 'list[tuple[dict[str, Any], list[dict[str, Any]]]]'",
@@ -293,13 +362,13 @@
     "resolve_table_filter": "(zone_ids: 'list[str] | None', column_ref: 'Any', *, data_ids_by_zone: 'dict[str, set[str]] | None' = None) -> 'Any'"
   },
   "zones": {
-    "create_zone": "(*, name: 'str', description: 'str | None', color: 'str', item_ids: 'list[str]') -> 'dict[str, Any]'",
+    "create_zone": "(*, name: 'str', description: 'str | None', color: 'str', item_ids: 'list[str]', owner_id: 'str | None' = None, member_ids: 'list[str] | None' = None) -> 'dict[str, Any]'",
     "delete_zone": "(zone_id: 'str') -> 'bool'",
     "fetch_table_zones_map": "(zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, table_ids: 'list[str] | None' = None) -> 'dict[str, list[dict[str, Any]]]'",
     "get_zone_by_id": "(zone_id: 'str') -> 'dict[str, Any] | None'",
     "list_zones": "() -> 'list[dict[str, Any]]'",
     "set_zone_enabled": "(zone_id: 'str', enabled: 'bool') -> 'dict[str, Any] | None'",
-    "update_zone": "(*, zone_id: 'str', updates: 'dict[str, Any]', item_ids: 'list[str] | None') -> 'dict[str, Any] | None'",
+    "update_zone": "(*, zone_id: 'str', updates: 'dict[str, Any]', item_ids: 'list[str] | None', member_ids: 'list[str] | None' = None) -> 'dict[str, Any] | None'",
     "zone_covers_table": "()"
   }
 }

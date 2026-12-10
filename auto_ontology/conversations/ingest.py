@@ -158,7 +158,7 @@ def _forget_turn_vectors(*, database_name: str, turn_ids: list[str]) -> None:
     several conversations is ingested with ``reset=False``.
     """
     try:
-        vdb = get_conversation_vdb(database_name=database_name)
+        vdb = get_conversation_vdb()
         for turn_id in turn_ids:
             vdb.delete_by_id(turn_id)
     except Exception:
@@ -214,7 +214,7 @@ def run_conversation_ingest(
             # write -- resetting up front would delete the stored turns and
             # then spend minutes embedding, so a bad key or a dead endpoint
             # would leave retrieval with nothing instead of the previous run.
-            vdb = get_conversation_vdb(database_name=database_name)
+            vdb = get_conversation_vdb()
             if reset:
                 vdb.delete_by_conversation(
                     database_name, str(conversation.conversation_id)

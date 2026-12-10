@@ -27,7 +27,10 @@ from auto_ontology.connectors.pinot import (
     PinotError,
     _parse_connection_string,
 )
-from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, _redact
+from auto_ontology.connectors.registry import (
+    CONNECTOR_REGISTRY,
+    redact_connection_string,
+)
 
 BROKER = "http://broker.example.com:8099"
 CONTROLLER = "http://broker.example.com:9000"
@@ -276,7 +279,9 @@ def test_ipv6_hosts_keep_their_brackets() -> None:
     "name", ["token", "%74oken", "TOKEN", "%54oken", "to\tken", "tok\r\nen"]
 )
 def test_redact_masks_encoded_token_names(name: str) -> None:
-    redacted = _redact(f"pinot://broker/default?{name}=SECRET&http_scheme=ftp")
+    redacted = redact_connection_string(
+        f"pinot://broker/default?{name}=SECRET&http_scheme=ftp"
+    )
     assert "SECRET" not in redacted
     assert "http_scheme=ftp" in redacted
 
@@ -294,7 +299,9 @@ def test_failed_connector_log_never_holds_the_token(
 
 
 def test_redact_masks_the_token() -> None:
-    redacted = _redact("pinot://broker:8099/default?token=SECRET&http_scheme=https")
+    redacted = redact_connection_string(
+        "pinot://broker:8099/default?token=SECRET&http_scheme=https"
+    )
     assert "SECRET" not in redacted
     assert "http_scheme=https" in redacted
 

@@ -17,7 +17,7 @@ nothing at all cannot pass for one that withholds the right columns.
 from __future__ import annotations
 
 import sqlite3
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -39,6 +39,7 @@ _SINKS = (
     "store_column_distinct_ratios",
     "store_column_date_formats",
     "clear_column_values",
+    "store_empty_column_marks",
     "mark_table_as_junction",
     "upsert_table_term",
     "merge_column_attribute",
@@ -128,9 +129,25 @@ def _compile(
             patch(f"{_MODULE}._resolve_connector", return_value=warehouse)
         )
         stack.enter_context(patch(f"{_MODULE}.pii_tagged_column_ids", pii_lookup))
+        # The sinks are mocks, so there is no transaction to open.
+        stack.enter_context(
+            patch(f"{_MODULE}.write_transaction", side_effect=lambda: nullcontext())
+        )
         for name, mock in {**prompts, **sinks}.items():
             stack.enter_context(patch(f"{_MODULE}.{name}", mock))
-        process_table(TABLE, _ctx(), domain_summary=None, database_name="canary_db")
+        process_table(
+            TABLE,
+            _ctx(),
+            domain_summary=None,
+            database_name="canary_db",
+            probe_distinct_values=True,
+            profile_uniqueness=True,
+            capture_sample_values=True,
+            detect_date_formats=True,
+            probe_key_values=True,
+            mark_junction_tables=True,
+            generate_descriptions=True,
+        )
     return {**prompts, **sinks}
 
 

@@ -164,7 +164,7 @@ def populate_conversation_graph(
     relate: bool = True,
     reset_vectors: bool = False,
     window_chars: int = WINDOW_CHARS,
-    verify: bool = False,
+    check_against_turns: bool | None = None,
     subject_agent: bool = False,
 ) -> GraphResult:
     """Extract, relate, store and embed one transcript's graph.
@@ -185,7 +185,12 @@ def populate_conversation_graph(
     user-assistant turn. The default packs several turns together, which on a
     BEAM transcript came out as one to four of them -- the turns are long.
 
-    *verify* reads the extracted graph back against the turns it came from, and
+    *check_against_turns* defaults to the ``conversation_verify_enabled`` feature flag, and
+    an explicit ``True`` or ``False`` overrides it. That way an instance can
+    turn the check on without a code change, while a caller measuring a graph
+    pins what it wants and is unaffected by a row someone else toggled.
+
+    It reads the extracted graph back against the turns it came from, and
     **changes the graph that is written**. Edges whose own turns contradict
     them are dropped, and merely uncited ones are reported and kept: a wrong
     edge asserts something the transcript does not say, while an uncited one is
@@ -206,6 +211,18 @@ def populate_conversation_graph(
     not need them.
     """
     started = time.monotonic()
+    if check_against_turns is None:
+        from auto_ontology.infra.feature_flags import (
+            CONVERSATION_VERIFY_ENABLED_KEY,
+            is_flag_enabled,
+        )
+
+        check_against_turns = is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY)
+        logger.info(
+            "Verification is %s by configuration.",
+            "on" if check_against_turns else "off",
+        )
+
     turns = fetch_turns(database_name, spans=[(conversation_id, 0, 10**9)])
     if not turns:
         raise ValueError(
@@ -226,10 +243,12 @@ def populate_conversation_graph(
     graph = extract_graph(windows)
     ledger.note("extract", graph, found=f"{len(windows)} window(s)")
 
-    if verify:
-        _verify_extraction(graph, texts, ledger)
-    _settle_names(graph, ledger, review=verify)
-    _choose_subjects(graph, turns, ledger, agentic=subject_agent, check=verify)
+    if check_against_turns:
+        _verify_extraction(graph, texts, _turn_anchors(windows), ledger)
+    _settle_names(graph, ledger, review=check_against_turns)
+    _choose_subjects(
+        graph, turns, ledger, agentic=subject_agent, check=check_against_turns
+    )
     merged_keys = _reconcile_draft_keys(graph)
     ledger.note(
         "reconcile keys",
@@ -245,7 +264,7 @@ def populate_conversation_graph(
     statements = [row for row in stored if row["kinds"] != ["object"]]
     _attach_subjects(stored, statements)
     derived, semantic = _write_semantic_edges(
-        statements, stored, texts, ledger, check=verify, relate=relate
+        statements, stored, texts, ledger, check=check_against_turns, relate=relate
     )
 
     vectors = _embed(
@@ -294,7 +313,10 @@ def populate_conversation_graph(
 
 
 def _verify_extraction(
-    graph: GraphDraft, texts: dict[int, str], ledger: _Ledger
+    graph: GraphDraft,
+    texts: dict[int, str],
+    anchors: dict[int, str | None],
+    ledger: _Ledger,
 ) -> None:
     """Read the extracted edges and citations back against their turns."""
     # Before consolidation renames anything: the edge is judged in the
@@ -340,7 +362,7 @@ def _verify_extraction(
     citations = verify_node_citations(graph.nodes, texts)
     # Built before the citations are detached, while the claims still name
     # the turns that contradict them -- that pairing is the whole input.
-    graph.nodes.extend(build_denials(citations, texts, graph.nodes))
+    graph.nodes.extend(build_denials(citations, texts, graph.nodes, anchors))
     detached = detach_bad_citations(citations)
     ledger.note(
         "verify nodes",
@@ -446,6 +468,10 @@ def _write_graph(
                 "type": node.type,
                 "kinds": node.kinds,
                 "description": node.description,
+                "description_sources": [
+                    {"text": source.text, "turn_indexes": list(source.turn_indexes)}
+                    for source in node.description_sources
+                ],
                 "attribute_key": node.key,
                 "value": node.value,
                 "turn_indexes": sorted(node.turn_indexes),
@@ -573,6 +599,14 @@ def _turn_texts(windows: list[Window]) -> dict[int, str]:
     return texts
 
 
+def _turn_anchors(windows: list[Window]) -> dict[int, str | None]:
+    """Turn index to its ``time_anchor``, from the same windows as the texts."""
+    anchors: dict[int, str | None] = {}
+    for window in windows:
+        anchors.update(zip(window.turn_indexes, window.anchors))
+    return anchors
+
+
 def _attach_subjects(
     stored: list[dict[str, Any]], statements: list[dict[str, Any]]
 ) -> None:
@@ -652,7 +686,7 @@ def _forget_vectors(
         if not stale:
             continue
         try:
-            vdb = factory(database_name=database_name)
+            vdb = factory()
             for vector_id in stale:
                 vdb.delete_by_id(vector_id)
         except Exception:
@@ -1040,7 +1074,7 @@ def _embed(
                 conversation_id,
             )
             return 0
-        vdb = get_conversation_semantic_vdb(database_name=database_name)
+        vdb = get_conversation_semantic_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         return int(vdb.run(records, upsert=True))
@@ -1117,7 +1151,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
                 conversation_id,
             )
             return 0
-        vdb = get_one_hop_path_vdb(database_name=database_name)
+        vdb = get_one_hop_path_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         # Under each path's own id, so re-embedding after re-adjudication
