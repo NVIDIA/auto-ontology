@@ -644,7 +644,19 @@ def run_episode(
     ``ask_user`` tool beside its own, except on the turns for the answer alone
     (the last one, and those after the queries run out); each call of it
     counts against the budget like any other.
+
+    The *evidence* argument is the episode's evidence: the prompt shows
+    it to the model, and the submit-time conflict check reads it from
+    the context, not from this argument. So resolve the effective
+    evidence here and use it for both: the argument wins when given,
+    and the context's evidence stands when the caller omits it —
+    otherwise a caller that passes evidence only as an argument gets
+    its prompt shown but its conflicts never read.
     """
+    if evidence is None:
+        evidence = ctx.evidence
+    else:
+        ctx.evidence = evidence
     # A predict episode ends with a prediction; a no-calculation episode
     # cannot write a query at all. Neither wants the dialect rules, the
     # exemplars or the value anchors, all of which only shape SQL.

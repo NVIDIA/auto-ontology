@@ -220,11 +220,22 @@ class ReactSQLAgent(BaseAgent):
             # non-reasoning call fails, ``invoke_with_structured_output`` retries
             # once on the reasoning model before synthesis gives up to the
             # rows-only answer.
+            # A stub draft is no answer at all here either: synthesis can
+            # keep the draft verbatim when the result exceeds its preview,
+            # so normalise it to an empty draft before calling — its
+            # empty-draft fallback then provides the result prose, as the
+            # synthesis-off path already does below.
+            draft = (
+                submission.response
+                if submission.response
+                and not is_placeholder_string(submission.response)
+                else ""
+            )
             answer = synthesize_answer(
                 state["llm"],
                 question=get_standalone_question(state),
                 sql=submission.sql,
-                draft=submission.response,
+                draft=draft,
                 assumptions=submission.assumptions,
                 result=submission.db_response.result,
                 sliced=bool(getattr(submission.db_response, "sliced", False)),

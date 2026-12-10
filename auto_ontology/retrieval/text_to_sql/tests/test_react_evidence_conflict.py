@@ -699,7 +699,10 @@ def test_a_stub_draft_falls_back_to_answer_prose_before_the_mixed_note(
     # With synthesis off, a mixed-query submission that supplies only
     # "..." must not reach the user as an ellipsis with a caveat: the
     # stub falls back to the result prose, and the mixed note is
-    # appended to that as usual.
+    # appended to that as usual. The flag is pinned off here so an
+    # exported TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true does not flip
+    # this test into the synthesis path it is not testing.
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "false")
     extracted[0] = [_denominator_conflict()]
     model = ScriptedModel(
         [
@@ -716,6 +719,68 @@ def test_a_stub_draft_falls_back_to_answer_prose_before_the_mixed_note(
     assert generation.response.startswith("Here is the result of the query.")
     assert "Check which basis this answer uses" in generation.response
     assert "This answer follows the evidence" not in generation.response
+
+
+def test_a_stub_draft_falls_back_to_answer_prose_with_synthesis_on(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # The same stub draft, but synthesis is on and the result exceeds
+    # its preview: the draft is normalised before synthesis, so the
+    # answer is the rows-only fallback prose, not an ellipsis with a
+    # caveat, and the mixed note is still appended to it. The query
+    # returns 5000 rows through a recursive CTE — no join, so no
+    # fan-out refusal stands between the submits — and mixes a count
+    # ratio with a sum ratio, so the first submit is held back and the
+    # second is accepted with the note.
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+    extracted[0] = [_denominator_conflict()]
+    sql = (
+        "WITH RECURSIVE n(x) AS "
+        "(SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5000) "
+        "SELECT 100.0 * x / (SELECT COUNT(*) FROM budget) AS share, "
+        "x / (SELECT SUM(amount) FROM budget) AS whole, x FROM n"
+    )
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "0", query="budget")),
+            _reply(call("submit", "1", sql=sql, response="...")),
+            _reply(call("submit", "2", sql=sql, response="...")),
+        ]
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert result["decision"] == "valid_sql"
+    generation = result["path_state"]["sql_generation_result"]
+    assert generation.response.startswith("Only part of the result is available.")
+    assert "Check which basis this answer uses" in generation.response
+    assert "This answer follows the evidence" not in generation.response
+
+
+def test_evidence_passed_as_an_argument_reaches_the_conflict_check(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # A caller that passes evidence only as run_episode's argument —
+    # the context's evidence left unset — still gets its conflicts
+    # read: the argument is the episode's evidence, so it is stored on
+    # the context at entry and the submit-time check sees it. The first
+    # submit of the count-based query is held back, and the resubmitted
+    # question-based query is accepted.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, "")
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=SQL_EVIDENCE_DEN, response="x")),
+            _reply(call("submit", "2", sql=SQL_QUESTION_DEN, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, QUESTION_DEN, evidence=EVIDENCE_DEN)
+
+    assert "EVIDENCE\n" + EVIDENCE_DEN in model.seen[0][1].content
+    assert ctx.evidence == EVIDENCE_DEN
+    assert result.reason == "submitted"
+    assert result.submission.sql == SQL_QUESTION_DEN
 
 
 def test_a_cte_denominator_is_held_back_once(
@@ -1714,6 +1779,21 @@ def test_a_derived_tables_definition_scope_is_used_in_cte_discovery() -> None:
     assert evidence_conflict._ratio_bases(statement) == ["count"]
 
 
+def test_a_bare_derived_table_ratio_uses_its_definition_scope() -> None:
+    # The ratio is written in the bare derived table itself, not inside
+    # a CTE it reads: SQLite still binds t.n to the outer count, so the
+    # collector must use the same definition scope as CTE discovery —
+    # the enclosing scope plus the select's CTEs — not the reading
+    # scope, where the sibling sums AS t rebinds t to the sum.
+    statement = sqlglot.parse_one(
+        "WITH sums AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT (SELECT share FROM sums AS t, (SELECT 5.0 / t.n AS share)) "
+        "FROM (SELECT COUNT(*) AS n FROM budget) AS t",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
 def test_a_scalar_projection_ratio_is_the_statements() -> None:
     # The share is computed by a scalar subquery in the projection
     # list and the whole by the outer projection: both ratios are the
@@ -2086,6 +2166,39 @@ def test_a_quoted_slash_does_not_override_a_divide_call() -> None:
     assert not evidence_conflict._phrase_states_basis(phrase, "sum")
     assert evidence_conflict._phrase_states_basis(
         "sum(amount) / count(case when name = 'a/b' then 1 end)", "count"
+    )
+
+
+def test_an_aggregate_name_inside_quotes_states_nothing() -> None:
+    # A 'sum(' inside a quoted value is data, not a call: the fallback
+    # isolates the COUNT argument and reads it alone, so the denominator
+    # states the count and a count conflict grounds on it.
+    phrase = "divide(x, count(case when name = 'sum(' then 1 end)) * 100"
+    assert evidence_conflict._text_denominator_fallback(phrase) == (
+        " count(case when name = 'sum(' then 1 end)"
+    )
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+
+
+def test_a_sum_of_one_states_a_count_in_the_fallback() -> None:
+    # SUM(1) counts rows, it does not total a quantity: the fallback
+    # reads each SUM call by the parsed count-idiom rules on its
+    # argument, so the denominator states a count and a sum label does
+    # not ground on it. A plain SUM(amount) still states a sum, and a
+    # CASE over 0s and 1s still states a count.
+    phrase = "divide(sum(amount), sum(1)) * 100"
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), sum(amount)) * 100", "sum"
+    )
+    assert not evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), sum(amount)) * 100", "count"
+    )
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), sum(case when category = 'Parking' then 1 else 0 end)) * 100",
+        "count",
     )
 
 

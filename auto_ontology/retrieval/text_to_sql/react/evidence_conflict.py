@@ -456,9 +456,11 @@ def _phrase_states_basis(phrase: str, basis: Basis) -> bool:
     for count — not through a column's name; a denominator that mixes
     both aggregates states neither, as the submitted-SQL classifier
     treats it as unknown. One that does not parse
-    falls back to the denominator's text: its aggregate calls are read
-    by aggregate name, as the parsed one's are — a fallback mixing SUM
-    and COUNT states neither — and a text with no aggregate call is
+    falls back to the denominator's text: each SUM call there is read
+    by the parsed count-idiom rules on its argument — ``SUM(1)`` states
+    a count, as the parsed one does — and a name inside a quoted value
+    states nothing; a fallback mixing SUM and COUNT states
+    neither, and a text with no aggregate call is
     read on whole words, where naming both bases states neither all
     the same. When the fallback isolates no denominator, its calls are
     not read: the whole phrase is read on whole words, as prose, since
@@ -492,20 +494,75 @@ def _phrase_states_basis(phrase: str, basis: Basis) -> bool:
 
 
 def _fallback_aggregate_bases(phrase: str) -> set[str]:
-    """The bases the aggregate calls in *phrase* state, by name alone.
+    """The bases the aggregate calls in *phrase* state.
 
-    A SUM call states sum, a COUNT call states count. A SUM of 1s and
-    0s is a count idiom the text cannot tell from a total, so the text
-    reading is approximate where the parsed one is exact. Empty when
-    the text names no aggregate call at all — then the denominator is
-    prose, and marker words decide instead.
+    A COUNT call states count. A SUM call states the basis the parsed
+    count-idiom rules give its argument — a SUM of 1s and 0s, a bare
+    comparison, or a literal number is a count, not a total — so
+    ``SUM(1)`` does not validate a sum label by name alone. An argument
+    the parse cannot read still states sum by name, as before. A name
+    inside a quoted value states nothing: ``'sum('`` in a literal is
+    data, not a call. Empty when the text names no aggregate call at
+    all — then the denominator is prose, and marker words decide
+    instead.
     """
     bases: set[str] = set()
-    if re.search(r"\bsum\s*\(", phrase):
-        bases.add("sum")
-    if re.search(r"\bcount\s*\(", phrase):
-        bases.add("count")
+    blanked = _blank_quoted(phrase)
+    for match in re.finditer(r"\b(sum|count)\s*\(", blanked):
+        if match.group(1).lower() == "count":
+            bases.add("count")
+            continue
+        paren = match.end() - 1
+        end = _after_call(phrase, paren)
+        argument = phrase[paren + 1 : end - 1] if end > 0 else ""
+        bases.add("count" if _sum_argument_is_count_idiom(argument) else "sum")
     return bases
+
+
+def _sum_argument_is_count_idiom(argument: str) -> bool:
+    """Whether a SUM's argument, as text, is a count idiom by the parsed rules.
+
+    The argument is read as an expression on its own, so the same
+    idioms the parsed denominator recognises — a literal number, a CASE
+    or IIF over 0s and 1s, a bare comparison — state a count here too.
+    An argument that does not parse is not an idiom: it states sum by
+    name, as the fallback did before.
+    """
+    if not argument.strip():
+        return False
+    try:
+        node = sqlglot.parse_one(argument)
+    except Exception:
+        return False
+    if node is None:
+        return False
+    return _is_count_idiom(exp.Sum(this=node))
+
+
+def _blank_quoted(text: str) -> str:
+    """*text* with its quoted sections replaced by spaces, length kept.
+
+    A name inside quotes is data, not code: ``'sum('`` names no call,
+    and a ``/`` inside quotes divides nothing. The quote rules are the
+    same ones the denominator split uses — a quote after a word
+    character is an apostrophe, a doubled quote inside one is escaped,
+    and a quote that never closes is a literal, not a delimiter.
+    """
+    chars = list(text)
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in ("'", '"', "`") and _opens_quoted(text, index):
+            end = _after_quoted(text, index)
+            if end < 0:
+                index += 1
+                continue
+            for pos in range(index, end):
+                chars[pos] = " "
+            index = end
+            continue
+        index += 1
+    return "".join(chars)
 
 
 def _denominator_aggregate_bases(node: exp.Expression) -> set[str]:
@@ -877,11 +934,20 @@ def _collect_ratios(
     ctes: dict[str, _NamedSource],
     out: list[str | None],
     seen: set[int],
+    enclosing: tuple[dict[str, _NamedSource], dict[str, _NamedSource]] | None = None,
 ) -> None:
+    # *enclosing* is the scope the nearest enclosing select was read
+    # in — the scope a bare derived table in that select's FROM was
+    # defined in. A Select or SetOperation branch sets it for its
+    # children from the scope it received; any other node passes on
+    # what it received, and a Select reached below overwrites it with
+    # its own.
+    child_enclosing = enclosing
     if isinstance(node, exp.Select):
         parent_env = env
         parent_ctes = ctes
         env, ctes = _scope_env(node, parent_env, parent_ctes)
+        child_enclosing = (parent_env, parent_ctes)
         for binding in _reachable_cte_bindings(node, parent_env, parent_ctes).values():
             if id(binding.select) not in seen:
                 seen.add(id(binding.select))
@@ -891,6 +957,7 @@ def _collect_ratios(
                     _definition_ctes(binding, ctes),
                     out,
                     seen,
+                    child_enclosing,
                 )
         # A scalar subquery in the projection list computes (part of)
         # the answer, so its ratios are this statement's: the walk
@@ -900,7 +967,7 @@ def _collect_ratios(
         # for reachability — it only filters, so it states no ratio.
         for projection in node.expressions:
             for body in _projection_subqueries(projection):
-                _collect_ratios(body, env, ctes, out, seen)
+                _collect_ratios(body, env, ctes, out, seen, child_enclosing)
     elif isinstance(node, exp.SetOperation):
         # Each side of a set operation is a scope of its own, but both
         # are this submission's ratios. (UNION, EXCEPT and INTERSECT are
@@ -912,6 +979,7 @@ def _collect_ratios(
         parent_env = env
         parent_ctes = ctes
         env, ctes = _scope_env(node, parent_env, parent_ctes)
+        child_enclosing = (parent_env, parent_ctes)
         for binding in _reachable_cte_bindings(node, parent_env, parent_ctes).values():
             if id(binding.select) not in seen:
                 seen.add(id(binding.select))
@@ -921,10 +989,11 @@ def _collect_ratios(
                     _definition_ctes(binding, ctes),
                     out,
                     seen,
+                    child_enclosing,
                 )
         for side in (node.this, node.args.get("expression")):
             if side is not None:
-                _collect_ratios(side, env, ctes, out, seen)
+                _collect_ratios(side, env, ctes, out, seen, child_enclosing)
         return
     if isinstance(node, _DIVISIONS):
         _record(out, _basis_of_expression(node.args.get("expression"), env, ctes))
@@ -932,7 +1001,7 @@ def _collect_ratios(
         # The denominator is not: classifying it is the line above, and
         # what sits inside it (a subquery's HAVING, say) is not its basis.
         if node.this is not None:
-            _collect_ratios(node.this, env, ctes, out, seen)
+            _collect_ratios(node.this, env, ctes, out, seen, child_enclosing)
         return
     if isinstance(node, exp.Pow) and _literal_number(node.args.get("expression")) == -1:
         # A multiplication by POWER(x, -1) divides by x.
@@ -975,51 +1044,41 @@ def _collect_ratios(
                         _definition_ctes(binding, ctes),
                         out,
                         seen,
+                        child_enclosing,
                     )
                 else:
                     # No alias, so no binding carries the definition
-                    # scope: the body's scope is the enclosing scope
-                    # with this select's sibling derived tables
-                    # removed — without an alias it still cannot see
-                    # them. (SQLite accepts an unaliased derived
-                    # table; the other FROM items are its siblings
-                    # all the same.) The parent select holds the
-                    # siblings; enclosing scopes' aliases stay unless
-                    # a sibling's alias overwrote them, since a
-                    # correlated read of those is legal. Note this
-                    # is not quite the snapshot the aliased path
-                    # uses: sibling table aliases still take effect
-                    # here — a sibling ``FROM a AS t`` still binds
-                    # ``t`` to the CTE, and a sibling physical table
-                    # still pops an inherited name — because those
-                    # effects are already baked into the scope. That
-                    # only matters when the body qualifies a column
-                    # with a name a sibling also binds: invalid SQL
-                    # if it means the sibling, and legal if it means
-                    # an enclosing alias (a correlated read). In the
-                    # legal case a popped or removed name is a
-                    # conservative miss, and a sibling ``X AS t``
-                    # that rebinds ``t`` to a CTE can misread it —
-                    # rare enough to leave. The aliased path is the
-                    # exact one.
+                    # scope: rebuild it, as CTE discovery does — the
+                    # enclosing scope plus this select's CTEs, never a
+                    # sibling derived table or table alias. (SQLite
+                    # accepts an unaliased derived table; the other
+                    # FROM items are its siblings all the same.) Only
+                    # removing sibling derived tables would still read
+                    # through a sibling table alias that rebound the
+                    # name in the reading scope — ``FROM sums AS t``
+                    # would keep binding ``t`` to the sum — so the
+                    # enclosing scope is threaded in, not reconstructed
+                    # from the reading one.
                     parent = node.parent
-                    siblings = (
-                        {
-                            id(source.this)
-                            for source in _from_sources(parent)
-                            if isinstance(source, exp.Subquery)
-                        }
-                        if isinstance(parent, exp.Select)
-                        else set()
+                    parent_env, _ = (
+                        child_enclosing if child_enclosing is not None else ({}, {})
                     )
-                    scoped = {
-                        name: other
-                        for name, other in env.items()
-                        if id(other.select) not in siblings
-                    }
-                    _collect_ratios(child.this, scoped, ctes, out, seen)
+                    if isinstance(parent, exp.Select):
+                        definition_env, definition_ctes = _unaliased_derived_scope(
+                            parent, parent_env, ctes
+                        )
+                    else:
+                        definition_env, definition_ctes = parent_env, ctes
+                    _collect_ratios(
+                        child.this,
+                        definition_env,
+                        definition_ctes,
+                        out,
+                        seen,
+                        child_enclosing,
+                    )
             continue
-        _collect_ratios(child, env, ctes, out, seen)
+        _collect_ratios(child, env, ctes, out, seen, child_enclosing)
 
 
 def _unaliased_derived_scope(
