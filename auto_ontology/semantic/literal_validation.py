@@ -33,10 +33,13 @@ are missed, and a literal that names another column's value ("when DOCType
 is 'COE', …") is probed against the column the description belongs to. A
 false span costs a warning, never a failure.
 
-Stored profile evidence (``sample_values`` / ``distinct_values``) settles a
-literal first; what it does not hold is probed live, batched into one
+Every literal is probed live where probing is possible, batched into one
 parameterized membership query per physical column, so a value that occurs
-only past the profiled row prefix is still found. Stored values are
+only past the profiled row prefix is still found and a value only the
+stored profile holds — stale, or written by a model import — reports not
+observed. Stored profile evidence (``sample_values`` / ``distinct_values``)
+settles a literal only where probing is impossible by a fixed limit: no
+connector, a non-text column, or a dialect with no known parameter style. Stored values are
 compared exactly — a stored ``'COE  '`` does not settle the literal
 ``'COE'``, because on most warehouses the filter would not match it
 either (on a variable-width column under a PAD SPACE collation, e.g.
@@ -60,9 +63,9 @@ breaker, a dialect whose parameter style is not known, a failed or skipped
 query, an exhausted budget, a stopped pass — is ``unchecked``, never
 silently treated as absent.
 
-Stored profile evidence is taken at face value: the profile fields carry no
-provenance, so values a model import wrote there settle a literal the same
-way profiled ones do.
+The profile fields carry no provenance or age, which is why stored
+evidence is the fallback rather than the settler: where a live probe can
+run, it decides.
 """
 
 from __future__ import annotations
@@ -96,8 +99,9 @@ UNCHECKED = "unchecked"
 
 #: Membership probes per validation run. A probe is one batched query
 #: against the warehouse, and a compilation can carry hundreds of described
-#: columns; past the budget the remaining literals are reported unchecked
-#: rather than left unreported.
+#: columns; every probed column costs at least one probe, so the budget
+#: bounds coverage as well as cost — past it the remaining literals are
+#: reported unchecked rather than left unreported.
 MAX_PROBE_QUERIES = 50
 #: Literals per membership query; a column claiming more is probed in
 #: chunks of this size, each chunk counting against the budget.
@@ -108,7 +112,7 @@ MAX_LITERALS_PER_PROBE = 100
 #: could stretch a pass to the query budget times that timeout. Past the
 #: total budget the remaining literals are reported unchecked.
 MAX_VALIDATION_SECONDS = 600.0
-#: Not-observed literals named in the warning log; the rest are counted.
+#: Columns named in a findings log line; the rest are counted.
 _FINDINGS_LOG_LIMIT = 20
 
 # Parameter placeholder per connector dialect, for the drivers whose style
@@ -249,13 +253,14 @@ def _execute_probe(
     probe cannot stretch the pass past MAX_VALIDATION_SECONDS on a
     connector that advertises a statement timeout.
     """
+    kwargs: dict[str, Any] = {}
+    if getattr(connector, "supports_read_only", False) is True:
+        # A probe can evaluate a view; read-only mode keeps a function it
+        # calls from writing, which no parse-level check can see.
+        kwargs["read_only"] = True
     if getattr(connector, "supports_statement_timeout", False) is True:
-        return connector.execute(
-            sql,
-            parameters,
-            timeout_s=min(_PROFILING_QUERY_TIMEOUT_SECONDS, remaining_s),
-        )
-    return connector.execute(sql, parameters)
+        kwargs["timeout_s"] = min(_PROFILING_QUERY_TIMEOUT_SECONDS, remaining_s)
+    return connector.execute(sql, parameters, **kwargs)
 
 
 def _probe_column(
@@ -276,6 +281,10 @@ def _probe_column(
     quoted = quoted_identifier(row["column_name"], dialect)
     qualified = connector.qualify(row.get("schema_name"), row["table_name"])
     placeholders = ", ".join([placeholder] * len(literals))
+    # DISTINCT bounds the result to the matched spellings; under a
+    # case-insensitive collation (MySQL's default) it can merge two
+    # spellings into one returned row, so a literal whose exact spelling
+    # loses that merge reports not observed — a warning, never a failure.
     sql = (
         f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IN ({placeholders})"
     )
@@ -405,57 +414,57 @@ def validate_description_literals(
             # match the same rows as one on 'COE'. The finding still
             # reports the literal as written.
             padded = _pad_insensitive_char(column_row.get("data_type"), dialect)
-            unresolved = [
-                literal
-                for literal in union
-                if (literal.rstrip(_PADDING) if padded else literal) not in evidence
-            ]
-            probed: set[str] | None = set()
-            if unresolved:
-                if (
-                    connector is None
-                    or probes_left <= 0
-                    # Only text columns are probed: on any other type the
-                    # value the driver returns does not render the way the
-                    # literal reads, so a probe could only manufacture a
-                    # false "not observed".
-                    or not is_string_type(column_row.get("data_type"))
-                    or _sampling_breaker.is_open(connector)
-                ):
-                    probed = None
-                else:
-                    probed = set()
-                    for start in range(0, len(unresolved), MAX_LITERALS_PER_PROBE):
-                        if (
-                            probes_left <= 0
-                            or stopped()
-                            or _sampling_breaker.is_open(connector)
-                        ):
-                            probed = None
-                            break
-                        chunk = unresolved[start : start + MAX_LITERALS_PER_PROBE]
-                        probes_left -= 1
-                        found = _probe_column(
-                            connector,
-                            column_row,
-                            chunk,
-                            MAX_VALIDATION_SECONDS - (time.monotonic() - started),
-                        )
-                        if found is None:
-                            probed = None
-                            break
-                        probed.update(found)
+            # Stored evidence carries no provenance or age, so it does not
+            # settle a literal on its own when a live probe can run: every
+            # literal is probed, and a value only the stored profile holds
+            # reports not observed. Evidence settles a literal only where
+            # probing is impossible by a fixed limit — no connector, a
+            # non-text column (whose returned values do not render the way
+            # the literal reads), or a dialect with no known parameter
+            # style. A probe skipped for budget, breaker, cancellation or
+            # failure leaves the literal unchecked rather than trusting
+            # the stored profile.
+            fixed_limit = (
+                connector is None
+                or not is_string_type(column_row.get("data_type"))
+                or str(dialect or "") not in _PARAMETER_STYLES
+            )
+            probed: set[str] | None = None
+            if (
+                not fixed_limit
+                and probes_left > 0
+                and not _sampling_breaker.is_open(connector)
+            ):
+                probed = set()
+                for start in range(0, len(union), MAX_LITERALS_PER_PROBE):
+                    if (
+                        probes_left <= 0
+                        or stopped()
+                        or _sampling_breaker.is_open(connector)
+                    ):
+                        probed = None
+                        break
+                    chunk = union[start : start + MAX_LITERALS_PER_PROBE]
+                    probes_left -= 1
+                    found = _probe_column(
+                        connector,
+                        column_row,
+                        chunk,
+                        MAX_VALIDATION_SECONDS - (time.monotonic() - started),
+                    )
+                    if found is None:
+                        probed = None
+                        break
+                    probed.update(found)
             for row, literals in group:
                 for literal in literals:
                     compared = literal.rstrip(_PADDING) if padded else literal
-                    if compared in evidence or (
-                        probed is not None and compared in probed
-                    ):
+                    if probed is not None:
+                        status = OBSERVED if compared in probed else NOT_OBSERVED
+                    elif fixed_limit and compared in evidence:
                         status = OBSERVED
-                    elif probed is None:
-                        status = UNCHECKED
                     else:
-                        status = NOT_OBSERVED
+                        status = UNCHECKED
                     report.findings.append(
                         LiteralFinding(
                             table_name=str(row.get("table_name") or ""),
@@ -492,22 +501,26 @@ def _log_report(database_name: str, report: LiteralValidationReport) -> None:
         named = [finding for finding in report.findings if finding.status == status]
         if not named:
             continue
-        displayed = [
-            f"{finding.table_name}.{finding.column_name}"
-            + (
-                f" (attribute {finding.attribute_name!r})"
-                if finding.attribute_name
-                else ""
+        # Columns are named, literal values are not: the log is a
+        # diagnostic route, and description text does not belong in it.
+        identities = list(
+            dict.fromkeys(
+                f"{finding.table_name}.{finding.column_name}"
+                + (
+                    f" (attribute {finding.attribute_name!r})"
+                    if finding.attribute_name
+                    else ""
+                )
+                for finding in named
             )
-            + f" {finding.literal!r}"
-            for finding in named[:_FINDINGS_LOG_LIMIT]
-        ]
-        remaining = len(named) - len(displayed)
+        )
+        displayed = identities[:_FINDINGS_LOG_LIMIT]
+        remaining = len(identities) - len(displayed)
         logger.log(
             level,
             "%d description literal(s) %s: %s%s",
             len(named),
             wording,
             ", ".join(displayed),
-            f" and {remaining} more" if remaining else "",
+            f" and {remaining} more column(s)" if remaining else "",
         )

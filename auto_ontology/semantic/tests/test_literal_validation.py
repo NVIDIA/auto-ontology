@@ -163,11 +163,13 @@ def test_coe_prose_spelling_is_flagged_not_observed(
         )
     assert _statuses(report) == {COE_PROSE: NOT_OBSERVED}
     assert any(
-        COE_PROSE in record.getMessage() and "not observed" in record.getMessage()
+        "schools.DOCType" in record.getMessage()
+        and "not observed" in record.getMessage()
+        and COE_PROSE not in record.getMessage()
         for record in caplog.records
     )
-    # The stored spelling, presented instead, is accepted from the same
-    # distinct-value evidence, without a probe.
+    # The stored spelling, presented instead, is observed — settled by the
+    # live probe, not by the distinct-value evidence alone.
     stored_column = _column(
         f"Type of district; '{COE_STORED}' is one value.",
         distinct_values=f'["{COE_STORED}"]',
@@ -177,7 +179,7 @@ def test_coe_prose_spelling_is_flagged_not_observed(
         "bird_mini_dev", connector=warehouse, columns=[stored_column]
     )
     assert _statuses(report) == {COE_STORED: OBSERVED}
-    assert len(warehouse.statements) == statements_before
+    assert len(warehouse.statements) == statements_before + 1
 
 
 def test_padded_literal_is_not_settled_by_the_unpadded_value() -> None:
@@ -197,8 +199,8 @@ def test_padded_literal_is_not_settled_by_the_unpadded_value() -> None:
 
 
 def test_padded_literal_is_settled_by_the_padded_value() -> None:
-    """The reverse: the description quotes ``' Active '`` and the evidence
-    holds exactly that — observed from the evidence, without a probe."""
+    """The reverse: the description quotes ``' Active '`` and the column
+    holds exactly that — observed, settled by the live probe."""
     warehouse = _SqliteWarehouse([" Active "])
     column = _column(
         "Status is ' Active '.",
@@ -208,16 +210,34 @@ def test_padded_literal_is_settled_by_the_padded_value() -> None:
         "bird_mini_dev", connector=warehouse, columns=[column]
     )
     assert _statuses(report) == {" Active ": OBSERVED}
-    assert warehouse.statements == []
+    assert len(warehouse.statements) == 1
 
 
 # ---------------------------------------------------------------------------
-# Evidence first, then the live probe
+# Stored evidence does not settle; the live probe decides
 # ---------------------------------------------------------------------------
 
 
-def test_literal_in_profile_evidence_is_observed_without_a_probe() -> None:
+def test_literal_only_in_stored_evidence_is_probed_live() -> None:
+    """Stored evidence carries no provenance or age: a value only the
+    profile holds — stale, or written by an import — still issues a live
+    probe, and reports not observed when the column no longer holds it."""
     warehouse = _SqliteWarehouse([])
+    column = _column(
+        "Status of the record, e.g. 'Banned'.",
+        distinct_values='["Banned", "Active"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Banned": NOT_OBSERVED}
+    assert len(warehouse.statements) == 1
+
+
+def test_evidence_settles_only_where_probing_is_impossible() -> None:
+    """An unknown parameter style is a fixed limit: there the stored
+    evidence still settles, and no probe is issued."""
+    warehouse = _UnknownDialectWarehouse([])
     column = _column(
         "Status of the record, e.g. 'Banned'.",
         distinct_values='["Banned", "Active"]',
@@ -503,9 +523,10 @@ class _PostgresDialectWarehouse(_SqliteWarehouse):
     dialect = "postgres"
 
 
-def test_padded_stored_value_settles_a_literal_on_a_postgres_char_column() -> None:
-    """On Postgres the padding is the type's own and comparisons ignore
-    it — the stored 'COE  ' settles 'COE' without a probe."""
+def test_padded_stored_value_reports_unchecked_when_the_probe_fails() -> None:
+    """Stored 'COE  ' alone no longer settles 'COE': the probe runs, and
+    on this double it cannot execute %s placeholders, so the literal is
+    unchecked rather than observed from the profile."""
     warehouse = _PostgresDialectWarehouse([])
     column = _column(
         "District kind, e.g. 'COE'.",
@@ -515,8 +536,8 @@ def test_padded_stored_value_settles_a_literal_on_a_postgres_char_column() -> No
     report = validate_description_literals(
         "bird_mini_dev", connector=warehouse, columns=[column]
     )
-    assert _statuses(report) == {"COE": OBSERVED}
-    assert warehouse.statements == []
+    assert _statuses(report) == {"COE": UNCHECKED}
+    assert len(warehouse.statements) == 1
 
 
 class _PaddedProbeWarehouse:
@@ -557,9 +578,10 @@ def test_padded_probe_value_settles_a_literal_on_a_postgres_char_column() -> Non
 
 def test_trailing_space_literal_settles_on_a_postgres_char_column() -> None:
     """A literal carrying its own trailing space ('COE ') is the same
-    claim as 'COE' on a pad-insensitive CHAR column: the stored 'COE  '
-    settles it, and the finding still reports the literal as written."""
-    warehouse = _PostgresDialectWarehouse([])
+    claim as 'COE' on a pad-insensitive CHAR column: the probe's padded
+    returned value settles it, and the finding still reports the literal
+    as written."""
+    warehouse = _PaddedProbeWarehouse()
     column = _column(
         "District kind, e.g. 'COE '.",
         distinct_values='["COE  "]',
@@ -569,7 +591,7 @@ def test_trailing_space_literal_settles_on_a_postgres_char_column() -> None:
         "bird_mini_dev", connector=warehouse, columns=[column]
     )
     assert _statuses(report) == {"COE ": OBSERVED}
-    assert warehouse.statements == []
+    assert warehouse.parameters == [["COE "]]
 
 
 def test_trailing_space_literal_is_found_by_the_probe_on_a_postgres_char_column() -> (
@@ -617,7 +639,7 @@ def test_pii_tag_lookup_failure_skips_the_table_only(
     real_lookup = validate_description_literals.__globals__["pii_column_names"]
 
     def _flaky(columns: list[dict[str, Any]]) -> set[str]:
-        if any(col["name"] == "DOCType" for col in columns):
+        if any(col["id"].startswith("c-schools-") for col in columns):
             raise RuntimeError("tag store unreachable")
         return real_lookup(columns)
 
@@ -628,10 +650,12 @@ def test_pii_tag_lookup_failure_skips_the_table_only(
     skipped = _column(f"Type of district; '{COE_PROSE}' is one value.")
     checked = _column(
         "Status, e.g. 'Active'.",
-        name="status",
-        table="other",
         distinct_values='["Active"]',
     )
+    # A second catalog table over the same physical table, so its tag read
+    # succeeds and its literal is settled by the live probe.
+    checked["table_id"] = "t-other"
+    checked["column_id"] = "c-other-DOCType"
     report = validate_description_literals(
         "bird_mini_dev", connector=warehouse, columns=[skipped, checked]
     )
@@ -778,8 +802,8 @@ def test_unchecked_literals_are_named_in_the_log(
     assert any(
         record.levelno == logging.INFO
         and "schools.DOCType" in record.getMessage()
-        and "'Active'" in record.getMessage()
         and "could not be checked" in record.getMessage()
+        and "Active" not in record.getMessage()
         for record in caplog.records
     )
 
@@ -807,3 +831,45 @@ def test_probe_timeout_is_bounded_by_the_remaining_budget(
     )
     assert _statuses(report) == {"Active": OBSERVED}
     assert timeouts and all(0 < timeout <= 5.0 for timeout in timeouts)
+
+
+def test_probe_requests_read_only_mode_where_supported() -> None:
+    """A probe can evaluate a view; read-only mode keeps its functions
+    from writing on connectors that advertise the control."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.supports_read_only = True
+    seen: list[dict[str, Any]] = []
+    execute = warehouse.execute
+
+    def recording(sql: str, parameters: Any = None, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return execute(sql, parameters)
+
+    warehouse.execute = recording  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert seen == [{"read_only": True}]
+
+
+def test_skipped_probe_with_evidence_present_reports_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pre-merge check's case directly: evidence holds the literal,
+    the probe budget is exhausted, so the literal is unchecked — stored
+    evidence does not settle it in the probe's place."""
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.MAX_PROBE_QUERIES", 0
+    )
+    warehouse = _SqliteWarehouse(["Banned"])
+    column = _column(
+        "Status of the record, e.g. 'Banned'.",
+        distinct_values='["Banned", "Active"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Banned": UNCHECKED}
+    assert warehouse.statements == []
