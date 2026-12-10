@@ -10,14 +10,18 @@
 const findMatches = (text: string, needle: string): Array<[number, number]> => {
 	const lowerNeedle = needle.toLowerCase();
 	// The lowercase text with, for each of its characters, the index of its source character.
-	let lower = '';
+	let perChar = '';
 	const sourceIndex: number[] = [];
 	Array.from(text).reduce((offset, char) => {
 		const folded = char.toLowerCase();
 		for (let i = 0; i < folded.length; i += 1) sourceIndex.push(offset);
-		lower += folded;
+		perChar += folded;
 		return offset + char.length;
 	}, 0);
+	// Lowercasing the whole string is what the filter does and is context-sensitive
+	// ("ΟΣ" -> "ος", but per character "οσ"), so search that whenever the offsets still line up.
+	const whole = text.toLowerCase();
+	const lower = whole.length === perChar.length ? whole : perChar;
 	const ranges: Array<[number, number]> = [];
 	let from = 0;
 	for (;;) {
