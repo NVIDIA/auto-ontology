@@ -26,5 +26,9 @@ def test_invalid_embedding_dimensions_name_the_setting(
 ) -> None:
     monkeypatch.setenv("EMBEDDING_DIMENSIONS", value)
 
+    store = PostgresVDB(
+        connection_string="postgresql://user:password@localhost:5432/db"
+    )
+
     with pytest.raises(ValueError, match="EMBEDDING_DIMENSIONS must be an integer"):
-        PostgresVDB(connection_string="postgresql://user:password@localhost:5432/db")
+        _ = store.vector_size

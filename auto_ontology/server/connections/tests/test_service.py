@@ -12,7 +12,7 @@ from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
 
-def _snowflake_connection() -> dict[str, object]:
+def _snowflake_connection(**extra: object) -> dict[str, object]:
     return {
         "type": "snowflake",
         "account": "account",
@@ -21,6 +21,16 @@ def _snowflake_connection() -> dict[str, object]:
         "password": "secret",
         "database": "database",
         "schemas": ["GPU_FLEET"],
+        **extra,
+    }
+
+
+def _snowflake_keypair_connection(**extra: object) -> dict[str, object]:
+    return {
+        **_snowflake_connection(),
+        "password": "",
+        "private_key": "-----BEGIN PRIVATE KEY-----\nnew-key\n",
+        **extra,
     }
 
 
@@ -275,6 +285,24 @@ def test_test_connection_uses_fresh_credentials_at_a_different_destination() -> 
     assert url.password == "fresh-password"
 
 
+def test_test_connection_accepts_a_fresh_snowflake_key_without_a_password() -> None:
+    stored = _snowflake_connection(account="old-account")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector([])
+        ) as create_connector,
+    ):
+        service.test_connection(
+            _snowflake_keypair_connection(account="new-account"),
+            replacing="database",
+        )
+
+    url = create_connector.call_args.args[0]
+    assert "password" not in url
+    assert "private_key=" in url
+
+
 def test_test_connection_rejects_renaming_the_database_it_replaces() -> None:
     with patch.object(
         service, "_stored_connection", return_value=_databricks_connection()
@@ -303,6 +331,56 @@ def test_update_sql_server_requires_password_for_new_destination() -> None:
 
     write_secret.assert_not_called()
     insert_connection.assert_not_called()
+
+
+def test_update_snowflake_keypair_does_not_restore_stored_password() -> None:
+    stored = _snowflake_connection(account="old-account")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        updated = service.update_connection(
+            database_name="database",
+            connection=_snowflake_keypair_connection(account="new-account"),
+        )
+
+    assert updated["password"] == ""
+    assert updated["private_key"]
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["password"] == ""
+    assert saved["private_key"]
+
+
+def test_update_snowflake_password_does_not_restore_key_for_new_account() -> None:
+    stored = {
+        **_snowflake_connection(account="old-account", password=""),
+        "private_key": "old-key",
+        "private_key_passphrase": "old-passphrase",
+    }
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        updated = service.update_connection(
+            database_name="database",
+            connection=_snowflake_connection(
+                account="new-account", password="fresh-password"
+            ),
+        )
+
+    assert updated["password"] == "fresh-password"
+    assert "private_key" not in updated
+    assert "private_key_passphrase" not in updated
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["password"] == "fresh-password"
+    assert "private_key" not in saved
+    assert "private_key_passphrase" not in saved
 
 
 def test_update_connection_keeps_the_stored_secret_when_left_blank() -> None:

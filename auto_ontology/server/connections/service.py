@@ -155,6 +155,13 @@ def _with_stored_secrets(
         for field in SECRET_FIELDS
         if not str(connection.get(field) or "").strip() and stored.get(field)
     }
+    if (
+        str(connection.get("type") or "").strip().lower() == "snowflake"
+        and str(connection.get("private_key") or "").strip()
+    ):
+        # A supplied key selects key-pair auth, which does not use the saved
+        # password. Requiring it would block a valid key-pair connection test.
+        missing.pop("password", None)
     if not missing:
         return connection
     if not bind_to_destination or _same_credential_destination(connection, stored):
@@ -386,7 +393,8 @@ def update_connection(
             "database": database_name,
         },
         stored,
-        bind_to_destination=connection_type.lower() in ("mssql", "sqlserver"),
+        bind_to_destination=connection_type.lower()
+        in ("mssql", "sqlserver", "snowflake"),
     )
     _validate_required_fields(updated)
 
