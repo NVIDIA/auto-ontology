@@ -203,7 +203,7 @@ export const RelationshipsModal = ({
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
 					<h2 className="truncate text-sm font-semibold text-heading">
-						{node?.name} — Related Entities ({total})
+						Related Entities - {node?.name} ({total})
 					</h2>
 				</div>
 				<Button

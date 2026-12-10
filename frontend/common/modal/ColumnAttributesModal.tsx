@@ -102,7 +102,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Column} className="h-6 w-6 shrink-0 text-body" />
 					<h2 className="truncate text-sm font-semibold text-heading">
-						{term?.name} — Attribute Columns ({total})
+						Attribute Columns - {term?.name} ({total})
 					</h2>
 				</div>
 				<Button

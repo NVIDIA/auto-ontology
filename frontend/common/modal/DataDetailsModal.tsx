@@ -150,6 +150,13 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 
 	const title = type === 'columns' ? 'Columns' : type === 'queries' ? 'SQL Queries' : 'Terms';
 
+	const titleCount =
+		type === 'columns'
+			? columnsTotal
+			: type === 'queries'
+				? details.queries.length
+				: details.terms_total;
+
 	const tableColumns: TableColumn<Column>[] = [
 		{
 			key: 'column',
@@ -319,7 +326,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 						className="h-6 w-6 shrink-0 text-body"
 					/>
 					<h2 className="truncate text-sm font-semibold text-heading">
-						{target?.name} ({title})
+						{title} - {target?.name} ({titleCount})
 					</h2>
 				</div>
 				<Button
