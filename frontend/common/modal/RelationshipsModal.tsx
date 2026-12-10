@@ -154,8 +154,8 @@ export const RelationshipsModal = ({
 		},
 		{
 			key: 'focus',
-			header: 'Focus',
-			width: 'w-20',
+			header: 'Focus on graph',
+			width: 'w-36',
 			headerClassName: 'px-0! text-center!',
 			className: 'px-0! text-center',
 			cell: (row) => {
