@@ -166,6 +166,15 @@ _FK_COLUMNS = [
 _VIEW_COLUMNS = ["table_schema", "table_name", "view_definition"]
 
 
+# Flags in a broker response that mean the rows are incomplete.
+_PARTIAL_RESULT_FLAGS = (
+    "partialResult",
+    "numGroupsLimitReached",
+    "maxRowsInJoinReached",
+    "maxRowsInWindowReached",
+)
+
+
 class PinotError(RuntimeError):
     """An error reported by Pinot, or reaching it.
 
@@ -527,13 +536,17 @@ class PinotDatabase(SQLDatabase):
                 f"Pinot broker request failed (HTTP {response.status_code}): {detail}"
             )
 
-        # The multi-stage engine sets this when an operator hit a row limit
-        # configured to truncate rather than fail; the rows are then a prefix of
-        # the real answer.
-        if body.get("partialResult") is True:
+        # Pinot answers HTTP 200 with no exception when it cuts a result short,
+        # and the rows are then a prefix of the real answer. The multi-stage
+        # engine sets partialResult; a single-stage GROUP BY past
+        # numGroupsLimit sets only numGroupsLimitReached, the one flag Pinot
+        # releases before partialResult (1.0 and earlier) report.
+        reached = [flag for flag in _PARTIAL_RESULT_FLAGS if body.get(flag) is True]
+        if reached:
             raise PinotError(
-                "Pinot returned a partial result (a join or aggregation hit a "
-                "configured row limit). Narrow the query or add filters."
+                f"Pinot returned a partial result ({', '.join(reached)}): a join, "
+                "window or aggregation hit a configured row or group limit. "
+                "Narrow the query or add filters."
             )
         return body
 
@@ -816,7 +829,9 @@ class PinotDatabase(SQLDatabase):
             raise PinotError(
                 f"Could not connect to Pinot broker at {base_url}: {error!r}"
             ) from error
-        if response.status_code >= 400:
+        # Only a 2xx is healthy. Redirects are not followed on these
+        # credential-bearing requests, so a 302 to a login page must not pass.
+        if not response.is_success:
             raise PinotError(
                 f"Pinot broker at {base_url} is unhealthy "
                 f"(HTTP {response.status_code}): {response.text[:200]}"

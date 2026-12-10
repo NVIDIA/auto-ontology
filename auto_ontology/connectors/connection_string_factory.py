@@ -94,6 +94,65 @@ def _encode_private_key(pem: str) -> str:
     return base64.urlsafe_b64encode(pem.encode()).decode()
 
 
+def _pinot_port(value: str) -> str:
+    """Return a numeric TCP port, never URL syntax."""
+    if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+        raise ValueError("Pinot port must be an integer between 1 and 65535")
+    return str(int(value))
+
+
+def _pinot_broker(connection: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Split a pasted broker endpoint into its scheme, host and port.
+
+    Only an authority is accepted. A path, query string, fragment or userinfo
+    would otherwise reach the URL ahead of the connection's own options, so
+    ``broker/db?http_scheme=http&x=`` could turn an https connection with
+    credentials into plain http.
+
+    Returns:
+        The scheme pasted in front of the host (``""`` if none), the host --
+        an IPv6 address in brackets -- and the port pasted after it (``""`` if
+        none).
+    """
+    host = _require(connection, "host").rstrip("/")
+    scheme = ""
+    if host.lower().startswith(("https://", "http://")):
+        scheme, host = host.split("://", 1)
+        scheme = scheme.lower()
+    if any(char in host for char in "/?#@\\") or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in host
+    ):
+        raise ValueError(
+            "Pinot broker host must be a host name or address, with no path, "
+            "credentials or URL options"
+        )
+    port = ""
+    if host.startswith("["):
+        address, bracket, rest = host[1:].partition("]")
+        if not bracket or not re.fullmatch(r"[0-9A-Fa-f:.]+", address):
+            raise ValueError("Pinot broker host has a malformed IPv6 address")
+        if rest:
+            if not rest.startswith(":"):
+                raise ValueError("Pinot broker host has a malformed IPv6 address")
+            port = _pinot_port(rest[1:])
+        host = f"[{address}]"
+    elif host.count(":") > 1:
+        # A bare IPv6 address: its colons are not a port separator.
+        if not re.fullmatch(r"[0-9A-Fa-f:.]+", host):
+            raise ValueError("Pinot broker host has a malformed IPv6 address")
+        host = f"[{host}]"
+    else:
+        # A pasted endpoint carries its port too. Appending the Port field (or
+        # the default) as well would yield ``host:443:8099``, which does not
+        # parse, so a port in the host is taken out and used as the fallback.
+        name, sep, candidate = host.partition(":")
+        if sep:
+            host, port = name, _pinot_port(candidate)
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", host):
+            raise ValueError("Pinot broker host must be a host name or address")
+    return scheme, host, port
+
+
 def build_connection_string(connection: Mapping[str, Any]) -> str:
     """Return a connector connection string for a structured *connection*."""
     conn_type = str(connection.get("type") or "").strip().lower()
@@ -289,22 +348,13 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
     if conn_type == "pinot":
         # The host is the broker, which runs queries. A pasted scheme is kept as
         # the transport, since the broker port alone rarely implies TLS.
-        host = _require(connection, "host").rstrip("/")
-        scheme_from_host = ""
-        if host.startswith(("https://", "http://")):
-            scheme_from_host, host = host.split("://", 1)
-        # A pasted endpoint carries its port too. Appending the Port field (or
-        # the default) as well would yield ``host:443:8099``, which does not
-        # parse, so a port in the host is taken out and used as the fallback.
-        port_from_host = ""
-        name, sep, candidate = host.rpartition(":")
-        if sep and candidate.isdigit() and ":" not in name:
-            host, port_from_host = name, candidate
+        scheme_from_host, host, port_from_host = _pinot_broker(connection)
         database = _require(connection, "database")
+        explicit_port = str(connection.get("port") or "").strip()
         port = (
-            str(connection.get("port") or "").strip()
-            or port_from_host
-            or DEFAULT_PINOT_BROKER_PORT
+            _pinot_port(explicit_port)
+            if explicit_port
+            else port_from_host or DEFAULT_PINOT_BROKER_PORT
         )
 
         # Both credentials are optional: an open cluster takes none. A password

@@ -74,6 +74,7 @@ class _FakeCluster:
         self.tables: list[str] = []
         self.schemas: dict[str, dict[str, Any]] = {}
         self.controller_status = 200
+        self.health_status = 200
 
     def queue(self, body: dict[str, Any], status: int = 200) -> None:
         self.broker_responses.append(httpx.Response(status, json=body))
@@ -82,7 +83,11 @@ class _FakeCluster:
         self.requests.append(request)
         url = str(request.url)
         if url == f"{BROKER}/health":
-            return httpx.Response(200, text="OK")
+            if self.health_status in (301, 302, 307):
+                return httpx.Response(
+                    self.health_status, headers={"Location": "https://sso.example/"}
+                )
+            return httpx.Response(self.health_status, text="OK")
         if url.startswith(f"{BROKER}/query/sql"):
             self.queries.append(json.loads(request.content))
             if self.broker_responses:
@@ -170,6 +175,54 @@ def test_factory_takes_a_port_pasted_into_the_host() -> None:
     assert _parse_connection_string(url)["broker_url"] == (
         "https://broker.example.com:443"
     )
+
+
+def test_factory_takes_a_port_from_a_bracketed_ipv6_host() -> None:
+    url = build_connection_string(_connection(host="https://[::1]:8443"))
+    assert url == "pinot://[::1]:8443/default?http_scheme=https"
+    assert _parse_connection_string(url)["broker_url"] == "https://[::1]:8443"
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "expected"),
+    [
+        ("[::1]", "8443", "pinot://[::1]:8443/default"),
+        ("::1", "", "pinot://[::1]:8099/default"),
+        ("fe80::1", "9000", "pinot://[fe80::1]:9000/default"),
+    ],
+)
+def test_factory_brackets_ipv6_hosts(host: str, port: str, expected: str) -> None:
+    assert build_connection_string(_connection(host=host, port=port)) == expected
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "broker/default?http_scheme=http&x=",
+        "broker?http_scheme=http",
+        "broker#frag",
+        "admin:pw@broker",
+        "https://broker/path",
+        "broker\\path",
+        "bro ker",
+        "[::1]x",
+        "[not-ipv6]",
+        "broker:http",
+    ],
+)
+def test_factory_refuses_url_syntax_in_the_host(host: str) -> None:
+    # A path or query in the host would land ahead of the connection's own
+    # options, so it could switch a credentialed connection to plain http.
+    with pytest.raises(ValueError, match="Pinot"):
+        build_connection_string(
+            _connection(host=host, user="admin", password="pw", http_scheme="https")
+        )
+
+
+@pytest.mark.parametrize("port", ["80a", "0", "65536", "8099/x"])
+def test_factory_refuses_a_non_numeric_port(port: str) -> None:
+    with pytest.raises(ValueError, match="Pinot port"):
+        build_connection_string(_connection(port=port))
 
 
 def test_port_field_wins_over_a_pasted_port() -> None:
@@ -378,6 +431,40 @@ def test_partial_result_fails_the_statement() -> None:
         db.execute("SELECT n FROM a JOIN b ON a.id = b.id")
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        # Pinot 1.0 single-stage: no partialResult, only the group-limit flag.
+        {"numGroupsLimitReached": True},
+        {"partialResult": True, "numGroupsLimitReached": True},
+        {"maxRowsInJoinReached": True},
+        {"maxRowsInWindowReached": True},
+    ],
+)
+def test_limit_flags_fail_the_statement(flags: dict[str, bool]) -> None:
+    db, cluster = _database()
+    body = _result([("n", "LONG")], [[1]])
+    body.update(flags)
+    cluster.queue(body)
+    with pytest.raises(PinotError, match="partial result") as error:
+        db.execute("SELECT n, COUNT(*) FROM t GROUP BY n")
+    for flag in flags:
+        assert flag in str(error.value)
+
+
+def test_complete_result_with_false_flags_is_returned() -> None:
+    db, cluster = _database()
+    body = _result([("n", "LONG")], [[1]])
+    body.update(
+        partialResult=False,
+        numGroupsLimitReached=False,
+        # Only a warning: every group is still in the result.
+        numGroupsWarningLimitReached=True,
+    )
+    cluster.queue(body)
+    db.execute("SELECT n FROM t")
+
+
 @pytest.mark.parametrize("code", [240, 250, 400])
 def test_timeout_codes_are_statement_timeouts(code: int) -> None:
     db, cluster = _database()
@@ -522,6 +609,15 @@ def test_single_stage_ping_without_tables_reads_broker_health() -> None:
     db.ping()
     assert cluster.queries == []
     assert cluster.requests[-1].url.path == "/health"
+
+
+@pytest.mark.parametrize("status", [302, 307, 503])
+def test_single_stage_ping_requires_a_successful_health_response(status: int) -> None:
+    # A redirect to a login page is not a healthy broker.
+    db, cluster = _database("pinot://broker.example.com:8099/default?multistage=false")
+    cluster.health_status = status
+    with pytest.raises(PinotError, match="unhealthy"):
+        db.ping()
 
 
 def test_ping_fails_when_the_controller_is_down() -> None:
