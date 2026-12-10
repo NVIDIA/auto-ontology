@@ -274,6 +274,53 @@ def test_a_count_denominator_is_held_back_once(
     assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
 
 
+def test_a_unanimous_hold_back_fires_once_per_conflict_not_per_query(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # One hold-back per conflict per episode: a resubmission that only
+    # changes the output alias is the same conflict, so it is accepted
+    # at once and recorded for the answer's note, not bounced again.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+
+    observation, submission = loop.submit(ctx, SQL_EVIDENCE_DEN)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(
+        ctx, SQL_EVIDENCE_DEN.replace(" AS share", " AS pct")
+    )
+
+    assert observation == "Accepted."
+    assert submission is not None
+    pct = json.loads(submission.db_response.result[0])[0]["pct"]
+    assert pct == pytest.approx(250.0)
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
+def test_a_mixed_hold_back_covers_the_unanimous_rewrite(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # A hold-back earned on one ratio's say-so covers the conflict: a
+    # rewrite that drops the faithful share and keeps only the
+    # evidence's ratio is accepted at once, not bounced again.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+
+    observation, submission = loop.submit(ctx, SQL_FAITHFUL_EXTRA)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(ctx, SQL_EVIDENCE_DEN)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert _share(submission) == pytest.approx(250.0)
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
 def test_a_question_denominator_is_accepted_at_once(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
@@ -712,30 +759,40 @@ def test_extraction_drops_a_conflict_stated_in_a_word_or_two(
     assert extract_conflicts(_Model(), QUESTION_DEN, EVIDENCE_DEN) == []
 
 
-def test_extraction_drops_a_basis_the_evidence_wording_denies(
+def test_extraction_drops_a_basis_either_side_wording_denies(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
     # The phrases ground, but the evidence's words state a total while
-    # the extraction labels its basis a count: the label is the model's
-    # own, so a denominator conflict survives only when the evidence's
-    # wording states the basis it is labelled with.
+    # the extraction labels its basis a count, and the question's words
+    # state a total while the extraction labels its basis a count: a
+    # label is the model's own, so a denominator conflict survives only
+    # when each side's wording states the basis it is labelled with.
+    # A genuine total-versus-count conflict, where each side states its
+    # own basis, is still retained.
     evidence = (
         "Compute the share as the Parking amount over the total budget "
-        "amount for the event."
+        "amount for the event, out of the number of budget rows for the event."
     )
     phrases = {
         "question_phrase": "share of the gala event's total budget",
         "evidence_phrase": "the total budget amount for the event",
     }
-    mislabelled = EvidenceConflict(
+    evidence_mislabelled = EvidenceConflict(
         kind="denominator", question_basis="sum", evidence_basis="count", **phrases
     )
-    consistent = EvidenceConflict(
+    question_mislabelled = EvidenceConflict(
         kind="denominator", question_basis="count", evidence_basis="sum", **phrases
     )
-    extracted[0] = [mislabelled, consistent]
+    genuine = EvidenceConflict(
+        kind="denominator",
+        question_phrase="share of the gala event's total budget",
+        evidence_phrase="the number of budget rows for the event",
+        question_basis="sum",
+        evidence_basis="count",
+    )
+    extracted[0] = [evidence_mislabelled, question_mislabelled, genuine]
 
-    assert extract_conflicts(_Model(), QUESTION_DEN, evidence) == [consistent]
+    assert extract_conflicts(_Model(), QUESTION_DEN, evidence) == [genuine]
 
 
 def test_a_nullif_guarded_count_denominator_is_held_back_once(
@@ -940,6 +997,136 @@ def test_a_chained_cte_denominator_still_resolves(
     ]
 
 
+def test_a_renamed_cte_alias_still_resolves_its_denominator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FROM totals AS t reads the CTE under its new name: t.n is the
+    # CTE's count, so the query applies the evidence's formula.
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.evidence_conflicts = [_denominator_conflict()]
+    statement = sqlglot.parse_one(
+        "WITH totals AS (SELECT SUM(amount) AS p, COUNT(*) AS n FROM budget) "
+        "SELECT 100.0 * p / t.n AS share FROM totals AS t",
+        read="sqlite",
+    )
+    assert evidence_conflict.applied_conflicts(ctx, statement) == [
+        _denominator_conflict()
+    ]
+
+
+def test_a_cte_column_list_resolves_by_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # WITH totals(p, n) AS (SELECT SUM(amount), COUNT(*)) names its
+    # outputs by position: n is the count, although no name inside the
+    # body carries it. A derived table's column list reads the same way.
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.evidence_conflicts = [_denominator_conflict()]
+    for sql in (
+        "WITH totals(p, n) AS (SELECT SUM(amount), COUNT(*) FROM budget) "
+        "SELECT p / n AS r FROM totals",
+        "SELECT p / n AS r FROM (SELECT SUM(amount), COUNT(*) FROM budget) AS t(p, n)",
+    ):
+        statement = sqlglot.parse_one(sql, read="sqlite")
+        assert evidence_conflict.applied_conflicts(ctx, statement) == [
+            _denominator_conflict()
+        ], sql
+
+
+def test_a_derived_table_alias_is_not_a_cte_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only a CTE's own name can name it in a FROM clause: a derived
+    # table's alias reused as a table name reads a physical table, not
+    # the derived table, and an alias copy made earlier in the same
+    # FROM is not a table name either. Both stay unreadable instead of
+    # resolving to the CTE's count.
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.evidence_conflicts = [_denominator_conflict()]
+    for sql in (
+        "SELECT SUM(amount) / t.n AS r FROM "
+        "(SELECT COUNT(*) AS n FROM budget) AS totals "
+        "JOIN totals AS t ON 1 = 1",
+        "WITH totals AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT SUM(amount) / y.n AS r FROM totals AS x JOIN x AS y ON 1 = 1",
+    ):
+        statement = sqlglot.parse_one(sql, read="sqlite")
+        assert evidence_conflict._ratio_bases(statement) == [None], sql
+
+
+def test_an_alias_that_reuses_a_cte_name_reads_the_aliased_cte(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A table alias can shadow a CTE name: FROM a AS b reads CTE a
+    # under the name b, so b.n is a's count, not the count-or-sum CTE b
+    # projects under its own name.
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.evidence_conflicts = [_denominator_conflict()]
+    statement = sqlglot.parse_one(
+        "WITH a AS (SELECT COUNT(*) AS n FROM budget), "
+        "b AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT SUM(amount) / b.n AS r FROM a AS b",
+        read="sqlite",
+    )
+    assert evidence_conflict.applied_conflicts(ctx, statement) == [
+        _denominator_conflict()
+    ]
+
+
+def test_a_derived_table_alias_does_not_hide_the_cte_as_a_table_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Table-name resolution never sees aliases: a derived table's
+    # alias does not hide a same-named CTE from a later table
+    # reference, so JOIN t AS u reads the CTE, even though the alias
+    # shadows the name for column qualifiers.
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.evidence_conflicts = [_denominator_conflict()]
+    statement = sqlglot.parse_one(
+        "WITH t AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT SUM(amount) / u.n AS r FROM (SELECT 2 AS n) AS t "
+        "JOIN t AS u ON 1 = 1",
+        read="sqlite",
+    )
+    assert evidence_conflict.applied_conflicts(ctx, statement) == [
+        _denominator_conflict()
+    ]
+
+
+def test_a_schema_qualified_table_is_not_the_cte(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A CTE cannot be schema-qualified: FROM other_schema.totals AS t
+    # reads a physical table, not the CTE, so t.n states no basis the
+    # check can follow.
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.evidence_conflicts = [_denominator_conflict()]
+    statement = sqlglot.parse_one(
+        "WITH totals AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT SUM(amount) / t.n AS r FROM other_schema.totals AS t",
+        read="sqlite",
+    )
+    assert evidence_conflict.applied_conflicts(ctx, statement) == []
+
+
+def test_a_star_voids_a_positional_column_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A star expands to columns the check cannot count: a name that
+    # lands on it states no basis the check can name, so the ratio
+    # stays unreadable instead of dropping out, and a star ahead of a
+    # real projection does not shift the positions onto it.
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.evidence_conflicts = [_denominator_conflict()]
+    for sql in (
+        "WITH t(a) AS (SELECT * FROM budget) SELECT 100.0 * 5 / a AS r FROM t",
+        "WITH t(a, b) AS (SELECT budget.*, COUNT(*) FROM budget) "
+        "SELECT 100.0 * 5 / b AS r FROM t",
+    ):
+        statement = sqlglot.parse_one(sql, read="sqlite")
+        assert evidence_conflict._ratio_bases(statement) == [None], sql
+
+
 def test_a_follow_up_starts_with_no_conflict_memory(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
@@ -957,7 +1144,6 @@ def test_a_follow_up_starts_with_no_conflict_memory(
     loop._start_follow_up(ctx, "What share of the fair budget went to Parking?")
 
     assert ctx.evidence_conflicts is None
-    assert ctx.evidence_conflict_refused == set()
     assert ctx.evidence_population_refused == set()
     assert ctx.evidence_denominator_refused == set()
     assert ctx.evidence_conflicts_applied == []
@@ -1064,6 +1250,27 @@ def test_set_operation_branches_contribute_their_ratios() -> None:
         assert evidence_conflict._ratio_bases(statement) == ["count", "sum"], operator
 
 
+def test_a_set_operation_branch_reading_a_cte_contributes_its_ratio() -> None:
+    # sqlglot puts the WITH on the set-operation node: a branch that
+    # selects a sum-based share from the CTE contributes it, so the two
+    # branches are read as mixed, not as a unanimous count. A ratio
+    # inside the CTE's own body counts the same way.
+    statement = sqlglot.parse_one(
+        "WITH t AS (SELECT SUM(amount) AS s FROM budget) "
+        "SELECT SUM(amount) / COUNT(*) AS share FROM budget "
+        "UNION ALL SELECT 100.0 * 5 / t.s AS share FROM t",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count", "sum"]
+    statement = sqlglot.parse_one(
+        "WITH t AS (SELECT SUM(amount) / COUNT(*) AS share FROM budget) "
+        "SELECT share FROM t "
+        "UNION ALL SELECT SUM(amount) / SUM(amount) FROM budget",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count", "sum"]
+
+
 def test_a_formula_phrase_is_checked_against_its_denominator(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
@@ -1095,6 +1302,136 @@ def test_a_formula_phrase_is_checked_against_its_denominator(
     labelled = EvidenceConflict(question_basis="sum", evidence_basis="count", **phrases)
     assert not evidence_conflict._grounded(mislabelled, QUESTION_DEN, slash)
     assert evidence_conflict._grounded(labelled, QUESTION_DEN, slash)
+
+
+def test_a_discount_denominator_is_not_the_count_basis() -> None:
+    # A marker inside a longer word states no basis: SUM(discount)
+    # ends in "count" but divides by a total, and "discount rate" in
+    # prose is not a count either. A formula denominator states its
+    # basis through the aggregate it divides by, not a column's name.
+    assert not evidence_conflict._phrase_states_basis(
+        "sum(amount) / sum(discount)", "count"
+    )
+    assert evidence_conflict._phrase_states_basis("sum(amount) / sum(discount)", "sum")
+    assert not evidence_conflict._phrase_states_basis(
+        "the discount rate for the event", "count"
+    )
+    assert evidence_conflict._phrase_states_basis("sum(amount) / count(event)", "count")
+    assert not evidence_conflict._phrase_states_basis(
+        "sum(amount) / count(event)", "sum"
+    )
+
+
+def test_a_quoted_delimiter_does_not_end_a_formula_argument() -> None:
+    # A ")" inside quotes is data, not structure: the denominator of
+    # DIVIDE(SUM("amount)"), COUNT(event)) is the count, so a conflict
+    # labelled sum does not ground on the numerator's sum. A doubled
+    # quote inside quotes is an escaped quote, not the end of them.
+    phrase = 'use this formula: divide(sum("amount)"), count(event))'
+    assert evidence_conflict._text_denominator_fallback(phrase) == " count(event)"
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert evidence_conflict._split_arguments('sum("a""b"), count(event))') == [
+        'sum("a""b")',
+        " count(event)",
+    ]
+    # An apostrophe inside a word is prose, not a quote: the arguments
+    # still split, so the denominator is the count, and a doubled quote
+    # inside a string is still an escaped quote.
+    assert evidence_conflict._split_arguments(
+        "sum(the event's cost), count(events))"
+    ) == ["sum(the event's cost)", " count(events)"]
+    assert not evidence_conflict._phrase_states_basis(
+        "divide(sum(the event's cost), count(events))", "sum"
+    )
+    assert evidence_conflict._split_arguments(
+        "sum('Women''s cost'), count(events))"
+    ) == ["sum('Women''s cost')", " count(events)"]
+    # A plural possessive is not an opening quote: the arguments still
+    # split. A prefixed string literal opens a quoted section even
+    # after its prefix letter, and a JSON literal keeps its commas.
+    assert evidence_conflict._split_arguments(
+        "sum(the members' cost), count(events))"
+    ) == ["sum(the members' cost)", " count(events)"]
+    assert not evidence_conflict._phrase_states_basis(
+        "divide(sum(the members' cost), count(events))", "sum"
+    )
+    assert evidence_conflict._split_arguments("N'a,b', count(events))") == [
+        "N'a,b'",
+        " count(events)",
+    ]
+    assert evidence_conflict._split_arguments(
+        'sum(x), count(JSON\'{"a":1,"b":2}\'))'
+    ) == ["sum(x)", ' count(JSON\'{"a":1,"b":2}\')']
+    # A prefix word in prose is a possessive, not a literal: "the
+    # date's cost" opens no string, even though "date" is a prefix.
+    # A word ending in a prefix letter opens nothing either: "isn"
+    # ends in "n" but is not the prefix, so the apostrophe in
+    # "isn't" is prose. (The "fox's" case below is a possessive too;
+    # it does not test the whole-word rule, since the possessive
+    # check fires before the word is read.) The "members'" is what
+    # lets a wrongly opened quote close, so it is what makes this
+    # case catch a suffix match.
+    assert evidence_conflict._split_arguments(
+        "sum(the date's cost), count(the members' events))"
+    ) == ["sum(the date's cost)", " count(the members' events)"]
+    assert not evidence_conflict._phrase_states_basis(
+        "divide(sum(the date's cost), count(the members' events))", "sum"
+    )
+    assert evidence_conflict._split_arguments(
+        "sum(the fox's cost), count(the members' events))"
+    ) == ["sum(the fox's cost)", " count(the members' events)"]
+    assert evidence_conflict._split_arguments(
+        "sum(what isn't paid), count(the members' events))"
+    ) == ["sum(what isn't paid)", " count(the members' events)"]
+    # A one-character payload still opens: the "s" here is the string,
+    # not a possessive.
+    assert evidence_conflict._split_arguments("DATE's', count(events))") == [
+        "DATE's'",
+        " count(events)",
+    ]
+    # A second plural possessive cannot close the section the first
+    # one opened: both are apostrophes, so the arguments still split.
+    assert evidence_conflict._split_arguments(
+        "sum(the members' cost), count(the members' events))"
+    ) == ["sum(the members' cost)", " count(the members' events)"]
+    assert not evidence_conflict._phrase_states_basis(
+        "divide(sum(the members' cost), count(the members' events))", "sum"
+    )
+
+
+def test_an_unexpected_parser_failure_is_logged_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A phrase that is not SQL fails open silently; an unexpected parser
+    # failure fails open too, but is logged so it is not mistaken for
+    # unsupported prose. An apostrophe in ordinary prose is a tokeniser
+    # rejection, not a parser failure: it fails open silently as well.
+    assert evidence_conflict._parsed_denominator("this is not sql at all ((((") is None
+    with caplog.at_level(
+        "WARNING",
+        logger="auto_ontology.retrieval.text_to_sql.react.evidence_conflict",
+    ):
+        assert (
+            evidence_conflict._parsed_denominator(
+                "the number of member(s) in the club's events"
+            )
+            is None
+        )
+        assert "could not be parsed" not in caplog.text
+        # The production path, which question phrases now go through
+        # as well: it parses once and stays silent on the apostrophe.
+        assert evidence_conflict._phrase_states_basis(
+            "the number of member(s) in the club's events", "count"
+        )
+        assert "could not be parsed" not in caplog.text
+
+        def _boom(*_a: object, **_k: object) -> object:
+            raise ValueError("boom")
+
+        monkeypatch.setattr(sqlglot, "parse_one", _boom)
+        assert evidence_conflict._parsed_denominator("sum(amount) / count(*)") is None
+    assert "could not be parsed" in caplog.text
 
 
 def test_an_any_ratio_hold_back_fires_once_per_conflict(
