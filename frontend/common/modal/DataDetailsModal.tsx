@@ -15,7 +15,7 @@ import type { CertificationStatus } from '@/enums/certification';
 import type { TagChip } from '@/types/tags';
 import { explorationApi } from '@/api/exploration';
 import { Icon, IconName } from '@/common/icons';
-import { Button } from '@/common/Button';
+import { Button, CopyButton } from '@/common/Button';
 import { Hint } from '@/common/Hint';
 import { EmptyState } from '@/common/EmptyState';
 import { Size, ButtonTheme } from '@/enums/button';
@@ -24,10 +24,12 @@ import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import type { Column } from '@/types/datasources';
 import type { TableExplorationDetails } from '@/types/exploration';
 import type { TableColumn } from '@/types/table';
-import { SkeletonTable } from '@/common/Skeleton';
+import { SkeletonSqlBlocks, SkeletonTable } from '@/common/Skeleton';
 import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from './Modal';
+
+const QUERIES_PAGE_SIZE = 1;
 
 export type DataDetailsType = 'columns' | 'queries' | 'terms';
 
@@ -69,6 +71,13 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 	// Terms are read from the server one page at a time.
 	const termsPage = usePagination({
 		totalItems: details.terms_total,
+		resetKey: target?.id ?? null,
+	});
+
+	// Queries come back whole, so they are paged here, one card to a page.
+	const queriesPage = usePagination({
+		totalItems: details.queries.length,
+		pageSize: QUERIES_PAGE_SIZE,
 		resetKey: target?.id ?? null,
 	});
 
@@ -252,17 +261,6 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		},
 	];
 
-	// The app has no usage or last-queried data for a query, so only the SQL column is shown.
-	const queryTableColumns: TableColumn<TableExplorationDetails['queries'][number]>[] = [
-		{
-			key: 'sql',
-			header: 'Queries (SQL Code)',
-			cell: (row) => row.sql.replace(/\s+/g, ' ').trim(),
-			title: (row) => row.sql,
-			truncate: true,
-		},
-	];
-
 	const renderTable = () => {
 		if (type === 'columns') {
 			return (
@@ -279,12 +277,35 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 			if (details.queries.length === 0) {
 				return <EmptyState variant={EmptyStateVariant.Inline} title="No SQL Queries" />;
 			}
+			// As in the SQL Attributes pop-up: each query is a card with its SQL in a code
+			// block and a copy button. The app has no usage or last-queried data for a query.
 			return (
-				<Table
-					columns={queryTableColumns}
-					rows={details.queries}
-					rowKey={(row, index) => row.id || `${index}`}
-				/>
+				<ul className="space-y-4">
+					{details.queries
+						.slice(queriesPage.skip, queriesPage.skip + queriesPage.pageSize)
+						.map((query, offset) => {
+							const index = queriesPage.skip + offset;
+							return (
+								<li
+									key={query.id || index}
+									className="rounded-lg border border-divider bg-surface-default p-3"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<h3 className="min-w-0 truncate text-sm font-semibold text-heading">
+											Query {index + 1}
+										</h3>
+										<CopyButton
+											className="rounded! border-0! p-0! opacity-100!"
+											text={query.sql}
+										/>
+									</div>
+									<pre className="mt-2 rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
+										<code>{query.sql}</code>
+									</pre>
+								</li>
+							);
+						})}
+				</ul>
 			);
 		}
 
@@ -301,7 +322,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 	// Queries arrive as a list of SQL cards, the other two tabs as a table, so
 	// the placeholder follows whichever one is about to appear.
 	const renderSkeleton = () => {
-		if (type === 'queries') return <SkeletonTable columns={1} rows={6} />;
+		if (type === 'queries') return <SkeletonSqlBlocks />;
 		return type === 'columns' ? (
 			<SkeletonTable columns={tableColumns.length} rows={columnsPage.pageRowCount} />
 		) : (
@@ -314,13 +335,15 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 			? columnsPage.pagination
 			: type === 'terms'
 				? termsPage.pagination
-				: null;
+				: details.queries.length > 0
+					? queriesPage.pagination
+					: null;
 
 	return (
 		<Modal
 			open={target != null && type != null}
 			onClose={onClose}
-			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+			className={`w-full ${type === 'queries' ? 'max-w-2xl' : 'max-w-[1100px]'} overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!`}
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
