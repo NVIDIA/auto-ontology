@@ -18,15 +18,30 @@ import os
 import threading
 import time
 import uuid
-from typing import Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 import psycopg
-from psycopg import sql
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
+from pgvector.sqlalchemy import Vector
+from psycopg import sql
+from sqlalchemy import JSON, String, Uuid, column, event, or_, table
+from sqlalchemy import Connection as SQLAlchemyConnection
+from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.sql.selectable import TableClause
+
+from auto_ontology.infra.refresh_fence import (
+    FENCE_QUERY_OPTION,
+    guard_psycopg_write,
+    guard_sqlalchemy_write,
+    refresh_fence_active,
+)
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from auto_ontology.dal.session import StoreConn
 
 _DATABASE_METADATA_COLUMN = "database_name"
 _LABEL_METADATA_COLUMN = "label"
@@ -155,6 +170,25 @@ def _pool_status(engine: PGEngine) -> str:
         return "?"
 
 
+def _guard_vector_write(
+    connection: SQLAlchemyConnection,
+    statement: Any,
+    _multiparams: Any,
+    _params: Any,
+    execution_options: Any,
+) -> None:
+    # LangChain owns the async connection/transaction. Guard its actual
+    # statement, not the caller's thread or an unrelated database session.
+    if not refresh_fence_active() or execution_options.get(FENCE_QUERY_OPTION):
+        return
+    if statement.is_select or (
+        isinstance(statement, TextClause)
+        and statement.text.lstrip().upper().startswith("SELECT ")
+    ):
+        return
+    guard_sqlalchemy_write(connection)
+
+
 class PostgresVDB:
     """Vector store backed by Postgres + pgvector via LangChain v2.
 
@@ -220,6 +254,9 @@ class PostgresVDB:
                 ),
                 pool_pre_ping=True,
             )
+            event.listen(
+                self._engine._pool.sync_engine, "before_execute", _guard_vector_write
+            )
             _instrument_engine(self._engine)
         return self._engine
 
@@ -243,6 +280,7 @@ class PostgresVDB:
         extension) but not its containing schema, so it must exist first.
         """
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 # `schema_name` is internal config (defaults to 'public');
                 # psycopg can't parameterise identifiers, so it's interpolated
@@ -317,6 +355,7 @@ class PostgresVDB:
         index_name = sql.Identifier(f"ix_hnsw_{self.collection_name}_embedding")
         try:
             with psycopg.connect(self.connection_string) as conn:
+                guard_psycopg_write(conn)
                 with conn.cursor() as cur:
                     cur.execute(
                         sql.SQL(
@@ -416,6 +455,85 @@ class PostgresVDB:
         )
         return inserted
 
+    def _record_table(self) -> TableClause:
+        return table(
+            self.collection_name,
+            column("langchain_id", Uuid),
+            column(_CONTENT_COLUMN, String),
+            column("embedding", Vector),
+            column("langchain_metadata", JSON),
+            column(_DATABASE_METADATA_COLUMN, String),
+            column(_LABEL_METADATA_COLUMN, String),
+            schema=self.schema_name,
+        )
+
+    def insert_records_in_transaction(
+        self, records: list[dict[str, Any]], transaction: StoreConn
+    ) -> None:
+        """Append converted records on the caller's catalog transaction.
+
+        The collection must already exist. LangChain commits each insert
+        separately, so use Core when publishing vectors with graph changes.
+        """
+        vectors = self._record_table()
+        values = []
+        for record in records:
+            metadata = {**record["metadata"], "document_type": record["document_type"]}
+            values.append(
+                {
+                    "langchain_id": uuid.uuid4(),
+                    _CONTENT_COLUMN: metadata["content"],
+                    "embedding": metadata.pop("embedding"),
+                    _DATABASE_METADATA_COLUMN: metadata.pop(_DATABASE_METADATA_COLUMN),
+                    _LABEL_METADATA_COLUMN: metadata.pop(_LABEL_METADATA_COLUMN),
+                    "langchain_metadata": metadata,
+                }
+            )
+        for start in range(0, len(values), 500):
+            transaction.query_write(
+                vectors.insert().values(values[start : start + 500])
+            )
+
+    def replace_semantic_records(
+        self,
+        records: list[dict[str, Any]],
+        transaction: StoreConn,
+        *,
+        database_name: str | None,
+        attribute_table_id: str | None,
+    ) -> None:
+        """Replace Term/ColumnAttribute rows on the transaction locking the Term.
+
+        The caller initializes the collection first. ``None`` for the
+        database means all sources.
+        """
+        vectors = self._record_table()
+        metadata_column = vectors.c.langchain_metadata
+        label_column = vectors.c[_LABEL_METADATA_COLUMN]
+        scope = vectors.delete()
+        if database_name is not None:
+            scope = scope.where(
+                vectors.c[_DATABASE_METADATA_COLUMN] == database_name,
+                label_column.in_(["Term", "ColumnAttribute"]),
+            )
+        if attribute_table_id is not None:
+            table_id = metadata_column["table_id"].as_string()
+            scope = scope.where(
+                or_(
+                    label_column != "ColumnAttribute",
+                    table_id.is_(None),
+                    table_id == attribute_table_id,
+                )
+            )
+        node_ids = list(dict.fromkeys(r["metadata"]["id"] for r in records))
+        for start in range(0, len(node_ids), 500):
+            transaction.query_write(
+                scope.where(
+                    metadata_column["id"].as_string().in_(node_ids[start : start + 500])
+                )
+            )
+        self.insert_records_in_transaction(records, transaction)
+
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
 
@@ -460,6 +578,7 @@ class PostgresVDB:
             return 0
 
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 # `schema_name`/`collection_name` are internal config; psycopg
                 # can't parameterise identifiers, so they're composed via the
@@ -500,6 +619,7 @@ class PostgresVDB:
             return 0
 
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 # `schema_name`/`collection_name` are internal config; psycopg
                 # can't parameterise identifiers, so they're composed via the
@@ -526,7 +646,12 @@ class PostgresVDB:
         return deleted
 
     def fetch_rows_for_diff(
-        self, database_name: str, labels: list[str]
+        self,
+        database_name: str,
+        labels: list[str],
+        *,
+        node_ids: list[str] | None = None,
+        attribute_table_id: str | None = None,
     ) -> dict[str, list[tuple[str, str | None, str]]]:
         """``{metadata id: [(content, embed_model, row id), ...]}`` for a database.
 
@@ -536,10 +661,18 @@ class PostgresVDB:
         marker existed. The row id names exactly the version that was read, which
         is what :meth:`delete_superseded` removes. Empty when the collection table
         does not exist yet.
+
+        If replacing attributes for one table, keep vectors for other tables
+        that also carry the same attribute. Term vectors are still source-wide.
         """
         if not self._table_exists():
             return {}
 
+        parameters: list[Any] = [database_name, list(labels)]
+        if node_ids is not None:
+            parameters.append(node_ids)
+        if attribute_table_id is not None:
+            parameters.append(attribute_table_id)
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -551,14 +684,29 @@ class PostgresVDB:
                                langchain_id::text
                         FROM {table}
                         WHERE {database} = %s AND {label} = ANY(%s)
+                        {node_filter} {attribute_filter}
                         """
                     ).format(
                         table=sql.Identifier(self.schema_name, self.collection_name),
                         content=sql.Identifier(_CONTENT_COLUMN),
                         database=sql.Identifier(_DATABASE_METADATA_COLUMN),
                         label=sql.Identifier(_LABEL_METADATA_COLUMN),
+                        node_filter=(
+                            sql.SQL("AND langchain_metadata ->> 'id' = ANY(%s)")
+                            if node_ids is not None
+                            else sql.SQL("")
+                        ),
+                        attribute_filter=(
+                            sql.SQL(
+                                "AND ({} <> 'ColumnAttribute' OR "
+                                "langchain_metadata ->> 'table_id' IS NULL OR "
+                                "langchain_metadata ->> 'table_id' = %s)"
+                            ).format(sql.Identifier(_LABEL_METADATA_COLUMN))
+                            if attribute_table_id is not None
+                            else sql.SQL("")
+                        ),
                     ),
-                    (database_name, list(labels)),
+                    parameters,
                 )
                 rows: dict[str, list[tuple[str, str | None, str]]] = {}
                 for node_id, content, embed_model, row_id in cur.fetchall():
@@ -579,6 +727,7 @@ class PostgresVDB:
 
         deleted = 0
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 for start in range(0, len(node_ids), batch_size):
                     cur.execute(
@@ -602,7 +751,11 @@ class PostgresVDB:
         return deleted
 
     def delete_superseded(
-        self, old_rows: dict[str, list[str]], batch_size: int = 1000
+        self,
+        old_rows: dict[str, list[str]],
+        batch_size: int = 1000,
+        *,
+        preserve_upserted: bool = True,
     ) -> int:
         """Delete the given old rows of each node, sparing the row an upsert wrote.
 
@@ -624,11 +777,16 @@ class PostgresVDB:
 
         deleted = 0
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 for start in range(0, len(pairs), batch_size):
                     batch = pairs[start : start + batch_size]
                     old = [row_id for _, row_id in batch]
-                    keep = [str(_row_id({"id": node_id})) for node_id, _ in batch]
+                    keep = (
+                        [str(_row_id({"id": node_id})) for node_id, _ in batch]
+                        if preserve_upserted
+                        else []
+                    )
                     cur.execute(
                         sql.SQL(
                             """
@@ -659,6 +817,7 @@ class PostgresVDB:
         if not self._table_exists():
             return 0
         with psycopg.connect(self.connection_string) as conn:
+            guard_psycopg_write(conn)
             with conn.cursor() as cur:
                 cur.execute(
                     sql.SQL(

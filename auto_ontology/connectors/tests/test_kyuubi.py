@@ -13,7 +13,11 @@ import pandas as pd
 import pytest
 from TCLIService.ttypes import TOperationState
 
-from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+from auto_ontology.catalog.extract import (
+    IncompleteCatalogExtractionError,
+    data_for_populate_tabular,
+)
+from auto_ontology.catalog.table_filter import from_connection
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.kyuubi import (
     KyuubiDatabase,
@@ -289,6 +293,34 @@ def test_describing_nothing_at_all_raises_instead_of_emptying_the_catalog() -> N
 
     with pytest.raises(IncompleteCatalogExtractionError, match="could not describe"):
         db.get_tables()
+
+
+def test_failed_table_listing_cannot_confirm_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _database()
+
+    def execute(sql: str) -> pd.DataFrame:
+        if sql.startswith("SHOW DATABASES"):
+            return pd.DataFrame({"namespace": ["raw"]})
+        if sql.startswith("SHOW TABLES"):
+            raise RuntimeError("warehouse unavailable")
+        assert sql.startswith("SHOW VIEWS")
+        return pd.DataFrame()
+
+    monkeypatch.setattr(db, "execute", execute)
+
+    with pytest.raises(IncompleteCatalogExtractionError, match="list.*raw"):
+        data_for_populate_tabular(db)
+
+
+def test_undescribable_in_scope_table_cannot_confirm_empty() -> None:
+    db = _database()
+    _stub_with_failing_describe(db, {"table_creation_locks"})
+    db.table_filter = from_connection({"table_allow_regex": "^table_creation_locks$"})
+
+    with pytest.raises(IncompleteCatalogExtractionError, match="could not describe"):
+        data_for_populate_tabular(db)
 
 
 def test_every_reported_schema_has_columns() -> None:

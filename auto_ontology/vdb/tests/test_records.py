@@ -173,6 +173,168 @@ def test_written_rows_come_back_from_a_search(
     )
 
 
+def test_stale_refresh_cannot_replace_or_delete_the_new_vectors(
+    vdb: PostgresVDB,
+) -> None:
+    from auto_ontology.dal.catalog_refreshes import RefreshLockLost, lock_refresh
+
+    source = f"fence_{uuid.uuid4().hex}"
+    node_id = "orders"
+
+    def write(content: str) -> int:
+        row = _row(node_id, _unit(0), text=content)
+        row["metadata"]["database_name"] = source
+        return vdb.write_to_index(to_vdb_records([row]), upsert=True)
+
+    with lock_refresh(source) as stale:
+        assert write("original") == 1
+        with psycopg.connect(vdb.connection_string) as connection:
+            assert connection.execute(
+                "SELECT pg_terminate_backend(%s, 5000)", (stale.info.backend_pid,)
+            ).fetchone() == (True,)
+        with lock_refresh(source):
+            assert write("replacement") == 1
+
+        # Check LangChain's async insert transaction as well as direct deletes.
+        with pytest.raises(RefreshLockLost):
+            write("stale")
+        with pytest.raises(RefreshLockLost):
+            vdb.delete_by_ids([node_id])
+
+    [(content, _, _)] = vdb.fetch_rows_for_diff(source, ["Table"])[node_id]
+    assert content == "replacement"
+
+
+@pytest.fixture
+def embedding_term(vdb: PostgresVDB) -> Iterator[tuple[str, str]]:
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+    from auto_ontology.semantic.constants import SEMANTIC_SOURCE
+
+    [relation] = store().query_read("SELECT to_regclass('term') AS present")
+    if relation["present"] is None:
+        pytest.skip("term schema unavailable (alembic upgrade head)")
+    name = f"embedding_{uuid.uuid4().hex}"
+    [row] = store().query_write(
+        s.term.insert()
+        .values(name=name, description="Old description", source=SEMANTIC_SOURCE)
+        .returning(s.term.c.id)
+    )
+    term_id = row["id"]
+    try:
+        yield term_id, name
+    finally:
+        store().query_write(s.term.delete().where(s.term.c.id == term_id))
+
+
+@pytest.mark.parametrize("older_writer", ["compile", "edit"])
+def test_term_edit_vector_survives_an_older_embedding_request(
+    vdb: PostgresVDB,
+    monkeypatch: pytest.MonkeyPatch,
+    embedding_term: tuple[str, str],
+    older_writer: str,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import pandas as pd
+
+    from auto_ontology.dal import terms
+    from auto_ontology.semantic import embed
+    from auto_ontology.server.terms import service
+
+    term_id, name = embedding_term
+    waiting, resume = Event(), Event()
+    embedder = embed.SemanticEmbedder("", EmbedParams("m", "http://unused"), vdb)
+
+    def embed_rows(rows: list[dict], _params: EmbedParams) -> pd.DataFrame:
+        if any(row["text"].endswith("Old description") for row in rows):
+            waiting.set()
+            assert resume.wait(10), "the edit could not finish during embedding"
+        return pd.DataFrame(
+            [
+                {**row, "metadata": {**row["metadata"], "embedding": _unit(0)}}
+                for row in rows
+            ]
+        )
+
+    def publish_old() -> None:
+        if older_writer == "edit":
+            service.refresh_term_embeddings(term_id, refresh_dependent_attrs=False)
+        else:
+            term, attrs = terms.fetch_term_and_column_attributes_for_embedding(term_id)
+            assert term is not None
+            embedder.replace_term(term, attrs)
+
+    monkeypatch.setattr(embed, "batch_embed", embed_rows)
+    monkeypatch.setattr(service, "build_semantic_embedder", lambda _db: embedder)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        older = pool.submit(publish_old)
+        try:
+            assert waiting.wait(5), "the old request did not reach embedding"
+            terms.update_term(term_id, description="New description", touch=True)
+            service.refresh_term_embeddings(term_id, refresh_dependent_attrs=False)
+        finally:
+            resume.set()
+        failure = older.exception(timeout=10)
+
+    [(content, _, _)] = vdb.fetch_rows_for_diff("", ["Term"], node_ids=[term_id])[
+        term_id
+    ]
+    assert content == f"Term: {name}. New description"
+    assert isinstance(failure, embed.TermEmbeddingChanged)
+
+
+@pytest.mark.parametrize("incomplete", [True, False], ids=["embedding", "insert"])
+def test_failed_term_refresh_keeps_the_existing_vector(
+    vdb: PostgresVDB,
+    monkeypatch: pytest.MonkeyPatch,
+    embedding_term: tuple[str, str],
+    incomplete: bool,
+) -> None:
+    import pandas as pd
+    from sqlalchemy.exc import DataError
+
+    from auto_ontology.dal import terms
+    from auto_ontology.semantic import embed
+    from auto_ontology.server.terms import service
+
+    term_id, name = embedding_term
+    terms.update_term(term_id, description="New description", touch=True)
+    embedder = embed.SemanticEmbedder("", EmbedParams("m", "http://unused"), vdb)
+    prior = _row(term_id, _unit(0), text="Old description")
+    prior["metadata"]["label"] = "Term"
+
+    # No embedding, or an embedding that fails pgvector's dimension check
+    # after the previous vector was deleted inside the transaction.
+    vector = [] if incomplete else [1.0]
+
+    def embed_rows(rows: list[dict], _params: EmbedParams) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {**row, "metadata": {**row["metadata"], "embedding": vector}}
+                for row in rows
+            ]
+        )
+
+    monkeypatch.setattr(embed, "batch_embed", embed_rows)
+    monkeypatch.setattr(service, "build_semantic_embedder", lambda _db: embedder)
+    assert write_embedded_rows(vdb, [prior]) == 1
+    error = RuntimeError if incomplete else DataError
+    with pytest.raises(error):
+        service.refresh_term_embeddings(term_id, refresh_dependent_attrs=False)
+
+    [(content, _, _)] = vdb.fetch_rows_for_diff("shop", ["Term"])[term_id]
+    assert content == "Old description"
+    assert vdb.fetch_rows_for_diff("", ["Term"], node_ids=[term_id]) == {}
+
+    vector = _unit(1)
+    service.refresh_term_embeddings(term_id, refresh_dependent_attrs=False)
+    assert vdb.fetch_rows_for_diff("shop", ["Term"], node_ids=[term_id]) == {}
+    [(content, _, _)] = vdb.fetch_rows_for_diff("", ["Term"])[term_id]
+    assert content == f"Term: {name}. New description"
+
+
 def _turn(node_id: str, conversation_id: str, axis: int) -> dict:
     row = build_embed_row(
         text=f"turn {node_id}",

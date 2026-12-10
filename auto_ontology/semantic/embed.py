@@ -10,12 +10,14 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.terms import lock_term_embedding_inputs
 from auto_ontology.utils.embedding import EmbedParams, batch_embed
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.vdb import get_semantic_vdb
 from auto_ontology.vdb.postgres import PostgresVDB
-from auto_ontology.vdb.records import write_embedded_rows
+from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,14 @@ SAMPLE_VALUES_MARKER = "Sample values:"
 # including the key name itself. Scoped to JSON-typed columns only (via the
 # ``data_type`` param below) so ordinary columns are unaffected.
 _MAX_EMBEDDED_JSON_SAMPLE_LEN = 60
+
+
+class TermEmbeddingChanged(RuntimeError):
+    """The stored Term no longer matches the inputs sent to the embedder."""
+
+
+def _term_embedding_inputs(term: dict[str, Any]) -> tuple[str, str, list[str]]:
+    return term["name"], term.get("description") or "", term.get("synonyms") or []
 
 
 @dataclass
@@ -95,6 +105,40 @@ class SemanticEmbedder:
                 term.get("name"),
             )
         return with_embeddings
+
+    def replace_term(
+        self,
+        term: dict[str, Any],
+        attrs: list[dict[str, Any]],
+        *,
+        all_sources: bool = False,
+    ) -> None:
+        """Publish a complete replacement only while its Term snapshot is current."""
+        expected = _build_rows(self.database_name, term, attrs)
+        batches = to_vdb_records(self.embed_term_rows(term, attrs))
+        if not batches or len(batches[0]) != len(expected):
+            raise RuntimeError(f"Incomplete semantic vectors for {term['name']}")
+
+        self.vdb.create_index()
+        # The remote embedding request runs without a lock. Check its inputs
+        # under the same transaction that replaces the vectors, so a Term edit
+        # cannot commit between the check and publication.
+        with write_transaction():
+            current = lock_term_embedding_inputs(term["id"])
+            if current is None or _term_embedding_inputs(
+                current
+            ) != _term_embedding_inputs(term):
+                raise TermEmbeddingChanged(
+                    f"Term {term['name']} changed during embedding"
+                )
+            self.vdb.replace_semantic_records(
+                batches[0],
+                store(),
+                database_name=None if all_sources else self.database_name,
+                attribute_table_id=attrs[0].get("table_id")
+                if attrs and not all_sources
+                else None,
+            )
 
     def embed_column_attributes(self, attrs: list[dict[str, Any]]) -> int:
         """Embed only ColumnAttribute rows, without rewriting the parent Term row."""

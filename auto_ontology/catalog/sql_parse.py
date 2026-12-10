@@ -33,6 +33,7 @@ from auto_ontology.catalog.parsers.query_comparator import (
     compare_queries,
     normalize_sql,
 )
+from auto_ontology.infra.refresh_fence import RefreshLockLost, inherit_refresh_fence
 
 logger = logging.getLogger(__name__)
 
@@ -453,13 +454,16 @@ def populate_queries(schemas, queries_df, num_workers, dialects):
                 maxinterval=10,
             ) as pbar:
                 with ThreadPoolExecutor(num_workers) as executor:
+                    add_fenced_query = inherit_refresh_fence(add_query)
                     futures = (
-                        executor.submit(add_query, q.get_edges())
+                        executor.submit(add_fenced_query, q.get_edges())
                         for q in parsed_queries.values()
                     )
                     for future in as_completed(futures):
                         try:
                             future.result()
+                        except RefreshLockLost:
+                            raise
                         except Exception:
                             logger.exception("Failed to persist query to graph.")
                         pbar.update(1)

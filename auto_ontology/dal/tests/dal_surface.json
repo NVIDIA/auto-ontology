@@ -21,7 +21,7 @@
     "find_kept_table_bridges": "(table_ids: 'list[str]', allowed_table_ids: 'set[str] | None' = None, max_bridge_tables: 'int' = 5) -> 'tuple[list[dict], list[list[dict]], int]'",
     "find_shared_hub_bridge": "(col_a_id: 'str', col_b_id: 'str') -> 'dict'",
     "find_table_bridge": "(table_a_id: 'str', table_b_id: 'str', allowed_table_ids: 'set[str] | None' = None) -> 'tuple[list[dict], list[dict]]'",
-    "find_unlinked_fk_columns": "(database_name: 'str | None' = None, *, excluded_table_ids: 'frozenset[str]' = frozenset()) -> 'list[dict[str, Any]]'",
+    "find_unlinked_fk_columns": "(database_name: 'str | None' = None, *, reconciled_table_ids: 'frozenset[str]' = frozenset(), excluded_table_ids: 'frozenset[str]' = frozenset(), include_missing_declared: 'bool' = False) -> 'list[dict[str, Any]]'",
     "merge_column_attribute": "(*, term_name: 'str', table_id: 'str', source_column: 'str', attr_name: 'str', datatype: 'str', description: 'str | None' = None) -> 'str | None'",
     "merge_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str', evidence: 'SemanticFkEvidence | None' = None) -> 'bool'",
     "not_useful_column_ids": "(column_ids: 'list[str]') -> 'set[str]'",
@@ -34,13 +34,40 @@
   "candidates": {
     "expand_info": "(ids_and_labels: 'list | None') -> 'dict'"
   },
+  "catalog_refreshes": {
+    "CatalogRefreshBusy": "class(RuntimeError)",
+    "advance_key_checkpoint": "(checkpoint: dict[str, typing.Any], before: dict[str, list[dict[str, typing.Any]]], closed_span: dict[str, typing.Any]) -> dict[str, typing.Any]",
+    "catalog_publication_state": "(database_name: str) -> tuple[int | None, bool]",
+    "catalog_snapshot": "(database_name: str) -> dict[str, list[dict[str, typing.Any]]]",
+    "clear_key_checkpoint": "(database_name: str) -> None",
+    "confirmed_empty_catalog": "(database_name: str) -> bool",
+    "description_rows": "(database_name: str) -> dict[str, list[dict[str, typing.Any]]]",
+    "ensure_lock_held": "(connection: psycopg.Connection, database_name: str) -> None",
+    "key_checkpoint": "(database_name: str) -> dict[str, typing.Any] | None",
+    "list_refreshes": "(database_name: str, limit: int) -> list[dict[str, typing.Any]]",
+    "lock_refresh": "(database_name: str) -> collections.abc.Iterator[psycopg.Connection]",
+    "pending_semantic_report": "(database_name: str) -> dict[str, typing.Any] | None",
+    "record_refresh": "(database_name: str, started_at: datetime.datetime, report: dict[str, typing.Any], *, semantic_baseline: dict[str, typing.Any] | None = None) -> int",
+    "save_key_checkpoint": "(database_name: str, snapshot: dict[str, typing.Any]) -> dict[str, typing.Any]",
+    "unresolved_refresh_reviews": "(incompatible: dict[str, list[str]]) -> dict[str, list[str]]",
+    "write_descriptions": "(table_updates: list[dict[str, typing.Any]], column_updates: list[dict[str, typing.Any]]) -> dict[str, set[str]]",
+    "write_semantic_report": "(refresh: dict[str, typing.Any], result: dict[str, typing.Any], *, final: bool = False) -> None"
+  },
+  "catalog_review_lock": {
+    "CatalogReviewConflict": "class(RuntimeError)",
+    "exempt_review_from_pending_key_check": "(database_names: collections.abc.Iterable[str], kind: Literal['column_attributes', 'sql_attributes'], attr_id: str) -> None",
+    "lock_catalog_publication": "(connection: psycopg.Connection, database_name: str) -> collections.abc.Iterator[None]",
+    "lock_review_sources": "(database_names: collections.abc.Iterable[str]) -> None"
+  },
   "column_attribute_reviews": {
     "backfill_column_reviews": "(database_name: str) -> int",
     "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
+    "lock_column_review_sources": "(attr_id: str) -> set[str]",
     "mark_column_reviews_of_attributes": "(attribute_ids: collections.abc.Iterable[str]) -> list[str]",
     "mark_column_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
+    "mark_column_reviews_reading_keys": "(table_ids: collections.abc.Iterable[str], column_ids: collections.abc.Iterable[str], *, excluded_review_ids: collections.abc.Iterable[str] = (), reviewed_before: datetime.datetime | None = None) -> list[str]",
     "mark_incompatible_column_reviews": "(database_name: str) -> list[str]",
-    "record_column_review": "(attr_id: str) -> None",
+    "record_column_review": "(attr_id: str, *, locked_sources: set[str] | None = None) -> None",
     "review_status": "() -> sqlalchemy.sql.elements.ColumnElement[str]",
     "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },
@@ -158,6 +185,7 @@
     "apply_import_model": "(document: 'AutoOntologyModelDocument', *, replace: 'bool', embed_buffer: 'ImportEmbedBuffer | None' = None) -> 'dict[str, Any]'",
     "assemble_export_document": "(rows: 'dict[str, Any]', *, dialect_by_db_name: 'dict[str, str]', sql_column_resolver: 'Any') -> 'AutoOntologyModelDocument'",
     "fetch_export_rows": "(database_ids: 'list[str]') -> 'dict[str, Any]'",
+    "fetch_semantic_inventory": "(database_name: 'str', *, catalog_columns: 'list[dict[str, Any]] | None' = None) -> 'dict[str, Any]'",
     "make_cached_sql_column_resolver": "() -> 'Callable[[str, str | None], list[str]]'",
     "resolve_sql_column_ids": "(sql: 'str', database_name: 'str | None') -> 'list[str]'",
     "validate_database_ids": "(database_ids: 'list[str]') -> 'None'"
@@ -232,6 +260,19 @@
     "synonym_matches_tokens": "(synonym: 'str', tokens: 'list[str]') -> 'bool'",
     "synonym_word_tokens": "(search_term: 'str') -> 'list[str]'"
   },
+  "semantic_reconciliation": {
+    "complete_semantic_refreshes": "(jobs: list[dict[str, typing.Any]]) -> None",
+    "enqueue_semantic_refreshes": "(database_name: str, changes: list[dict[str, typing.Any]]) -> None",
+    "pending_declared_fk_sources": "(reconciled_table_ids: frozenset[str], deferred_target_ids: set[str]) -> set[str]",
+    "pending_semantic_refreshes": "(database_name: str) -> list[dict[str, typing.Any]]",
+    "prepare_semantic_refresh": "(job: dict[str, typing.Any]) -> list[str]",
+    "retire_generated_sql": "(candidates: list[dict[str, typing.Any]]) -> list[str]",
+    "retire_inferred_edges": "(edges: set[tuple[str, str]]) -> list[dict[str, typing.Any]]",
+    "retire_superseded_table_bindings": "(table_id: str, term_ids: set[str], attribute_ids: set[str]) -> list[str]",
+    "snapshot_generated_sql": "(database_name: str) -> list[dict[str, typing.Any]]",
+    "snapshot_inferred_edges": "(database_name: str) -> list[dict[str, typing.Any]]",
+    "sole_private_term_name": "(table_id: str) -> str | None"
+  },
   "session": {
     "StoreConn": "class(object)",
     "dispose_engine": "() -> 'None'",
@@ -242,7 +283,7 @@
   },
   "sql_attribute_baselines": {
     "backfill_reviews": "(database_name: str, *, flag_invalid: bool, retry: list[str] | None = None) -> dict[str, list[str]]",
-    "validate_for_review": "(attr_id: str, expression: str | None) -> tuple[str, typing.Any]"
+    "validate_for_review": "(attr_id: str, expression: str | None) -> tuple[str, str, typing.Any]"
   },
   "sql_attribute_reviews": {
     "effective_certified": "() -> sqlalchemy.sql.elements.ColumnElement[bool]",
@@ -253,7 +294,8 @@
     "lock_review_target": "(attr_id: str) -> dict[str, typing.Any] | None",
     "mark_incompatible_reviews": "(database_name: str) -> list[str]",
     "mark_reviews_of_deleted_sources": "(database_ids: list[str]) -> None",
-    "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]) -> None",
+    "mark_reviews_reading_keys": "(database_name: str, table_ids: list[str], column_ids: list[str], *, excluded_review_ids: collections.abc.Iterable[str] = (), reviewed_before: datetime.datetime | None = None) -> list[str]",
+    "record_review": "(attr_id: str, expression: str, table_ids: list[str], column_ids: list[str], *, locked_source: str | None = None) -> None",
     "record_unreviewable": "(attr_id: str, expression: str, database_id: str, database_name: str) -> bool",
     "review_exists": "(attr_id: str) -> bool",
     "review_sources": "(attr_id: str, expression: str) -> list[tuple[str, str | None]]",
@@ -281,18 +323,20 @@
     "find_attr_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_full_sql_attribute_by_id": "(attr_id: 'str', zone_ids: 'list[str] | None' = None) -> 'dict[str, Any] | None'",
     "get_sql_attribute_by_id": "(attr_id: 'str') -> 'str | None'",
+    "insert_new_sql_attribute": "(properties: 'dict[str, Any]') -> 'None'",
     "link_to_term": "(attr_id: 'str', term_id: 'str') -> 'None'",
     "list_sql_attributes": "() -> 'list[dict[str, Any]]'",
     "set_sql_attribute_description_suggestion": "(attr_id: 'str', description_suggestion: 'str') -> 'None'",
     "update_sql_attribute": "(attr_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, expression: 'str | None' = None, source: 'str | None' = None, certified: 'bool | None' = None, owner_id: 'str | None' = None, set_owner: 'bool' = False, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'None'"
   },
   "sql_fragments": {
-    "column_attribute_certified_expr": "(column: 'FromClause' = Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
-    "column_attribute_description_expr": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
-    "column_description_expr": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
+    "column_attribute_certified_expr": "(column: 'FromClause' = Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('source_description', Text(), table=<catalog_column>), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('sample_values_observed_at', DateTime(timezone=True), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
+    "column_attribute_description_expr": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('source_description', Text(), table=<catalog_column>), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('sample_values_observed_at', DateTime(timezone=True), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
+    "column_description_expr": "(column=Table('catalog_column', MetaData(), Column('id', Text(), table=<catalog_column>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('table_id', Text(), ForeignKey('catalog_table.id'), table=<catalog_column>, nullable=False), Column('name', Text(), table=<catalog_column>, nullable=False), Column('description', Text(), table=<catalog_column>), Column('description_certified', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('source_description', Text(), table=<catalog_column>), Column('data_type', Text(), table=<catalog_column>), Column('sample_values', Text(), table=<catalog_column>), Column('sample_values_observed_at', DateTime(timezone=True), table=<catalog_column>), Column('distinct_values', Text(), table=<catalog_column>), Column('format', Text(), table=<catalog_column>), Column('is_unique', Boolean(), table=<catalog_column>), Column('distinct_ratio', Float(), table=<catalog_column>), Column('is_nullable', Boolean(), table=<catalog_column>), Column('ordinal_position', Integer(), table=<catalog_column>), Column('pii_processed', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('is_not_useful', Boolean(), table=<catalog_column>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_column>), schema=None)) -> 'ColumnElement'",
+    "has_semantic_fk_to_column": "(source_column_id: 'ColumnElement', target_column_id: 'ColumnElement') -> 'ColumnElement[bool]'",
     "name_contains": "(column: 'ColumnElement', search: 'str') -> 'ColumnElement'",
-    "table_description_certified_expr": "(table: 'FromClause' = Table('catalog_table', MetaData(), Column('id', Text(), table=<catalog_table>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('schema_id', Text(), ForeignKey('catalog_schema.id'), table=<catalog_table>, nullable=False), Column('name', Text(), table=<catalog_table>, nullable=False), Column('description', Text(), table=<catalog_table>), Column('description_certified', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('owner_id', Text(), table=<catalog_table>), Column('pk', ARRAY(Text()), table=<catalog_table>), Column('table_type', Text(), table=<catalog_table>), Column('is_junction_table', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_table>), schema=None)) -> 'ColumnElement'",
-    "table_description_expr": "(table=Table('catalog_table', MetaData(), Column('id', Text(), table=<catalog_table>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('schema_id', Text(), ForeignKey('catalog_schema.id'), table=<catalog_table>, nullable=False), Column('name', Text(), table=<catalog_table>, nullable=False), Column('description', Text(), table=<catalog_table>), Column('description_certified', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('owner_id', Text(), table=<catalog_table>), Column('pk', ARRAY(Text()), table=<catalog_table>), Column('table_type', Text(), table=<catalog_table>), Column('is_junction_table', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_table>), schema=None)) -> 'ColumnElement'"
+    "table_description_certified_expr": "(table: 'FromClause' = Table('catalog_table', MetaData(), Column('id', Text(), table=<catalog_table>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('schema_id', Text(), ForeignKey('catalog_schema.id'), table=<catalog_table>, nullable=False), Column('name', Text(), table=<catalog_table>, nullable=False), Column('description', Text(), table=<catalog_table>), Column('description_certified', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('source_description', Text(), table=<catalog_table>), Column('owner_id', Text(), table=<catalog_table>), Column('pk', ARRAY(Text()), table=<catalog_table>), Column('table_type', Text(), table=<catalog_table>), Column('is_junction_table', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_table>), schema=None)) -> 'ColumnElement'",
+    "table_description_expr": "(table=Table('catalog_table', MetaData(), Column('id', Text(), table=<catalog_table>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('schema_id', Text(), ForeignKey('catalog_schema.id'), table=<catalog_table>, nullable=False), Column('name', Text(), table=<catalog_table>, nullable=False), Column('description', Text(), table=<catalog_table>), Column('description_certified', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('source_description', Text(), table=<catalog_table>), Column('owner_id', Text(), table=<catalog_table>), Column('pk', ARRAY(Text()), table=<catalog_table>), Column('table_type', Text(), table=<catalog_table>), Column('is_junction_table', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_table>), schema=None)) -> 'ColumnElement'"
   },
   "tags": {
     "apply_labels_now_matched": "(*, rule_id: 'str', tag_ids: 'list[str]', targets: 'dict[str, Select]') -> 'int'",
@@ -351,6 +395,7 @@
     "get_slim_term_by_id": "(term_id: 'str') -> 'dict[str, str] | None'",
     "get_term_certification": "(term_id: 'str', zone_ids: 'list[str] | None' = None) -> 'str | None'",
     "get_term_record_for_table": "(table_id: 'str') -> 'dict[str, str] | None'",
+    "lock_term_embedding_inputs": "(term_id: 'str') -> 'dict[str, Any] | None'",
     "semantic_layer_calculated": "() -> 'bool'",
     "term_is_in_scope": "(term_id: 'str', zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None) -> 'bool'",
     "update_term": "(term_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, name_certified: 'bool | None' = None, description_certified: 'bool | None' = None, owner_id: 'str | None' = None, set_owner: 'bool' = False, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'dict[str, Any] | None'",

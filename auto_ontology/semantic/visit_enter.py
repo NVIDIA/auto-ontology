@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
@@ -36,6 +36,10 @@ from auto_ontology.dal.datasources import (
     store_empty_column_marks,
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.dal.semantic_reconciliation import (
+    retire_superseded_table_bindings,
+    sole_private_term_name,
+)
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
@@ -68,6 +72,7 @@ from auto_ontology.server.sql_attributes.service import (
 )
 from auto_ontology.utils.sql_identifiers import quoted_identifier
 from auto_ontology.utils.sql_limits import with_row_limit
+from auto_ontology.vdb import get_semantic_vdb
 
 if TYPE_CHECKING:
     from auto_ontology.connectors.base import SQLDatabase
@@ -1210,6 +1215,8 @@ def process_table(
     capture_sample_values: bool = True,
     detect_date_formats: bool = True,
     commit_slot: AbstractContextManager[None] | None = None,
+    reconciling: bool = False,
+    initial_compile: bool = False,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
@@ -1243,6 +1250,9 @@ def process_table(
 
     ``commit_slot`` lets the parallel pipeline impose canonical table ordering
     only on persistence. Direct callers fall back to the process-local lock.
+    ``initial_compile`` identifies queued tables that had no Term when the
+    catalog refresh began. They can use a placeholder and defer failed
+    vector publication without failing the pass.
     """
     table_id = table["id"]
     table_name = table["name"]
@@ -1334,7 +1344,8 @@ def process_table(
 
     # None means the model gave no answer: keep whatever an earlier pass stored.
     not_useful_names = set(fk_suggestions.not_useful_column_names or ())
-    if fk_suggestions.not_useful_column_names is not None:
+    has_exclusion_decision = fk_suggestions.not_useful_column_names is not None
+    if has_exclusion_decision and not reconciling:
         set_not_useful_columns(table_id, not_useful_names)
     if not_useful_names:
         logger.info(
@@ -1403,7 +1414,15 @@ def process_table(
         declared_fks,
         suggested_fk_columns=all_fk_names,
     )
+    commit_context = commit_slot if commit_slot is not None else term_commit_lock
     if not specs:
+        if reconciling and has_exclusion_decision:
+            # With no candidates there is no Term call to await. An explicit
+            # classification can still retire old mappings for these columns.
+            with commit_context, write_transaction():
+                set_not_useful_columns(table_id, not_useful_names)
+                stale = retire_superseded_table_bindings(table_id, set(), set())
+            _delete_stale_vectors(stale, embedder)
         logger.warning("[%s] no non-FK columns — skipping Term creation", table_name)
         return ProcessTableResult()
 
@@ -1412,10 +1431,16 @@ def process_table(
         term_result = extract_term(table, ctx, specs, domain_summary=domain_summary)
     apply_display_names_to_specs(term_result, specs)
     fallback_reason = term_result.fallback_reason
+    if reconciling and fallback_reason and not initial_compile:
+        raise RuntimeError(f"Cannot reconcile {table_name}: {fallback_reason}")
     spec_by_column = {spec.source_column: spec for spec in specs}
     persisted_terms = terms_with_assignments(term_result, spec_by_column)
 
     if not persisted_terms:
+        if reconciling:
+            raise RuntimeError(
+                f"No resolved Term assignments for changed table {table_name}"
+            )
         logger.warning(
             "[%s] LLM assigned no columns to any Term (%d candidates)",
             table_name,
@@ -1429,17 +1454,39 @@ def process_table(
     terms: list = []
     attrs_by_term: dict[str, list[dict]] = defaultdict(list)
 
-    commit_context = commit_slot if commit_slot is not None else term_commit_lock
     with commit_context:
+        aliases: dict[tuple[str, str], str] = {}
+        if reconciling:
+            prior_terms, prior_attrs = fetch_terms_and_attributes_for_table(table_id)
+            if fallback_reason and any(
+                term["generation_status"] != "fallback" for term in prior_terms
+            ):
+                raise RuntimeError(f"Cannot reconcile {table_name}: {fallback_reason}")
+            if len(persisted_terms) == 1 and (name := sole_private_term_name(table_id)):
+                persisted_terms[0][0].name = name
+            names: dict[tuple[str, str], set[str]] = defaultdict(set)
+            for attr in prior_attrs:
+                names[attr["term_name"], attr["source_column"]].add(attr["name"])
+            aliases = {
+                key: next(iter(values))
+                for key, values in names.items()
+                if len(values) == 1
+            }
         with _step(table_name, f"Writing {len(persisted_terms)} term(s) to the graph"):
-            commit_terms(
+            stale = commit_terms(
                 persisted_terms,
                 spec_by_column,
                 table_id,
                 result_term_names,
                 result_attr_names,
                 fallback_reason=fallback_reason,
+                aliases=aliases,
+                reconciling=reconciling,
+                not_useful_names=not_useful_names
+                if reconciling and has_exclusion_decision
+                else None,
             )
+        _delete_stale_vectors(stale, embedder)
 
         logger.info(
             "[%s] → Terms %s (%d attrs, %d suspected FKs)%s",
@@ -1457,11 +1504,18 @@ def process_table(
                 if attr.get("term_name"):
                     attrs_by_term[attr["term_name"]].append(attr)
         except Exception:
+            if reconciling:
+                raise
             logger.warning("[%s] failed to fetch persisted terms", table_name)
 
+        embedding_retry_needed = False
         # The embedding reads sample_values from the catalog; without the PII
         # tags it is not built at all.
         if pii_columns is None and embedder is not None and terms:
+            if reconciling:
+                raise RuntimeError(
+                    f"Cannot refresh vectors for {table_name} without PII tags"
+                )
             logger.warning(
                 "[%s] Skipping inline embed — could not read PII tags", table_name
             )
@@ -1469,9 +1523,23 @@ def process_table(
             try:
                 with _step(table_name, f"Embedding {len(terms)} term(s)"):
                     for term in terms:
-                        embedder.embed_term(term, attrs_by_term.get(term["name"], []))
+                        term_attrs = attrs_by_term.get(term["name"], [])
+                        if reconciling:
+                            embedder.replace_term(term, term_attrs)
+                        else:
+                            embedder.embed_term(term, term_attrs)
             except Exception:
-                logger.warning("[%s] inline embed failed", table_name)
+                if reconciling and not initial_compile:
+                    raise
+                embedding_retry_needed = reconciling
+                if embedding_retry_needed:
+                    logger.warning(
+                        "[%s] Initial semantic vectors incomplete; keeping table queued",
+                        table_name,
+                        exc_info=True,
+                    )
+                else:
+                    logger.warning("[%s] inline embed failed", table_name)
 
     # The Term writes it serializes are complete, and
     # this is one LLM call per Term.
@@ -1479,6 +1547,10 @@ def process_table(
     sql_attr_failed_terms: list[str] = []
     if extract_table_sql_attributes and database_name is not None and terms:
         if pii_columns is None:
+            if reconciling:
+                raise RuntimeError(
+                    f"Cannot refresh SQL attributes for {table_name} without PII tags"
+                )
             logger.warning(
                 "[%s] Skipping SQL attribute extraction — could not read PII tags",
                 table_name,
@@ -1495,6 +1567,7 @@ def process_table(
                             database_name,
                             pii_columns=pii_columns,
                             profiling=columns_profiling_samples,
+                            **({"reconciling": True} if reconciling else {}),
                         )
                     )
             except Exception:
@@ -1503,12 +1576,22 @@ def process_table(
                 )
                 sql_attr_failed_terms = [t.get("name") for t in terms]
 
+    if reconciling and sql_attr_failed_terms:
+        raise RuntimeError(f"Failed to refresh SQL attributes for {table_name}")
+
     return ProcessTableResult(
         term_names=result_term_names,
         attr_names=result_attr_names,
         sql_attr_names=result_sql_attr_names,
         sql_attr_failed_terms=sql_attr_failed_terms,
+        embedding_retry_needed=embedding_retry_needed,
     )
+
+
+def _delete_stale_vectors(ids: list[str], embedder: SemanticEmbedder | None) -> None:
+    if ids:
+        vdb = embedder.vdb if embedder is not None else get_semantic_vdb()
+        vdb.delete_by_ids(ids)
 
 
 def commit_terms(
@@ -1518,19 +1601,29 @@ def commit_terms(
     result_term_names: list[str],
     result_attr_names: list[str],
     fallback_reason: str | None = None,
-) -> None:
-    """Write a table's Terms and required ColumnAttributes in one transaction.
+    *,
+    aliases: dict[tuple[str, str], str] | None = None,
+    reconciling: bool = False,
+    not_useful_names: set[str] | None = None,
+) -> list[str]:
+    """Write Terms and required bindings atomically; return stale vector IDs.
 
     *fallback_reason* stores the Terms as placeholders; see
     :func:`auto_ontology.dal.terms.upsert_table_term`.
     """
     if not persisted_terms:
-        return
+        return []
 
     for attempt in range(2):
         try:
-            term_names, attr_names = _write_table_terms(
-                persisted_terms, spec_by_column, table_id, fallback_reason
+            term_names, attr_names, stale = _write_table_terms(
+                persisted_terms,
+                spec_by_column,
+                table_id,
+                fallback_reason,
+                aliases=aliases or {},
+                reconciling=reconciling,
+                not_useful_names=not_useful_names,
             )
         except DBAPIError as exc:
             if attempt == 1 or not isinstance(exc.orig, DeadlockDetected):
@@ -1541,7 +1634,8 @@ def commit_terms(
         else:
             result_term_names.extend(term_names)
             result_attr_names.extend(attr_names)
-            return
+            return stale
+    raise AssertionError("Term write did not return or raise")
 
 
 def _write_table_terms(
@@ -1549,10 +1643,19 @@ def _write_table_terms(
     spec_by_column: dict[str, ColumnAttributeSpec],
     table_id: str,
     fallback_reason: str | None,
-) -> tuple[list[str], list[str]]:
+    *,
+    aliases: dict[tuple[str, str], str],
+    reconciling: bool,
+    not_useful_names: set[str] | None,
+) -> tuple[list[str], list[str], list[str]]:
     term_names: list[str] = []
     attr_names: list[str] = []
+    term_ids: set[str] = set()
+    attribute_ids: set[str] = set()
+    stale: list[str] = []
     with write_transaction():
+        if not_useful_names is not None:
+            set_not_useful_columns(table_id, not_useful_names)
         for term, assignments in persisted_terms:
             persisted = upsert_table_term(
                 term.name,
@@ -1562,8 +1665,11 @@ def _write_table_terms(
                 fallback_reason=fallback_reason,
             )
             if persisted is None:
+                if reconciling:
+                    raise RuntimeError(f"Could not persist Term {term.name!r}")
                 continue
-            _, term_name = persisted
+            term_id, term_name = persisted
+            term_ids.add(term_id)
             if term_name != term.name:
                 logger.info(
                     "Qualified colliding Term name %r as %r for table %s",
@@ -1574,11 +1680,14 @@ def _write_table_terms(
             term_names.append(term_name)
             for assignment in assignments:
                 spec = spec_by_column[assignment.source_column]
+                display_name = aliases.get(
+                    (term_name, spec.source_column), spec.display_name
+                )
                 attribute_id = merge_column_attribute(
                     term_name=term_name,
                     table_id=table_id,
                     source_column=spec.source_column,
-                    attr_name=spec.display_name,
+                    attr_name=display_name,
                     datatype=spec.datatype,
                 )
                 if attribute_id is None:
@@ -1586,9 +1695,12 @@ def _write_table_terms(
                         f"Could not link column {spec.source_column!r} "
                         f"to Term {term_name!r} for table {table_id}"
                     )
-                attr_names.append(spec.display_name)
+                attribute_ids.add(attribute_id)
+                attr_names.append(display_name)
+        if reconciling and not fallback_reason:
+            stale = retire_superseded_table_bindings(table_id, term_ids, attribute_ids)
 
-    return term_names, attr_names
+    return term_names, attr_names, stale
 
 
 def _extract_sql_attributes_for_table(
@@ -1597,6 +1709,8 @@ def _extract_sql_attributes_for_table(
     schema_name: str | None,
     term: dict[str, Any],
     database_name: str,
+    *,
+    reconciling: bool = False,
 ) -> list[str]:
     """Run LLM extraction + persistence for one persisted Term's columns.
 
@@ -1613,18 +1727,23 @@ def _extract_sql_attributes_for_table(
 
     for proposal in proposals:
         try:
-            row = create_sql_attribute(
-                name=proposal.name,
-                description=proposal.description,
-                expression=proposal.expression,
-                term_id=term_id,
-                connector=database_name,
-                source=SQL_ATTR_SOURCE_TABLE,
-            )
+            # On retry after a failed embed, there must be no persisted row
+            # whose name makes the next attempt skip the missing vector.
+            with write_transaction() if reconciling else nullcontext():
+                row = create_sql_attribute(
+                    name=proposal.name,
+                    description=proposal.description,
+                    expression=proposal.expression,
+                    term_id=term_id,
+                    connector=database_name,
+                    source=SQL_ATTR_SOURCE_TABLE,
+                )
         except (SqlAttributeNameConflict, SqlAttributeExpressionConflict):
             logger.debug("SqlAttribute %r already exists — skipping", proposal.name)
             continue
         except Exception:
+            if reconciling:
+                raise
             logger.warning(
                 "  Failed to persist SqlAttribute %r", proposal.name, exc_info=True
             )
@@ -1644,6 +1763,7 @@ def _extract_sql_attrs_for_terms(
     *,
     pii_columns: set[str],
     profiling: dict[str, dict[str, Any]],
+    reconciling: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Propose SqlAttributes for each Term with at least two mapped columns.
 
@@ -1678,7 +1798,12 @@ def _extract_sql_attrs_for_terms(
         try:
             names.extend(
                 _extract_sql_attributes_for_table(
-                    table, filtered_cols, schema_name, term, database_name
+                    table,
+                    filtered_cols,
+                    schema_name,
+                    term,
+                    database_name,
+                    **({"reconciling": True} if reconciling else {}),
                 )
             )
         except Exception:

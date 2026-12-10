@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -89,7 +90,9 @@ class _Vdb:
         self.deleted.append(list(ids))
         return len(ids)
 
-    def delete_superseded(self, old_rows: dict[str, list[str]]) -> int:
+    def delete_superseded(
+        self, old_rows: dict[str, list[str]], *, preserve_upserted: bool = True
+    ) -> int:
         self.order.append("delete")
         self.superseded.append(old_rows)
         return len(old_rows)
@@ -125,6 +128,18 @@ def _frames() -> tuple[pd.DataFrame, pd.DataFrame]:
         ]
     )
     return tables, columns
+
+
+@pytest.fixture(autouse=True)
+def publication(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    current = SimpleNamespace(revision=1, pending=False)
+    monkeypatch.setattr(mod, "lock_refresh", lambda db: nullcontext())
+    monkeypatch.setattr(mod, "ensure_lock_held", lambda lock, db: None)
+    monkeypatch.setattr(
+        mod, "catalog_publication_state", lambda db: (current.revision, current.pending)
+    )
+    monkeypatch.setattr(mod, "confirmed_empty_catalog", lambda db: False)
+    return current
 
 
 @pytest.fixture
@@ -242,6 +257,69 @@ def test_a_failed_embed_leaves_the_old_rows(
 
     assert vdb.written == []
     assert all(ids == [] for ids in vdb.deleted)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("new_state", [(2, False), (1, True)])
+def test_every_chunk_checks_the_publication_it_read(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+    publication: SimpleNamespace,
+    strict: bool,
+    new_state: tuple[int, bool],
+) -> None:
+    vdb = _Vdb(
+        {node: [("old", MODEL, f"row-{node}")] for node in ("t1", "t2", "c1", "c2")}
+    )
+    _use(monkeypatch, vdb)
+
+    def embed(rows: Any, params: Any, label: str = "") -> Any:
+        for index, row in enumerate(rows):
+            if index:
+                publication.revision, publication.pending = new_state
+            yield pd.DataFrame(
+                [{**row, "metadata": {**row["metadata"], "embedding": [0.1]}}]
+            )
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", embed)
+    if strict:
+        with pytest.raises(mod.IncompleteSyncError, match="catalog changed") as error:
+            mod.sync_catalog_embeddings("db", _params(), strict=True)
+        assert error.value.retryable
+    else:
+        assert mod.sync_catalog_embeddings("db", _params()) == 1
+    [written] = vdb.written
+    assert vdb.superseded == [{written: [f"row-{written}"]}]
+
+
+def test_sync_does_not_plan_deletions_from_an_unfinished_catalog(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+    publication: SimpleNamespace,
+) -> None:
+    publication.pending = True
+    monkeypatch.setattr(
+        mod, "get_data_vdb", lambda: pytest.fail("must not touch the VDB")
+    )
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+    with pytest.raises(mod.IncompleteSyncError, match="unfinished catalog") as error:
+        mod.sync_catalog_embeddings("db", _params(), strict=True)
+    assert error.value.retryable
+
+
+def test_sync_cannot_report_empty_cleanup_when_the_source_lock_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def busy(db: str) -> None:
+        raise mod.CatalogRefreshBusy(f"Could not lock {db}")
+
+    monkeypatch.setattr(mod, "lock_refresh", busy)
+    with pytest.raises(mod.CatalogRefreshBusy, match="Could not lock db"):
+        mod.sync_catalog_embeddings("db", _params())
+    with pytest.raises(mod.IncompleteSyncError, match="Could not lock db") as error:
+        mod.sync_catalog_embeddings("db", _params(), strict=True)
+    assert error.value.retryable
 
 
 def test_an_empty_catalog_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -393,6 +471,26 @@ def test_a_strict_sync_of_a_database_with_no_stored_tables_fails(
         mod.sync_catalog_embeddings("typo", _params(), strict=True)
     # Running it again cannot help; the command must not suggest it will.
     assert e.value.retryable is False
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_empty_sync_only_removes_vectors_for_a_confirmed_empty_source(
+    monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (pd.DataFrame(), pd.DataFrame()),
+    )
+    monkeypatch.setattr(
+        mod, "confirmed_empty_catalog", lambda db: db == "db" and confirmed
+    )
+    vdb = _Vdb({"removed-table": [("old table", MODEL, "row-1")]})
+    _use(monkeypatch, vdb)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+    assert vdb.superseded == ([{"removed-table": ["row-1"]}] if confirmed else [])
+    assert not vdb.written
 
 
 def test_a_strict_sync_of_tables_without_columns_fails(

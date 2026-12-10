@@ -57,6 +57,44 @@
         "title": "Body_upload_conversation_api_conversation_uploads_post",
         "type": "object"
       },
+      "CatalogRefresh": {
+        "additionalProperties": true,
+        "description": "One catalog refresh of a source and what it changed.\n\n``report`` holds ``tables``, ``columns`` and ``foreign_keys`` with their\n``added``/``removed``/``changed`` entries, a ``summary`` of their counts,\nand the ids of the reviewed definitions it made ``incompatible``.\n``semantic_reconciliation`` appears when a rebuild is needed. It tracks\nthe stage status and, on completion, the created, updated, retained and\nremoved object IDs and the unresolved items.",
+        "properties": {
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "title": "Finished At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "report": {
+            "additionalProperties": true,
+            "title": "Report",
+            "type": "object"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "database_name",
+          "started_at",
+          "finished_at",
+          "report"
+        ],
+        "title": "CatalogRefresh",
+        "type": "object"
+      },
       "ChatCancelResponse": {
         "additionalProperties": true,
         "properties": {
@@ -2839,6 +2877,28 @@
           "id"
         ],
         "title": "IdRef",
+        "type": "object"
+      },
+      "ListResponse_CatalogRefresh_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogRefresh"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[CatalogRefresh]",
         "type": "object"
       },
       "ListResponse_ConversationUpload_": {
@@ -7876,6 +7936,62 @@
         ]
       }
     },
+    "/api/datasources/{database_name}/refreshes": {
+      "get": {
+        "description": "What the latest catalog refreshes of a source changed, newest first.\n\nEach report lists the tables, columns and foreign keys the refresh added,\nremoved or changed, and the reviewed definitions it made incompatible. A\nrename reads as a column removed and another added. A source never\nrefreshed, or not known, has none.",
+        "operationId": "list_catalog_refreshes_api_datasources__database_name__refreshes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_CatalogRefresh_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Catalog Refreshes",
+        "tags": [
+          "datasources",
+          "connectors"
+        ]
+      }
+    },
     "/api/exploration/column-attributes/{attr_id}/details": {
       "get": {
         "description": "The ColumnAttribute's own owning Term and one ordered page of every\nlinked Column, for expanding it on the Exploration graph.",
@@ -9909,6 +10025,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Duplicate name or catalog changed during certification."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -11003,6 +11122,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "Certification requires a stable catalog; retry."
           },
           "422": {
             "content": {

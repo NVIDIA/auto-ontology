@@ -23,7 +23,9 @@ from typing import Any, Sequence
 
 import pandas as pd
 from sqlalchemy import (
+    Column,
     ColumnElement,
+    Table,
     Text,
     and_,
     case,
@@ -474,7 +476,9 @@ def fetch_col_table_contexts(col_ids: list[str]) -> dict[str, dict[str, str]]:
     }
 
 
-def _set_column_property(table_id: str, values: dict[str, Any], column: str) -> None:
+def _set_column_property(
+    table_id: str, values: dict[str, Any], column: str, **extra: Any
+) -> None:
     """Set one property across several of a table's columns, in one statement.
 
     ``CASE name WHEN 'a' THEN … END`` rather than a statement per column — a
@@ -493,6 +497,7 @@ def _set_column_property(table_id: str, values: dict[str, Any], column: str) -> 
             )
         )
         .values(
+            **extra,
             **{
                 column: case(
                     {
@@ -502,7 +507,7 @@ def _set_column_property(table_id: str, values: dict[str, Any], column: str) -> 
                     value=s.catalog_column.c.name,
                     else_=target,
                 )
-            }
+            },
         )
     )
 
@@ -525,7 +530,12 @@ def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
         for name, values in samples.items()
         if (dumped := dump_sample_values(values)) is not None
     }
-    _set_column_property(table_id, encoded, "sample_values")
+    _set_column_property(
+        table_id,
+        encoded,
+        "sample_values",
+        sample_values_observed_at=func.clock_timestamp(),
+    )
 
 
 #: What ``sample_values`` holds for a column profiling proved to have no value.
@@ -586,6 +596,7 @@ def store_empty_column_marks(
 #: The ``catalog_column`` fields profiling derives from a column's values.
 VALUE_PROFILE_COLUMNS = (
     "sample_values",
+    "sample_values_observed_at",
     "distinct_values",
     "is_unique",
     "distinct_ratio",
@@ -875,6 +886,12 @@ def apply_metadata_batch(
 # ---------------------------------------------------------------------------
 
 
+def _node_properties(table: Table) -> tuple[Column[Any], ...]:
+    # Refresh and profiling bookkeeping is not writable by catalog clients.
+    private = {"source_description", "sample_values_observed_at"}
+    return tuple(c for c in table.columns if c.name not in private)
+
+
 def patch_catalog_node(
     node_id: str,
     properties: dict[str, Any],
@@ -891,10 +908,13 @@ def patch_catalog_node(
     that becomes NULL — clearing the samples is what an empty patch means.
     """
     for label, table in _NODE_TABLES.items():
-        columns = {c.name for c in table.columns}
-        values = {k: v for k, v in properties.items() if k in columns and k != "id"}
+        columns = _node_properties(table)
+        writable = {c.name for c in columns} - {"id"}
+        values = {k: v for k, v in properties.items() if k in writable}
         if isinstance(values.get("sample_values"), list):
             values["sample_values"] = dump_sample_values(values["sample_values"])
+        if "sample_values" in values:
+            values["sample_values_observed_at"] = None
         rows = store().query_read(select(table.c.id).where(table.c.id == node_id))
         if not rows:
             continue
@@ -902,7 +922,7 @@ def patch_catalog_node(
             store().query_write(
                 update(table).where(table.c.id == node_id).values(**values)
             )
-        props = dict(store().query_read(select(table).where(table.c.id == node_id))[0])
+        props = store().query_read(select(*columns).where(table.c.id == node_id))[0]
         return {"id": node_id, "label": label, "props": props}
     return None
 
@@ -923,7 +943,9 @@ def fetch_node_properties_by_id(id: str, label: str | list[str]) -> dict | None:
 
     for candidate in labels:
         table = _NODE_TABLES[candidate]
-        rows = store().query_read(select(table).where(table.c.id == id))
+        rows = store().query_read(
+            select(*_node_properties(table)).where(table.c.id == id)
+        )
         if rows:
             props = dict(rows[0])
             props["label"] = candidate

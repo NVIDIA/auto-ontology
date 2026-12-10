@@ -10,19 +10,23 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from types import TracebackType
+from typing import Any
 
 from auto_ontology.dal.datasources import (
     fetch_all_tables_without_term,
     fetch_table_context,
 )
+from auto_ontology.dal.semantic_reconciliation import prepare_semantic_refresh
 from auto_ontology.infra.feature_flags import (
     is_flag_enabled,
 )
+from auto_ontology.infra.refresh_fence import RefreshLockLost, inherit_refresh_fence
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import SemanticEmbedder
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.visit_enter import process_table, reset_sampling_breaker
+from auto_ontology.vdb import get_semantic_vdb
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +53,9 @@ class TableCompilationError(RuntimeError):
     does not stop the others. It carries the count of tables that did compile,
     so a caller can finish the stages that build on them before re-raising.
 
-    A later pass retries only tables with no Term. The table IDs let callers
-    keep later stages from creating fallback Terms for failed tables.
+    A later pass retries unfinished refresh jobs (including newly ingested
+    tables with partially written semantics) and tables with no Term.
+    The table IDs let later stages avoid creating fallback Terms for failed tables.
     """
 
     def __init__(
@@ -177,6 +182,8 @@ def compile_semantic_layer(
     *,
     domain_summary: DomainSummary | None = None,
     embedder: SemanticEmbedder | None = None,
+    refreshes: list[dict[str, Any]] | None = None,
+    deferred_embeddings: dict[str, str] | None = None,
 ) -> int:
     """Run full taxonomy compilation over every table in the store.
 
@@ -188,14 +195,27 @@ def compile_semantic_layer(
     Returns the number of tables compiled. A table that raises does not stop
     the others; once every table has run, :class:`TableCompilationError` is
     raised naming the failed ones, so the pass is not reported as a success.
+    First-time vector failures are reported separately in ``deferred_embeddings``
+    (table ID to qualified name) so the durable queue can retry them.
     """
     # A warehouse that was unreachable during an earlier run in this worker
     # must not stay un-sampled for this one.
     reset_sampling_breaker(database_name)
     summary = domain_summary or load_domain_summary(database_name)
+    work = {row["id"]: row for row in fetch_all_tables_without_term(database_name)}
+    live_jobs = {}
+    for job in refreshes or ():
+        if is_cancelled():
+            break
+        stale = prepare_semantic_refresh(job)
+        if stale:
+            vdb = embedder.vdb if embedder is not None else get_semantic_vdb()
+            vdb.delete_by_ids(stale)
+        if job["name"] is not None:
+            work[job["id"]] = job
+            live_jobs[job["id"]] = job
     tables = sorted(
-        fetch_all_tables_without_term(database_name),
-        key=lambda table: _table_commit_key(database_name, table),
+        work.values(), key=lambda table: _table_commit_key(database_name, table)
     )
     commit_queue = _OrderedCommitQueue()
     # Read once per run, not once per table: the flag lives in Postgres and
@@ -275,6 +295,15 @@ def compile_semantic_layer(
                 len(tables),
                 table_name,
             )
+            job = live_jobs.get(table["id"])
+            reconciliation = (
+                {
+                    "reconciling": True,
+                    "initial_compile": not job["previous_term_ids"],
+                }
+                if job is not None
+                else {}
+            )
             return process_table(
                 table,
                 ctx,
@@ -290,7 +319,10 @@ def compile_semantic_layer(
                 capture_sample_values=is_capture_sample_values,
                 detect_date_formats=is_detect_date_formats,
                 commit_slot=commit_slot,
+                **reconciliation,
             )
+        except RefreshLockLost:
+            raise
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)
             return _FAILED
@@ -305,8 +337,9 @@ def compile_semantic_layer(
         embedder.vdb.create_index()
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        process = inherit_refresh_fence(_process)
         futures = {
-            pool.submit(_process, table, position, position + 1): table
+            pool.submit(process, table, position, position + 1): table
             for position, table in enumerate(tables)
         }
         for future in as_completed(futures):
@@ -316,6 +349,9 @@ def compile_semantic_layer(
                 failed_tables[failed_table["id"]] = _qualified_name(failed_table)
             elif result is not None:
                 count += 1
+                if result.embedding_retry_needed and deferred_embeddings is not None:
+                    table = futures[future]
+                    deferred_embeddings[table["id"]] = _qualified_name(table)
                 logger.debug(
                     "  terms=%s attrs=%s sql_attrs=%s",
                     result.term_names,
@@ -329,7 +365,7 @@ def compile_semantic_layer(
     if sql_attr_failures:
         logger.error(
             "SQL attribute extraction failed for %d table(s): %s. These tables "
-            "already have Terms, so recompiling will not retry them.",
+            "already have Terms; only tables with unfinished refresh jobs are retried.",
             len(sql_attr_failures),
             "; ".join(
                 f"{table} ({', '.join(terms)})"

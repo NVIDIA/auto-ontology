@@ -24,7 +24,7 @@ class Schema:
         schema_columns_df: pd.DataFrame = None,
         schema_name: str = None,
         is_creation_mode: bool = True,
-    ):
+    ) -> None:
         self.db_node = db_node
         self.schema_node = None
         self.schema_name = ""
@@ -61,10 +61,12 @@ class Schema:
                 str(uuid.uuid4()) for _ in range(mask.sum())
             ]
 
-            self.tables_df["full_name"] = self.tables_df.apply(
-                lambda x: f"{x.table_schema}.{x.table_name}",
-                axis=1,
-            )
+            self.tables_df["full_name"] = [
+                f"{schema}.{table}"
+                for schema, table in zip(
+                    self.tables_df["table_schema"], self.tables_df["table_name"]
+                )
+            ]
 
             self.id_to_node.update(
                 self.tables_df.set_index("id")["full_name"].to_dict()
@@ -84,72 +86,74 @@ class Schema:
                 str(uuid.uuid4()) for _ in range(mask.sum())
             ]
             self.columns_df["data_type"] = self.columns_df["data_type"].str.strip('"')
-            self.columns_df["full_name"] = self.columns_df.apply(
-                lambda x: f"{x.table_schema}.{x.table_name}.{x.column_name}",
-                axis=1,
-            )
+            self.columns_df["full_name"] = [
+                f"{schema}.{table}.{column}"
+                for schema, table, column in zip(
+                    self.columns_df["table_schema"],
+                    self.columns_df["table_name"],
+                    self.columns_df["column_name"],
+                )
+            ]
             self.id_to_node.update(
                 self.columns_df.set_index("id")["full_name"].to_dict()
             )
 
             # This is for improving is_column_in_table
             self.columns_map = {}
-            for _, row in self.columns_df.iterrows():
-                if row["table_name_lower"] not in self.columns_map:
-                    self.columns_map[row["table_name_lower"]] = {}
-                self.columns_map[row["table_name_lower"]][row["column_name_lower"]] = (
-                    True
-                )
+            for table, column in zip(
+                self.columns_df["table_name_lower"],
+                self.columns_df["column_name_lower"],
+            ):
+                self.columns_map.setdefault(table, {})[column] = True
 
             if is_creation_mode:  # ingestion mode
                 self.reset_tables_props()
                 self.reset_columns_props()
 
-    def reset_tables_props(self):
-        self.tables_df["props"] = self.tables_df.apply(
-            lambda x: {
-                "name": x["table_name"].strip('"'),
-                "table_type": x["table_type"].lower(),
-                "created": None if pd.isna(x["created"]) else x["created"],
-                "description": None if pd.isna(x["description"]) else x["description"],
-                "id": x.id,
-            },
-            axis=1,
-        )
-        self.tables_df["match_props"] = self.tables_df.apply(
-            lambda x: {"id": x.id},
-            axis=1,
-        )
+    def reset_tables_props(self) -> None:
+        frame = self.tables_df
+        frame["props"] = [
+            {
+                "name": name.strip('"'),
+                "table_type": table_type.lower(),
+                "created": None if pd.isna(created) else created,
+                "description": None if pd.isna(description) else description,
+                "id": row_id,
+            }
+            for name, table_type, created, description, row_id in frame[
+                ["table_name", "table_type", "created", "description", "id"]
+            ].itertuples(index=False, name=None)
+        ]
+        frame["match_props"] = [{"id": row_id} for row_id in frame["id"]]
 
-    def reset_columns_props(self):
-        self.columns_df["props"] = self.columns_df.apply(
-            lambda x: {
-                "name": x["column_name"].strip('"'),
-                "data_type": (
-                    None if pd.isna(x["data_type"]) else x["data_type"].strip('"')
-                ),
+    def reset_columns_props(self) -> None:
+        frame = self.columns_df
+        frame["props"] = [
+            {
+                "name": name.strip('"'),
+                "data_type": None if pd.isna(data_type) else data_type.strip('"'),
                 # `pd.isna`, not a truthiness test: after normalize_columns
                 # these are pandas' nullable dtypes, so a missing value is
                 # pd.NA, which psycopg cannot adapt -- it aborts the whole
                 # schema write rather than storing NULL. A connector is allowed
                 # to omit is_nullable; see SQLDatabase.get_columns.
-                "is_nullable": (
-                    None if pd.isna(x["is_nullable"]) else bool(x["is_nullable"])
-                ),
-                "ordinal_position": (
-                    None
-                    if pd.isna(x["ordinal_position"])
-                    else int(x["ordinal_position"])
-                ),
-                "description": None if pd.isna(x["description"]) else x["description"],
-                "id": x.id,
-            },
-            axis=1,
-        )
-        self.columns_df["match_props"] = self.columns_df.apply(
-            lambda x: {"id": x.id},
-            axis=1,
-        )
+                "is_nullable": None if pd.isna(nullable) else bool(nullable),
+                "ordinal_position": None if pd.isna(position) else int(position),
+                "description": None if pd.isna(description) else description,
+                "id": row_id,
+            }
+            for name, data_type, nullable, position, description, row_id in frame[
+                [
+                    "column_name",
+                    "data_type",
+                    "is_nullable",
+                    "ordinal_position",
+                    "description",
+                    "id",
+                ]
+            ].itertuples(index=False, name=None)
+        ]
+        frame["match_props"] = [{"id": row_id} for row_id in frame["id"]]
 
     def get_schema_name(self):
         return self.schema_name
@@ -369,29 +373,19 @@ class Schema:
                 {str(table_node.get_id()): f"{self.schema_name}.{table_name}"}
             )
 
-    def get_table_node_props(self, table_name):
-        table_name_lower = table_name.lower()
-        table_df = self.tables_df.loc[
-            self.tables_df["table_name_lower"] == table_name_lower
-        ].replace(np.nan, None)
-
-        if table_df.empty:
+    def _table_props(self, table_name: str, field: str) -> dict:
+        props = self.tables_df.loc[
+            self.tables_df["table_name_lower"] == table_name.lower(), field
+        ]
+        if props.empty:
             raise Exception(f"Table {table_name} is not in schema {self.schema_name}.")
+        return props.iat[0]
 
-        table = table_df.to_dict(orient="records")[0]
-        return table["props"]
+    def get_table_node_props(self, table_name: str) -> dict:
+        return self._table_props(table_name, "props")
 
-    def get_table_node_match_props(self, table_name):
-        table_name_lower = table_name.lower()
-        table_df = self.tables_df.loc[
-            self.tables_df["table_name_lower"] == table_name_lower
-        ].replace(np.nan, None)
-
-        if table_df.empty:
-            raise Exception(f"Table {table_name} is not in schema {self.schema_name}.")
-
-        table = table_df.to_dict(orient="records")[0]
-        return table["match_props"]
+    def get_table_node_match_props(self, table_name: str) -> dict:
+        return self._table_props(table_name, "match_props")
 
     def get_table_node(self, table_name):
         table_name_lower = table_name.lower()

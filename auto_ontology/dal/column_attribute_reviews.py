@@ -11,12 +11,14 @@ them makes the review incompatible.
 """
 
 from collections.abc import Iterable
+from datetime import datetime
 
 from sqlalchemy import (
     FromClause,
     Join,
     Select,
     and_,
+    any_,
     case,
     func,
     literal,
@@ -24,10 +26,15 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import ARRAY, TEXT, insert
 from sqlalchemy.sql.elements import ColumnElement
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.catalog_review_lock import (
+    CatalogReviewConflict,
+    exempt_review_from_pending_key_check,
+    lock_review_sources,
+)
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import type_family
 
@@ -74,7 +81,20 @@ def _owning_columns() -> Select:
     )
 
 
-def record_column_review(attr_id: str) -> None:
+def lock_column_review_sources(attr_id: str) -> set[str]:
+    """Lock every catalog an explicit column certification may bind."""
+    owners = _owning_columns().where(_owner.c.attribute_id == attr_id).subquery()
+    names = {
+        row["database_name"]
+        for row in store().query_read(select(owners.c.database_name).distinct())
+    }
+    lock_review_sources(names)
+    return names
+
+
+def record_column_review(
+    attr_id: str, *, locked_sources: set[str] | None = None
+) -> None:
     """Save the owning columns' bindings in the same transaction as approval.
 
     Replaces the previous review's bindings. Raises ``ValueError`` when the
@@ -82,11 +102,13 @@ def record_column_review(attr_id: str) -> None:
     detect drift later.
     """
     store().query_write(_binding.delete().where(_binding.c.attribute_id == attr_id))
-    statement = insert(_review).values(attribute_id=attr_id)
+    statement = insert(_review).values(
+        attribute_id=attr_id, reviewed_at=func.clock_timestamp()
+    )
     store().query_write(
         statement.on_conflict_do_update(
             index_elements=[_review.c.attribute_id],
-            set_={"incompatible": False, "reviewed_at": func.now()},
+            set_={"incompatible": False, "reviewed_at": statement.excluded.reviewed_at},
         )
     )
     # Lock the columns as their types are read and until certification commits.
@@ -101,13 +123,23 @@ def record_column_review(attr_id: str) -> None:
     rows = store().query_write(
         insert(_binding)
         .from_select(list(_BINDING), owning_columns)
-        .returning(_binding.c.attribute_id)
+        .returning(_binding.c.database_name)
     )
     if not rows:
         raise ValueError(
             "This attribute is not linked to any column in the catalog, so it "
             "cannot be certified. Link it to a column first: re-ingest the "
             "source or compile its table, or import a model that declares it."
+        )
+    if locked_sources is not None:
+        bound_sources = {row["database_name"] for row in rows}
+        if not bound_sources <= locked_sources:
+            raise CatalogReviewConflict(
+                "The attribute's catalog sources changed while it was being reviewed. "
+                "Retry certification."
+            )
+        exempt_review_from_pending_key_check(
+            bound_sources, "column_attributes", attr_id
         )
 
 
@@ -316,6 +348,50 @@ def mark_column_reviews_of_attributes(attribute_ids: Iterable[str]) -> list[str]
         flagged += _mark(
             _binding.c.attribute_id.in_(ids[start : start + IN_QUERY_BATCH])
         )
+    return flagged
+
+
+def mark_column_reviews_reading_keys(
+    table_ids: Iterable[str],
+    column_ids: Iterable[str],
+    *,
+    excluded_review_ids: Iterable[str] = (),
+    reviewed_before: datetime | None = None,
+) -> list[str]:
+    """Flag reviews bound to *table_ids* or *column_ids*, whose keys changed.
+
+    A binding is still to the same column, so :func:`_mark` would not flag it,
+    but the grain or join it was reviewed against is gone. Returns the
+    attribute ids flagged. Explicit certifications made after publication
+    are exempt; the timestamp cutoff is only for legacy checkpoints.
+    """
+    scope = [~_review.c.incompatible]
+    if excluded := sorted(set(excluded_review_ids)):
+        scope.append(~(_review.c.attribute_id == any_(literal(excluded, ARRAY(TEXT)))))
+    if reviewed_before is not None:
+        scope.append(_review.c.reviewed_at <= reviewed_before)
+    flagged: list[str] = []
+    for field, ids in (
+        (_binding.c.table_id, sorted(set(table_ids))),
+        (_binding.c.column_id, sorted(set(column_ids))),
+    ):
+        for start in range(0, len(ids), IN_QUERY_BATCH):
+            bound = (
+                select(1)
+                .where(
+                    _binding.c.attribute_id == _review.c.attribute_id,
+                    field.in_(ids[start : start + IN_QUERY_BATCH]),
+                )
+                .correlate(_review)
+                .exists()
+            )
+            rows = store().query_write(
+                update(_review)
+                .where(*scope, bound)
+                .values(incompatible=True)
+                .returning(_review.c.attribute_id)
+            )
+            flagged += [row["attribute_id"] for row in rows]
     return flagged
 
 

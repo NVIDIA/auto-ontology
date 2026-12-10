@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { pageQuery, requests } from './requests';
-import type { Column, Database, Schema, Table } from '@/types/datasources';
+import type { CatalogRefresh, Column, Database, Schema, Table } from '@/types/datasources';
 import type { Params } from '@/types/params';
 import type {
 	ApiPagedResponse,
@@ -29,6 +29,13 @@ const columnsByTableMap = new Map<string, Promise<ApiPagedResponse<Column[]>>>()
 
 export const datasources = {
 	getDBs: () => requests.get<ResponseWithCount<Database[]>>('datasources/dbs'),
+
+	/** What the latest catalog refreshes of a source changed, newest first. */
+	getCatalogRefreshes: (databaseName: string, limit?: number) =>
+		requests.get<ResponseWithCount<CatalogRefresh[]>>(
+			`datasources/${encodeURIComponent(databaseName)}/refreshes`,
+			limit != null ? { limit } : {},
+		),
 
 	/** Schemas for one database; parallel callers with the same key share one HTTP request. */
 	getSchemasForDatabase: (dbId: string): Promise<ApiResponse<Schema[]>> => {
