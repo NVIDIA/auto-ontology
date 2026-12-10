@@ -278,24 +278,33 @@ def _probe_column(
     placeholder = _PARAMETER_STYLES.get(str(dialect or ""))
     if placeholder is None:
         return None
-    quoted = quoted_identifier(row["column_name"], dialect)
-    qualified = connector.qualify(row.get("schema_name"), row["table_name"])
-    placeholders = ", ".join([placeholder] * len(literals))
-    # DISTINCT bounds the result to the matched spellings; under a
-    # case-insensitive collation (MySQL's default) it can merge two
-    # spellings into one returned row, so a literal whose exact spelling
-    # loses that merge reports not observed — a warning, never a failure.
-    sql = (
-        f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IN ({placeholders})"
-    )
     try:
+        quoted = quoted_identifier(row["column_name"], dialect)
+        # Qualifying can itself run connector work — a BigQuery wildcard
+        # family refresh — so it sits inside the failure guard: a raise
+        # leaves this probe unchecked instead of losing the whole report.
+        qualified = connector.qualify(row.get("schema_name"), row["table_name"])
+        placeholders = ", ".join([placeholder] * len(literals))
+        # DISTINCT bounds the result to the matched spellings. On SQLite a
+        # NOCASE column would merge two spellings into one returned row,
+        # so the selected value deduplicates under BINARY there; under
+        # another case-insensitive collation (MySQL's default) the merge
+        # can still happen, and a literal whose exact spelling loses it
+        # reports not observed — a warning, never a failure, accepted
+        # until a dialect-specific spelling exists for that engine.
+        selected = f"{quoted} COLLATE BINARY" if dialect == "sqlite" else quoted
+        sql = (
+            f"SELECT DISTINCT {selected} FROM {qualified} "
+            f"WHERE {quoted} IN ({placeholders})"
+        )
         df = _execute_probe(connector, sql, list(literals), remaining_s)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
-            "Description-literal probe on %s.%s failed (%s) — its literals "
-            "are unchecked",
-            qualified,
+            "Description-literal probe on %s.%s.%s failed (%s) — its "
+            "literals are unchecked",
+            row.get("schema_name"),
+            row["table_name"],
             row["column_name"],
             type(exc).__name__,
         )
@@ -429,20 +438,22 @@ def validate_description_literals(
                 or not is_string_type(column_row.get("data_type"))
                 or str(dialect or "") not in _PARAMETER_STYLES
             )
-            probed: set[str] | None = None
+            # Completed chunks keep their live results: a later chunk
+            # skipped for budget, breaker or time, or one that fails,
+            # leaves only its own literals unchecked.
+            probed: set[str] = set()
+            checked: set[str] = set()
             if (
                 not fixed_limit
                 and probes_left > 0
                 and not _sampling_breaker.is_open(connector)
             ):
-                probed = set()
                 for start in range(0, len(union), MAX_LITERALS_PER_PROBE):
                     if (
                         probes_left <= 0
                         or stopped()
                         or _sampling_breaker.is_open(connector)
                     ):
-                        probed = None
                         break
                     chunk = union[start : start + MAX_LITERALS_PER_PROBE]
                     probes_left -= 1
@@ -453,13 +464,13 @@ def validate_description_literals(
                         MAX_VALIDATION_SECONDS - (time.monotonic() - started),
                     )
                     if found is None:
-                        probed = None
                         break
                     probed.update(found)
+                    checked.update(chunk)
             for row, literals in group:
                 for literal in literals:
                     compared = literal.rstrip(_PADDING) if padded else literal
-                    if probed is not None:
+                    if literal in checked:
                         status = OBSERVED if compared in probed else NOT_OBSERVED
                     elif fixed_limit and compared in evidence:
                         status = OBSERVED

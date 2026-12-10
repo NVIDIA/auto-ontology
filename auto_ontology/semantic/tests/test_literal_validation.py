@@ -727,7 +727,9 @@ class _BreakerTrippingWarehouse(_SqliteWarehouse):
         return frame
 
 
-def test_breaker_opening_between_chunks_marks_the_column_unchecked() -> None:
+def test_breaker_opening_between_chunks_keeps_completed_results() -> None:
+    """The first chunk's live results stand; only the unprobed chunk is
+    unchecked, rather than the whole column losing its checked literals."""
     literals = [f"V{i:03d}" for i in range(150)]
     warehouse = _BreakerTrippingWarehouse(literals)
     description = "Codes: " + ", ".join(f"'{literal}'" for literal in literals) + "."
@@ -735,8 +737,66 @@ def test_breaker_opening_between_chunks_marks_the_column_unchecked() -> None:
     report = validate_description_literals(
         "bird_mini_dev", connector=warehouse, columns=[column]
     )
-    assert {finding.status for finding in report.findings} == {UNCHECKED}
+    statuses = _statuses(report)
+    assert {statuses[literal] for literal in literals[:100]} == {OBSERVED}
+    assert {statuses[literal] for literal in literals[100:]} == {UNCHECKED}
     assert len(warehouse.statements) == 1
+
+
+def test_probe_budget_exhausted_between_chunks_keeps_completed_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One probe left and 101 literals: the first chunk is checked live,
+    the literal past the budget is unchecked."""
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.MAX_PROBE_QUERIES", 1
+    )
+    literals = [f"V{i:03d}" for i in range(101)]
+    warehouse = _SqliteWarehouse(literals)
+    description = "Codes: " + ", ".join(f"'{literal}'" for literal in literals) + "."
+    column = _column(description)
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    statuses = _statuses(report)
+    assert {statuses[literal] for literal in literals[:100]} == {OBSERVED}
+    assert statuses[literals[100]] == UNCHECKED
+    assert len(warehouse.statements) == 1
+
+
+def test_nocase_column_preserves_each_exact_spelling() -> None:
+    """A NOCASE column stores both 'Active' and 'ACTIVE'; deduplicating
+    under the column collation merges them into one returned spelling and
+    reports the other not observed."""
+    warehouse = _SqliteWarehouse([])
+    warehouse.conn.execute("DROP TABLE schools")
+    warehouse.conn.execute("CREATE TABLE schools (DOCType TEXT COLLATE NOCASE)")
+    warehouse.conn.executemany(
+        "INSERT INTO schools VALUES (?)", [("Active",), ("ACTIVE",)]
+    )
+    column = _column("Status is 'Active' or 'ACTIVE'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED, "ACTIVE": OBSERVED}
+
+
+def test_qualify_failure_marks_the_probe_unchecked() -> None:
+    """Qualifying a table can itself run connector work (a BigQuery
+    wildcard family refresh); its failure leaves the literals unchecked
+    instead of losing the whole report."""
+    warehouse = _SqliteWarehouse(["Active"])
+
+    def failing_qualify(schema: str | None, table: str) -> str:
+        raise RuntimeError("metadata refresh failed")
+
+    warehouse.qualify = failing_qualify  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert warehouse.statements == []
 
 
 class _TwoStatusTablesWarehouse(_SqliteWarehouse):
