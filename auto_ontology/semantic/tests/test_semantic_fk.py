@@ -1879,7 +1879,7 @@ def test_build_retriever_reads_embed_settings_when_called(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Settings resolve per call, not at import (`python -m` loads `.env` after)."""
-    monkeypatch.setattr(semantic_fk, "get_semantic_vdb", lambda: MagicMock())
+    monkeypatch.setattr(semantic_fk, "shared_vdb", lambda _collection: MagicMock())
     monkeypatch.setattr(
         semantic_fk,
         "get_embed_params",

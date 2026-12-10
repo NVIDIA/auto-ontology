@@ -43,7 +43,7 @@ def test_a_column_alone_is_refreshed_through_its_table() -> None:
         ) as fetch,
         patch(f"{_MODULE}.get_embed_params"),
         patch(f"{_MODULE}.embed_rows", side_effect=lambda rows, *_, **__: rows),
-        patch(f"{_MODULE}.get_data_vdb", return_value=vdb),
+        patch(f"{_MODULE}.shared_vdb", return_value=vdb),
         patch(f"{_MODULE}.write_embedded_rows") as write,
     ):
         catalog_reembed.refresh_catalog_embeddings(["c2"])

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 from auto_ontology.version import get_app_version  # noqa: E402
 from auto_ontology.dal import close_store  # noqa: E402
 from auto_ontology.dal.schema_version import require_current_schema  # noqa: E402
+from auto_ontology.vdb import close_shared_vdbs  # noqa: E402
 from auto_ontology.server.chat.router import router as chat_router  # noqa: E402
 from auto_ontology.server.chat.worker import get_pool, shutdown_pool  # noqa: E402
 from auto_ontology.server.connections.router import router as connections_router  # noqa: E402
@@ -71,6 +73,8 @@ async def lifespan(_app: FastAPI):
     finally:
         # Tear down warm subprocesses before exiting so we don't leak them.
         shutdown_pool()
+        # Disposal can wait seconds per store; keep it off the event loop.
+        await asyncio.to_thread(close_shared_vdbs)
         close_store()
 
 

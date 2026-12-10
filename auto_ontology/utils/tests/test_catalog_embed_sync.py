@@ -144,7 +144,7 @@ def _params() -> Any:
 
 
 def _use(monkeypatch: pytest.MonkeyPatch, vdb: _Vdb) -> None:
-    monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+    monkeypatch.setattr(mod, "shared_vdb", lambda *a, **kw: vdb)
 
 
 def _embed_everything(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,7 +251,7 @@ def test_an_empty_catalog_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> No
         lambda db: (pd.DataFrame(), pd.DataFrame()),
     )
     monkeypatch.setattr(
-        mod, "get_data_vdb", lambda **kw: pytest.fail("must not touch the VDB")
+        mod, "shared_vdb", lambda *a, **kw: pytest.fail("must not touch the VDB")
     )
 
     assert mod.sync_catalog_embeddings("db", _params()) == 0
@@ -386,7 +386,7 @@ def test_a_strict_sync_of_a_database_with_no_stored_tables_fails(
         lambda db: (pd.DataFrame(), pd.DataFrame()),
     )
     monkeypatch.setattr(
-        mod, "get_data_vdb", lambda **kw: pytest.fail("must not touch the VDB")
+        mod, "shared_vdb", lambda *a, **kw: pytest.fail("must not touch the VDB")
     )
 
     with pytest.raises(mod.IncompleteSyncError, match="No tables are stored") as e:
@@ -405,7 +405,7 @@ def test_a_strict_sync_of_tables_without_columns_fails(
         lambda db: (tables, columns.iloc[0:0]),
     )
     monkeypatch.setattr(
-        mod, "get_data_vdb", lambda **kw: pytest.fail("must not touch the VDB")
+        mod, "shared_vdb", lambda *a, **kw: pytest.fail("must not touch the VDB")
     )
 
     with pytest.raises(mod.IncompleteSyncError, match="no columns"):

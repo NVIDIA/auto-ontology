@@ -4,7 +4,7 @@
 
 """VDB initialization — data layer, semantic layer and conversation collections."""
 
-import functools
+import threading
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.vdb.postgres import PostgresVDB
@@ -56,6 +56,7 @@ VDB_SCHEMA: str = "vdb"
 def get_vdb(
     *,
     collection_name: str = DATA_VDB_COLLECTION,
+    shared: bool = False,
 ) -> PostgresVDB:
     """Build a PostgresVDB pointed at the local pgvector-enabled Postgres.
 
@@ -70,19 +71,49 @@ def get_vdb(
         "connection_string": connection_string,
         "collection_name": collection_name,
         "schema_name": VDB_SCHEMA,
+        "shared": shared,
     }
     return PostgresVDB(**kwargs)
 
 
-@functools.cache
-def shared_vdb(collection_name: str) -> PostgresVDB:
-    """One store per collection for searching, shared by the whole process.
+_shared: dict[str, PostgresVDB] = {}
+_shared_lock = threading.Lock()
 
-    Each store holds its own connection pool, so a store built per query is a
-    pool per query that nothing closes. A search scopes itself with a
-    ``where`` filter, so the store needs no database of its own.
+
+def shared_vdb(collection_name: str) -> PostgresVDB:
+    """One store per collection, shared by the whole process.
+
+    Each store holds its own connection pool, so a store built per call is a
+    pool per call, and a build makes one per table (#553). Searches and the
+    build's writes share this one instead: one pool per collection, created
+    lazily, with the table check and store setup done once. A call scopes
+    itself by the rows' ``database_name`` or a ``where`` filter, so the store
+    needs no database of its own.
+
+    The store is shared, so ``close()`` and ``with`` leave it open; only
+    :func:`close_shared_vdbs` disposes it.
     """
-    return get_vdb(collection_name=collection_name)
+    store = _shared.get(collection_name)
+    if store is not None:
+        return store
+    with _shared_lock:
+        store = _shared.get(collection_name)
+        if store is None:
+            store = get_vdb(collection_name=collection_name, shared=True)
+            _shared[collection_name] = store
+        return store
+
+
+def close_shared_vdbs() -> None:
+    """Dispose every shared store's pool; for process shutdown.
+
+    A later :func:`shared_vdb` call builds a fresh store.
+    """
+    with _shared_lock:
+        stores = list(_shared.values())
+        _shared.clear()
+    for store in stores:
+        store.dispose()
 
 
 def get_data_vdb() -> PostgresVDB:

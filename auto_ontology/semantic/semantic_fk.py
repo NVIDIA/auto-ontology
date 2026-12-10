@@ -110,7 +110,7 @@ from auto_ontology.semantic.models import (
     FkMeaningJudgement,
     SemanticFkJoinDefaultSelection,
 )
-from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb import SEMANTIC_VDB_COLLECTION, shared_vdb
 
 logger = logging.getLogger(__name__)
 
@@ -600,7 +600,9 @@ def _build_retriever(database_name: str) -> Retriever | None:
     if not params.api_key:
         return None
 
-    return Retriever(get_semantic_vdb(), params)
+    # The shared store: one per database resolved was a pool each that nothing
+    # closed (#553).
+    return Retriever(shared_vdb(SEMANTIC_VDB_COLLECTION), params)
 
 
 def _build_query_text(col: dict[str, Any]) -> str:

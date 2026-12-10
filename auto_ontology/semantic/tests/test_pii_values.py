@@ -50,7 +50,7 @@ def _withhold(
         patch(f"{_MODULE}.fetch_attributes_of_pii_columns", return_value=attributes),
         # One store serves every database now; the dict order stands for the
         # order the databases are visited in, one store per visit.
-        patch(f"{_MODULE}.get_semantic_vdb", side_effect=list(vdbs.values())),
+        patch(f"{_MODULE}.shared_vdb", side_effect=list(vdbs.values())),
         patch(
             f"{_MODULE}.fetch_terms_and_attributes_for_table",
             return_value=(_TERMS, _ATTRS),

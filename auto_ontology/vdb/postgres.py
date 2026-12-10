@@ -189,8 +189,16 @@ class PostgresVDB:
         )
         self.schema_name: str = kwargs.get("schema_name", "public")
         self.embeddings: Embeddings = kwargs.get("embeddings") or _UnusableEmbeddings()
+        # A process-wide store (see ``auto_ontology.vdb.shared_vdb``): its
+        # callers do not own it, so ``close()`` and ``with`` leave it open, and
+        # only ``close_shared_vdbs()`` at shutdown disposes it.
+        self.shared: bool = bool(kwargs.get("shared", False))
 
         self._engine: Optional[PGEngine] = None
+        # Workers can share one store (semantic FK resolution does), and two of
+        # them reaching _get_engine together would each build a pool; close()
+        # disposes only the one kept, so the other would stay open (#553).
+        self._engine_lock = threading.Lock()
         self._store: Optional[PGVectorStore] = None
         self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
 
@@ -199,29 +207,32 @@ class PostgresVDB:
     # ------------------------------------------------------------------
 
     def _get_engine(self) -> PGEngine:
-        if self._engine is None:
-            # from_connection_string forwards **kwargs to create_async_engine.
-            # Passing none leaves SQLAlchemy's default pool_size=5, the ceiling
-            # every concurrent retrieval shares: at 12 concurrent questions a
-            # small share of retrievals found it full. Raising it did not move
-            # wall clock -- the queries were not what those callers were waiting
-            # on -- so the default is set to clear the ceiling, not for headroom
-            # nothing used.
-            #
-            # Budget connections before raising these. Auto Ontology opens two of these
-            # stores (data and semantic), each able to reach
-            # pool_size + max_overflow, and the catalog pool in auto_ontology.dal.session
-            # is separate and not covered by AUTO_ONTOLOGY_PG_POOL_SIZE.
-            self._engine = PGEngine.from_connection_string(
-                _to_async_url(self.connection_string),
-                pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_POOL_SIZE", "10")),
-                max_overflow=int(
-                    os.environ.get("AUTO_ONTOLOGY_VDB_MAX_OVERFLOW", "10")
-                ),
-                pool_pre_ping=True,
-            )
-            _instrument_engine(self._engine)
-        return self._engine
+        if self._engine is not None:
+            return self._engine
+        with self._engine_lock:
+            if self._engine is None:
+                # from_connection_string forwards **kwargs to create_async_engine.
+                # Passing none leaves SQLAlchemy's default pool_size=5, the ceiling
+                # every concurrent retrieval shares: at 12 concurrent questions a
+                # small share of retrievals found it full. Raising it did not move
+                # wall clock -- the queries were not what those callers were waiting
+                # on -- so the default is set to clear the ceiling, not for headroom
+                # nothing used.
+                #
+                # Budget connections before raising these. Auto Ontology opens two of these
+                # stores (data and semantic), each able to reach
+                # pool_size + max_overflow, and the catalog pool in auto_ontology.dal.session
+                # is separate and not covered by AUTO_ONTOLOGY_PG_POOL_SIZE.
+                self._engine = PGEngine.from_connection_string(
+                    _to_async_url(self.connection_string),
+                    pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_POOL_SIZE", "10")),
+                    max_overflow=int(
+                        os.environ.get("AUTO_ONTOLOGY_VDB_MAX_OVERFLOW", "10")
+                    ),
+                    pool_pre_ping=True,
+                )
+                _instrument_engine(self._engine)
+            return self._engine
 
     def _table_exists(self) -> bool:
         with psycopg.connect(self.connection_string) as conn:
@@ -784,6 +795,17 @@ class PostgresVDB:
     _DISPOSE_TIMEOUT = 5.0
 
     def close(self) -> None:
+        """Dispose the pool of a store the caller owns; a no-op on a shared one.
+
+        A shared store serves every caller in the process, so one of them
+        closing it would pull the pool from under the rest. See
+        :meth:`dispose` for how the pool is released.
+        """
+        if self.shared:
+            return
+        self.dispose()
+
+    def dispose(self) -> None:
         """Dispose the engine's connection pool, without ever blocking forever.
 
         Three paths, because disposal has to cross a thread boundary and each
@@ -845,8 +867,18 @@ class PostgresVDB:
             # seconds is not worth blocking a shutdown over.
             logger.debug("PostgresVDB.close: pool dispose did not complete")
 
+    def __enter__(self) -> "PostgresVDB":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
     def __del__(self) -> None:
+        # Not a substitute for close(): a store dropped on a worker thread was
+        # observed to leave its pool's connections open until the process
+        # exited (#553). Close per-call stores explicitly, usually by using
+        # the store as a context manager.
         try:
-            self.close()
+            self.dispose()
         except Exception:
             pass

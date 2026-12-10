@@ -69,7 +69,7 @@ from auto_ontology.utils.embedding import (
     stamp_embed_model,
 )
 from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
-from auto_ontology.vdb import get_data_vdb
+from auto_ontology.vdb import DATA_VDB_COLLECTION, shared_vdb
 from auto_ontology.vdb.records import to_vdb_records
 
 logger = logging.getLogger(__name__)
@@ -235,7 +235,9 @@ def sync_catalog_embeddings(
     wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
     stamp_embed_model(wanted, params)
 
-    vdb = get_data_vdb()
+    # The shared store, so a build over many databases holds one pool rather
+    # than one per database (#553).
+    vdb = shared_vdb(DATA_VDB_COLLECTION)
     stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
     if not force:
         _warn_unstamped(database_name, stored)

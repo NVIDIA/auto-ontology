@@ -84,7 +84,7 @@ def graph(database_name: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]
     monkeypatch.setattr(pipeline, "derive_edges", lambda _: ([], set()))
     monkeypatch.setattr(pipeline, "_embed_for_relate", lambda _: True)
     monkeypatch.setattr(pipeline, "_embed_paths", lambda **_: 0)
-    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: _NoVDB())
+    monkeypatch.setattr(vdb, "shared_vdb", lambda _collection: _NoVDB())
     return ids
 
 

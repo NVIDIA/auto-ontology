@@ -85,10 +85,11 @@ def test_deletes_node_and_path_vectors_by_id(
 ) -> None:
     node_deleted: list[str] = []
     path_deleted: list[str] = []
-    monkeypatch.setattr(
-        vdb, "get_conversation_semantic_vdb", lambda **_: _VDB(node_deleted)
-    )
-    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: _VDB(path_deleted))
+    stores = {
+        vdb.CONVERSATION_SEMANTIC_VDB_COLLECTION: _VDB(node_deleted),
+        vdb.ONE_HOP_PATH_VDB_COLLECTION: _VDB(path_deleted),
+    }
+    monkeypatch.setattr(vdb, "shared_vdb", stores.__getitem__)
 
     pipeline._forget_vectors(
         database_name="beam", node_ids=["n1", "n2"], path_ids=["p1"]
@@ -102,10 +103,11 @@ def test_a_failing_collection_does_not_stop_the_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path_deleted: list[str] = []
-    monkeypatch.setattr(
-        vdb, "get_conversation_semantic_vdb", lambda **_: _VDB([], fail=True)
-    )
-    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: _VDB(path_deleted))
+    stores = {
+        vdb.CONVERSATION_SEMANTIC_VDB_COLLECTION: _VDB([], fail=True),
+        vdb.ONE_HOP_PATH_VDB_COLLECTION: _VDB(path_deleted),
+    }
+    monkeypatch.setattr(vdb, "shared_vdb", stores.__getitem__)
 
     pipeline._forget_vectors(database_name="beam", node_ids=["n1"], path_ids=["p1"])
 
