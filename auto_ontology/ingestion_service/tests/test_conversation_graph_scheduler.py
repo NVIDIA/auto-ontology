@@ -328,10 +328,12 @@ def test_stopping_does_not_wait_for_a_build_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _Queue("c1").install(monkeypatch)
+    building = threading.Event()
     release = threading.Event()
     done = threading.Event()
 
     def build(_upload: Any) -> None:
+        building.set()
         release.wait(5)
         done.set()
 
@@ -341,7 +343,7 @@ def test_stopping_does_not_wait_for_a_build_in_flight(
 
     async def scenario() -> tuple[float, int]:
         scheduler.start()
-        await asyncio.sleep(0.05)
+        assert await asyncio.to_thread(building.wait, 5)
         started = time.monotonic()
         try:
             await scheduler.stop()

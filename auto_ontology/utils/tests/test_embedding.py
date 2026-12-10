@@ -213,7 +213,7 @@ def test_blank_texts_are_not_sent(endpoint) -> None:
     assert json.loads(seen[0].content)["input"] == ["a", "b"]
 
 
-def test_an_inline_image_in_the_text_is_sent_as_text(endpoint) -> None:
+def test_an_inline_image_in_the_text_is_sent_as_text(endpoint: Endpoint) -> None:
     """Two would make a multimodal endpoint reject the whole batch as images."""
     seen = endpoint(_ok)
     code = (
@@ -229,7 +229,9 @@ def test_an_inline_image_in_the_text_is_sent_as_text(endpoint) -> None:
     assert sent[1] == "data: plain"
 
 
-def test_an_inline_image_is_dropped_and_the_words_around_it_kept(endpoint) -> None:
+def test_an_inline_image_is_dropped_and_the_words_around_it_kept(
+    endpoint: Endpoint,
+) -> None:
     """Embedded as text, its base64 would push the question past truncation."""
     seen = endpoint(_ok)
     turn = f"See ![chart](data:image/png;base64,{'iVBORw0KGgo' * 2000}==) why so low?"

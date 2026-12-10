@@ -191,15 +191,18 @@ export const FileUploadModal = ({
 			...(item.conflict ? { status: 'pending', conflict: false } : {}),
 		});
 
-	/** The database a new scope's name lands on, matched as the backend does: ignoring case. */
+	/**
+	 * The database a new scope's name lands on, matched as the backend does: ignoring
+	 * case, the name as given first and its normalized form only when that matches none.
+	 */
 	const existingFor = (item: QueuedFile): string | undefined => {
 		if (item.scope !== NEW_SCOPE) return undefined;
 		const requested = targetScope(item).toLowerCase();
 		const named = scopeName(requested);
-		return scopes.find((scope) => {
-			const lower = scope.toLowerCase();
-			return lower === requested || lower === named;
-		});
+		return (
+			scopes.find((scope) => scope.toLowerCase() === requested) ??
+			scopes.find((scope) => scope.toLowerCase() === named)
+		);
 	};
 
 	/** Sends one file and records how it went; true when it went through. */
