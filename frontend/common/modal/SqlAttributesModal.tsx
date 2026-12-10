@@ -50,6 +50,8 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 	const [total, setTotal] = useState(0);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// Bumped by Retry to read the failed page again.
+	const [retryCount, setRetryCount] = useState(0);
 	// One SQL attribute per page.
 	const { skip, pageSize, pagination } = usePagination({
 		totalItems: total,
@@ -79,7 +81,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 		return () => {
 			cancelled = true;
 		};
-	}, [termId, skip, pageSize]);
+	}, [termId, skip, pageSize, retryCount]);
 
 	return (
 		<Modal
@@ -111,7 +113,17 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 						<SkeletonSqlBlocks withHeading />
 					</div>
 				) : error != null ? (
-					<p className="text-sm text-error-text">{error}</p>
+					<div className="flex items-center gap-3">
+						<p className="text-sm text-error-text">{error}</p>
+						<Button
+							theme={ButtonTheme.Secondary}
+							size={Size.SMALL}
+							type="button"
+							onClick={() => setRetryCount((count) => count + 1)}
+						>
+							Retry
+						</Button>
+					</div>
 				) : attributes.length === 0 ? (
 					<EmptyState variant={EmptyStateVariant.Inline} title="No SQL Attributes" />
 				) : (
@@ -144,7 +156,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 					</ul>
 				)}
 			</div>
-			{!loading && error == null && attributes.length > 0 && (
+			{!loading && (error == null ? attributes.length > 0 : total > 0) && (
 				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 					<TablePager pagination={pagination} />
 				</footer>

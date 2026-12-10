@@ -125,6 +125,15 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		};
 	}, [type, target, termsPage.skip, termsPage.pageSize]);
 
+	// Term certification and tags are read afresh each time the pop-up opens, so a change
+	// made meanwhile shows when it is reopened.
+	const isOpen = target != null && type != null;
+	const [wasOpen, setWasOpen] = useState(isOpen);
+	if (wasOpen !== isOpen) {
+		setWasOpen(isOpen);
+		if (!isOpen) setTermMeta({});
+	}
+
 	useEffect(() => {
 		if (type !== 'terms') return undefined;
 		const missing = details.terms.filter((term) => termMeta[term.id] == null);

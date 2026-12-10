@@ -44,9 +44,8 @@ const StatBox = ({ icon, label, value, onOpen }: NodeInfoStat) => (
 	<div className="flex min-w-0 flex-1 items-center justify-between rounded-lg border border-divider p-2 text-xs text-body">
 		<span className="flex min-w-0 items-center gap-0.5">
 			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
-			<span className="truncate">
-				{label}: {value}
-			</span>
+			<span className="truncate">{label}:</span>
+			<span className="ml-0.5 shrink-0">{value}</span>
 		</span>
 		{value > 0 ? (
 			<Tooltip

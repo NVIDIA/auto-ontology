@@ -18,7 +18,9 @@ import dynamic from 'next/dynamic';
 
 import { datasources } from '@/api/datasources';
 import { explorationApi } from '@/api/exploration';
+import { tagsApi } from '@/api/tags';
 import { termsApi } from '@/api/terms';
+import { TagItemType } from '@/enums/tags';
 import type { CertificationStatus } from '@/enums/certification';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { useMinimumDuration } from '@/hooks/useMinimumDuration';
@@ -294,10 +296,15 @@ export const ExplorationView = () => {
 	const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
 	// The Terms matching the Certification / Tags settings, fetched the way the Terms page
 	// filters. Null (every Term shows) while neither is set or until the first answer arrives.
-	const [fetchedTermIds, setFetchedTermIds] = useState<ReadonlySet<string> | null>(null);
+	const [fetchedTerms, setFetchedTerms] = useState<{
+		key: string;
+		ids: ReadonlySet<string>;
+	} | null>(null);
 	const hasTermFilters =
 		layer === ExplorationLayer.Semantic &&
 		(selectedCertifications.length > 0 || selectedTagIds.length > 0);
+	// What the answer in `fetchedTerms` was asked for, so it is never applied to another filter.
+	const termFilterKey = JSON.stringify([selectedCertifications, selectedTagIds]);
 	useEffect(() => {
 		if (!hasTermFilters) return undefined;
 		let cancelled = false;
@@ -308,13 +315,18 @@ export const ExplorationView = () => {
 			})
 			.then((response) => {
 				if (cancelled || response.error) return;
-				setFetchedTermIds(new Set((response.terms ?? []).map((term) => term.id)));
+				setFetchedTerms({
+					key: termFilterKey,
+					ids: new Set((response.terms ?? []).map((term) => term.id)),
+				});
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [hasTermFilters, selectedCertifications, selectedTagIds]);
-	const matchingTermIds = hasTermFilters ? fetchedTermIds : null;
+	}, [hasTermFilters, selectedCertifications, selectedTagIds, termFilterKey]);
+	// Every Term shows until the answer for the current filter arrives (or if it fails).
+	const matchingTermIds =
+		hasTermFilters && fetchedTerms?.key === termFilterKey ? fetchedTerms.ids : null;
 	const [showDetails, setShowDetails] = useState(false);
 	const [showGrid, setShowGrid] = useState(true);
 	const [showEdges, setShowEdges] = useState(true);
@@ -2147,6 +2159,12 @@ export const ExplorationView = () => {
 		[clearGraphInteraction, layer, router],
 	);
 
+	// Reset also clears the database filter, through the same cleanup as picking one.
+	const handleReset = useCallback(() => {
+		handleResetSettings();
+		if (selectedDatabaseId != null) handleDatabaseFilterChange(null);
+	}, [handleResetSettings, handleDatabaseFilterChange, selectedDatabaseId]);
+
 	const handleControllerChange = useCallback((nextController: GraphController | null) => {
 		controllerRef.current = nextController;
 		setController(nextController);
@@ -2190,21 +2208,53 @@ export const ExplorationView = () => {
 			),
 		[dataGraph.nodes],
 	);
-	// Data layer: the objects carrying every Tag chosen in Settings; null while none is set.
-	const matchingDataIds = useMemo(() => {
-		if (layer !== ExplorationLayer.Data || selectedTagIds.length === 0) return null;
-		return new Set(
-			graph.nodes
-				.filter(
-					(node) =>
-						node.layer === ExplorationLayer.Data &&
-						selectedTagIds.every((tagId) =>
-							node.zones.some((zone) => zone.enabled && zone.id === tagId),
-						),
-				)
-				.map((node) => node.id),
-		);
-	}, [layer, selectedTagIds, graph.nodes]);
+	// Data layer: the tables carrying every Tag chosen in Settings, read from the tags' own
+	// targets (a table's tags are not zones). Null while none is set, until the answer for the
+	// current choice arrives, or if it fails, so every object shows meanwhile.
+	const [fetchedDataIds, setFetchedDataIds] = useState<{
+		key: string;
+		ids: ReadonlySet<string>;
+	} | null>(null);
+	const dataTagKey = JSON.stringify(selectedTagIds);
+	useEffect(() => {
+		if (selectedTagIds.length === 0) return undefined;
+		let cancelled = false;
+		const TARGETS_PAGE = 100;
+		const MAX_PAGES = 50;
+		const tableIdsOf = async (tagId: string): Promise<Set<string> | null> => {
+			const ids = new Set<string>();
+			for (let page = 0; page < MAX_PAGES; page += 1) {
+				const response = await tagsApi.getTargets(tagId, {
+					skip: page * TARGETS_PAGE,
+					limit: TARGETS_PAGE,
+				});
+				if (response.error) return null;
+				const items = response.data ?? [];
+				items.forEach((item) => {
+					if (item.type === TagItemType.Table) ids.add(item.id);
+				});
+				if ((page + 1) * TARGETS_PAGE >= response.total) break;
+			}
+			return ids;
+		};
+		void Promise.all(selectedTagIds.map(tableIdsOf)).then((perTag) => {
+			if (cancelled || perTag.some((ids) => ids == null)) return;
+			const [first, ...rest] = perTag as Set<string>[];
+			setFetchedDataIds({
+				key: dataTagKey,
+				ids: new Set([...first].filter((id) => rest.every((ids) => ids.has(id)))),
+			});
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [selectedTagIds, dataTagKey]);
+	const matchingDataIds =
+		layer === ExplorationLayer.Data &&
+		selectedTagIds.length > 0 &&
+		fetchedDataIds?.key === dataTagKey
+			? fetchedDataIds.ids
+			: null;
 	// Kinds currently on the canvas (base nodes plus expansions), for the legend.
 	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
 	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);
@@ -2466,7 +2516,7 @@ export const ExplorationView = () => {
 						onShowGridChange={setShowGrid}
 						showEdges={showEdges}
 						onShowEdgesChange={setShowEdges}
-						onReset={handleResetSettings}
+						onReset={handleReset}
 					/>
 				</div>
 			</div>

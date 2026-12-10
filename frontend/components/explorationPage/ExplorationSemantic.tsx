@@ -100,7 +100,7 @@ export const ActiveTermCard = ({
 				onClick: () => onShowTag(tag.id),
 			})),
 		]}
-		indicators={<TermCertificationIcon termId={node.id} />}
+		indicators={<TermCertificationIcon termId={node.id} focusable />}
 		actions={
 			<Button
 				theme={ButtonTheme.Primary}

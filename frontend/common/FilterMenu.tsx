@@ -62,7 +62,8 @@ export const FilterDropdown = ({
 	searchable?: boolean;
 }) => {
 	const [query, setQuery] = useState('');
-	const searchable = forceSearchable || options.length > SEARCH_THRESHOLD;
+	// Stays visible while a query is applied, so a list that shrinks under it can still be cleared.
+	const searchable = forceSearchable || options.length > SEARCH_THRESHOLD || query !== '';
 	const needle = query.trim().toLowerCase();
 	const shown = needle ? options.filter((o) => o.label.toLowerCase().includes(needle)) : options;
 	return (
