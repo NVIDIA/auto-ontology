@@ -150,7 +150,10 @@ export type SinglePageComposerProps = {
 	 * dropdown instead of a read-only badge. A returned promise drives the
 	 * dropdown's saving spinner.
 	 */
-	onCertificationChange?: (id: string, certified: boolean) => void | Promise<void>;
+	onCertificationChange?: (
+		id: string,
+		certified: boolean,
+	) => void | boolean | Promise<void | boolean>;
 	/**
 	 * Called when a certification dropdown inside a DATA_TABLE row changes.
 	 * `rowId` is the row's `rowIdKey` value. A returned promise drives the
@@ -166,7 +169,7 @@ export type SinglePageComposerProps = {
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => void | Promise<void>;
+	) => void | boolean | Promise<void | boolean>;
 	/**
 	 * Whether this row's certification dropdown is offered. `ownerId` is the
 	 * row's `owner_id`, or null when that cell is empty.
@@ -338,7 +341,7 @@ const CertificationCellsCard = ({
 }: {
 	cells: NonNullable<ComposerCertification['cells']>;
 	editing: boolean;
-	onChange?: (id: string, certified: boolean) => void | Promise<void>;
+	onChange?: (id: string, certified: boolean) => void | boolean | Promise<void | boolean>;
 }) => (
 	<CatalogCard title="Certification" icon={IconName.CertificationMark}>
 		<ul className="grid auto-cols-fr grid-flow-col divide-x divide-divider">
@@ -973,7 +976,7 @@ function renderComposerSection(
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => void | Promise<void>,
+	) => void | boolean | Promise<void | boolean>,
 	canCertifyDataTableRow?: (sectionId: string, rowId: string, ownerId: string | null) => boolean,
 	catalog = false,
 ): ReactNode {
@@ -1317,6 +1320,8 @@ function renderComposerSection(
 								const target = certified
 									? CertificationStatus.Certified
 									: CertificationStatus.Pending;
+								let attempted = 0;
+								let failed = 0;
 								for (const row of section.rows) {
 									const rowId = row[section.rowIdKey as string];
 									if (typeof rowId !== 'string' || rowId === '') continue;
@@ -1337,10 +1342,17 @@ function renderComposerSection(
 										certificationColumn.key
 									] as CertificationStatus;
 									if (status === target) continue;
-									await onDataTableCertificationChange(
+									attempted += 1;
+									const saved = await onDataTableCertificationChange(
 										section.id,
 										rowId,
 										certified,
+									);
+									if (saved === false) failed += 1;
+								}
+								if (failed > 0) {
+									throw new Error(
+										`Could not update the certification of ${failed} of ${attempted} rows.`,
 									);
 								}
 							}

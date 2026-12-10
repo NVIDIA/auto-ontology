@@ -205,6 +205,8 @@ export const TermsView = () => {
 	const focusId = searchParams.get('focus');
 	const sqlAttrId = searchParams.get('sqlAttr');
 	const colAttrId = searchParams.get('colAttr');
+	// Opened from a tag on an Exploration card: start filtered to that tag.
+	const initialTagId = searchParams.get('tag');
 
 	const [sqlAttrs, setSqlAttrs] = useState<SqlAttribute[]>([]);
 	const [columnAttrs, setColumnAttrs] = useState<ColumnAttribute[]>([]);
@@ -212,7 +214,11 @@ export const TermsView = () => {
 	const [hasLoadedTerms, setHasLoadedTerms] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [viewMode, setViewMode] = useState<TermsViewMode>(TermsViewMode.Card);
-	const [filters, setFilters] = useState<TermFilters>(EMPTY_TERM_FILTERS);
+	const [filters, setFilters] = useState<TermFilters>(
+		initialTagId == null
+			? EMPTY_TERM_FILTERS
+			: { ...EMPTY_TERM_FILTERS, tagIds: [initialTagId] },
+	);
 	const [sortBy, setSortBy] = useState<TermSortKey>(TermSortKey.Name);
 	const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 	const [listEditing, setListEditing] = useState(false);
@@ -868,14 +874,14 @@ export const TermsView = () => {
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => {
+	): Promise<boolean> => {
 		if (sectionId === 'column_attributes') {
-			if (focusId == null) return;
+			if (focusId == null) return false;
 			const record = celebrate.begin();
 			const res = await termsApi.updateColumnAttribute(focusId, rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
-				return;
+				return false;
 			}
 			setWriteError(null);
 			record(
@@ -895,7 +901,7 @@ export const TermsView = () => {
 			const res = await sqlAttributesApi.patch(rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
-				return;
+				return false;
 			}
 			setWriteError(null);
 			record(
@@ -907,6 +913,7 @@ export const TermsView = () => {
 			applyTermCertification(res.data.term_id, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
 		}
+		return true;
 	};
 
 	const trimmedSqlEditValue = sqlEditValue.trim();

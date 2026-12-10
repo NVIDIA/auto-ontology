@@ -19,7 +19,7 @@ export type CertificationSelectProps = {
 	 * A returned promise keeps the control in a saving state until it settles,
 	 * so each control tracks its own write without the parent holding per-row state.
 	 */
-	onChange: (certified: boolean) => void | Promise<void>;
+	onChange: (certified: boolean) => void | boolean | Promise<void | boolean>;
 	/** When true, renders a read-only badge instead of the dropdown. */
 	disabled?: boolean;
 	/** Renders the full pill (icon + status text) instead of the icon-only badge. */
