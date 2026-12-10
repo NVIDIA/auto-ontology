@@ -94,22 +94,27 @@ export const RelationshipsModal = ({
 		{
 			key: 'type',
 			header: 'Type',
-			width: 'w-24',
-			cell: (row) => (
-				<div className="flex items-center gap-1.5 capitalize">
-					<Icon
-						name={
-							row.layer === ExplorationLayer.Semantic
-								? IconName.Terms
-								: catalogNodeInfo[row.nodeType].icon
-						}
-						className="h-6 w-6 text-body"
-					/>
-					{row.layer === ExplorationLayer.Semantic
+			width: 'w-16',
+			cell: (row) => {
+				const typeLabel =
+					row.layer === ExplorationLayer.Semantic
 						? 'Term'
-						: catalogNodeInfo[row.nodeType].title}
-				</div>
-			),
+						: catalogNodeInfo[row.nodeType].title;
+				return (
+					<Hint text={typeLabel}>
+						<span className="inline-flex" aria-label={typeLabel}>
+							<Icon
+								name={
+									row.layer === ExplorationLayer.Semantic
+										? IconName.Terms
+										: catalogNodeInfo[row.nodeType].icon
+								}
+								className="h-6 w-6 text-body"
+							/>
+						</span>
+					</Hint>
+				);
+			},
 		},
 		{
 			key: 'name',
@@ -178,13 +183,15 @@ export const RelationshipsModal = ({
 						{/* A disabled button gets no pointer events, so the span carries the hint. */}
 						<span className="inline-flex">
 							<Button
-								theme={ButtonTheme.Secondary}
+								theme={ButtonTheme.IconNeutral}
 								size={Size.SMALL}
+								iconOnly
 								type="button"
 								onClick={() => onFocus(row.id)}
 								disabled={!focusable}
+								aria-label={`Focus ${row.name} on the graph`}
 							>
-								Focus
+								<Icon name={IconName.Focus} className="h-6 w-6" />
 							</Button>
 						</span>
 					</Hint>

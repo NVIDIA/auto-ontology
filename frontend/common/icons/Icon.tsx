@@ -88,6 +88,7 @@ import CollapseRightSvg from './svg/collapse-right.svg';
 import MaximizeViewSvg from './svg/maximize-view.svg';
 import CollapseDiagonalSvg from './svg/collapse-diagonal.svg';
 import ExpandDiagonalSvg from './svg/expand-diagonal.svg';
+import FocusSvg from './svg/focus.svg';
 import ArrowsSwitchSvg from './svg/arrows-switch.svg';
 import GridDotsSvg from './svg/grid-dots.svg';
 import RelationshipViewSvg from './svg/relationship-view.svg';
@@ -217,6 +218,8 @@ export enum IconName {
 	/** Diagonal inward/outward arrows: collapse and expand a floating card. */
 	CollapseDiagonal = 'collapse-diagonal',
 	ExpandDiagonal = 'expand-diagonal',
+	/** Four inward corner arrows: focus an item on the graph. */
+	Focus = 'focus',
 	/** The design system's "Arrows": two opposed arrows, used to switch between two views. */
 	ArrowsSwitch = 'arrows-switch',
 	/** The design system's "AO-IL System / Grid Dots" and "Relationship". */
@@ -340,6 +343,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.MaximizeView]: MaximizeViewSvg,
 	[IconName.CollapseDiagonal]: CollapseDiagonalSvg,
 	[IconName.ExpandDiagonal]: ExpandDiagonalSvg,
+	[IconName.Focus]: FocusSvg,
 	[IconName.ArrowsSwitch]: ArrowsSwitchSvg,
 	[IconName.GridDots]: GridDotsSvg,
 	[IconName.RelationshipView]: RelationshipViewSvg,

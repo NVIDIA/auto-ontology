@@ -332,7 +332,8 @@ const SortableCatalogTable = ({
 
 /**
  * The catalog page's Certification card with one cell per certifiable part. Each cell is an
- * icon-only badge; in edit mode a cell that names an id is the Certified / Pending Approval dropdown.
+ * icon-only badge; in edit mode a cell that names an id is the Certified / Pending Approval dropdown, unless it
+ * is partly certified: that is a state no choice sets, so it stays a badge outside the dropdown.
  */
 const CertificationCellsCard = ({
 	cells,
@@ -354,7 +355,10 @@ const CertificationCellsCard = ({
 						<Icon name={cell.icon} className="h-6 w-6 shrink-0" />
 						<span className="truncate">{cell.label}</span>
 					</span>
-					{editing && onChange != null && cell.id != null ? (
+					{editing &&
+					onChange != null &&
+					cell.id != null &&
+					cell.status !== CertificationStatus.Partial ? (
 						<CertificationSelect
 							certified={cell.status === CertificationStatus.Certified}
 							onChange={(next) => onChange(cell.id as string, next)}
